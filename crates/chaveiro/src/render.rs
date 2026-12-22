@@ -89,6 +89,16 @@ fn write_rows(out: &mut String, style: Style, rows: &[(&str, String)]) {
     }
 }
 
+/// The start of an item's id, which names it on the command line too.
+fn short_item_id(id: &str) -> String {
+    id.chars().take(SHORT_ITEM_ID_LENGTH).collect()
+}
+
+/// The first row of a [`table`]: its column titles, dimmed.
+fn header_row(titles: &[&str]) -> Vec<(String, Option<Tone>)> {
+    titles.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()
+}
+
 /// Lays `rows` out in columns, each as wide as its widest cell, two spaces apart. A cell
 /// is its text and the tone to paint it with; the padding is computed on the plain text,
 /// so colors do not shift the columns.
@@ -695,14 +705,20 @@ pub fn keepass_settings_changed(answer: &KeepassSettingsChanged) -> String {
             "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
         ));
     }
-    if let Some(problem) = &answer.sync_problem {
+    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    text
+}
+
+/// Appends to the answer of a write that the server holds it although this device's copy
+/// does not show it yet, when syncing reported a `problem`.
+fn push_sync_problem(text: &mut String, problem: Option<&str>) {
+    if let Some(problem) = problem {
         text.push_str(&tr!(
             "The server has it, but this device does not show it yet: {problem}. \
              `chaveiro vault sync` brings it.\n",
             problem = problem
         ));
     }
-    text
 }
 
 /// `chaveiro vault keepass change-key`: what changed, and what the configuration and quick
@@ -826,7 +842,7 @@ pub enum Written {
 /// made here: it is not printed, and `vault get` reads it back.
 #[must_use]
 pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -> String {
-    let short_id: String = answer.item_id.chars().take(SHORT_ITEM_ID_LENGTH).collect();
+    let short_id = short_item_id(&answer.item_id);
     let item = &answer.item;
     let mut text = match written {
         Written::Created(kind) => tr!(
@@ -875,13 +891,7 @@ pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -
         (false, _) => {}
     }
     text.push('\n');
-    if let Some(problem) = &answer.sync_problem {
-        text.push_str(&tr!(
-            "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it.\n",
-            problem = problem
-        ));
-    }
+    push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
 }
 
@@ -897,8 +907,7 @@ pub fn vault_folders(style: Style, folders: &[VaultFolder], trash: bool) -> Stri
         };
     }
     let header = [tr!("column title" => "FOLDER"), tr!("column title" => "ITEMS")];
-    let mut rows =
-        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    let mut rows = vec![header_row(&header)];
     for folder in folders {
         rows.push(vec![
             (folder.path.clone(), Some(Tone::Strong)),
@@ -986,13 +995,7 @@ pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -
         ),
     };
     text.push('\n');
-    if let Some(problem) = &answer.sync_problem {
-        text.push_str(&tr!(
-            "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it.\n",
-            problem = problem
-        ));
-    }
+    push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
 }
 
@@ -1033,8 +1036,7 @@ pub fn vault_history(style: Style, history: &VaultHistory, offsets: &dyn UtcOffs
         tr!("column title" => "SAVED"),
         tr!("column title" => "DIFFERS IN"),
     ];
-    let mut rows =
-        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    let mut rows = vec![header_row(&header)];
     for version in &history.versions {
         let saved = version
             .saved
@@ -1091,13 +1093,7 @@ pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten
         ),
     };
     text.push('\n');
-    if let Some(problem) = &answer.sync_problem {
-        text.push_str(&tr!(
-            "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it.\n",
-            problem = problem
-        ));
-    }
+    push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
 }
 
@@ -1119,21 +1115,14 @@ pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
         folders = folders
     );
     text.push('\n');
-    if let Some(problem) = &answer.sync_problem {
-        text.push_str(&tr!(
-            "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it.\n",
-            problem = problem
-        ));
-    }
+    push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
 }
 
 /// `chaveiro vault move`: where the item is now, and where the original went.
 #[must_use]
 pub fn vault_moved(answer: &VaultMoved) -> String {
-    let short = |id: &str| id.chars().take(SHORT_ITEM_ID_LENGTH).collect::<String>();
-    let (to_id, from_id) = (short(&answer.to_id), short(&answer.from_id));
+    let (to_id, from_id) = (short_item_id(&answer.to_id), short_item_id(&answer.from_id));
     let mut text = if answer.merged {
         tr!(
             "Merged {item} into the item {to_id} of the vault {to}.",
@@ -1164,13 +1153,7 @@ pub fn vault_moved(answer: &VaultMoved) -> String {
         )
     });
     text.push('\n');
-    if let Some(problem) = &answer.sync_problem {
-        text.push_str(&tr!(
-            "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it.\n",
-            problem = problem
-        ));
-    }
+    push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
 }
 
@@ -1178,7 +1161,7 @@ pub fn vault_moved(answer: &VaultMoved) -> String {
 /// last line, ready for an authorized_keys file.
 #[must_use]
 pub fn ssh_key_created(answer: &VaultSshKeyCreated) -> String {
-    let short_id: String = answer.item_id.chars().take(SHORT_ITEM_ID_LENGTH).collect();
+    let short_id = short_item_id(&answer.item_id);
     let VaultSshKeyCreated { item, algorithm, fingerprint, .. } = answer;
     let mut text = tr!(
         "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n",
@@ -1378,10 +1361,9 @@ fn items_table(style: Style, items: &[VaultItem]) -> String {
         tr!("column title" => "SUBTITLE"),
         tr!("column title" => "ID"),
     ];
-    let mut rows =
-        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    let mut rows = vec![header_row(&header)];
     for item in items {
-        let short_id: String = item.id.chars().take(SHORT_ITEM_ID_LENGTH).collect();
+        let short_id = short_item_id(&item.id);
         rows.push(vec![
             (item.name.clone(), Some(Tone::Strong)),
             (item_type_words(item.item_type).to_owned(), None),
@@ -1450,8 +1432,7 @@ pub fn keys_table(style: Style, keys: &[SshKey]) -> String {
     if with_certificates {
         header.push(tr!("column title" => "CERTIFICATE"));
     }
-    let mut rows =
-        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    let mut rows = vec![header_row(&header)];
     for key in keys {
         let (state, tone) = match key.state {
             // Nothing locks a key file without a passphrase: the agent just has not read it.
@@ -1614,8 +1595,7 @@ pub fn audit_table(style: Style, records: &[AuditRecord], offsets: &dyn UtcOffse
         tr!("column title" => "HOW"),
         tr!("column title" => "BY"),
     ];
-    let mut rows =
-        vec![header.iter().map(|title| ((*title).to_owned(), Some(Tone::Dim))).collect()];
+    let mut rows = vec![header_row(&header)];
     for record in records {
         let event = &record.event;
         let (outcome, tone) = outcome_word(event.outcome);
@@ -2046,6 +2026,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::{sample_database, sample_vault};
 
     fn key(name: &str, algorithm: &str, state: SshKeyState, origins: &[&str]) -> SshKey {
         SshKey {
@@ -2098,28 +2079,6 @@ mod tests {
             machine: Vec::new(),
             problems: Vec::new(),
             capabilities: None,
-        }
-    }
-
-    fn sample_vault(state: VaultState) -> VaultStatus {
-        VaultStatus {
-            server: "https://vault.example.com".into(),
-            kind: chaveiro_proto::VaultKind::Bitwarden,
-            supports: chaveiro_proto::VaultSupport::default(),
-            state,
-            account: (state != VaultState::LoggedOut).then(|| "ana@example.com".into()),
-            login_required: false,
-            reason: None,
-            ssh_keys: 2,
-            synced_seconds_ago: None,
-            sync_problem: None,
-            configured_email: None,
-            cli_gate: None,
-            clipboard_clear_seconds: None,
-            login_method: None,
-            warnings: Vec::new(),
-            keyring_problem: None,
-            trash_deletes_for_good: false,
         }
     }
 
@@ -2196,24 +2155,6 @@ mod tests {
             "(status with two vaults): expected a row for each | received:\n{shown}"
         );
         assert_eq!(shown.matches("  vault  ").count(), 2, "(rows): expected two | {shown}");
-    }
-
-    /// A KeePass database an agent that does not write to it opened (as an older one
-    /// reports it): read only, with a name for an account.
-    fn sample_database(state: VaultState) -> VaultStatus {
-        VaultStatus {
-            server: "~/work.kdbx".into(),
-            kind: chaveiro_proto::VaultKind::Keepass,
-            supports: chaveiro_proto::VaultSupport {
-                login: false,
-                sync: false,
-                write: false,
-                quick_unlock: false,
-            },
-            account: (state != VaultState::LoggedOut).then(|| "work.kdbx".into()),
-            reason: (state == VaultState::LoggedOut).then(|| "the file does not exist".into()),
-            ..sample_vault(state)
-        }
     }
 
     #[test]
@@ -3668,6 +3609,37 @@ mod tests {
             portuguese.starts_with("PASTA") && portuguese.contains("Work/Servers"),
             "(folder table, pt-BR): expected the translated header and the paths | \
              received: {portuguese}"
+        );
+    }
+
+    #[test]
+    fn a_short_item_id_is_cut_to_its_length_and_a_shorter_one_is_kept() {
+        let long = "x".repeat(SHORT_ITEM_ID_LENGTH + 1);
+        assert_eq!(short_item_id(&long), "x".repeat(SHORT_ITEM_ID_LENGTH));
+        assert_eq!(short_item_id("ab"), "ab");
+    }
+
+    #[test]
+    fn a_header_row_dims_every_title_and_keeps_their_order() {
+        let row = header_row(&["NAME", "ID"]);
+        let titles: Vec<&str> = row.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["NAME", "ID"]);
+        assert!(
+            row.iter().all(|(_, tone)| matches!(tone, Some(Tone::Dim))),
+            "(header row {titles:?}): expected every title dimmed"
+        );
+    }
+
+    #[test]
+    fn a_sync_problem_is_appended_only_when_there_is_one() {
+        let mut text = "Saved.\n".to_owned();
+        push_sync_problem(&mut text, None);
+        assert_eq!(text, "Saved.\n", "(no sync problem): expected the text as it was");
+        push_sync_problem(&mut text, Some("offline"));
+        assert_eq!(
+            text,
+            "Saved.\nThe server has it, but this device does not show it yet: offline. \
+             `chaveiro vault sync` brings it.\n"
         );
     }
 

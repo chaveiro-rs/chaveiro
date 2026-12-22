@@ -123,6 +123,11 @@ fn pretty_json<T: Serialize>(value: &T) -> String {
     serde_json::to_string_pretty(value).map_or_else(|_| String::new(), |json| json + "\n")
 }
 
+/// What a command prints of `value`: its JSON under `--json`, else what `text` renders.
+fn printed<T: Serialize>(json: bool, value: &T, text: impl FnOnce(&T) -> String) -> String {
+    if json { pretty_json(value) } else { text(value) }
+}
+
 /// What `chaveiro vault unlock` says while the agent's dialog is open: the dialog may be
 /// behind other windows, and the command would look stuck.
 #[must_use]
@@ -297,11 +302,11 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
-            | Command::VaultTrashEmpty { .. }
+            | Command::VaultTrashEmpty
             | Command::VaultHistory { .. }
             | Command::VaultHistoryRestore { .. }
             | Command::VaultHistoryRemove { .. }
-            | Command::VaultKeepassSettings { .. }
+            | Command::VaultKeepassSettings
             | Command::VaultKeepassSettingsSet { .. }
             | Command::SshNew { .. }
             | Command::SshImport { .. }
@@ -1159,14 +1164,15 @@ fn imported_key_name(file: &str, key: &NewKey) -> String {
 /// for a key file that cannot be read; otherwise as [`execute`].
 pub fn create_ssh_key<S: Read + Write + Sync>(
     command: &Command,
+    json: bool,
     client: &mut Client<S>,
     read_hidden: ReadHiddenValue<'_>,
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let (operation, json) = match command {
-        Command::SshNew { json, .. } => ("ssh new", *json),
-        Command::SshImport { json, .. } => ("ssh import", *json),
+    let operation = match command {
+        Command::SshNew { .. } => "ssh new",
+        Command::SshImport { .. } => "ssh import",
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
@@ -1203,9 +1209,8 @@ pub fn create_ssh_key<S: Read + Write + Sync>(
     }
     let request = Request::VaultCreateSshKey { key };
     match send(client, &request, terminal)? {
-        Response::VaultSshKeyCreated(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
         Response::VaultSshKeyCreated(answer) => {
-            Ok(Zeroizing::new(render::ssh_key_created(&answer)))
+            Ok(Zeroizing::new(printed(json, &answer, render::ssh_key_created)))
         }
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
@@ -1221,28 +1226,27 @@ pub fn create_ssh_key<S: Read + Write + Sync>(
 /// [`Failure::PasswordInput`] when a secret could not be had; otherwise as [`execute`].
 pub fn write_to_vault<S: Read + Write + Sync>(
     command: &Command,
+    json: bool,
     client: &mut Client<S>,
     read_password: &mut dyn FnMut(PasswordSource, &str) -> Result<SecretText, String>,
     read_hidden: ReadAskedSecret<'_>,
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let (operation, json) = match command {
-        Command::VaultAdd { json, .. } => ("vault add", *json),
-        Command::VaultEdit { json, .. } => ("vault edit", *json),
-        Command::VaultAddItem { json, .. } => ("vault add", *json),
-        Command::VaultEditItem { json, .. } => ("vault edit", *json),
-        Command::VaultRm { json, .. } => ("vault rm", *json),
-        Command::VaultMove { json, .. } => ("vault move", *json),
-        Command::VaultRestore { json, .. } => ("vault restore", *json),
-        Command::VaultFolderRename { json, .. } => ("vault folder rename", *json),
-        Command::VaultFolderMove { json, .. } => ("vault folder move", *json),
-        Command::VaultFolderRemove { json, .. } => ("vault folder remove", *json),
-        Command::VaultFolderRestore { json, .. } => ("vault folder restore", *json),
-        Command::VaultTrashEmpty { json } => ("vault trash empty", *json),
-        Command::VaultHistoryRestore { json, .. } => ("vault history restore", *json),
-        Command::VaultHistoryRemove { json, .. } => ("vault history remove", *json),
-        Command::VaultKeepassSettingsSet { json, .. } => ("vault keepass settings", *json),
+    let operation = match command {
+        Command::VaultAdd { .. } | Command::VaultAddItem { .. } => "vault add",
+        Command::VaultEdit { .. } | Command::VaultEditItem { .. } => "vault edit",
+        Command::VaultRm { .. } => "vault rm",
+        Command::VaultMove { .. } => "vault move",
+        Command::VaultRestore { .. } => "vault restore",
+        Command::VaultFolderRename { .. } => "vault folder rename",
+        Command::VaultFolderMove { .. } => "vault folder move",
+        Command::VaultFolderRemove { .. } => "vault folder remove",
+        Command::VaultFolderRestore { .. } => "vault folder restore",
+        Command::VaultTrashEmpty => "vault trash empty",
+        Command::VaultHistoryRestore { .. } => "vault history restore",
+        Command::VaultHistoryRemove { .. } => "vault history remove",
+        Command::VaultKeepassSettingsSet { .. } => "vault keepass settings",
         _ => return Err(Failure::NotForTheDaemon),
     };
     check_vault_unlocked(client, operation)?;
@@ -1250,64 +1254,41 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         let target = MoveTarget { to, into: into.as_deref(), keep };
         return move_in_vault(client, item, &target, json, notice, terminal);
     }
+    // An agent older than one of the next four kinds of command answers unknown-request
+    // before any dialog, so none of them asks what the agent lists.
     if let Command::VaultKeepassSettingsSet { changes, .. } = command {
-        // An agent older than this command answers unknown-request before any dialog.
-        if the_dialog_asks(client, terminal.is_some())? {
-            notice(write_notice());
-        }
         let request = Request::VaultKeepassSettingsSet { changes: changes.clone() };
-        return match send(client, &request, terminal)? {
-            Response::VaultKeepassSettingsChanged(answer) if json => {
-                Ok(Zeroizing::new(pretty_json(&answer)))
-            }
+        return ask_for_a_write(client, &request, notice, terminal, |response| match response {
             Response::VaultKeepassSettingsChanged(answer) => {
-                Ok(Zeroizing::new(render::keepass_settings_changed(&answer)))
+                Some(printed(json, &answer, render::keepass_settings_changed))
             }
-            _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
-        };
+            _ => None,
+        });
     }
-    if let Command::VaultTrashEmpty { .. } = command {
-        // An agent older than this command answers unknown-request before any dialog.
-        if the_dialog_asks(client, terminal.is_some())? {
-            notice(write_notice());
-        }
-        return match send(client, &Request::VaultTrashEmpty, terminal)? {
-            Response::VaultTrashEmptied(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
+    if let Command::VaultTrashEmpty = command {
+        let request = Request::VaultTrashEmpty;
+        return ask_for_a_write(client, &request, notice, terminal, |response| match response {
             Response::VaultTrashEmptied(answer) => {
-                Ok(Zeroizing::new(render::vault_trash_emptied(&answer)))
+                Some(printed(json, &answer, render::vault_trash_emptied))
             }
-            _ => Err(Failure::UnexpectedAnswer { request: "vault-trash-empty" }),
-        };
+            _ => None,
+        });
     }
     if let Some((request, change)) = history_request(command) {
-        // An agent older than the history commands answers unknown-request before any dialog.
-        if the_dialog_asks(client, terminal.is_some())? {
-            notice(write_notice());
-        }
-        return match send(client, &request, terminal)? {
-            Response::VaultHistoryWritten(answer) if json => {
-                Ok(Zeroizing::new(pretty_json(&answer)))
-            }
+        return ask_for_a_write(client, &request, notice, terminal, |response| match response {
             Response::VaultHistoryWritten(answer) => {
-                Ok(Zeroizing::new(render::vault_history_written(change, &answer)))
+                Some(printed(json, &answer, |answer| render::vault_history_written(change, answer)))
             }
-            _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
-        };
+            _ => None,
+        });
     }
     if let Some((request, change)) = folder_request(command) {
-        // An agent older than the folder commands answers unknown-request before any dialog.
-        if the_dialog_asks(client, terminal.is_some())? {
-            notice(write_notice());
-        }
-        return match send(client, &request, terminal)? {
-            Response::VaultFolderWritten(answer) if json => {
-                Ok(Zeroizing::new(pretty_json(&answer)))
-            }
+        return ask_for_a_write(client, &request, notice, terminal, |response| match response {
             Response::VaultFolderWritten(answer) => {
-                Ok(Zeroizing::new(render::vault_folder_written(change, &answer)))
+                Some(printed(json, &answer, |answer| render::vault_folder_written(change, answer)))
             }
-            _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
-        };
+            _ => None,
+        });
     }
     let orders_fields = match command {
         Command::VaultEdit { changes, .. } => changes.field_order.is_some(),
@@ -1379,16 +1360,29 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         }
         _ => return Err(Failure::NotForTheDaemon),
     };
+    ask_for_a_write(client, &request, notice, terminal, |response| match response {
+        Response::VaultWritten(answer) => {
+            Some(printed(json, &answer, |answer| render::vault_written(written, answer, generated)))
+        }
+        _ => None,
+    })
+}
+
+/// Sends the write `request`, saying first that a dialog is about to open when one can, and
+/// returns the text `answered` makes of the answer; its `None` is an answer of another kind.
+fn ask_for_a_write<S: Read + Write + Sync>(
+    client: &mut Client<S>,
+    request: &Request,
+    notice: &mut dyn FnMut(&str),
+    terminal: Option<TerminalAnswerer<'_, S>>,
+    answered: impl FnOnce(Response) -> Option<String>,
+) -> Result<Zeroizing<String>, Failure> {
     if the_dialog_asks(client, terminal.is_some())? {
         notice(write_notice());
     }
-    match send(client, &request, terminal)? {
-        Response::VaultWritten(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
-        Response::VaultWritten(answer) => {
-            Ok(Zeroizing::new(render::vault_written(written, &answer, generated)))
-        }
-        _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
-    }
+    answered(send(client, request, terminal)?)
+        .map(Zeroizing::new)
+        .ok_or(Failure::UnexpectedAnswer { request: request.name() })
 }
 
 /// The request a history write command sends, and what its answer is about; `None` for any
@@ -1469,20 +1463,16 @@ fn move_in_vault<S: Read + Write + Sync>(
                 .to_owned(),
         )));
     }
-    if the_dialog_asks(client, terminal.is_some())? {
-        notice(write_notice());
-    }
     let request = Request::VaultMove {
         item: item.to_owned(),
         to: target.to.to_owned(),
         into: target.into.map(str::to_owned),
         picks: target.keep.to_vec(),
     };
-    match send(client, &request, terminal)? {
-        Response::VaultMoved(answer) if json => Ok(Zeroizing::new(pretty_json(&answer))),
-        Response::VaultMoved(answer) => Ok(Zeroizing::new(render::vault_moved(&answer))),
-        _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
-    }
+    ask_for_a_write(client, &request, notice, terminal, |response| match response {
+        Response::VaultMoved(answer) => Some(printed(json, &answer, render::vault_moved)),
+        _ => None,
+    })
 }
 
 /// What `chaveiro vault quick-unlock enable` says while the agent's dialog is open.
@@ -1550,6 +1540,7 @@ pub fn enable_quick_unlock<S: Read + Write + Sync>(
 /// [`Failure::NotForTheDaemon`]; the caller handles them before connecting.
 pub fn execute<S: Read + Write + Sync>(
     command: &Command,
+    json: bool,
     client: &mut Client<S>,
     style: Style,
     notice: &mut dyn FnMut(&str),
@@ -1557,7 +1548,7 @@ pub fn execute<S: Read + Write + Sync>(
 ) -> Result<Zeroizing<String>, Failure> {
     let offers_terminal = terminal.is_some() && may_ask_for_a_secret(command);
     let request = match command {
-        Command::Status { .. } => Request::Status,
+        Command::Status => Request::Status,
         Command::SshKeys { .. } => Request::SshKeys,
         Command::SshLock { key } => Request::SshLock { key: key.clone() },
         Command::SshUnlock { key, keep_for } => {
@@ -1577,7 +1568,7 @@ pub fn execute<S: Read + Write + Sync>(
             notice(delete_device_key_notice());
             Request::SshTpmDelete { name: name.clone() }
         }
-        Command::VaultStatus { .. } => Request::VaultStatus,
+        Command::VaultStatus => Request::VaultStatus,
         Command::VaultUnlock => {
             // Ask first: an unlocked vault opens no dialog, and a locked one opens it
             // somewhere the user may not be looking.
@@ -1629,9 +1620,7 @@ pub fn execute<S: Read + Write + Sync>(
         Command::VaultLogout => Request::VaultLogout,
         Command::VaultSync => Request::VaultSync,
         Command::VaultApproveSource => Request::VaultApproveSource,
-        Command::VaultQuickUnlock(QuickUnlockAction::Status { .. }) => {
-            Request::VaultQuickUnlockStatus
-        }
+        Command::VaultQuickUnlock(QuickUnlockAction::Status) => Request::VaultQuickUnlockStatus,
         Command::VaultQuickUnlock(QuickUnlockAction::Disable) => Request::VaultQuickUnlockDisable,
         Command::VaultList { search, trash, .. } => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
@@ -1657,7 +1646,7 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultHistory { item: item.clone(), prompt: true }
         }
-        Command::VaultKeepassSettings { .. } => {
+        Command::VaultKeepassSettings => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultKeepassSettings { prompt: true }
         }
@@ -1707,7 +1696,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultFolderMove { .. }
         | Command::VaultFolderRemove { .. }
         | Command::VaultFolderRestore { .. }
-        | Command::VaultTrashEmpty { .. }
+        | Command::VaultTrashEmpty
         | Command::VaultHistoryRestore { .. }
         | Command::VaultHistoryRemove { .. }
         | Command::VaultKeepassSettingsSet { .. }
@@ -1720,9 +1709,8 @@ pub fn execute<S: Read + Write + Sync>(
     let terminal = terminal.filter(|_| offers_terminal);
     let response = send(client, &request, terminal)?;
     let text = match (command, response) {
-        (Command::Status { json: true }, Response::Status(status)) => pretty_json(&status),
-        (Command::Status { json: false }, Response::Status(status)) => {
-            render::status(style, &status)
+        (Command::Status, Response::Status(status)) => {
+            printed(json, &status, |status| render::status(style, status))
         }
         (Command::SshKeys { format }, Response::SshKeys { keys }) => match format {
             // Nothing served may be an empty configuration or keys that failed to load:
@@ -1738,47 +1726,38 @@ pub fn execute<S: Read + Write + Sync>(
         (Command::SshUnlock { .. }, Response::SshUnlocked { key, already, remaining_seconds }) => {
             render::ssh_unlocked(&key, already, remaining_seconds)
         }
-        (Command::SshTpmNew { json: true, .. }, Response::SshTpmCreated { key, pin }) => {
-            pretty_json(&serde_json::json!({ "key": key, "pin": pin }))
+        (Command::SshTpmNew { .. }, Response::SshTpmCreated { key, pin }) => {
+            printed(json, &serde_json::json!({ "key": key, "pin": pin }), |_| {
+                render::tpm_key_created(&key, pin)
+            })
         }
-        (Command::SshTpmNew { json: false, .. }, Response::SshTpmCreated { key, pin }) => {
-            render::tpm_key_created(&key, pin)
+        (Command::SshEnclaveNew { .. }, Response::SshEnclaveCreated { key, access }) => {
+            printed(json, &serde_json::json!({ "key": key, "access": access }), |_| {
+                render::enclave_key_created(&key, access)
+            })
+        }
+        (Command::SshTpmRemove { .. }, Response::SshEnclaveDeleted { name, fingerprint }) => {
+            printed(json, &serde_json::json!({ "name": name, "fingerprint": fingerprint }), |_| {
+                render::enclave_key_deleted(&name, &fingerprint)
+            })
         }
         (
-            Command::SshEnclaveNew { json: true, .. },
-            Response::SshEnclaveCreated { key, access },
-        ) => pretty_json(&serde_json::json!({ "key": key, "access": access })),
-        (
-            Command::SshEnclaveNew { json: false, .. },
-            Response::SshEnclaveCreated { key, access },
-        ) => render::enclave_key_created(&key, access),
-        (
-            Command::SshTpmRemove { json: true, .. },
-            Response::SshEnclaveDeleted { name, fingerprint },
-        ) => pretty_json(&serde_json::json!({ "name": name, "fingerprint": fingerprint })),
-        (
-            Command::SshTpmRemove { json: false, .. },
-            Response::SshEnclaveDeleted { name, fingerprint },
-        ) => render::enclave_key_deleted(&name, &fingerprint),
-        (
-            Command::SshTpmRemove { json: true, .. },
+            Command::SshTpmRemove { .. },
             Response::SshTpmDeleted { name, fingerprint, kept_key_name },
-        ) => pretty_json(&serde_json::json!({
-            "name": name,
-            "fingerprint": fingerprint,
-            "kept_key_name": kept_key_name,
-        })),
-        (
-            Command::SshTpmRemove { json: false, .. },
-            Response::SshTpmDeleted { name, fingerprint, kept_key_name: None },
-        ) => render::tpm_key_deleted(&name, &fingerprint),
-        (
-            Command::SshTpmRemove { json: false, .. },
-            Response::SshTpmDeleted { name, fingerprint, kept_key_name: Some(kept) },
-        ) => render::tpm_key_entry_removed(&name, &fingerprint, &kept),
-        (Command::VaultStatus { json: true }, Response::Vault(vault)) => pretty_json(&vault),
-        (Command::VaultStatus { json: false }, Response::Vault(vault)) => {
-            render::vault_status(style, &vault)
+        ) => printed(
+            json,
+            &serde_json::json!({
+                "name": name,
+                "fingerprint": fingerprint,
+                "kept_key_name": kept_key_name,
+            }),
+            |_| match &kept_key_name {
+                None => render::tpm_key_deleted(&name, &fingerprint),
+                Some(kept) => render::tpm_key_entry_removed(&name, &fingerprint, kept),
+            },
+        ),
+        (Command::VaultStatus, Response::Vault(vault)) => {
+            printed(json, &vault, |vault| render::vault_status(style, vault))
         }
         (Command::VaultUnlock, Response::Vault(vault)) => render::vault_unlocked(&vault, true),
         (Command::VaultLock, Response::Vault(vault)) => render::vault_locked(&vault),
@@ -1791,54 +1770,42 @@ pub fn execute<S: Read + Write + Sync>(
             render::vault_sources_approved(&approved)
         }
         (
-            Command::VaultQuickUnlock(QuickUnlockAction::Status { json: true }),
+            Command::VaultQuickUnlock(QuickUnlockAction::Status),
             Response::VaultQuickUnlock(held),
-        ) => pretty_json(&held),
-        (
-            Command::VaultQuickUnlock(QuickUnlockAction::Status { json: false }),
-            Response::VaultQuickUnlock(held),
-        ) => render::quick_unlock_status(style, &held),
+        ) => printed(json, &held, |held| render::quick_unlock_status(style, held)),
         (Command::VaultQuickUnlock(QuickUnlockAction::Disable), Response::VaultQuickUnlock(_)) => {
             render::quick_unlock_disabled()
         }
-        (Command::VaultList { folder, json: true, .. }, Response::VaultItems { items }) => {
-            pretty_json(&in_folder(items, folder.as_deref()))
+        (Command::VaultList { search, trash, folder }, Response::VaultItems { items }) => {
+            printed(json, &in_folder(items, folder.as_deref()), |shown| {
+                if *trash {
+                    render::trashed_items(style, shown, search.as_deref())
+                } else {
+                    render::vault_items(style, shown, search.as_deref())
+                }
+            })
         }
-        (
-            Command::VaultList { search, trash: true, folder, json: false },
-            Response::VaultItems { items },
-        ) => render::trashed_items(style, &in_folder(items, folder.as_deref()), search.as_deref()),
-        (
-            Command::VaultList { search, folder, json: false, .. },
-            Response::VaultItems { items },
-        ) => render::vault_items(style, &in_folder(items, folder.as_deref()), search.as_deref()),
-        (Command::VaultFolderList { trash, json }, Response::VaultFolders { folders }) => {
+        (Command::VaultFolderList { trash }, Response::VaultFolders { folders }) => {
             let shown: Vec<VaultFolder> =
                 folders.into_iter().filter(|folder| folder.trashed == *trash).collect();
-            if *json { pretty_json(&shown) } else { render::vault_folders(style, &shown, *trash) }
+            printed(json, &shown, |shown| render::vault_folders(style, shown, *trash))
         }
-        (Command::VaultHistory { json, .. }, Response::VaultHistory(history)) => {
-            if *json {
-                pretty_json(&history)
-            } else {
+        (Command::VaultHistory { .. }, Response::VaultHistory(history)) => {
+            printed(json, &history, |history| {
                 render::vault_history(
                     style,
-                    &history,
+                    history,
                     &chaveiro_platform::local_time::SystemUtcOffsets,
                 )
-            }
+            })
         }
-        (Command::VaultKeepassSettings { json, .. }, Response::VaultKeepassSettings(settings)) => {
-            if *json {
-                pretty_json(&settings)
-            } else {
-                render::keepass_settings(&settings)
-            }
+        (Command::VaultKeepassSettings, Response::VaultKeepassSettings(settings)) => {
+            printed(json, &settings, render::keepass_settings)
         }
-        (Command::VaultGet { json: true, .. }, Response::VaultField(field)) => {
+        (Command::VaultGet { .. }, Response::VaultField(field)) if json => {
             return Ok(released_field_json(&ReleasedField::pin(field)));
         }
-        (Command::VaultGet { json: false, .. }, Response::VaultField(field)) => {
+        (Command::VaultGet { .. }, Response::VaultField(field)) => {
             let field = ReleasedField::pin(field);
             // Standard output carries the value alone, so that it can be piped.
             if let Some(seconds) = field.seconds_remaining {
@@ -1850,20 +1817,12 @@ pub fn execute<S: Read + Write + Sync>(
             tr!("The agent locked its keys and is stopping.\n").to_owned()
         }
         (Command::Gui, Response::WindowOpened { already }) => render::window_opened(already),
-        (Command::VaultKeepassCreate { json: true, .. }, Response::KeepassCreated(created)) => {
-            pretty_json(&created)
+        (Command::VaultKeepassCreate { .. }, Response::KeepassCreated(created)) => {
+            printed(json, &created, render::keepass_created)
         }
-        (Command::VaultKeepassCreate { json: false, .. }, Response::KeepassCreated(created)) => {
-            render::keepass_created(&created)
+        (Command::VaultKeepassChangeKey { .. }, Response::KeepassKeyChanged(changed)) => {
+            printed(json, &changed, render::keepass_key_changed)
         }
-        (
-            Command::VaultKeepassChangeKey { json: true, .. },
-            Response::KeepassKeyChanged(changed),
-        ) => pretty_json(&changed),
-        (
-            Command::VaultKeepassChangeKey { json: false, .. },
-            Response::KeepassKeyChanged(changed),
-        ) => render::keepass_key_changed(&changed),
         _ => return Err(Failure::UnexpectedAnswer { request: request.name() }),
     };
     Ok(Zeroizing::new(text))
@@ -1905,6 +1864,7 @@ mod tests {
     use super::*;
     use crate::cli::{AutostartAction, IdentitySecret, UpdateAction};
     use crate::secrets_stdin::SecretsFromStdin;
+    use crate::test_support::{sample_database, sample_vault};
     use chaveiro_proto::{VaultNote, VaultNoteChanges};
 
     /// A daemon that answers each request with the next prepared response and keeps what
@@ -1928,16 +1888,36 @@ mod tests {
         }
     }
 
+    /// A command as the helpers take it: `&command` for the text, [`in_json`] of it for
+    /// `--json`.
+    #[derive(Clone, Copy)]
+    struct Typed<'a> {
+        command: &'a Command,
+        json: bool,
+    }
+
+    impl<'a> From<&'a Command> for Typed<'a> {
+        fn from(command: &'a Command) -> Self {
+            Self { command, json: false }
+        }
+    }
+
+    fn in_json(command: &Command) -> Typed<'_> {
+        Typed { command, json: true }
+    }
+
     /// Runs `command` against a daemon that gives `responses` in turn. Returns the result,
     /// what the daemon was sent and what the user was told meanwhile.
-    fn converse(
-        command: &Command,
+    fn converse<'a>(
+        command: impl Into<Typed<'a>>,
         responses: &[Response],
     ) -> (Result<String, Failure>, String, Vec<String>) {
+        let Typed { command, json } = command.into();
         let mut client = ScriptedDaemon::answering_each(responses);
         let mut notices = Vec::new();
         let result = execute(
             command,
+            json,
             &mut client,
             Style::PLAIN,
             &mut |text| notices.push(text.to_owned()),
@@ -1972,6 +1952,7 @@ mod tests {
         let terminal = TerminalAnswerer { input_pending: &|_| false, answer: &mut answer };
         let result = execute(
             command,
+            false,
             &mut client,
             Style::PLAIN,
             &mut |text| notices.push(text.to_owned()),
@@ -2100,7 +2081,7 @@ mod tests {
         assert!(may_ask_for_a_secret(&Command::VaultUnlock));
         assert!(may_ask_for_a_secret(&Command::SshUnlock { key: "work".into(), keep_for: None }));
         assert!(!may_ask_for_a_secret(&Command::SshLock { key: None }));
-        assert!(!may_ask_for_a_secret(&Command::Status { json: false }));
+        assert!(!may_ask_for_a_secret(&Command::Status));
 
         // A terminal handed to a command that asks nothing is not offered.
         let script = [Said::Response(Response::SshLocked { locked: 0 })];
@@ -2147,12 +2128,7 @@ mod tests {
 
     #[test]
     fn vault_list_says_a_dialog_opens_only_for_a_locked_vault_and_prints_the_items() {
-        let list = Command::VaultList {
-            search: Some("git".into()),
-            trash: false,
-            folder: None,
-            json: false,
-        };
+        let list = Command::VaultList { search: Some("git".into()), trash: false, folder: None };
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let items = Response::VaultItems { items: sample_items() };
 
@@ -2168,8 +2144,8 @@ mod tests {
         assert_eq!(notices, [unlock_notice()]);
 
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let json = Command::VaultList { search: None, trash: false, folder: None, json: true };
-        let (result, _, notices) = converse(&json, &[unlocked, items]);
+        let json = Command::VaultList { search: None, trash: false, folder: None };
+        let (result, _, notices) = converse(in_json(&json), &[unlocked, items]);
         assert_eq!(
             serde_json::from_str::<Vec<VaultItem>>(&result.unwrap()).unwrap(),
             sample_items()
@@ -2179,7 +2155,7 @@ mod tests {
 
     #[test]
     fn vault_list_trash_asks_for_the_trashed_items_and_says_when_there_are_none() {
-        let list = Command::VaultList { search: None, trash: true, folder: None, json: false };
+        let list = Command::VaultList { search: None, trash: true, folder: None };
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
 
         let (result, sent, _) =
@@ -2205,10 +2181,9 @@ mod tests {
     #[test]
     fn folder_list_asks_for_the_folders_and_shows_those_the_trash_flag_picks() {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let list = |trash, json| Command::VaultFolderList { trash, json };
+        let list = |trash| Command::VaultFolderList { trash };
 
-        let (result, sent, _) =
-            converse(&list(false, false), &[unlocked.clone(), folder_listing()]);
+        let (result, sent, _) = converse(&list(false), &[unlocked.clone(), folder_listing()]);
         let text = result.unwrap();
         assert!(
             text.contains("Work/Servers") && !text.contains("Old"),
@@ -2219,14 +2194,14 @@ mod tests {
             "(vault folder list): expected a vault-folders request | received: {sent}"
         );
 
-        let (result, _, _) = converse(&list(true, false), &[unlocked.clone(), folder_listing()]);
+        let (result, _, _) = converse(&list(true), &[unlocked.clone(), folder_listing()]);
         let text = result.unwrap();
         assert!(
             text.contains("Old") && !text.contains("Work"),
             "(vault folder list --trash): expected the recycle bin's folders | received: {text}"
         );
 
-        let (result, _, _) = converse(&list(false, true), &[unlocked, folder_listing()]);
+        let (result, _, _) = converse(in_json(&list(false)), &[unlocked, folder_listing()]);
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(
             printed,
@@ -2239,7 +2214,7 @@ mod tests {
 
     #[test]
     fn folder_list_in_a_locked_vault_announces_the_dialog() {
-        let list = Command::VaultFolderList { trash: false, json: false };
+        let list = Command::VaultFolderList { trash: false };
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let (result, _, notices) = converse(&list, &[locked, folder_listing()]);
         result.unwrap();
@@ -2261,49 +2236,41 @@ mod tests {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
         let cases = [
             (
-                Command::VaultFolderRename {
-                    folder: "Work/Servers".into(),
-                    name: "Racks".into(),
-                    json: false,
-                },
+                Command::VaultFolderRename { folder: "Work/Servers".into(), name: "Racks".into() },
                 "{\"version\":1,\"request\":\"vault-folder-rename\",\"folder\":\"Work/Servers\",\
                  \"name\":\"Racks\"}\n",
                 folder_written_answer(Some("Work/Racks"), false),
                 "Renamed the folder Work/Servers to Work/Racks.\n",
             ),
             (
-                Command::VaultFolderMove { folder: "Work/Servers".into(), into: None, json: false },
+                Command::VaultFolderMove { folder: "Work/Servers".into(), into: None },
                 "{\"version\":1,\"request\":\"vault-folder-move\",\"folder\":\"Work/Servers\"}\n",
                 folder_written_answer(Some("Servers"), false),
                 "Moved the folder Work/Servers to Servers.\n",
             ),
             (
-                Command::VaultFolderMove {
-                    folder: "Servers".into(),
-                    into: Some("Home".into()),
-                    json: false,
-                },
+                Command::VaultFolderMove { folder: "Servers".into(), into: Some("Home".into()) },
                 "{\"version\":1,\"request\":\"vault-folder-move\",\"folder\":\"Servers\",\
                  \"parent\":\"Home\"}\n",
                 folder_written_answer(Some("Home/Servers"), false),
                 "Moved the folder Work/Servers to Home/Servers.\n",
             ),
             (
-                Command::VaultFolderRemove { folder: "Work/Servers".into(), json: false },
+                Command::VaultFolderRemove { folder: "Work/Servers".into() },
                 "{\"version\":1,\"request\":\"vault-folder-remove\",\"folder\":\"Work/Servers\"}\n",
                 folder_written_answer(Some("Servers"), false),
                 "Moved the folder Work/Servers and its 2 items to the recycle bin; \
                  `chaveiro vault folder restore Servers` brings it back.\n",
             ),
             (
-                Command::VaultFolderRemove { folder: "Work/Servers".into(), json: false },
+                Command::VaultFolderRemove { folder: "Work/Servers".into() },
                 "{\"version\":1,\"request\":\"vault-folder-remove\",\"folder\":\"Work/Servers\"}\n",
                 folder_written_answer(None, true),
                 "Deleted the folder Work/Servers and its 2 items for good; it cannot be \
                  restored.\n",
             ),
             (
-                Command::VaultFolderRestore { folder: "Servers".into(), json: false },
+                Command::VaultFolderRestore { folder: "Servers".into() },
                 "{\"version\":1,\"request\":\"vault-folder-restore\",\"folder\":\"Servers\"}\n",
                 folder_written_answer(Some("Work/Servers"), false),
                 "Brought the folder Work/Servers back from the recycle bin; it is now \
@@ -2331,7 +2298,7 @@ mod tests {
                 sync_problem: sync_problem.map(str::to_owned),
             })
         };
-        let empty = Command::VaultTrashEmpty { json: false };
+        let empty = Command::VaultTrashEmpty;
         let (sent, prompts, result) = write_typing(&empty, &[], &[unlocked.clone(), emptied(None)]);
         assert_eq!(
             result.unwrap(),
@@ -2344,9 +2311,8 @@ mod tests {
         );
         assert!(prompts.is_empty(), "(typed): expected nothing | received: {prompts:?}");
 
-        let json = Command::VaultTrashEmpty { json: true };
         let (_, _, result) =
-            write_typing(&json, &[], &[unlocked.clone(), emptied(Some("offline"))]);
+            write_typing(in_json(&empty), &[], &[unlocked.clone(), emptied(Some("offline"))]);
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(
             printed,
@@ -2386,9 +2352,9 @@ mod tests {
     #[test]
     fn the_history_list_asks_for_the_item_and_prints_fields_and_never_values() {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let list = |json| Command::VaultHistory { item: "GitHub".into(), json };
+        let list = Command::VaultHistory { item: "GitHub".into() };
 
-        let (result, sent, _) = converse(&list(false), &[unlocked.clone(), history_answer()]);
+        let (result, sent, _) = converse(&list, &[unlocked.clone(), history_answer()]);
         let text = result.unwrap();
         assert!(
             text.contains("VERSION") && text.contains("password"),
@@ -2399,7 +2365,7 @@ mod tests {
             "(vault history): expected a vault-history request | received: {sent}"
         );
 
-        let (result, _, _) = converse(&list(true), &[unlocked, history_answer()]);
+        let (result, _, _) = converse(in_json(&list), &[unlocked, history_answer()]);
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(
             printed,
@@ -2413,7 +2379,7 @@ mod tests {
 
     #[test]
     fn the_history_list_in_a_locked_vault_announces_the_dialog() {
-        let list = Command::VaultHistory { item: "GitHub".into(), json: false };
+        let list = Command::VaultHistory { item: "GitHub".into() };
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let (result, _, notices) = converse(&list, &[locked, history_answer()]);
         result.unwrap();
@@ -2434,7 +2400,7 @@ mod tests {
         };
         let cases = [
             (
-                Command::VaultHistoryRestore { item: "GitHub".into(), number: 2, json: false },
+                Command::VaultHistoryRestore { item: "GitHub".into(), number: 2 },
                 "{\"version\":1,\"request\":\"vault-history-restore\",\"item\":\"GitHub\",\
                  \"number\":2}\n",
                 written(Some(2), 0, 3),
@@ -2442,14 +2408,14 @@ mod tests {
                  restoring that one undoes this.\n",
             ),
             (
-                Command::VaultHistoryRemove { item: "GitHub".into(), number: Some(1), json: false },
+                Command::VaultHistoryRemove { item: "GitHub".into(), number: Some(1) },
                 "{\"version\":1,\"request\":\"vault-history-remove\",\"item\":\"GitHub\",\
                  \"number\":1}\n",
                 written(Some(1), 1, 2),
                 "Deleted version 1 of GitHub for good; 2 earlier versions remain.\n",
             ),
             (
-                Command::VaultHistoryRemove { item: "GitHub".into(), number: None, json: false },
+                Command::VaultHistoryRemove { item: "GitHub".into(), number: None },
                 "{\"version\":1,\"request\":\"vault-history-remove\",\"item\":\"GitHub\"}\n",
                 written(None, 3, 0),
                 "Deleted the 3 earlier versions of GitHub for good.\n",
@@ -2467,9 +2433,9 @@ mod tests {
 
         // A locked vault sends nothing but the status, and a database that is only read
         // refuses before the dialog.
-        let restore = Command::VaultHistoryRestore { item: "GitHub".into(), number: 1, json: true };
+        let restore = Command::VaultHistoryRestore { item: "GitHub".into(), number: 1 };
         let locked = Response::Vault(sample_vault(VaultState::Locked));
-        let (sent, _, result) = write_typing(&restore, &[], &[locked]);
+        let (sent, _, result) = write_typing(in_json(&restore), &[], &[locked]);
         assert_eq!(
             result.unwrap_err().to_string(),
             "(vault history restore): expected an unlocked vault | received: locked; \
@@ -2477,7 +2443,7 @@ mod tests {
         );
         assert_eq!(sent.lines().count(), 1, "(locked): expected only the status asked: {sent}");
         let (result, sent, notices, asked) =
-            converse_write(&restore, &[database(VaultState::Unlocked)]);
+            converse_write(in_json(&restore), &[database(VaultState::Unlocked)]);
         assert_eq!(result.unwrap_err().to_string(), NOT_WRITTEN_TO);
         assert!(notices.is_empty() && asked.is_empty(), "received: {notices:?} {asked:?}");
         assert_eq!(sent.lines().count(), 1, "received: {sent}");
@@ -2486,9 +2452,12 @@ mod tests {
     #[test]
     fn a_folder_write_in_json_prints_the_answer_and_a_locked_vault_sends_nothing() {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let remove = Command::VaultFolderRemove { folder: "Work/Servers".into(), json: true };
-        let (_, _, result) =
-            write_typing(&remove, &[], &[unlocked, folder_written_answer(Some("Servers"), false)]);
+        let remove = Command::VaultFolderRemove { folder: "Work/Servers".into() };
+        let (_, _, result) = write_typing(
+            in_json(&remove),
+            &[],
+            &[unlocked, folder_written_answer(Some("Servers"), false)],
+        );
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(
             printed,
@@ -2496,7 +2465,7 @@ mod tests {
         );
 
         let locked = Response::Vault(sample_vault(VaultState::Locked));
-        let (sent, _, result) = write_typing(&remove, &[], &[locked]);
+        let (sent, _, result) = write_typing(in_json(&remove), &[], &[locked]);
         assert_eq!(
             result.unwrap_err().to_string(),
             "(vault folder remove): expected an unlocked vault | received: locked; `chaveiro \
@@ -2506,12 +2475,20 @@ mod tests {
     }
 
     #[test]
+    fn a_write_answered_with_another_kind_of_answer_names_its_request() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let remove = Command::VaultFolderRemove { folder: "Work".into() };
+        let (_, _, result) = write_typing(&remove, &[], &[unlocked, Response::Stopping]);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "(control response): expected the answer to \"vault-folder-remove\" | received: an \
+             answer of another kind"
+        );
+    }
+
+    #[test]
     fn a_folder_write_to_a_database_that_is_not_written_to_asks_nothing() {
-        let rename = Command::VaultFolderRename {
-            folder: "Work".into(),
-            name: "Office".into(),
-            json: false,
-        };
+        let rename = Command::VaultFolderRename { folder: "Work".into(), name: "Office".into() };
         let (result, sent, notices, asked) =
             converse_write(&rename, &[database(VaultState::Unlocked)]);
         assert_eq!(result.unwrap_err().to_string(), NOT_WRITTEN_TO);
@@ -2521,17 +2498,16 @@ mod tests {
 
     #[test]
     fn vault_get_prints_the_value_alone_and_the_rest_on_the_side() {
-        let get = |field: &str, json| Command::VaultGet {
+        let get = |field: &str| Command::VaultGet {
             item: "GitHub".into(),
             field: field.into(),
-            json,
             copy: false,
             show: false,
         };
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
 
         let (result, sent, notices) = converse(
-            &get("password", false),
+            &get("password"),
             &[unlocked.clone(), sample_field("password", "hunter2", None)],
         );
         assert_eq!(result.unwrap(), "hunter2\n");
@@ -2544,11 +2520,11 @@ mod tests {
         assert!(notices.is_empty(), "received: {notices:?}");
 
         let code = sample_field("totp", "492039", Some(17));
-        let (result, _, notices) = converse(&get("totp", false), &[unlocked.clone(), code.clone()]);
+        let (result, _, notices) = converse(&get("totp"), &[unlocked.clone(), code.clone()]);
         assert_eq!(result.unwrap(), "492039\n");
         assert_eq!(notices, ["The code is good for 17 more seconds."]);
 
-        let (result, _, notices) = converse(&get("totp", true), &[unlocked, code]);
+        let (result, _, notices) = converse(in_json(&get("totp")), &[unlocked, code]);
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(printed["value"], "492039");
         assert_eq!(printed["seconds_remaining"], 17);
@@ -2559,7 +2535,7 @@ mod tests {
 
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let (_, _, notices) =
-            converse(&get("password", false), &[locked, sample_field("password", "x", None)]);
+            converse(&get("password"), &[locked, sample_field("password", "x", None)]);
         assert_eq!(notices, [unlock_notice()]);
     }
 
@@ -2673,8 +2649,8 @@ mod tests {
         assert_eq!(buffer.as_ptr(), start, "(buffer): expected it not reallocated");
     }
 
-    fn vault_get_of(field: &str, json: bool, copy: bool, show: bool) -> Command {
-        Command::VaultGet { item: "GitHub".into(), field: field.into(), json, copy, show }
+    fn vault_get_of(field: &str, copy: bool, show: bool) -> Command {
+        Command::VaultGet { item: "GitHub".into(), field: field.into(), copy, show }
     }
 
     #[test]
@@ -2690,9 +2666,8 @@ mod tests {
     #[test]
     fn a_secret_is_not_printed_on_a_terminal_without_show() {
         for field in ["password", "totp", "notes", "Recovery code"] {
-            let refused =
-                refuse_a_secret_on_a_terminal(&vault_get_of(field, false, false, false), true)
-                    .unwrap_err();
+            let refused = refuse_a_secret_on_a_terminal(&vault_get_of(field, false, false), true)
+                .unwrap_err();
             let message = refused.to_string();
             assert!(
                 message.contains("--show") && message.contains("--copy") && message.contains(field),
@@ -2700,28 +2675,32 @@ mod tests {
             );
         }
         // The same goes for the JSON form, which holds the value.
-        assert!(
-            refuse_a_secret_on_a_terminal(&vault_get_of("password", true, false, false), true)
-                .is_err()
-        );
+        assert!(refuse_a_secret_on_a_terminal(&vault_get_as_json(), true).is_err());
+    }
+
+    /// The command of `vault get GitHub --json`.
+    fn vault_get_as_json() -> Command {
+        let arguments = ["vault", "get", "GitHub", "--json"];
+        let invocation = crate::cli::parse_invocation(arguments.map(Into::into)).unwrap();
+        assert!(invocation.json, "({arguments:?}): expected --json");
+        invocation.command
     }
 
     #[test]
     fn a_secret_prints_when_shown_copied_or_not_on_a_terminal() {
         let allowed =
             |command: Command, terminal| refuse_a_secret_on_a_terminal(&command, terminal).is_ok();
-        assert!(allowed(vault_get_of("password", false, false, true), true), "--show");
-        assert!(allowed(vault_get_of("password", false, true, false), true), "--copy");
-        assert!(allowed(vault_get_of("password", false, false, false), false), "a pipe");
-        assert!(allowed(vault_get_of("password", true, false, false), false), "a pipe, --json");
+        assert!(allowed(vault_get_of("password", false, true), true), "--show");
+        assert!(allowed(vault_get_of("password", true, false), true), "--copy");
+        assert!(allowed(vault_get_of("password", false, false), false), "a pipe");
+        assert!(allowed(vault_get_as_json(), false), "a pipe, --json");
     }
 
     #[test]
     fn a_plain_field_prints_on_a_terminal_as_before() {
         for field in ["username", "uri", "public-key", "fingerprint"] {
             assert!(
-                refuse_a_secret_on_a_terminal(&vault_get_of(field, false, false, false), true)
-                    .is_ok(),
+                refuse_a_secret_on_a_terminal(&vault_get_of(field, false, false), true).is_ok(),
                 "({field}): expected it to print on a terminal"
             );
         }
@@ -2732,7 +2711,7 @@ mod tests {
         assert!(refuse_a_secret_on_a_terminal(&Command::VaultUnlock, true).is_ok());
         assert!(
             refuse_a_secret_on_a_terminal(
-                &Command::VaultList { search: None, trash: false, folder: None, json: false },
+                &Command::VaultList { search: None, trash: false, folder: None },
                 true
             )
             .is_ok()
@@ -2772,7 +2751,7 @@ mod tests {
         let vault =
             VaultStatus { clipboard_clear_seconds: Some(45), ..sample_vault(VaultState::Unlocked) };
         let (result, sent, notices) = fetch_for_copy(
-            &vault_get_of("password", false, true, false),
+            &vault_get_of("password", true, false),
             &[Response::Vault(vault), sample_field("password", "hunter2", None)],
         );
         assert_eq!(result.unwrap(), ("password".to_owned(), "hunter2".to_owned(), Some(45)));
@@ -2787,7 +2766,7 @@ mod tests {
     #[test]
     fn a_field_to_copy_announces_the_dialog_of_a_locked_vault_and_how_long_a_code_lasts() {
         let (result, _, notices) = fetch_for_copy(
-            &vault_get_of("totp", false, true, false),
+            &vault_get_of("totp", true, false),
             &[
                 Response::Vault(sample_vault(VaultState::Locked)),
                 sample_field("totp", "492039", Some(17)),
@@ -2801,7 +2780,7 @@ mod tests {
     fn a_refused_field_to_copy_is_the_agents_refusal() {
         let refusal = ControlError::new(ErrorCode::Failed, "(vault get): expected approval");
         let (result, _, _) = fetch_for_copy(
-            &vault_get_of("password", false, true, false),
+            &vault_get_of("password", true, false),
             &[Response::Vault(sample_vault(VaultState::Unlocked)), Response::Error(refusal)],
         );
         assert_eq!(result.unwrap_err().to_string(), "(vault get): expected approval");
@@ -2809,7 +2788,7 @@ mod tests {
 
     #[test]
     fn only_vault_get_with_copy_is_fetched_to_copy() {
-        for command in [vault_get_of("password", false, false, false), Command::VaultUnlock] {
+        for command in [vault_get_of("password", false, false), Command::VaultUnlock] {
             let (result, sent, _) = fetch_for_copy(&command, &[]);
             assert!(
                 matches!(result, Err(Failure::NotForTheDaemon)) && sent.is_empty(),
@@ -2817,7 +2796,7 @@ mod tests {
             );
         }
         // And `execute` leaves a copy to it.
-        let (result, sent, _) = converse(&vault_get_of("password", false, true, false), &[]);
+        let (result, sent, _) = converse(&vault_get_of("password", true, false), &[]);
         assert!(matches!(result, Err(Failure::NotForTheDaemon)) && sent.is_empty());
     }
 
@@ -2836,7 +2815,7 @@ mod tests {
             ErrorCode::UnknownRequest,
             "(control request): expected one of status | stop | received: \"vault-items\"",
         ));
-        let list = Command::VaultList { search: None, trash: false, folder: None, json: false };
+        let list = Command::VaultList { search: None, trash: false, folder: None };
 
         let (result, _, _) = converse(&list, &[unlocked, unknown]);
 
@@ -2979,7 +2958,7 @@ mod tests {
 
     #[test]
     fn quick_unlock_status_and_disable_render_what_the_agent_holds() {
-        let status = Command::VaultQuickUnlock(QuickUnlockAction::Status { json: false });
+        let status = Command::VaultQuickUnlock(QuickUnlockAction::Status);
         let (result, _, _) =
             converse(&status, &[Response::VaultQuickUnlock(quick_unlock_held(true, None))]);
         let text = result.unwrap();
@@ -3004,7 +2983,7 @@ mod tests {
 
     #[test]
     fn quick_unlock_status_shows_the_login_password_only_where_it_is_a_choice() {
-        let status = Command::VaultQuickUnlock(QuickUnlockAction::Status { json: false });
+        let status = Command::VaultQuickUnlock(QuickUnlockAction::Status);
         let shown = |login_password: bool, key_login_password: Option<bool>| {
             let held = VaultQuickUnlock {
                 login_password,
@@ -3090,25 +3069,6 @@ mod tests {
         );
     }
 
-    /// A KeePass database an agent that does not write to it reports (as an older one does):
-    /// read only, with nobody to log in to. Missing or unreadable, it is logged out with a
-    /// reason.
-    fn sample_database(state: VaultState) -> VaultStatus {
-        VaultStatus {
-            server: "~/work.kdbx".into(),
-            kind: chaveiro_proto::VaultKind::Keepass,
-            supports: chaveiro_proto::VaultSupport {
-                login: false,
-                sync: false,
-                write: false,
-                quick_unlock: false,
-            },
-            account: (state != VaultState::LoggedOut).then(|| "work.kdbx".into()),
-            reason: (state == VaultState::LoggedOut).then(|| "the file does not exist".into()),
-            ..sample_vault(state)
-        }
-    }
-
     fn database(state: VaultState) -> Response {
         Response::Vault(sample_database(state))
     }
@@ -3121,8 +3081,8 @@ mod tests {
 
     #[test]
     fn a_database_is_written_to_by_nobody_and_no_secret_is_typed_for_it() {
-        let remove = Command::VaultRm { item: "Mail".into(), json: false };
-        let restore = Command::VaultRestore { item: "Mail".into(), json: false };
+        let remove = Command::VaultRm { item: "Mail".into() };
+        let restore = Command::VaultRestore { item: "Mail".into() };
         for state in [VaultState::Unlocked, VaultState::Locked] {
             for command in [add_mail(PasswordSource::Prompt), remove.clone(), restore.clone()] {
                 let (result, sent, notices, asked) = converse_write(&command, &[database(state)]);
@@ -3189,8 +3149,7 @@ mod tests {
         assert!(notices.is_empty(), "(unlock): expected no dialog notice | received: {notices:?}");
         assert_eq!(sent.lines().count(), 1, "(unlock): expected only the status | {sent}");
 
-        let (result, _, _) =
-            converse(&Command::VaultStatus { json: false }, &[database(VaultState::LoggedOut)]);
+        let (result, _, _) = converse(&Command::VaultStatus, &[database(VaultState::LoggedOut)]);
         let text = result.unwrap();
         assert!(
             text.contains("state     unavailable")
@@ -3258,7 +3217,7 @@ mod tests {
     }
 
     fn status_text_of(response: Response) -> String {
-        let (result, _, _) = converse(&Command::Status { json: false }, &[response]);
+        let (result, _, _) = converse(&Command::Status, &[response]);
         result.unwrap()
     }
 
@@ -3333,7 +3292,7 @@ mod tests {
             [("0.5.0", Compatible, "compatible"), ("0.2.0", Refused, "refused")]
         {
             let response = fake_agent_with_wsl_listener("0.4.2", Some(listener), compatibility);
-            let (result, _, _) = converse(&Command::Status { json: true }, &[response]);
+            let (result, _, _) = converse(in_json(&Command::Status), &[response]);
             let json: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
             assert_eq!(
                 json["wsl_listeners"],
@@ -3347,10 +3306,8 @@ mod tests {
             assert_eq!(json["version"], "0.4.2");
         }
         // An agent that has seen no listener leaves the field out, like one from before it.
-        let (result, _, _) = converse(
-            &Command::Status { json: true },
-            &[Response::Status(Box::new(sample_status()))],
-        );
+        let (result, _, _) =
+            converse(in_json(&Command::Status), &[Response::Status(Box::new(sample_status()))]);
         let json: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert!(json.get("wsl_listeners").is_none(), "received: {json}");
     }
@@ -3370,28 +3327,6 @@ mod tests {
             text.contains("the vault is unavailable") && !text.contains("vault login"),
             "(ssh keys, database missing): expected no login hint | received: {text}"
         );
-    }
-
-    fn sample_vault(state: VaultState) -> VaultStatus {
-        VaultStatus {
-            server: "https://vault.example.com".into(),
-            kind: chaveiro_proto::VaultKind::Bitwarden,
-            supports: chaveiro_proto::VaultSupport::default(),
-            state,
-            account: (state != VaultState::LoggedOut).then(|| "ana@example.com".into()),
-            login_required: false,
-            reason: None,
-            ssh_keys: 2,
-            synced_seconds_ago: None,
-            sync_problem: None,
-            configured_email: None,
-            cli_gate: None,
-            clipboard_clear_seconds: None,
-            login_method: None,
-            warnings: Vec::new(),
-            keyring_problem: None,
-            trash_deletes_for_good: false,
-        }
     }
 
     #[test]
@@ -3589,11 +3524,11 @@ mod tests {
     #[test]
     fn vault_status_and_lock_print_the_vault() {
         let locked = [Response::Vault(sample_vault(VaultState::Locked))];
-        let (result, sent, _) = converse(&Command::VaultStatus { json: false }, &locked);
+        let (result, sent, _) = converse(&Command::VaultStatus, &locked);
         assert!(result.unwrap().starts_with("vault https://vault.example.com\n"));
         assert_eq!(sent, "{\"version\":1,\"request\":\"vault-status\"}\n");
 
-        let (result, _, _) = converse(&Command::VaultStatus { json: true }, &locked);
+        let (result, _, _) = converse(in_json(&Command::VaultStatus), &locked);
         let parsed: VaultStatus = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(parsed, sample_vault(VaultState::Locked));
 
@@ -3620,7 +3555,7 @@ mod tests {
         }
     }
 
-    fn run(command: &Command, response: &Response) -> Result<String, Failure> {
+    fn run<'a>(command: impl Into<Typed<'a>>, response: &Response) -> Result<String, Failure> {
         converse(command, std::slice::from_ref(response)).0
     }
 
@@ -3658,7 +3593,7 @@ mod tests {
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let mut client = ScriptedDaemon::answering_each(&[status, locked.clone()]);
         name_the_vault(&mut client, Some("work")).unwrap();
-        execute(&Command::VaultLock, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        execute(&Command::VaultLock, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         assert_eq!(
             String::from_utf8(client.into_inner().received).unwrap(),
             "{\"version\":1,\"request\":\"status\"}\n\
@@ -3667,7 +3602,7 @@ mod tests {
 
         let mut client = ScriptedDaemon::answering_each(&[locked]);
         name_the_vault(&mut client, None).unwrap();
-        execute(&Command::VaultLock, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        execute(&Command::VaultLock, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         assert_eq!(
             String::from_utf8(client.into_inner().received).unwrap(),
             "{\"version\":1,\"request\":\"vault-lock\"}\n",
@@ -3710,7 +3645,8 @@ mod tests {
             let locked = Response::Vault(sample_vault(VaultState::Locked));
             let mut client = ScriptedDaemon::answering_each(&[status, locked]);
             name_the_vault(&mut client, Some("default")).unwrap();
-            execute(&Command::VaultLock, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+            execute(&Command::VaultLock, false, &mut client, Style::PLAIN, &mut |_| {}, None)
+                .unwrap();
             assert!(
                 String::from_utf8(client.into_inner().received)
                     .unwrap()
@@ -3764,12 +3700,12 @@ mod tests {
         let create = Command::VaultKeepassCreate {
             path: "new.kdbx".into(),
             key_file: Some("new.keyx".into()),
-            json: false,
         };
         let mut client = ScriptedDaemon::answering(&created);
         let mut notices = Vec::new();
         let text = execute(
             &create,
+            false,
             &mut client,
             Style::PLAIN,
             &mut |line| notices.push(line.to_owned()),
@@ -3801,12 +3737,12 @@ mod tests {
             key_file: None,
             remove_key_file: true,
             keep_password: true,
-            json: true,
         };
         let mut client = ScriptedDaemon::answering(&changed);
         let mut notices = Vec::new();
         let text = execute(
             &change,
+            true,
             &mut client,
             Style::PLAIN,
             &mut |line| notices.push(line.to_owned()),
@@ -3831,11 +3767,12 @@ mod tests {
     fn the_tpm_key_commands_send_their_request_and_say_the_dialog_asks() {
         let key = sample_key();
         let created = Response::SshTpmCreated { key: Box::new(key.clone()), pin: true };
-        let make = Command::SshTpmNew { name: key.name.clone(), pin: true, json: false };
+        let make = Command::SshTpmNew { name: key.name.clone(), pin: true };
         let mut client = ScriptedDaemon::answering(&created);
         let mut notices = Vec::new();
         let text = execute(
             &make,
+            false,
             &mut client,
             Style::PLAIN,
             &mut |line| notices.push(line.to_owned()),
@@ -3856,12 +3793,12 @@ mod tests {
         );
         assert!(text.contains("PIN"), "(--pin): expected the PIN reminder | received:\n{}", *text);
 
-        let json = Command::SshTpmNew { name: key.name.clone(), pin: false, json: true };
+        let json = Command::SshTpmNew { name: key.name.clone(), pin: false };
         let mut client = ScriptedDaemon::answering(&Response::SshTpmCreated {
             key: Box::new(key.clone()),
             pin: false,
         });
-        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             printed["key"]["fingerprint"], key.fingerprint,
@@ -3874,11 +3811,12 @@ mod tests {
             fingerprint: key.fingerprint.clone(),
             kept_key_name: None,
         };
-        let remove = Command::SshTpmRemove { name: key.name.clone(), json: false };
+        let remove = Command::SshTpmRemove { name: key.name.clone() };
         let mut client = ScriptedDaemon::answering(&deleted);
         let mut notices = Vec::new();
         let text = execute(
             &remove,
+            false,
             &mut client,
             Style::PLAIN,
             &mut |line| notices.push(line.to_owned()),
@@ -3905,7 +3843,7 @@ mod tests {
             kept_key_name: Some("chaveiro-ssh-ana-laptop".into()),
         };
         let mut client = ScriptedDaemon::answering(&kept);
-        let text = execute(&remove, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&remove, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         assert!(
             text.starts_with(&format!("Removed the entry {}", key.name))
                 && text.contains("chaveiro-ssh-ana-laptop")
@@ -3914,9 +3852,9 @@ mod tests {
             "(ssh rm, key kept): expected the entry removed and the key said to stay | received:\n{}",
             *text
         );
-        let json = Command::SshTpmRemove { name: key.name.clone(), json: true };
+        let json = Command::SshTpmRemove { name: key.name.clone() };
         let mut client = ScriptedDaemon::answering(&kept);
-        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             printed["kept_key_name"], "chaveiro-ssh-ana-laptop",
@@ -3932,15 +3870,13 @@ mod tests {
             key: Box::new(key.clone()),
             access: SshEnclaveAccess::Biometry,
         };
-        let make = Command::SshEnclaveNew {
-            name: key.name.clone(),
-            access: SshEnclaveAccess::Biometry,
-            json: false,
-        };
+        let make =
+            Command::SshEnclaveNew { name: key.name.clone(), access: SshEnclaveAccess::Biometry };
         let mut client = ScriptedDaemon::answering(&created);
         let mut notices = Vec::new();
         let text = execute(
             &make,
+            false,
             &mut client,
             Style::PLAIN,
             &mut |line| notices.push(line.to_owned()),
@@ -3973,20 +3909,17 @@ mod tests {
             access: SshEnclaveAccess::Presence,
         };
         let mut client = ScriptedDaemon::answering(&presence);
-        let text = execute(&make, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&make, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         assert!(
             text.contains("Touch ID or the login password"),
             "(access presence): expected it said | received:\n{}",
             *text
         );
 
-        let json = Command::SshEnclaveNew {
-            name: key.name.clone(),
-            access: SshEnclaveAccess::Presence,
-            json: true,
-        };
+        let json =
+            Command::SshEnclaveNew { name: key.name.clone(), access: SshEnclaveAccess::Presence };
         let mut client = ScriptedDaemon::answering(&presence);
-        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             (printed["key"]["fingerprint"].as_str(), printed["access"].as_str()),
@@ -4000,9 +3933,9 @@ mod tests {
             name: key.name.clone(),
             fingerprint: key.fingerprint.clone(),
         };
-        let remove = Command::SshTpmRemove { name: key.name.clone(), json: false };
+        let remove = Command::SshTpmRemove { name: key.name.clone() };
         let mut client = ScriptedDaemon::answering(&deleted);
-        let text = execute(&remove, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&remove, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
         assert_eq!(
             sent,
@@ -4014,9 +3947,9 @@ mod tests {
             "(ssh rm, Secure Enclave): expected the removal said | received:\n{}",
             *text
         );
-        let json = Command::SshTpmRemove { name: key.name.clone(), json: true };
+        let json = Command::SshTpmRemove { name: key.name.clone() };
         let mut client = ScriptedDaemon::answering(&deleted);
-        let text = execute(&json, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             printed["fingerprint"], key.fingerprint,
@@ -4027,10 +3960,10 @@ mod tests {
 
     #[test]
     fn an_empty_file_name_is_refused_before_anything_is_sent() {
-        let create =
-            Command::VaultKeepassCreate { path: String::new(), key_file: None, json: false };
+        let create = Command::VaultKeepassCreate { path: String::new(), key_file: None };
         let mut client = ScriptedDaemon::answering(&Response::Stopping);
-        let failure = execute(&create, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();
+        let failure =
+            execute(&create, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();
         assert!(
             matches!(&failure, Failure::FileName(message) if message.starts_with("(vault keepass create): expected a file name")),
             "(empty file): expected Failure::FileName | received: {failure:?}"
@@ -4042,7 +3975,7 @@ mod tests {
     fn each_command_sends_its_request() {
         let cases = [
             (
-                Command::Status { json: false },
+                Command::Status,
                 Response::Status(Box::new(sample_status())),
                 "{\"version\":1,\"request\":\"status\"}\n",
             ),
@@ -4070,7 +4003,7 @@ mod tests {
         ];
         for (command, response, expected) in cases {
             let mut client = ScriptedDaemon::answering(&response);
-            execute(&command, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+            execute(&command, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
             let sent = String::from_utf8(client.into_inner().received).unwrap();
             assert_eq!(sent, expected, "command {command:?}");
         }
@@ -4229,9 +4162,9 @@ mod tests {
         assert_eq!(parsed, [sample_key()]);
 
         let status = Response::Status(Box::new(sample_status()));
-        let text = run(&Command::Status { json: false }, &status).unwrap();
+        let text = run(&Command::Status, &status).unwrap();
         assert!(text.starts_with("chaveiro-agent 0.1.0 · pid 7 · up 1m\n"), "received: {text}");
-        let json = run(&Command::Status { json: true }, &status).unwrap();
+        let json = run(in_json(&Command::Status), &status).unwrap();
         assert_eq!(serde_json::from_str::<DaemonStatus>(&json).unwrap(), sample_status());
 
         // The standing of the configuration is in the JSON as well as in the text.
@@ -4242,12 +4175,12 @@ mod tests {
             }),
             ..sample_status()
         }));
-        let json = run(&Command::Status { json: true }, &unverified).unwrap();
+        let json = run(in_json(&Command::Status), &unverified).unwrap();
         assert!(
             json.contains("\"verified\": false"),
             "(status --json): expected the configuration standing | received: {json}"
         );
-        let text = run(&Command::Status { json: false }, &unverified).unwrap();
+        let text = run(&Command::Status, &unverified).unwrap();
         assert!(
             text.contains("baseline  not verified: no baseline of the configuration yet"),
             "(status): expected the baseline row | received: {text}"
@@ -4496,14 +4429,14 @@ mod tests {
             Command::Version,
             Command::SshSetup,
             Command::Autostart(AutostartAction::Enable),
-            Command::Update { action: UpdateAction::Check { channel: None }, json: false },
-            Command::Update { action: UpdateAction::Stage, json: true },
+            Command::Update { action: UpdateAction::Check { channel: None } },
+            Command::Update { action: UpdateAction::Stage },
             Command::ForceStop { ansi_code_page: false },
             Command::VaultGenerate { rules: PasswordRules::default() },
         ] {
             let mut client = ScriptedDaemon::answering(&Response::Stopping);
             let failure =
-                execute(&command, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();
+                execute(&command, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();
             assert!(matches!(failure, Failure::NotForTheDaemon), "received: {failure}");
             assert!(client.into_inner().received.is_empty());
         }
@@ -4529,15 +4462,17 @@ mod tests {
     /// Runs write `command` against a daemon that gives `responses`, with a user who types
     /// `correct horse`. Returns the result, what the daemon was sent, what the user was
     /// told, and the passwords read.
-    fn converse_write(
-        command: &Command,
+    fn converse_write<'a>(
+        command: impl Into<Typed<'a>>,
         responses: &[Response],
     ) -> (Result<String, Failure>, String, Vec<String>, PasswordsRead) {
+        let Typed { command, json } = command.into();
         let mut client = ScriptedDaemon::answering_each(responses);
         let mut notices = Vec::new();
         let mut user = TypesAPassword { typed: "correct horse", asked: Vec::new() };
         let result = write_to_vault(
             command,
+            json,
             &mut client,
             &mut |source, item| user.read(source, item),
             &mut |_, prompt, _| {
@@ -4579,7 +4514,6 @@ mod tests {
                 AskedSecret::HiddenField { name: "pin".into(), index: 1 },
                 AskedSecret::Totp,
             ],
-            json: false,
             secrets_stdin: false,
         };
         let mut prompts = Vec::new();
@@ -4587,6 +4521,7 @@ mod tests {
 
         write_to_vault(
             &command,
+            false,
             &mut client,
             &mut |_, _| Err("(test): expected no password read".to_owned()),
             &mut |_, prompt, what| {
@@ -4639,6 +4574,7 @@ mod tests {
 
         write_to_vault(
             &command,
+            false,
             &mut client,
             &mut |source, _| {
                 assert_eq!(source, PasswordSource::Prompt, "(password source)");
@@ -4668,7 +4604,6 @@ mod tests {
                 ..VaultCardChanges::default()
             }),
             asked: Vec::new(),
-            json: false,
             secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
@@ -4718,7 +4653,6 @@ mod tests {
                     keep: chaveiro_proto::VaultMergeKeep::Both,
                 },
             ],
-            json: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
         let status = |capabilities: Option<Vec<String>>| {
@@ -4773,7 +4707,6 @@ mod tests {
                 ..chaveiro_proto::VaultSshKeyChanges::default()
             }),
             asked: vec![AskedSecret::Notes],
-            json: false,
             secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
@@ -4817,7 +4750,6 @@ mod tests {
                 ..VaultNoteChanges::default()
             }),
             asked: Vec::new(),
-            json: false,
             secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
@@ -4873,16 +4805,18 @@ mod tests {
 
     /// Runs `command` with a user who types each of `typed` in turn when a hidden value is
     /// asked. Returns what the daemon was sent, the prompts shown, and the result.
-    fn write_typing(
-        command: &Command,
+    fn write_typing<'a>(
+        command: impl Into<Typed<'a>>,
         typed: &[&str],
         responses: &[Response],
     ) -> (String, Vec<(String, String)>, Result<String, Failure>) {
+        let Typed { command, json } = command.into();
         let mut client = ScriptedDaemon::answering_each(responses);
         let mut prompts = Vec::new();
         let mut typed = typed.iter();
         let result = write_to_vault(
             command,
+            json,
             &mut client,
             &mut |_, _| Err("(test): expected no password read".to_owned()),
             &mut |_, prompt, what| {
@@ -4929,7 +4863,6 @@ mod tests {
         let command = Command::VaultAddItem {
             item: NewItem::Note(VaultNote { name: "Wifi".into(), ..VaultNote::default() }),
             asked: vec![AskedSecret::Notes],
-            json: false,
             secrets_stdin: false,
         };
 
@@ -4955,7 +4888,6 @@ mod tests {
                 ..VaultCard::default()
             }),
             asked: vec![AskedSecret::CardNumber, AskedSecret::CardCode],
-            json: false,
             secrets_stdin: false,
         };
 
@@ -4988,7 +4920,6 @@ mod tests {
             item: "Ana".into(),
             changes: ItemChanges::Identity(Box::default()),
             asked: vec![AskedSecret::IdentityField(IdentitySecret::PassportNumber)],
-            json: false,
             secrets_stdin: false,
         };
 
@@ -5023,7 +4954,6 @@ mod tests {
                 ..VaultNoteChanges::default()
             }),
             asked: vec![AskedSecret::HiddenField { name: "pin".into(), index: 0 }],
-            json: false,
             secrets_stdin: false,
         };
         let (sent, _, result) =
@@ -5035,7 +4965,7 @@ mod tests {
             "(request): expected the typed field | received: {sent}"
         );
 
-        let restore = Command::VaultRestore { item: "Wifi".into(), json: false };
+        let restore = Command::VaultRestore { item: "Wifi".into() };
         let (sent, prompts, result) =
             write_typing(&restore, &[], &[unlocked, written("Wifi", None)]);
         assert_eq!(result.unwrap(), "Brought Wifi (3f1c2a9e) back from the trash.\n");
@@ -5060,7 +4990,6 @@ mod tests {
             login: VaultLogin { name: "Mail".into(), ..VaultLogin::default() },
             password,
             asked: Vec::new(),
-            json: false,
             secrets_stdin: false,
         }
     }
@@ -5113,7 +5042,6 @@ mod tests {
                 ..PasswordRules::default()
             })),
             asked: Vec::new(),
-            json: false,
             secrets_stdin: false,
         };
 
@@ -5136,7 +5064,7 @@ mod tests {
     #[test]
     fn vault_rm_says_where_the_item_went_and_a_sync_that_lagged() {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let rm = Command::VaultRm { item: "GitHub".into(), json: false };
+        let rm = Command::VaultRm { item: "GitHub".into() };
 
         let (result, sent, _, asked) =
             converse_write(&rm, &[unlocked.clone(), written("GitHub", Some("(sync): offline"))]);
@@ -5151,8 +5079,9 @@ mod tests {
         assert!(asked.is_empty());
         assert!(sent.contains(r#""request":"vault-trash","item":"GitHub""#), "received: {sent}");
 
-        let json = Command::VaultRm { item: "GitHub".into(), json: true };
-        let (result, _, _, _) = converse_write(&json, &[unlocked, written("GitHub", None)]);
+        let json = Command::VaultRm { item: "GitHub".into() };
+        let (result, _, _, _) =
+            converse_write(in_json(&json), &[unlocked, written("GitHub", None)]);
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(printed["item_id"], "3f1c2a9e-77aa-4c3e-9b0e-1d2c3b4a5f60");
     }
@@ -5164,7 +5093,7 @@ mod tests {
             ErrorCode::UnknownRequest,
             "(request): expected a request this daemon knows | received: \"vault-trash\"",
         ));
-        let rm = Command::VaultRm { item: "GitHub".into(), json: false };
+        let rm = Command::VaultRm { item: "GitHub".into() };
         let (result, _, _, _) = converse_write(&rm, &[unlocked, unknown]);
         assert!(matches!(result, Err(Failure::OlderAgent(_))), "received: {result:?}");
     }
@@ -5247,7 +5176,6 @@ mod tests {
             favorite: false,
             policy: chaveiro_proto::VaultSshKeyPolicy::default(),
             folder: None,
-            json: false,
         }
     }
 
@@ -5264,7 +5192,6 @@ mod tests {
             favorite: false,
             policy: chaveiro_proto::VaultSshKeyPolicy::default(),
             folder: Some("Work/Servers".into()),
-            json: false,
         };
         [new, import]
     }
@@ -5357,6 +5284,7 @@ mod tests {
         let (mut notices, mut prompts) = (Vec::new(), Vec::new());
         let result = create_ssh_key(
             command,
+            false,
             &mut client,
             &mut |prompt, _| {
                 prompts.push(prompt.to_owned());
@@ -5585,7 +5513,6 @@ mod tests {
         let get = Command::VaultGet {
             item: "GitHub".into(),
             field: "totp".into(),
-            json: false,
             copy: false,
             show: false,
         };
@@ -5608,13 +5535,14 @@ mod tests {
         let get = Command::VaultGet {
             item: "GitHub".into(),
             field: "totp".into(),
-            json: true,
             copy: false,
             show: false,
         };
         let printed = |language| {
             let code = sample_field("totp", "492039", Some(17));
-            with_language(language, || converse(&get, &[unlocked.clone(), code]).0.unwrap())
+            with_language(language, || {
+                converse(in_json(&get), &[unlocked.clone(), code]).0.unwrap()
+            })
         };
         let english = printed(Language::English);
         assert!(english.contains("\"seconds_remaining\": 17"), "received: {english}");

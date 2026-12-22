@@ -186,11 +186,12 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         CheckOutcome::Disabled => return Ok(disabled(json, context)),
         CheckOutcome::UpToDate { latest, expiry } => {
             let channel = context.settings.channel.as_str();
-            let mut fields = vec![("latest", latest.to_string()), ("expires", expiry.text.clone())];
+            let mut fields =
+                vec![("latest", json!(latest.to_string())), ("expires", json!(expiry.text))];
             if expiry.soon {
-                fields.push(("expires_soon", "true".to_owned()));
+                fields.push(("expires_soon", json!(true)));
             }
-            return Ok(render(json, "up-to-date", context, &fields, || {
+            return Ok(render(json, "up-to-date", context, fields, || {
                 let text = tr!(
                     "chaveiro {installed} is up to date. The newest release on the {channel} channel is {latest}.\n",
                     installed = installed,
@@ -204,7 +205,7 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         // install follows.
         CheckOutcome::NoRelease { .. } => {
             let channel = context.settings.channel.as_str();
-            return Ok(render(json, "no-release", context, &[], || {
+            return Ok(render(json, "no-release", context, Vec::new(), || {
                 tr!(
                     "No release is published on the {channel} channel yet; chaveiro {installed} is the newest there is.\n",
                     channel = channel,
@@ -216,24 +217,24 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     };
     let version = available.manifest.version.to_string();
     let mut fields = vec![
-        ("latest", version.clone()),
-        ("published_at", available.manifest.published_at_text.clone()),
-        ("expires", available.expiry.text.clone()),
-        ("signer", available.signer.clone()),
+        ("latest", json!(version)),
+        ("published_at", json!(available.manifest.published_at_text)),
+        ("expires", json!(available.expiry.text)),
+        ("signer", json!(available.signer)),
     ];
     if available.expiry.soon {
-        fields.push(("expires_soon", "true".to_owned()));
+        fields.push(("expires_soon", json!(true)));
     }
     let warning = expiry_warning(available.expiry.soon, &available.expiry.text);
     // A release that does not update from this install says which one to install first: the
     // feed holds only the newest release of a channel, so the step is named, not served.
     let first = available.manifest.install_first(&installed).cloned();
     if let Some(first) = &first {
-        fields.push(("install_first", first.to_string()));
-        fields.push(("install_first_url", Manifest::release_page(first)));
+        fields.push(("install_first", json!(first.to_string())));
+        fields.push(("install_first_url", json!(Manifest::release_page(first))));
     }
     let Some(receipt) = receipt else {
-        return Ok(render(json, "available", context, &fields, || {
+        return Ok(render(json, "available", context, fields, || {
             let text = tr!(
                 "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\n",
                 latest = version,
@@ -274,11 +275,11 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         &installed,
     )
     .map_err(|error| error.to_string())?;
-    fields.push(("kind", staged.kind.as_str().to_owned()));
-    fields.push(("path", staged.path.display().to_string()));
-    fields.push(("size", staged.size.to_string()));
-    fields.push(("sha256", staged.sha256.clone()));
-    Ok(render(json, "staged", context, &fields, || staged_text(&staged) + &warning))
+    fields.push(("kind", json!(staged.kind.as_str())));
+    fields.push(("path", json!(staged.path.display().to_string())));
+    fields.push(("size", json!(staged.size)));
+    fields.push(("sha256", json!(staged.sha256)));
+    Ok(render(json, "staged", context, fields, || staged_text(&staged) + &warning))
 }
 
 /// The line that tells a person the feed is close to the end of its signature, or nothing.
@@ -323,7 +324,7 @@ pub(crate) fn missing_receipt(path: &Path) -> String {
 
 /// The answer when `[update] check = false`: no request was made.
 fn disabled(json: bool, context: &UpdateRun<'_>) -> String {
-    render(json, "disabled", context, &[], || {
+    render(json, "disabled", context, Vec::new(), || {
         tr!(
             "Update checks are off ([update] check = false in {file}). Nothing was requested.\n",
             file = context.config_file.display(),
@@ -347,7 +348,7 @@ fn render(
     json: bool,
     state: &str,
     context: &UpdateRun<'_>,
-    fields: &[(&str, String)],
+    fields: Vec<(&str, serde_json::Value)>,
     text: impl FnOnce() -> String,
 ) -> String {
     if !json {
@@ -358,14 +359,7 @@ fn render(
     object.insert("installed".into(), json!(context.installed));
     object.insert("channel".into(), json!(context.settings.channel.as_str()));
     for (name, value) in fields {
-        // The size is a number and `expires_soon` a flag; everything else is text.
-        if *name == "size" {
-            object.insert((*name).into(), json!(value.parse::<u64>().unwrap_or_default()));
-        } else if *name == "expires_soon" {
-            object.insert((*name).into(), json!(value == "true"));
-        } else {
-            object.insert((*name).into(), json!(value));
-        }
+        object.insert(name.into(), value);
     }
     format!("{}\n", serde_json::Value::Object(object))
 }

@@ -14,7 +14,7 @@ use chaveiro::CATALOG;
 use chaveiro::api_key_input::{
     ApiKeyInput, read_api_key_from_standard_input, read_api_key_from_terminal,
 };
-use chaveiro::cli::{self, Command, PasswordSource, QuickUnlockAction};
+use chaveiro::cli::{self, Command, Invocation, PasswordSource, QuickUnlockAction};
 use chaveiro::copy::{self, CopyGuard, RealTime};
 use chaveiro::password_input::{
     read_hidden_value, read_new_password, read_password_from_standard_input,
@@ -181,14 +181,18 @@ fn main() -> ExitCode {
     chaveiro_platform::panic_report::install();
     // First, so that `--help`, `--version` and a usage error come out in the language too.
     chaveiro::language::select_process_language();
-    let (command, vault) = match cli::parse_invocation(std::env::args_os().skip(1)) {
-        Ok(invocation) => (invocation.command, invocation.vault),
-        Err(message) => {
-            // `message` names the invalid value and the expected shape, in English.
-            eprintln!("chaveiro: {message}\n\n{}", tr!("Run `chaveiro --help` for the commands."));
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let Invocation { command, vault, json } =
+        match cli::parse_invocation(std::env::args_os().skip(1)) {
+            Ok(invocation) => invocation,
+            Err(message) => {
+                // `message` names the invalid value and the expected shape, in English.
+                eprintln!(
+                    "chaveiro: {message}\n\n{}",
+                    tr!("Run `chaveiro --help` for the commands.")
+                );
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
     // The master password, a passphrase, a key or a released field passes through this
     // process: keep it out of dumps and swap, and out of the reach of the user's other
     // programs, before any of it is typed or read. Best effort, as for the agent.
@@ -283,7 +287,7 @@ fn main() -> ExitCode {
     }
     // The agent does not download; this command does. It reaches the agent itself, to stop and
     // start it, so it never needs the shared connection below.
-    if let Command::Update { action, json } = command {
+    if let Command::Update { action } = command {
         return match update::execute(action, json, &paths) {
             Ok(text) => print(&text),
             Err(message) => {
@@ -430,7 +434,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    if let Command::Log { lines, json } = command {
+    if let Command::Log { lines } = command {
         return match run::log(&mut client, style, lines, json) {
             // The entries are the answer. What the check of the chain found goes beside it, on
             // standard error so that `--json` stays a stream of entries, and the status says
@@ -465,11 +469,12 @@ fn main() -> ExitCode {
         | Command::VaultFolderMove { .. }
         | Command::VaultFolderRemove { .. }
         | Command::VaultFolderRestore { .. }
-        | Command::VaultTrashEmpty { .. }
+        | Command::VaultTrashEmpty
         | Command::VaultHistoryRestore { .. }
         | Command::VaultHistoryRemove { .. }
         | Command::VaultKeepassSettingsSet { .. } => run::write_to_vault(
             &command,
+            json,
             &mut client,
             &mut |source, item| match secrets_from_stdin.borrow_mut().as_mut() {
                 // The password that would be typed is the line `password=`.
@@ -490,12 +495,13 @@ fn main() -> ExitCode {
         ),
         Command::SshNew { .. } | Command::SshImport { .. } => run::create_ssh_key(
             &command,
+            json,
             &mut client,
             &mut read_key_passphrase,
             &mut notice,
             terminal,
         ),
-        _ => run::execute(&command, &mut client, style, &mut notice, terminal),
+        _ => run::execute(&command, json, &mut client, style, &mut notice, terminal),
     };
     match outcome {
         Ok(text) => print(&text),

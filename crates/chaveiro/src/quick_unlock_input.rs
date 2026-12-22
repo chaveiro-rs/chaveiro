@@ -65,46 +65,11 @@ pub fn warning_text(held: &VaultQuickUnlock) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::io;
 
     use chaveiro_i18n::with_language;
 
     use super::*;
-
-    /// A terminal that types `typed` and keeps what it showed.
-    #[derive(Default)]
-    struct AnsweringTerminal {
-        typed: VecDeque<u8>,
-        shown: String,
-    }
-
-    impl AnsweringTerminal {
-        fn typing(text: &str) -> Self {
-            Self { typed: text.bytes().collect(), ..Self::default() }
-        }
-    }
-
-    impl TerminalDevice for AnsweringTerminal {
-        fn write_text(&mut self, text: &str) -> io::Result<()> {
-            self.shown.push_str(text);
-            Ok(())
-        }
-
-        fn hide_input(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-
-        fn restore_input(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-
-        fn read_input(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let Some(byte) = self.typed.pop_front() else { return Ok(0) };
-            buffer[0] = byte;
-            Ok(1)
-        }
-    }
+    use crate::test_support::ScriptedTerminal;
 
     fn held() -> VaultQuickUnlock {
         VaultQuickUnlock {
@@ -131,7 +96,7 @@ mod tests {
             ("", false),
             ("sure\n", false),
         ] {
-            let mut terminal = AnsweringTerminal::typing(typed);
+            let mut terminal = ScriptedTerminal::typing(typed);
             assert_eq!(
                 confirm_quick_unlock(&mut terminal, &held()),
                 Ok(expected),
@@ -152,7 +117,7 @@ mod tests {
     fn the_question_and_the_yes_follow_the_language() {
         let ask = |language, typed: &str| {
             with_language(language, || {
-                let mut terminal = AnsweringTerminal::typing(typed);
+                let mut terminal = ScriptedTerminal::typing(typed);
                 let answer = confirm_quick_unlock(&mut terminal, &held());
                 (answer, terminal.shown)
             })
