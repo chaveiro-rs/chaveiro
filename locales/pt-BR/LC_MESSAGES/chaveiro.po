@@ -483,8 +483,8 @@ msgctxt "row label"
 msgid "update"
 msgstr "atualização"
 
-msgid "{version} is available: `chaveiro update stage` downloads it"
-msgstr "{version} está disponível: `chaveiro update stage` a baixa"
+msgid "{version} is available: `chaveiro update check` says how to install it"
+msgstr "{version} está disponível: `chaveiro update check` diz como instalar"
 
 msgctxt "row label"
 msgid "keys"
@@ -1867,6 +1867,15 @@ msgstr "Não dá para instalá-lo sobre a {installed}: instale antes a {first}, 
 
 msgid "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
 msgstr "Rode `chaveiro update stage` para baixá-lo e conferi-lo com o manifesto assinado.\n"
+
+msgid "This install came from the zip, which is not replaced in place. Install the MSI or unpack the new zip, from {page}\n"
+msgstr "Esta instalação veio do zip, que não é substituído no lugar. Instale o MSI ou descompacte o novo zip, de {page}\n"
+
+msgid "This install belongs to Homebrew: run `{command}`.\n"
+msgstr "Esta instalação é do Homebrew: rode `{command}`.\n"
+
+msgid "Update it the way it was installed: with the package manager, with the new package from {page} or with a build from source.\n"
+msgstr "Atualize do jeito que foi instalado: com o gerenciador de pacotes, com o novo pacote de {page} ou compilando do código-fonte.\n"
 
 msgid "Warning: the signed update feed is valid until {expires}. After that, no update is offered until the maintainer signs it again.\n"
 msgstr "Aviso: o feed de atualizações assinado vale até {expires}. Depois disso, nenhuma atualização é oferecida até que quem mantém o chaveiro o assine de novo.\n"

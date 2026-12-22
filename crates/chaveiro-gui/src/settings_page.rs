@@ -707,9 +707,9 @@ fn vault_rows(
 }
 
 /// The rows of the Updates group, from the status: the release the agent's daily check
-/// found and the two commands that fetch and install it. None when no release waits. The
-/// window installs nothing itself: the commands are run in a terminal, as facts, the way
-/// "Start at login" names its command.
+/// found and the command that says how this install gets it, which depends on the package it
+/// came from. None when no release waits. The window installs nothing itself: the command is
+/// run in a terminal, as a fact, the way "Start at login" names its command.
 fn update_rows(status: Option<&DaemonStatus>) -> Vec<Row> {
     let Some(version) = status.and_then(|status| status.update_available.as_deref()) else {
         return Vec::new();
@@ -719,22 +719,14 @@ fn update_rows(status: Option<&DaemonStatus>) -> Vec<Row> {
         Row::fact(
             tr!("Update available").to_owned(),
             version.to_owned(),
-            tr!("This window installs nothing. In a terminal, run the two commands below, in \
-                 this order.")
-            .to_owned(),
+            tr!("This window installs nothing.").to_owned(),
         ),
         Row::fact(
-            tr!("Download it").to_owned(),
-            "chaveiro update stage".to_owned(),
-            tr!("Checks the release against the signed feed and keeps the file; it installs \
-                 nothing.")
+            tr!("How to install it").to_owned(),
+            "chaveiro update check".to_owned(),
+            tr!("Run it in a terminal: it says how this install is updated, which depends on the \
+                 package it came from.")
             .to_owned(),
-        ),
-        Row::fact(
-            tr!("Then install it").to_owned(),
-            "chaveiro update apply".to_owned(),
-            tr!("Checks the file again, asks, and restarts the agent, which comes back locked.")
-                .to_owned(),
         ),
     ]
 }

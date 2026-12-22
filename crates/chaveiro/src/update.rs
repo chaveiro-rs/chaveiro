@@ -15,8 +15,8 @@ use chaveiro_core::config::{Config, UpdateConfig};
 use chaveiro_i18n::tr;
 use chaveiro_platform::paths::Paths;
 use chaveiro_update::check::{CheckOutcome, Updater};
-use chaveiro_update::managed::homebrew_refusal;
-use chaveiro_update::manifest::Manifest;
+use chaveiro_update::managed::{BREW_UPGRADE, homebrew_refusal};
+use chaveiro_update::manifest::{AssetKind, Manifest};
 use chaveiro_update::receipt::{read_receipt, receipt_path};
 use chaveiro_update::signers::TrustedSigners;
 use chaveiro_update::source::UpdateSource;
@@ -161,6 +161,10 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
                     {
                         return Err(refusal);
                     }
+                    // `update apply` would refuse the download, so it is not made.
+                    if receipt.kind == AssetKind::Zip {
+                        return Err(zip_refusal());
+                    }
                     Some(receipt)
                 }
                 None => return Err(missing_receipt(&path)),
@@ -234,6 +238,8 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
         fields.push(("install_first_url", json!(Manifest::release_page(first))));
     }
     let Some(receipt) = receipt else {
+        let route = UpdateRoute::of(context.executable, context.target, context.caskrooms);
+        fields.push(("route", json!(route.as_str())));
         return Ok(render(json, "available", context, fields, || {
             let text = tr!(
                 "chaveiro {latest} is available; {installed} is installed.\nPublished {published}, signed by {signer}.\n",
@@ -249,10 +255,7 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
                     first = first,
                     page = Manifest::release_page(first),
                 ),
-                None => tr!(
-                    "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
-                )
-                .to_string(),
+                None => route.next_step(&Manifest::release_page(&available.manifest.version)),
             };
             text + &next + &warning
         }));
@@ -280,6 +283,74 @@ pub fn run(action: UpdateAction, json: bool, context: &UpdateRun<'_>) -> Result<
     fields.push(("size", json!(staged.size)));
     fields.push(("sha256", json!(staged.sha256)));
     Ok(render(json, "staged", context, fields, || staged_text(&staged) + &warning))
+}
+
+/// How an install gets a newer release, which depends on what put it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateRoute {
+    /// `chaveiro update stage`, then `chaveiro update apply`.
+    Stage,
+    /// The unpacked Windows archive, which nothing replaces in place.
+    Zip,
+    /// The Homebrew cask, which brew upgrades.
+    Homebrew,
+    /// No receipt: a Linux package, a build from source or copied programs.
+    AsInstalled,
+}
+
+impl UpdateRoute {
+    /// The route of the install that `executable` belongs to.
+    fn of(executable: &Path, target: &str, caskrooms: &[std::path::PathBuf]) -> Self {
+        if homebrew_refusal("update stage", executable, caskrooms).is_some() {
+            return Self::Homebrew;
+        }
+        match read_receipt(&receipt_path(executable), target) {
+            Ok(Some(receipt)) if receipt.kind == AssetKind::Zip => Self::Zip,
+            Ok(None) => Self::AsInstalled,
+            // A damaged receipt fails no check for a release; `update stage` reports it.
+            Ok(Some(_)) | Err(_) => Self::Stage,
+        }
+    }
+
+    /// The name `--json` gives it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stage => "stage",
+            Self::Zip => "zip",
+            Self::Homebrew => "homebrew",
+            Self::AsInstalled => "as-installed",
+        }
+    }
+
+    /// What the user does next to get the release whose page is `page`.
+    fn next_step(self, page: &str) -> String {
+        match self {
+            Self::Stage => tr!(
+                "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
+            )
+            .to_owned(),
+            Self::Zip => tr!(
+                "This install came from the zip, which is not replaced in place. Install the MSI or unpack the new zip, from {page}\n",
+                page = page,
+            ),
+            Self::Homebrew => tr!(
+                "This install belongs to Homebrew: run `{command}`.\n",
+                command = BREW_UPGRADE,
+            ),
+            Self::AsInstalled => tr!(
+                "Update it the way it was installed: with the package manager, with the new package from {page} or with a build from source.\n",
+                page = page,
+            ),
+        }
+    }
+}
+
+/// The refusal of `update stage` for an install from the Windows zip.
+fn zip_refusal() -> String {
+    "(update stage): expected an install that `chaveiro update apply` can replace | received: a \
+     zip install, and Windows keeps running programs locked; install the MSI, or unpack the new \
+     zip yourself (`chaveiro update check` names the page)"
+        .to_owned()
 }
 
 /// The line that tells a person the feed is close to the end of its signature, or nothing.
@@ -595,6 +666,72 @@ mod tests {
         // A check changes nothing and tells the user there is a release to get with brew.
         let text = run_as(UpdateAction::Check { channel: None }).unwrap();
         assert!(text.contains("chaveiro 0.2.0 is available"), "(check): {text}");
+        assert!(
+            text.contains("run `brew upgrade --cask chaveiro-rs/tap/chaveiro`")
+                && !text.contains("update stage"),
+            "(check on a cask install): expected brew upgrade as the next step | received: {text}"
+        );
+    }
+
+    /// #478: a check named `update stage` on installs that stage or apply then refused.
+    #[test]
+    fn a_check_names_the_step_that_updates_this_install() {
+        const PAGE: &str = "https://github.com/chaveiro-rs/chaveiro/releases/tag/v0.2.0";
+        let zip_receipt =
+            r#"{"schema":1,"kind":"zip","version":"0.1.0","target":"x86_64-unknown-linux-gnu"}"#;
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
+        for (name, receipt, route, step) in [
+            ("tar", Some(TAR_GZ_RECEIPT), "stage", "Run `chaveiro update stage`".to_owned()),
+            (
+                "zip",
+                Some(zip_receipt),
+                "zip",
+                format!("Install the MSI or unpack the new zip, from {PAGE}"),
+            ),
+            ("none", None, "as-installed", format!("with the new package from {PAGE}")),
+            // `update stage` says what is wrong with it; the check still reports the release.
+            ("damaged", Some("{"), "stage", "Run `chaveiro update stage`".to_owned()),
+        ] {
+            let machine = Machine::new(&format!("cli-route-{name}"), receipt);
+            let check = |json| {
+                let action = UpdateAction::Check { channel: None };
+                machine.run(action, json, UpdateConfig::default(), &key, &feed).unwrap()
+            };
+            let text = check(false);
+            assert!(
+                text.contains(&step) && (route == "stage" || !text.contains("update stage")),
+                "(check, receipt {name}): expected {step:?} as the next step | received: {text}"
+            );
+            let value: serde_json::Value = serde_json::from_str(&check(true)).unwrap();
+            assert_eq!(value["route"], route, "(check --json, receipt {name}): {value}");
+        }
+    }
+
+    #[test]
+    fn stage_refuses_a_zip_install_before_any_request() {
+        let key = TestKey::from_seed(1);
+        let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
+        let machine = Machine::new(
+            "cli-stage-zip",
+            Some(
+                r#"{"schema":1,"kind":"zip","version":"0.1.0","target":"x86_64-unknown-linux-gnu"}"#,
+            ),
+        );
+        let error = machine
+            .run(UpdateAction::Stage, false, UpdateConfig::default(), &key, &feed)
+            .unwrap_err();
+        assert!(
+            error.starts_with(
+                "(update stage): expected an install that `chaveiro update apply` can replace"
+            ) && error.contains("install the MSI"),
+            "(stage on a zip install): expected the MSI named | received: {error}"
+        );
+        assert_eq!(
+            feed.requests(),
+            Vec::<String>::new(),
+            "(stage on a zip install): expected no request"
+        );
     }
 
     #[test]
@@ -703,6 +840,7 @@ mod tests {
                 "published_at": "2026-02-01T12:00:00Z",
                 "expires": "2099-12-31T00:00:00Z",
                 "signer": "chaveiro-sign",
+                "route": "as-installed",
             })
         );
         assert!(text.ends_with('\n') && text.matches('\n').count() == 1, "{text:?}");

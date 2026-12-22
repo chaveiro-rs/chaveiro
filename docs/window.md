@@ -75,8 +75,8 @@ and a restart (`chaveiro stop`, then start `chaveiro-agent`) loads the new versi
 When the agent's daily check found a newer release (`update_available` in its status, the
 one `chaveiro status` reports), the same line says "Update 0.2.0 available" under the
 agent's version, and the [Settings page](#settings) gains an **Updates** group with the
-version and the two commands to run in a terminal, `chaveiro update stage` and then
-`chaveiro update apply` ([Updates](command-line.md#updates)). It is not in the problems
+version and the command to run in a terminal, `chaveiro update check`, which says how this
+install is updated ([Updates](command-line.md#updates)). It is not in the problems
 list either. The window installs nothing itself.
 
 **Vault.** Depending on the vault, one of:

@@ -2194,7 +2194,7 @@ const fn updates_heading(language: chaveiro_i18n::Language) -> &'static str {
 }
 
 #[test]
-fn an_available_update_is_in_the_footer_and_on_the_settings_page_with_its_commands() {
+fn an_available_update_is_in_the_footer_and_on_the_settings_page_with_its_command() {
     let (detail, rows) =
         update_words_of_fixture("update-available", chaveiro_i18n::Language::English);
     assert_eq!(detail, "Update 0.2.0 available", "(sidebar agent line detail)");
@@ -2202,11 +2202,9 @@ fn an_available_update_is_in_the_footer_and_on_the_settings_page_with_its_comman
         rows,
         [
             ("Update available".to_owned(), "0.2.0".to_owned()),
-            ("Download it".to_owned(), "chaveiro update stage".to_owned()),
-            ("Then install it".to_owned(), "chaveiro update apply".to_owned()),
+            ("How to install it".to_owned(), "chaveiro update check".to_owned()),
         ],
-        "(Updates group of the Settings page): expected the version, then the two commands in \
-         order"
+        "(Updates group of the Settings page): expected the version, then the command"
     );
 }
 
@@ -2218,8 +2216,8 @@ fn an_available_update_is_said_in_portuguese() {
     let commands: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
     assert_eq!(
         commands,
-        ["0.2.0", "chaveiro update stage", "chaveiro update apply"],
-        "(Updates group, Portuguese): expected the version and the commands untranslated"
+        ["0.2.0", "chaveiro update check"],
+        "(Updates group, Portuguese): expected the version and the command untranslated"
     );
     assert_eq!(rows[0].0, "Atualização disponível", "(Updates group, Portuguese): label");
 }
