@@ -25,15 +25,26 @@ Ubuntu` and names the program, and the audit log records the origin as `wsl:Ubun
 
 ## Set it up
 
-Build both sides, on Windows and inside the distribution:
+On Windows, [install](install.md) chaveiro: the MSI and the zip hold the relay,
+`chaveiro-wsl.exe`, beside the agent, and the directory goes on your `PATH`.
+
+Inside the distribution, install `chaveiro-wsl` from the Linux files of the same release
+([checking them](install.md#download-and-verify)). On Debian, Ubuntu and Fedora the package
+puts it in `/usr/bin`:
 
 ```sh
-cargo build --release -p chaveiro-agent -p chaveiro-wsl   # on Windows
-cargo build --release -p chaveiro-wsl                     # inside WSL
+sudo apt install ./chaveiro-<version>-x86_64-unknown-linux-gnu.deb    # dnf and the .rpm on Fedora
 ```
 
-Copy `chaveiro-wsl.exe` next to `chaveiro-agent.exe`, and the Linux `chaveiro-wsl`
-somewhere on your `PATH` inside WSL, such as `~/.local/bin`.
+Elsewhere, take the one program out of the archive:
+
+```sh
+tar -xzf chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz
+install -D -m 0755 chaveiro-<version>-x86_64-unknown-linux-gnu/chaveiro-wsl ~/.local/bin/chaveiro-wsl
+```
+
+The other programs of the package are not used for this: do not start the Linux
+`chaveiro-agent` as well, since both would listen on the same socket.
 
 Allow WSL for each key that should sign there. It is not in the default `origins`:
 
@@ -42,6 +53,10 @@ Allow WSL for each key that should sign there. It is not in the default `origins
 path = "~/.ssh/id_ed25519_git"
 origins = ["local", "wsl"]
 ```
+
+A key of a vault carries its own policy: give its item a text field named
+`chaveiro.origins` with the value `local,wsl`
+([Vault keys](configuration.md#vault-keys)). A `[keys.<name>]` entry cannot add `wsl` to it.
 
 Then, inside WSL:
 
@@ -95,6 +110,26 @@ chaveiro-wsl status      # the service, what it runs, and whether the agent answ
 chaveiro-wsl uninstall   # stops the listener and removes the service
 journalctl --user -u chaveiro-wsl     # what the listener and the relay report
 ```
+
+To build from source instead, run `cargo build --release -p chaveiro-agent -p chaveiro-wsl` on
+Windows and `cargo build --release -p chaveiro-wsl` inside WSL, and put the two results in the
+same places.
+
+## The rest of chaveiro from WSL
+
+The listener carries signatures only. For everything else, run the Windows command: WSL
+starts it like any Windows program, by its name with `.exe` when its directory is on the
+Windows `PATH`, and it talks to the Windows agent.
+
+```sh
+chaveiro.exe status
+git config --global user.signingkey "key::$(chaveiro.exe ssh keys --public | head -n 1)"
+GH_TOKEN=$(chaveiro.exe vault get GitHub token) gh pr list
+```
+
+What it prints ends its lines with LF alone, so it can be used in a pipe or in `$(...)`. To the
+agent this is a program on Windows: the dialog and the audit log name `chaveiro.exe` and not
+the shell in WSL, and the `wsl` origin has no part in it.
 
 ## What install writes
 
