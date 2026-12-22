@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck .github/scripts/sign-release.sh .github/scripts/publish-feed.sh .github/scripts/apt-install.sh .github/scripts/check-pr-title.sh .github/scripts/test-check-pr-title.sh .github/scripts/aur-check.sh .github/scripts/write-install-receipt.sh
+      - run: shellcheck .github/scripts/release-lib.sh .github/scripts/sign-release.sh .github/scripts/publish-feed.sh .github/scripts/apt-install.sh .github/scripts/check-pr-title.sh .github/scripts/test-check-pr-title.sh .github/scripts/aur-check.sh .github/scripts/write-install-receipt.sh
       - run: .github/scripts/test-check-pr-title.sh
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
         env:
@@ -277,26 +277,29 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the programs
         run: cargo build --locked -p chaveiro -p chaveiro-agent -p chaveiro-gui -p chaveiro-prompt
+      - name: Read the workspace version
+        run: |
+          # The workspace version: the first `version =` line of Cargo.toml.
+          version=$(awk -F'"' '/^version = /{ print $2; exit }' Cargo.toml)
+          echo "WORKSPACE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Assemble and check the bundle
         run: |
           set -euo pipefail
-          # The workspace version: the first `version =` line of Cargo.toml.
-          version=$(awk -F'"' '/^version = /{ print $2; exit }' Cargo.toml)
           scratch=$(mktemp -d)
           host=$(rustc -vV | sed -n 's/^host: //p')
-          .github/scripts/macos-bundle.sh target/debug "$version" "$scratch" "$host"
+          .github/scripts/macos-bundle.sh target/debug "$WORKSPACE_VERSION" "$scratch" "$host"
           app="$scratch/Chaveiro.app"
           plutil -lint "$app/Contents/Info.plist"
           # The receipt `chaveiro update` reads, sealed by the signature checked below.
           receipt=$(cat "$app/Contents/Resources/install-receipt.json")
-          [[ "$receipt" == "{\"schema\":1,\"kind\":\"app.tar.gz\",\"version\":\"$version\",\"target\":\"$host\"}" ]] || { echo "::error::(install receipt): expected kind app.tar.gz for $version and $host | received: $receipt"; exit 1; }
+          [[ "$receipt" == "{\"schema\":1,\"kind\":\"app.tar.gz\",\"version\":\"$WORKSPACE_VERSION\",\"target\":\"$host\"}" ]] || { echo "::error::(install receipt): expected kind app.tar.gz for $WORKSPACE_VERSION and $host | received: $receipt"; exit 1; }
           ui_element=$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")
           identifier=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
           bundle_version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
           echo "LSUIElement=$ui_element CFBundleIdentifier=$identifier CFBundleShortVersionString=$bundle_version"
           [[ "$ui_element" == true ]] || { echo "::error::(LSUIElement): expected true | received: $ui_element"; exit 1; }
           [[ "$identifier" == io.github.chaveiro-rs.chaveiro ]] || { echo "::error::(CFBundleIdentifier): expected io.github.chaveiro-rs.chaveiro | received: $identifier"; exit 1; }
-          [[ "$bundle_version" == "$version" ]] || { echo "::error::(CFBundleShortVersionString): expected $version | received: $bundle_version"; exit 1; }
+          [[ "$bundle_version" == "$WORKSPACE_VERSION" ]] || { echo "::error::(CFBundleShortVersionString): expected $WORKSPACE_VERSION | received: $bundle_version"; exit 1; }
           codesign --verify --strict --verbose=2 "$app"
           report=$(codesign --display --verbose=2 "$app" 2>&1)
           echo "$report"
@@ -350,9 +353,8 @@ jobs:
       - name: Run the programs of the ad-hoc bundle
         run: |
           set -euo pipefail
-          version=$(awk -F'"' '/^version = /{ print $2; exit }' Cargo.toml)
           scratch=$(mktemp -d)
-          .github/scripts/macos-bundle.sh target/debug "$version" "$scratch"
+          .github/scripts/macos-bundle.sh target/debug "$WORKSPACE_VERSION" "$scratch"
           .github/scripts/macos-bundle-run.sh "$scratch/Chaveiro.app"
       # The disk image of the release, from the bundle as the ad-hoc path makes it, and the
       # property list `SMAppService` registers the agent from, which must point at a program
@@ -360,9 +362,8 @@ jobs:
       - name: Pack the disk image and check the bundled LaunchAgent
         run: |
           set -euo pipefail
-          version=$(awk -F'"' '/^version = /{ print $2; exit }' Cargo.toml)
           scratch=$(mktemp -d)
-          .github/scripts/macos-bundle.sh target/debug "$version" "$scratch/package"
+          .github/scripts/macos-bundle.sh target/debug "$WORKSPACE_VERSION" "$scratch/package"
           app="$scratch/package/Chaveiro.app"
           plist="$app/Contents/Library/LaunchAgents/io.github.chaveiro-rs.chaveiro.bundled-agent.plist"
           label=$(plutil -extract Label raw "$plist")
@@ -409,7 +410,6 @@ jobs:
       - name: Sign with a test Developer ID certificate
         run: |
           set -euo pipefail
-          version=$(awk -F'"' '/^version = /{ print $2; exit }' Cargo.toml)
           scratch=$(mktemp -d)
           certificate=$(.github/scripts/make-test-signing-certificate.sh "$scratch/certificate")
           APPLE_DEVELOPER_ID_P12_BASE64=$(base64 < "$certificate")
@@ -434,7 +434,7 @@ jobs:
           export APPLE_TEAM_ID=TEST123456
           echo "stand-in for a provisioning profile" > "$scratch/chaveiro.provisionprofile"
           export CHAVEIRO_PROVISIONING_PROFILE="$scratch/chaveiro.provisionprofile"
-          .github/scripts/macos-bundle.sh target/debug "$version" "$scratch/package"
+          .github/scripts/macos-bundle.sh target/debug "$WORKSPACE_VERSION" "$scratch/package"
           app="$scratch/package/Chaveiro.app"
 
           signature=$(codesign --display --verbose=2 "$app" 2>&1)
@@ -464,7 +464,7 @@ jobs:
 
           # Without a profile the entitlements are left out: macOS would kill the programs.
           unset CHAVEIRO_PROVISIONING_PROFILE
-          .github/scripts/macos-bundle.sh target/debug "$version" "$scratch/without-profile"
+          .github/scripts/macos-bundle.sh target/debug "$WORKSPACE_VERSION" "$scratch/without-profile"
           entitlements=$(codesign --display --entitlements :- "$scratch/without-profile/Chaveiro.app/Contents/MacOS/chaveiro-agent" 2>&1 || true)
           if [[ "$entitlements" == *keychain-access-groups* ]]; then
             echo "::error::(entitlements of a bundle without a profile): expected none | received: $entitlements"

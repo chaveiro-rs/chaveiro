@@ -23,8 +23,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-signers=${CHAVEIRO_UPDATE_SIGNERS:-$here/../../packaging/update-signers}
-tool=(python3 "$here/update_manifest.py")
+# shellcheck source=.github/scripts/release-lib.sh
+source "$here/release-lib.sh"
 
 if [[ $# -ne 1 && $# -ne 3 ]]; then
   echo "error: (arguments): expected <site-dir> [<tag> <true|false>] | received: $# arguments" >&2
@@ -40,7 +40,7 @@ trap 'rm -rf "$work"' EXIT
 
 # Downloads the manifest and the signature of a release into $work/<tag>. A release with
 # neither has nothing matching and gh says so; verify then reports what is missing.
-fetch() {
+fetch_release() {
   local release=$1 directory=$work/$1
   [[ -d "$directory" ]] && return 0
   mkdir -p "$directory"
@@ -49,17 +49,15 @@ fetch() {
     || echo "::warning::(release $release): gh release download failed: $(tr '\n' ' ' < "$directory/gh.err")"
 }
 
-verify() {
-  local release=$1 is_prerelease=$2
-  "${tool[@]}" verify --manifest "$work/$release/update-manifest.json" \
-    --signature "$work/$release/update-manifest.json.sig" --signers "$signers" \
-    --tag "$release" --prerelease "$is_prerelease"
+skipped_release() {
+  local channel=$1 release=$2 report=$3
+  echo "::warning::(updates/$channel.json): expected a release that verifies | received: $release, skipped: ${report#::error::}"
 }
 
 # The release that triggered this run is refused outright when it does not verify.
 if [[ -n "$tag" ]]; then
-  fetch "$tag"
-  verify "$tag" "$prerelease"
+  fetch_release "$tag"
+  verify_manifest "$work/$tag" "$tag" "$prerelease"
 fi
 
 gh release list --repo "$repository" --exclude-drafts --limit 1000 \
@@ -69,34 +67,23 @@ mkdir -p "$site/updates"
 published=0
 declare -A served_in=()
 for channel in stable beta; do
-  is_prerelease=false
-  [[ "$channel" == beta ]] && is_prerelease=true
-  mapfile -t candidates < <("${tool[@]}" candidates --releases "$work/releases.json" --channel "$channel")
+  find_head "$channel"
   if [[ ${#candidates[@]} -eq 0 ]]; then
     echo "::notice::(updates/$channel.json): no published $channel release yet; the feed has none"
     continue
   fi
-  served=
-  for candidate in "${candidates[@]}"; do
-    fetch "$candidate"
-    if ! report=$(verify "$candidate" "$is_prerelease" 2>&1); then
-      echo "::warning::(updates/$channel.json): expected a release that verifies | received: $candidate, skipped: ${report#::error::}"
-      continue
-    fi
-    cp "$work/$candidate/update-manifest.json" "$site/updates/$channel.json"
-    cp "$work/$candidate/update-manifest.json.sig" "$site/updates/$channel.json.sig"
+  if [[ -n "$head_tag" ]]; then
+    cp "$work/$head_tag/update-manifest.json" "$site/updates/$channel.json"
+    cp "$work/$head_tag/update-manifest.json.sig" "$site/updates/$channel.json.sig"
     # The feed is what the release holds, not a copy that was re-encoded on the way.
-    cmp "$work/$candidate/update-manifest.json" "$site/updates/$channel.json"
-    cmp "$work/$candidate/update-manifest.json.sig" "$site/updates/$channel.json.sig"
-    echo "updates/$channel.json: $candidate ($report)"
-    served=$candidate
+    cmp "$work/$head_tag/update-manifest.json" "$site/updates/$channel.json"
+    cmp "$work/$head_tag/update-manifest.json.sig" "$site/updates/$channel.json.sig"
+    echo "updates/$channel.json: $head_tag ($head_report)"
     published=$((published + 1))
-    break
-  done
-  if [[ -z "$served" ]]; then
+  else
     echo "::warning::(updates/$channel.json): expected a published $channel release that verifies | received: none of ${candidates[*]}; the feed has no $channel channel"
   fi
-  served_in[$channel]=$served
+  served_in[$channel]=$head_tag
 done
 
 # A beta install also reads stable.json and takes the newer of the two, so a beta head that
@@ -104,8 +91,7 @@ done
 # served: a served manifest expires, and signing a superseded one again every 90 days would
 # be work for nothing, while an expired one would fail the check of every beta install.
 left_out=
-if [[ -n "${served_in[stable]:-}" && -n "${served_in[beta]:-}" ]] \
-  && [[ $("${tool[@]}" beta-superseded --beta "${served_in[beta]}" --stable "${served_in[stable]}") == true ]]; then
+if beta_left_out "${served_in[beta]:-}" "${served_in[stable]:-}"; then
   rm -f "$site/updates/beta.json" "$site/updates/beta.json.sig"
   published=$((published - 1))
   left_out="${served_in[beta]} is not newer than ${served_in[stable]}"

@@ -22,14 +22,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repository=${CHAVEIRO_REPOSITORY:-chaveiro-rs/chaveiro}
-signers=${CHAVEIRO_UPDATE_SIGNERS:-$here/../../packaging/update-signers}
-namespace=chaveiro-update
-tool=(python3 "$here/update_manifest.py")
-
-die() {
-  echo "error: $*" >&2
-  exit 1
-}
+# shellcheck source=.github/scripts/release-lib.sh
+source "$here/release-lib.sh"
 
 assume_yes=
 signer=chaveiro-sign
@@ -130,17 +124,7 @@ if [[ ${#minimum[@]} -gt 0 ]]; then
   fi
 fi
 
-key=$("${tool[@]}" public-key --signers "$signers" --principal "$signer")
-printf '%s %s\n' "$key" "$signer" > "$work/signer.pub"
-fingerprint=$(ssh-keygen -l -f "$work/signer.pub" | cut -d' ' -f2)
-# `ssh-add -L` fails on an agent with no keys, which is the same mistake as the wrong key.
-# The list is read in full before grep looks at it: in a pipe, grep -q quits at the first
-# match while the agent still has keys to write, and pipefail then reports ssh-add's SIGPIPE
-# as "key not listed" for an agent that holds more than a pipe's worth of keys.
-agent_keys=$(ssh-add -L 2> /dev/null || true)
-if ! grep -qF -- "${key#* }" <<< "$agent_keys"; then
-  die "(ssh-agent): expected the key of $signer, $fingerprint | received: an agent that does not list it"
-fi
+require_agent_key
 
 cat "$work/update-manifest.json"
 echo
@@ -152,16 +136,10 @@ if [[ -z "$assume_yes" ]]; then
   [[ "$answer" == y || "$answer" == Y ]] || die "(answer): expected y | received: ${answer:-nothing}; nothing was signed"
 fi
 
-# -U takes the private key from the agent; the file holds only the public half.
-ssh-keygen -Y sign -U -f "$work/signer.pub" -n "$namespace" "$work/update-manifest.json"
+sign_manifest "$work"
 
 echo "== verify"
-signed_by=$("${tool[@]}" verify --manifest "$work/update-manifest.json" \
-  --signature "$work/update-manifest.json.sig" --signers "$signers" \
-  --tag "$tag" --prerelease "$prerelease")
-echo "$signed_by"
-[[ "$signed_by" == *"signed by $signer,"* ]] \
-  || die "(update-manifest.json.sig): expected signer: $signer | received: $signed_by"
+require_signed_by_signer "$work" "$tag" "$prerelease"
 
 # The draft's manifest is replaced by the stamped one the signature covers.
 gh release upload "$tag" "$work/update-manifest.json" "$work/update-manifest.json.sig" --repo "$repository" --clobber
