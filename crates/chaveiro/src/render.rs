@@ -207,7 +207,10 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
         // A release the daily check found; nothing is wrong, so it is not a warning.
         rows.push((
             tr!("row label" => "update"),
-            tr!("{version} is available: `chaveiro update stage` downloads it", version = version),
+            tr!(
+                "{version} is available: `chaveiro update check` says how to install it",
+                version = version
+            ),
         ));
     }
     rows.push((tr!("row label" => "keys"), keys));
@@ -2671,7 +2674,7 @@ mod tests {
         let text = status(Style::PLAIN, &found);
         assert!(
             text.contains(
-                "\n  update    0.2.0 is available: `chaveiro update stage` downloads it\n"
+                "\n  update    0.2.0 is available: `chaveiro update check` says how to install it\n"
             ),
             "(update found): expected the update row | received:\n{text}"
         );

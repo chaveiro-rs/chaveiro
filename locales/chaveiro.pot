@@ -640,7 +640,7 @@ msgid "update"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "{version} is available: `chaveiro update stage` downloads it"
+msgid "{version} is available: `chaveiro update check` says how to install it"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -2449,6 +2449,18 @@ msgstr ""
 
 #: crates/chaveiro/src/update.rs
 msgid "Run `chaveiro update stage` to download it and check it against the signed manifest.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "This install came from the zip, which is not replaced in place. Install the MSI or unpack the new zip, from {page}\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "This install belongs to Homebrew: run `{command}`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/update.rs
+msgid "Update it the way it was installed: with the package manager, with the new package from {page} or with a build from source.\n"
 msgstr ""
 
 #: crates/chaveiro/src/update.rs

@@ -1996,6 +1996,13 @@ app it moved into the applications directory, or `<prefix>/bin/chaveiro`, the co
 cask links; when either leads to the app or program this `chaveiro` runs from, they stop before any request, question or change and say to run `brew upgrade
 --cask chaveiro-rs/tap/chaveiro`. `update check` still reports the release.
 
+When a release is available, `update check` ends with the step that fits the install, and
+`--json` names it in `route`: `stage` (`update stage`, then `update apply`), `zip` (the
+Windows zip: install the MSI, or unpack the new zip), `homebrew` (`brew upgrade`) or
+`as-installed` (no receipt: the package manager, the new `.deb` or `.rpm`, or a build from
+source). `update stage` refuses a zip install before it requests anything, since `apply`
+could not install the download.
+
 `chaveiro update apply [--yes] [--json]` installs the release `stage` downloaded. It does
 not touch the network. In this order:
 

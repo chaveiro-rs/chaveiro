@@ -489,12 +489,8 @@ fn a_waiting_update_gets_its_own_group_with_the_version_and_the_commands_in_orde
         .collect();
     assert_eq!(
         group,
-        [
-            ("Update available", "0.2.0"),
-            ("Download it", "chaveiro update stage"),
-            ("Then install it", "chaveiro update apply"),
-        ],
-        "(Updates group): expected the version, then stage, then apply"
+        [("Update available", "0.2.0"), ("How to install it", "chaveiro update check"),],
+        "(Updates group): expected the version and the command that names the way"
     );
     assert!(
         view.rows.iter().all(|row| !row.caution && !row.changed),

@@ -1723,20 +1723,14 @@ msgstr "Atualizações"
 msgid "Update available"
 msgstr "Atualização disponível"
 
-msgid "This window installs nothing. In a terminal, run the two commands below, in this order."
-msgstr "Esta janela não instala nada. Em um terminal, execute os dois comandos abaixo, nesta ordem."
+msgid "This window installs nothing."
+msgstr "Esta janela não instala nada."
 
-msgid "Download it"
-msgstr "Baixar"
+msgid "How to install it"
+msgstr "Como instalar"
 
-msgid "Checks the release against the signed feed and keeps the file; it installs nothing."
-msgstr "Confere a versão com o feed assinado e guarda o arquivo; não instala nada."
-
-msgid "Then install it"
-msgstr "Depois, instalar"
-
-msgid "Checks the file again, asks, and restarts the agent, which comes back locked."
-msgstr "Confere o arquivo de novo, pede confirmação e reinicia o agente, que volta bloqueado."
+msgid "Run it in a terminal: it says how this install is updated, which depends on the package it came from."
+msgstr "Rode em um terminal: ele diz como esta instalação é atualizada, o que depende do pacote de onde ela veio."
 
 msgid "Security"
 msgstr "Segurança"
