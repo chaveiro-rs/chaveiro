@@ -38,6 +38,7 @@ use chaveiro_update::store::UpdateStore;
 use chaveiro_update::version::Version;
 use serde_json::json;
 
+use crate::autostart::wait_until;
 use crate::force_stop::{ControlChannelAccess, FORCE_STOP_WAITS, force_stop};
 use crate::quick_unlock_input::says_yes;
 
@@ -45,7 +46,7 @@ use crate::quick_unlock_input::says_yes;
 const STATUS_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a started agent has to answer.
-const START_ATTEMPTS: u32 = 50;
+const START_WAIT: Duration = Duration::from_secs(5);
 const START_INTERVAL: Duration = Duration::from_millis(100);
 
 /// What a run needs from the outside. The tests give it a scripted agent and installer.
@@ -319,25 +320,32 @@ fn start_refusal(elevated: bool) -> Result<(), String> {
 }
 
 impl RealAgent {
-    /// The agent's answer to `status`, given up on after [`STATUS_WAIT`].
-    fn ask(&self) -> StatusAnswer {
+    /// The agent's answer to `status`, given up on after `wait`.
+    fn ask(&self, wait: Duration) -> StatusAnswer {
         // Asked away from this thread: an agent that hangs holds a call for good.
         let (sender, receiver) = mpsc::channel();
         let control = self.control.clone();
         thread::spawn(move || {
             let _ = sender.send(ask_status(&control));
         });
-        receiver.recv_timeout(STATUS_WAIT).unwrap_or(StatusAnswer::Silent)
+        receiver.recv_timeout(wait).unwrap_or(StatusAnswer::Silent)
+    }
+
+    /// Whether the agent gives its status within `limit`.
+    fn answers_within(&self, limit: Duration) -> bool {
+        wait_until(limit, START_INTERVAL, |left| {
+            matches!(state_in(&self.ask(left)), AgentState::Running { .. })
+        })
     }
 }
 
 impl AgentControl for RealAgent {
     fn state(&self) -> AgentState {
-        state_in(&self.ask())
+        state_in(&self.ask(STATUS_WAIT))
     }
 
     fn approved_install(&self) -> Option<UpdateInstall> {
-        approved_install_in(&self.ask())
+        approved_install_in(&self.ask(STATUS_WAIT))
     }
 
     fn stop(&self) -> Result<(), String> {
@@ -372,16 +380,13 @@ impl AgentControl for RealAgent {
                 self.agent_program.display()
             )
         })?;
-        let answered = crate::autostart::wait_until(START_ATTEMPTS, START_INTERVAL, || {
-            matches!(self.state(), AgentState::Running { .. })
-        });
-        if answered {
+        if self.answers_within(START_WAIT) {
             Ok(())
         } else {
             Err(format!(
                 "(agent {}): expected it to answer within {} ms | received: no answer",
                 self.control,
-                u128::from(START_ATTEMPTS) * START_INTERVAL.as_millis()
+                START_WAIT.as_millis()
             ))
         }
     }
@@ -481,7 +486,10 @@ impl Installer for PlatformInstaller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
     use chaveiro_i18n::with_language;
+    use chaveiro_platform::ipc::Listener;
     use chaveiro_update::fake::{
         AssetSpec, BrewCaskInstall, FixedAnswer, RecordingInstaller, ScriptedAgent, ScriptedFeed,
         TempState, TestKey, manifest_json,
@@ -900,6 +908,52 @@ mod tests {
         let installer = PlatformInstaller::default();
         assert_eq!(installer.supports(AssetKind::Msi).is_ok(), cfg!(windows));
         assert!(installer.supports(AssetKind::TarGz).is_ok());
+    }
+
+    /// An agent that hangs: it holds the control endpoint, so a connection succeeds, and
+    /// never answers.
+    struct HungAgent {
+        control: Endpoint,
+        _listener: Listener,
+    }
+
+    impl HungAgent {
+        fn listening() -> Self {
+            let name = format!("chaveiro-apply-test-hung-{}", std::process::id());
+            let control = if cfg!(windows) {
+                Endpoint::NamedPipe(name)
+            } else {
+                Endpoint::UnixSocket(
+                    Paths::sandbox_base_directory().join(name).join("control.sock"),
+                )
+            };
+            let _listener = Listener::bind(&control).unwrap();
+            Self { control, _listener }
+        }
+    }
+
+    impl Drop for HungAgent {
+        fn drop(&mut self) {
+            if let Endpoint::UnixSocket(path) = &self.control {
+                let _ = path.parent().map(std::fs::remove_dir_all);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn waiting_for_a_hung_agent_ends_at_the_limit() {
+        let hung = HungAgent::listening();
+        let agent =
+            RealAgent { control: hung.control.clone(), agent_program: PathBuf::from("unused") };
+        let limit = Duration::from_millis(200);
+        let started = Instant::now();
+        assert!(!agent.answers_within(limit), "(hung agent): expected no answer");
+        let waited = started.elapsed();
+        assert!(
+            waited >= limit && waited < STATUS_WAIT / 2,
+            "(wait for a hung agent): expected about {limit:?} | received: {waited:?}"
+        );
     }
 
     #[cfg(unix)]
