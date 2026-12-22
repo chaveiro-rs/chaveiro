@@ -80,57 +80,16 @@ pub fn read_password_from_standard_input() -> Result<SecretText, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::io::{self, Cursor};
+    use std::io::Cursor;
 
     use chaveiro_i18n::{Language, with_language};
 
     use super::*;
-
-    /// A terminal that types `typed` and records what it showed and whether each read was
-    /// hidden.
-    #[derive(Default)]
-    struct TypingAtTheTerminal {
-        typed: VecDeque<u8>,
-        shown: String,
-        hidden: bool,
-        read_while_hidden: Vec<bool>,
-    }
-
-    impl TypingAtTheTerminal {
-        fn typing(text: &str) -> Self {
-            Self { typed: text.bytes().collect(), ..Self::default() }
-        }
-    }
-
-    impl TerminalDevice for TypingAtTheTerminal {
-        fn write_text(&mut self, text: &str) -> io::Result<()> {
-            self.shown.push_str(text);
-            Ok(())
-        }
-
-        fn hide_input(&mut self) -> io::Result<()> {
-            self.hidden = true;
-            Ok(())
-        }
-
-        fn restore_input(&mut self) -> io::Result<()> {
-            self.hidden = false;
-            Ok(())
-        }
-
-        fn read_input(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.read_while_hidden.push(self.hidden);
-            let Some(byte) = self.typed.pop_front() else { return Ok(0) };
-            let Some(slot) = buffer.first_mut() else { return Ok(0) };
-            *slot = byte;
-            Ok(1)
-        }
-    }
+    use crate::test_support::ScriptedTerminal;
 
     #[test]
     fn a_password_typed_twice_the_same_is_taken_and_never_echoed() {
-        let mut terminal = TypingAtTheTerminal::typing("correct horse\ncorrect horse\n");
+        let mut terminal = ScriptedTerminal::typing("correct horse\ncorrect horse\n");
         let password = read_new_password(&mut terminal, "Mail").unwrap();
         assert_eq!(password.expose(), "correct horse");
         assert!(terminal.read_while_hidden.iter().all(|hidden| *hidden), "expected echo off");
@@ -139,7 +98,7 @@ mod tests {
 
     #[test]
     fn the_prompts_for_a_new_password_follow_the_language() {
-        let mut terminal = TypingAtTheTerminal::typing("correct horse\ncorrect horse\n");
+        let mut terminal = ScriptedTerminal::typing("correct horse\ncorrect horse\n");
         let password = with_language(Language::BrazilianPortuguese, || {
             read_new_password(&mut terminal, "Mail")
         });
@@ -149,7 +108,7 @@ mod tests {
 
     #[test]
     fn two_different_passwords_or_an_end_of_input_send_nothing() {
-        let mut typo = TypingAtTheTerminal::typing("correct horse\ncorrect hrose\n");
+        let mut typo = ScriptedTerminal::typing("correct horse\ncorrect hrose\n");
         let error = read_new_password(&mut typo, "Mail").unwrap_err();
         assert_eq!(
             error,
@@ -157,7 +116,7 @@ mod tests {
              nothing was sent"
         );
         assert!(!error.contains("horse"));
-        let mut ended = TypingAtTheTerminal::typing("correct horse\n");
+        let mut ended = ScriptedTerminal::typing("correct horse\n");
         assert_eq!(
             read_new_password(&mut ended, "Mail").unwrap_err(),
             "(password): expected it typed | received: end of input"
@@ -166,14 +125,13 @@ mod tests {
 
     #[test]
     fn a_hidden_value_is_typed_once_without_echo() {
-        let mut terminal = TypingAtTheTerminal::typing("JBSWY3DPEHPK3PXP\n");
+        let mut terminal = ScriptedTerminal::typing("JBSWY3DPEHPK3PXP\n");
         let value = read_hidden_value(&mut terminal, "TOTP secret for Mail: ", "TOTP").unwrap();
         assert_eq!(value.expose(), "JBSWY3DPEHPK3PXP");
         assert!(terminal.read_while_hidden.iter().all(|hidden| *hidden), "expected echo off");
         assert_eq!(terminal.shown, "TOTP secret for Mail: \n");
         assert_eq!(
-            read_hidden_value(&mut TypingAtTheTerminal::typing(""), "pin: ", "field pin")
-                .unwrap_err(),
+            read_hidden_value(&mut ScriptedTerminal::typing(""), "pin: ", "field pin").unwrap_err(),
             "(field pin): expected it typed | received: end of input"
         );
     }

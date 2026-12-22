@@ -107,12 +107,12 @@ pub(crate) fn read_secret_line(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
     use std::io::Cursor;
 
     use chaveiro_i18n::{Language, with_language};
 
     use super::*;
+    use crate::test_support::ScriptedTerminal;
 
     #[test]
     fn two_lines_give_the_two_halves_without_their_line_ends() {
@@ -147,54 +147,16 @@ mod tests {
         assert!(!error.contains("xxx"));
     }
 
-    /// A terminal that types `typed` and records whether each read was hidden.
-    #[derive(Default)]
-    struct ScriptedTerminal {
-        typed: VecDeque<u8>,
-        shown: String,
-        hidden: bool,
-        read_while_hidden: Vec<bool>,
-    }
-
-    impl TerminalDevice for ScriptedTerminal {
-        fn write_text(&mut self, text: &str) -> io::Result<()> {
-            self.shown.push_str(text);
-            Ok(())
-        }
-
-        fn hide_input(&mut self) -> io::Result<()> {
-            self.hidden = true;
-            Ok(())
-        }
-
-        fn restore_input(&mut self) -> io::Result<()> {
-            self.hidden = false;
-            Ok(())
-        }
-
-        fn read_input(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.read_while_hidden.push(self.hidden);
-            let Some(byte) = self.typed.pop_front() else { return Ok(0) };
-            let Some(slot) = buffer.first_mut() else { return Ok(0) };
-            *slot = byte;
-            Ok(1)
-        }
-    }
-
     #[test]
     fn at_a_terminal_both_halves_are_read_hidden() {
-        let mut terminal = ScriptedTerminal {
-            typed: b"user.1\nsecret\n".iter().copied().collect(),
-            ..Default::default()
-        };
+        let mut terminal = ScriptedTerminal::typing("user.1\nsecret\n");
         let key = read_api_key_from_terminal(&mut terminal).unwrap();
         assert_eq!((key.client_id.expose(), key.client_secret.expose()), ("user.1", "secret"));
         assert!(terminal.read_while_hidden.iter().all(|hidden| *hidden), "expected echo off");
         // Only the prompts show: nothing typed is echoed.
         assert_eq!(terminal.shown, "API key client_id: \nAPI key client_secret: \n");
 
-        let mut ended =
-            ScriptedTerminal { typed: b"user.1\n".iter().copied().collect(), ..Default::default() };
+        let mut ended = ScriptedTerminal::typing("user.1\n");
         assert_eq!(
             read_api_key_from_terminal(&mut ended).unwrap_err(),
             "(client_secret): expected it typed | received: end of input"
@@ -203,10 +165,7 @@ mod tests {
 
     #[test]
     fn the_prompts_for_the_api_key_follow_the_language() {
-        let mut terminal = ScriptedTerminal {
-            typed: b"user.1\nsecret\n".iter().copied().collect(),
-            ..Default::default()
-        };
+        let mut terminal = ScriptedTerminal::typing("user.1\nsecret\n");
         with_language(Language::BrazilianPortuguese, || read_api_key_from_terminal(&mut terminal))
             .unwrap();
         assert_eq!(

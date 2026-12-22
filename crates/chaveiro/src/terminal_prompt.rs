@@ -300,7 +300,6 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
     use std::sync::{Arc, Condvar, Mutex};
 
     use chaveiro_i18n::{Language, with_language};
@@ -308,47 +307,7 @@ mod tests {
     use chaveiro_proto::TerminalDetail;
 
     use super::*;
-
-    /// A terminal that types `typed` and records what was shown and whether input was
-    /// hidden while it was read.
-    #[derive(Default)]
-    struct ScriptedTerminal {
-        typed: VecDeque<u8>,
-        shown: String,
-        hidden: bool,
-        read_while_hidden: Vec<bool>,
-    }
-
-    impl ScriptedTerminal {
-        fn typing(text: &str) -> Self {
-            Self { typed: text.bytes().collect(), ..Self::default() }
-        }
-    }
-
-    impl TerminalDevice for ScriptedTerminal {
-        fn write_text(&mut self, text: &str) -> io::Result<()> {
-            self.shown.push_str(text);
-            Ok(())
-        }
-
-        fn hide_input(&mut self) -> io::Result<()> {
-            self.hidden = true;
-            Ok(())
-        }
-
-        fn restore_input(&mut self) -> io::Result<()> {
-            self.hidden = false;
-            Ok(())
-        }
-
-        fn read_input(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.read_while_hidden.push(self.hidden);
-            let Some(byte) = self.typed.pop_front() else { return Ok(0) };
-            let Some(slot) = buffer.first_mut() else { return Ok(0) };
-            *slot = byte;
-            Ok(1)
-        }
-    }
+    use crate::test_support::ScriptedTerminal;
 
     /// An agent that keeps waiting for the answer.
     fn still_waiting() -> bool {
