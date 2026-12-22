@@ -85,6 +85,7 @@ fn code_source(request: &CodeRequest) -> prompt::CodeSource {
         CodeRequest::Authenticator => prompt::CodeSource::Authenticator,
         CodeRequest::Email { address } => prompt::CodeSource::Email { address: address.clone() },
         CodeRequest::NewDevice => prompt::CodeSource::NewDevice,
+        CodeRequest::YubiKey => prompt::CodeSource::YubiKey,
     }
 }
 
@@ -470,6 +471,7 @@ mod tests {
     fn a_code_request_tells_the_dialog_where_the_code_is() {
         assert_eq!(code_source(&CodeRequest::Authenticator), prompt::CodeSource::Authenticator);
         assert_eq!(code_source(&CodeRequest::NewDevice), prompt::CodeSource::NewDevice);
+        assert_eq!(code_source(&CodeRequest::YubiKey), prompt::CodeSource::YubiKey);
         let address = Some("a***@example.com".to_owned());
         assert_eq!(
             code_source(&CodeRequest::Email { address: address.clone() }),

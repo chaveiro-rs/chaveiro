@@ -1830,6 +1830,10 @@ msgid "Code from the email about a new device"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Touch your YubiKey to type its code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Code"
 msgstr ""
 

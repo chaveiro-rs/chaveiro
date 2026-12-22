@@ -2432,6 +2432,10 @@ msgid "Code from the email the server sent to confirm this device: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Touch your YubiKey to type its code: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "Login code: "
 msgstr ""
 

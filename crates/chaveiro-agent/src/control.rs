@@ -2323,6 +2323,7 @@ mod tests {
             (CodeRequest::Authenticator, 0),
             (CodeRequest::Email { address: Some("a***@example.com".into()) }, 1),
             (CodeRequest::NewDevice, 0),
+            (CodeRequest::YubiKey, 0),
         ];
         for (index, (request, emails)) in cases.into_iter().enumerate() {
             let sandbox = Sandbox::new(&format!("control-login-code-{index}"), &vault_config());

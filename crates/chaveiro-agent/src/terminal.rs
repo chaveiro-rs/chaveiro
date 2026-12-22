@@ -286,6 +286,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             TerminalCodeSource::Email { address: address.clone() }
         }
         prompt::CodeSource::NewDevice => TerminalCodeSource::NewDevice,
+        prompt::CodeSource::YubiKey => TerminalCodeSource::YubiKey,
     });
     let details = match &request.action {
         prompt::Action::SaveSshKey { policy, folder, .. } => {
