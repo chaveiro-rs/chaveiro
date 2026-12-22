@@ -129,8 +129,9 @@ fn xml_key(data: &[u8]) -> Result<Option<Zeroizing<[u8; KEY_BYTES]>>, KdbxError>
     let Some(data_text) = parts.data else { return Ok(None) };
     let version = parts.version.unwrap_or_default();
     // Whitespace inside the data is layout (KeePass wraps hex in groups).
-    let compact: Zeroizing<String> =
-        Zeroizing::new(data_text.chars().filter(|c| !c.is_whitespace()).collect());
+    // Sized once: a string that grows frees the digits of the key it held unwiped.
+    let mut compact = Zeroizing::new(String::with_capacity(data_text.len()));
+    compact.extend(data_text.chars().filter(|c| !c.is_whitespace()));
 
     let key = if version.trim().starts_with("1.0") {
         let mut decoded = Zeroizing::new(vec![0u8; compact.len() / 4 * 3 + 3]);

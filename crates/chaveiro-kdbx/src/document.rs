@@ -21,6 +21,7 @@ use crate::gzip::gunzip;
 use crate::limits::ParseLimits;
 use crate::model::{Attachment, Entry, Field, Group, SecretBytes, SecretString, Times, Uuid};
 use crate::time::parse_time;
+use crate::wiped::lossy_text;
 use crate::xml::{Event, StartTag, XmlReader};
 
 /// What the XML held.
@@ -445,15 +446,9 @@ impl<'a> Parser<'a, '_> {
     fn decrypt_text(&mut self, text: &str) -> Result<SecretString, KdbxError> {
         let mut bytes = decode_base64("protected value", text)?;
         self.stream.apply(&mut bytes)?;
-        let raw = std::mem::take(&mut *bytes);
-        Ok(SecretString::new(match String::from_utf8(raw) {
-            Ok(text) => text,
-            Err(error) => {
-                // Invalid UTF-8 reads as replacement characters, as KeePass does.
-                let bytes = Zeroizing::new(error.into_bytes());
-                String::from_utf8_lossy(&bytes).into_owned()
-            }
-        }))
+        // Invalid UTF-8 reads as replacement characters, as KeePass does.
+        let mut plain = lossy_text(bytes);
+        Ok(SecretString::new(std::mem::take(&mut *plain)))
     }
 
     /// The bytes of a `Binary` element: base64, then decrypted if protected, then
@@ -502,9 +497,10 @@ pub(crate) fn decode_base64(
 ) -> Result<Zeroizing<Vec<u8>>, KdbxError> {
     let compact;
     let input: &[u8] = if text.bytes().any(|byte| byte.is_ascii_whitespace()) {
-        compact = Zeroizing::new(
-            text.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect::<Vec<u8>>(),
-        );
+        // Sized once: a buffer that grows frees what it held unwiped.
+        let mut joined = Zeroizing::new(Vec::with_capacity(text.len()));
+        joined.extend(text.bytes().filter(|byte| !byte.is_ascii_whitespace()));
+        compact = joined;
         &compact
     } else {
         text.as_bytes()

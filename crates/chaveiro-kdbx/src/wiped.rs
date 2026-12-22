@@ -36,6 +36,27 @@ pub(crate) fn append_wiping_growth(buffer: &mut Zeroizing<Vec<u8>>, chunk: &[u8]
     buffer.extend_from_slice(chunk);
 }
 
+/// `bytes` as text, with a replacement character for each run that is not UTF-8, as KeePass
+/// reads such a value. Unlike [`String::from_utf8_lossy`] the text is made at its final size:
+/// that one outgrows the length of the bytes and frees what it held unwiped.
+pub(crate) fn lossy_text(mut bytes: Zeroizing<Vec<u8>>) -> Zeroizing<String> {
+    let bytes = match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(text) => return Zeroizing::new(text),
+        Err(error) => Zeroizing::new(error.into_bytes()),
+    };
+    let replacement = |invalid: &[u8]| (!invalid.is_empty()).then_some(char::REPLACEMENT_CHARACTER);
+    let length = bytes
+        .utf8_chunks()
+        .map(|chunk| chunk.valid().len() + replacement(chunk.invalid()).map_or(0, char::len_utf8))
+        .sum();
+    let mut text = Zeroizing::new(String::with_capacity(length));
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(replacement(chunk.invalid()));
+    }
+    text
+}
+
 /// Text built up piece by piece whose growth leaves no unwiped block behind: a document,
 /// which holds every value the file does not protect as plain text.
 pub(crate) struct WipedText(Zeroizing<String>);
@@ -90,6 +111,18 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    #[test]
+    fn bytes_that_are_not_utf_8_read_as_the_standard_library_reads_them() {
+        for bytes in
+            [&b"plain"[..], b"", b"a\xffb", b"\xff\xfe", b"caf\xc3", b"\xe2\x82 and \xf0\x9f\x98"]
+        {
+            let text = lossy_text(Zeroizing::new(bytes.to_vec()));
+            let expected = String::from_utf8_lossy(bytes);
+            assert_eq!(*text, expected, "({bytes:?}): expected {expected:?}");
+            assert_eq!(text.capacity(), expected.len(), "({bytes:?}): expected one buffer");
+        }
+    }
 
     #[test]
     fn a_vector_appended_past_its_capacity_keeps_every_byte_in_order() {

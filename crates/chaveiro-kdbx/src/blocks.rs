@@ -63,7 +63,8 @@ pub(crate) fn read_hashed_blocks(
     limits: &ParseLimits,
 ) -> Result<Zeroizing<Vec<u8>>, KdbxError> {
     let mut cursor = Cursor::new(data);
-    let mut joined = Zeroizing::new(Vec::new());
+    // Room for every block at once: a buffer that grows frees the plaintext it held unwiped.
+    let mut joined = Zeroizing::new(Vec::with_capacity(data.len()));
     for expected_index in 0u32.. {
         let index = cursor.u32("block index")?;
         if index != expected_index {
