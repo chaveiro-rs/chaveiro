@@ -8,8 +8,17 @@ protects against.
 
 ## The steps
 
-1. Bump the workspace version and regenerate the changelog in the same commit:
-   `git cliff --tag v0.1.0 --output CHANGELOG.md`. The whole file is rewritten each time, so
+1. Set `[workspace.package] version` in `Cargo.toml`, the one place that has it, and
+   regenerate the lock file and the changelog in the same commit:
+
+   ```sh
+   cargo update --workspace
+   git cliff --tag v0.1.0 --output CHANGELOG.md
+   ```
+
+   For a summary above the generated notes of the release page, add
+   `docs/releases/<version>.md`, named after the full version: a candidate `0.1.0-rc.1` does
+   not use `0.1.0.md`. The whole changelog is rewritten each time, so
    a change to `cliff.toml` or `.cliffignore` reaches the earlier sections too; between
    releases it does not change (`git cliff --unreleased` previews the next section). The
    `release` workflow fails a version whose `CHANGELOG.md` has no `## [<version>]` section,

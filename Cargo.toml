@@ -33,25 +33,26 @@ undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "warn"
 
 [workspace.dependencies]
-# Workspace crates.
-chaveiro-agent = { path = "crates/chaveiro-agent", version = "0.1.0" }
-chaveiro-clipboard = { path = "crates/chaveiro-clipboard", version = "0.1.0" }
-chaveiro-core = { path = "crates/chaveiro-core", version = "0.1.0" }
-chaveiro-i18n = { path = "crates/chaveiro-i18n", version = "0.1.0" }
-chaveiro-kdbx = { path = "crates/chaveiro-kdbx", version = "0.1.0" }
-chaveiro-passgen = { path = "crates/chaveiro-passgen", version = "0.1.0" }
-chaveiro-peercred ={ path = "crates/chaveiro-peercred", version = "0.1.0" }
-chaveiro-platform = { path = "crates/chaveiro-platform", version = "0.1.0" }
-chaveiro-prompt-proto = { path = "crates/chaveiro-prompt-proto", version = "0.1.0" }
-chaveiro-proto = { path = "crates/chaveiro-proto", version = "0.1.0" }
-chaveiro-session = { path = "crates/chaveiro-session", version = "0.1.0" }
-chaveiro-ssh = { path = "crates/chaveiro-ssh", version = "0.1.0" }
-chaveiro-ssh-parse = { path = "crates/chaveiro-ssh-parse", version = "0.1.0" }
-# Test support only, never published: no version.
+# Workspace crates, by path only: a version here would be a requirement that a pre-release of
+# the workspace (0.1.0-rc.1) does not meet.
+chaveiro-agent = { path = "crates/chaveiro-agent" }
+chaveiro-clipboard = { path = "crates/chaveiro-clipboard" }
+chaveiro-core = { path = "crates/chaveiro-core" }
+chaveiro-i18n = { path = "crates/chaveiro-i18n" }
+chaveiro-kdbx = { path = "crates/chaveiro-kdbx" }
+chaveiro-passgen = { path = "crates/chaveiro-passgen" }
+chaveiro-peercred = { path = "crates/chaveiro-peercred" }
+chaveiro-platform = { path = "crates/chaveiro-platform" }
+chaveiro-prompt-proto = { path = "crates/chaveiro-prompt-proto" }
+chaveiro-proto = { path = "crates/chaveiro-proto" }
+chaveiro-session = { path = "crates/chaveiro-session" }
+chaveiro-ssh = { path = "crates/chaveiro-ssh" }
+chaveiro-ssh-parse = { path = "crates/chaveiro-ssh-parse" }
+# Test support only.
 chaveiro-test-alloc = { path = "crates/chaveiro-test-alloc" }
-chaveiro-totp = { path = "crates/chaveiro-totp", version = "0.1.0" }
-chaveiro-update = { path = "crates/chaveiro-update", version = "0.1.0" }
-chaveiro-vault = { path = "crates/chaveiro-vault", version = "0.1.0" }
+chaveiro-totp = { path = "crates/chaveiro-totp" }
+chaveiro-update = { path = "crates/chaveiro-update" }
+chaveiro-vault = { path = "crates/chaveiro-vault" }
 
 # External crates. Features stay minimal; each crate turns on what it needs.
 aes = { version = "0.9.4", default-features = false }
