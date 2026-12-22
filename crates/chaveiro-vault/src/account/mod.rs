@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 mod cache;
+mod password;
 mod quick_unlock;
 mod token_store;
 mod write;
@@ -45,6 +46,7 @@ use cache::{CacheDir, CacheIndex, CacheProblem, CachedSshKey, FORMAT, uuid_v4};
 /// The file an account's cache directory holds from the moment it is opened: the
 /// device id, kept across logouts. Anything else in the directory comes from a login.
 pub const DEVICE_ID_FILE: &str = cache::DEVICE_ID;
+pub use password::{DerivedPasswordCheck, DerivedUnlock, PasswordCheckTicket, UnlockTicket};
 pub use quick_unlock::{
     Availability, CHALLENGE_LEN, DEFAULT_MAX_AGE_SECONDS, EnableQuickUnlockTicket,
     EnabledQuickUnlock, FakeQuickUnlockProvider, MIN_SECRET_LEN, OpenedQuickUnlockKey,
@@ -274,6 +276,13 @@ pub enum AccountError {
     /// [`Account::start_login`]; nothing was applied or stored. The logout, the user's
     /// later action, wins.
     LoggedOutDuringLogin,
+    /// A derivation from the master password reached [`Account::finish_unlock`] or
+    /// [`Account::finish_password_check`] after the account changed since it started;
+    /// nothing was applied or proved.
+    PasswordSuperseded {
+        /// What the account is now.
+        received: String,
+    },
     /// A write this client will not make; nothing was sent.
     WriteRefused {
         /// What a write needs.
@@ -360,6 +369,11 @@ impl fmt::Display for AccountError {
             Self::LoggedOutDuringLogin => f.write_str(
                 "(login): expected the device as the login found it | received: logged out \
                  since the login started; log in again",
+            ),
+            Self::PasswordSuperseded { received } => write!(
+                f,
+                "(password result): expected the vault as the password was typed for | \
+                 received: {received}; nothing applied, try again"
             ),
             Self::WriteRefused { expected, received } => {
                 write!(f, "(vault write): expected {expected} | received: {received}")
@@ -1048,24 +1062,6 @@ where
         self.finish_api_key_login(&login, password, kdf_change)
     }
 
-    /// Unlocks from the cache, without the network.
-    ///
-    /// # Errors
-    /// [`CryptoError::WrongPassword`] for a wrong password; [`AccountError::WrongState`]
-    /// unless locked; [`AccountError::Cache`] when the cache became unusable, which also
-    /// logs the account out with the reason.
-    pub fn unlock(&mut self, password: &str) -> Result<Report, AccountError> {
-        let cached = self.load_locked_cache("unlock")?;
-        let user_key = user_key_from(&cached.index, password)?;
-        // The password just opened the account: when quick unlock is on, that is the date
-        // its age limit counts from (see `quick_unlock`).
-        let proof_key = user_key.duplicate();
-        let binding = quick_unlock::account_binding(&cached.index);
-        let report = self.unlock_with_user_key(user_key, cached)?;
-        self.record_password_proof(&proof_key, &binding);
-        Ok(report)
-    }
-
     /// Reads the cache of a locked account for an unlock by `operation`. A cache that is
     /// gone or unusable logs the account out, with the reason.
     fn load_locked_cache(
@@ -1109,26 +1105,6 @@ where
         index.ssh_keys = ssh_index(&vault);
         self.set_state(State::Unlocked { index, vault: Box::new(vault), login_required });
         Ok(Report { warnings: kdf_warnings(kdf, false) })
-    }
-
-    /// Checks `password` against the account and changes nothing: the proof that the user
-    /// is present when a key asks for the master password while the vault is unlocked.
-    ///
-    /// It derives the master key and opens the wrapped user key as an unlock does, so it
-    /// costs one KDF run.
-    ///
-    /// # Errors
-    /// [`CryptoError::WrongPassword`] for a wrong password; [`AccountError::WrongState`]
-    /// when logged out.
-    pub fn check_password(&self, password: &str) -> Result<(), AccountError> {
-        let index = self
-            .cached_index()
-            .ok_or_else(|| self.wrong_state("check password", "locked or unlocked"))?;
-        let user_key = user_key_from(index, password)?;
-        // The password was proved, as by an unlock: the age limit of quick unlock may count
-        // from here.
-        self.refresh_password_proof(&user_key, &quick_unlock::account_binding(index));
-        Ok(())
     }
 
     /// Drops the keys and the vault. Locking a locked or logged-out account does nothing.

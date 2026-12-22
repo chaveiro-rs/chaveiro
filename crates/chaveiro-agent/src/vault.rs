@@ -11,6 +11,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc};
 use std::time::{Duration, Instant};
@@ -458,6 +459,78 @@ impl fmt::Debug for QuickUnlockEnrolment {
     }
 }
 
+/// The half of an unlock, or of a password check, that derives a key from the master
+/// password. Runs without the account.
+pub type PasswordDerive = Box<dyn FnOnce(&str) -> DerivedPassword + Send>;
+
+/// What a [`PasswordDerive`] made, on its way back to the account it came from. It holds
+/// key material, wiped when this is dropped, applied or not.
+pub struct DerivedPassword(Box<dyn Any + Send>);
+
+impl DerivedPassword {
+    /// Wraps what an account's own derivation returned.
+    #[must_use]
+    pub fn new<T: Any + Send>(derived: T) -> Self {
+        Self(Box::new(derived))
+    }
+
+    /// What is inside, when it is a `T`.
+    #[must_use]
+    pub fn into_inner<T: Any>(self) -> Option<T> {
+        self.0.downcast().ok().map(|derived| *derived)
+    }
+}
+
+impl fmt::Debug for DerivedPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DerivedPassword").finish_non_exhaustive()
+    }
+}
+
+/// A half of a password derivation handed to another account than the one that started it.
+/// The service pairs them, so this does not happen; it is refused rather than guessed at.
+fn foreign_derivation() -> VaultError {
+    VaultError::Unavailable(
+        "(password result): expected what this account's own derivation made | received: one \
+         from another kind of vault"
+            .to_owned(),
+    )
+}
+
+/// Why the finish of a password derivation applied nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordFinishError {
+    /// The account changed since the start, as the text says, so the password was not
+    /// judged. Starting again derives against the account as it is now.
+    Superseded(String),
+    /// The account was as the start found it, and this is its answer.
+    Refused(VaultError),
+}
+
+impl From<VaultError> for PasswordFinishError {
+    fn from(error: VaultError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<PasswordFinishError> for VaultError {
+    fn from(error: PasswordFinishError) -> Self {
+        match error {
+            PasswordFinishError::Superseded(changed) => password_superseded(&changed),
+            PasswordFinishError::Refused(error) => error,
+        }
+    }
+}
+
+/// What a derivation from the master password gets when the vault is not as it was at the
+/// start: `changed` says what happened.
+fn password_superseded(changed: &str) -> VaultError {
+    VaultError::Unavailable(format!(
+        "(password result): expected the vault as the password was typed for | received: \
+         {changed}; nothing applied, try again"
+    ))
+}
+
 /// The failure of an account that has no quick unlock.
 fn quick_unlock_unsupported() -> QuickUnlockFailure {
     QuickUnlockFailure::Unavailable(
@@ -588,6 +661,10 @@ fn key_changing(account: &mut dyn VaultAccount) -> Result<&mut dyn VaultKeyChang
         )
     })
 }
+
+/// The most derivations one proof of the master password runs: a vault whose account
+/// changes under each of them is reported instead of chased.
+const PASSWORD_ROUNDS: u32 = 3;
 
 /// How often a quick unlock waiting for the turn asks whether its caller gave up.
 pub const QUICK_TURN_POLL: Duration = Duration::from_millis(50);
@@ -1265,12 +1342,44 @@ pub trait VaultAccount: Send {
         BTreeMap::new()
     }
 
-    /// Unlocks a locked vault with the master password, without the network. Returns
-    /// what the account's key derivation warrants a warning for.
-    fn unlock(&mut self, password: &str) -> Result<Vec<VaultWarning>, VaultError>;
+    /// Starts an unlock of a locked vault with the master password, without the network.
+    /// The step it returns derives the key from the password without the account; what it
+    /// makes goes to [`VaultAccount::finish_unlock`].
+    fn start_unlock(&mut self) -> Result<PasswordDerive, VaultError>;
+
+    /// Unlocks with what the step of [`VaultAccount::start_unlock`] derived. An account
+    /// that changed since the start refuses it as [`PasswordFinishError::Superseded`] and
+    /// stays as it is. Returns what the account's key derivation warrants a warning for.
+    fn finish_unlock(
+        &mut self,
+        derived: DerivedPassword,
+    ) -> Result<Vec<VaultWarning>, PasswordFinishError>;
+
+    /// [`VaultAccount::start_unlock`], its step and [`VaultAccount::finish_unlock`] in a
+    /// row, for a caller that has the account to itself.
+    fn unlock(&mut self, password: &str) -> Result<Vec<VaultWarning>, VaultError> {
+        let derive = self.start_unlock()?;
+        Ok(self.finish_unlock(derive(password))?)
+    }
 
     /// Checks the master password against an unlocked vault and changes nothing.
     fn verify_password(&self, password: &str) -> Result<(), VaultError>;
+
+    /// The same check for a source whose check derives a key, split so the account is free
+    /// meanwhile; what the step makes goes to [`VaultAccount::finish_password_check`].
+    /// `None`, the default, for a source whose check derives nothing:
+    /// [`VaultAccount::verify_password`] answers it under the account.
+    fn start_password_check(&self) -> Option<Result<PasswordDerive, VaultError>> {
+        None
+    }
+
+    /// Judges what the step of [`VaultAccount::start_password_check`] derived. An account
+    /// that changed since the start refuses it as [`PasswordFinishError::Superseded`]: the
+    /// password proves nothing about it.
+    fn finish_password_check(&self, derived: DerivedPassword) -> Result<(), PasswordFinishError> {
+        drop(derived);
+        Err(foreign_derivation().into())
+    }
 
     /// Drops the keys. Locking a vault that is not unlocked does nothing.
     fn lock(&mut self);
@@ -1857,12 +1966,75 @@ struct LockRequests {
     applied_by_login: Option<String>,
 }
 
+/// The times the vault was closed or its account replaced: a lock asked for, a logout, a
+/// login, or a lock the account did by itself. A password proof that sees one more than
+/// when it was asked for is over.
+#[derive(Debug, Default)]
+struct Closings {
+    count: u64,
+    /// What the latest one was, for the error of the proof it ends.
+    latest: &'static str,
+}
+
+impl Closings {
+    fn note(&mut self, latest: &'static str) {
+        self.count += 1;
+        self.latest = latest;
+    }
+}
+
+/// The account, held. Every hold is watched, so no operation of an account has to report a
+/// lock of its own: one that finds the vault unlocked and leaves it otherwise, with nothing
+/// noted by the service meanwhile, notes that the vault locked itself.
+struct HeldAccount<'a> {
+    service: &'a VaultService,
+    account: MutexGuard<'a, Box<dyn VaultAccount>>,
+    found_unlocked: bool,
+    /// [`Closings::count`] as the hold began.
+    closings: u64,
+}
+
+impl Deref for HeldAccount<'_> {
+    type Target = Box<dyn VaultAccount>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.account
+    }
+}
+
+impl DerefMut for HeldAccount<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.account
+    }
+}
+
+impl Drop for HeldAccount<'_> {
+    fn drop(&mut self) {
+        if self.found_unlocked && !self.account.state().is_unlocked() {
+            let mut closings = self.service.closings();
+            // A lock or a logout asked of the service noted itself already.
+            if closings.count == self.closings {
+                closings.note("the vault locked itself");
+            }
+        }
+    }
+}
+
 /// The account, shared by the control channel and the keys the agent serves.
 ///
-/// Lock order: `login_turn`, `sync_turn` or `quick_turn` first, then `account`, then the
-/// small locks (`lock_requests`, `warnings`, `sync_problem`, `last_used`,
-/// `source_approval`). A turn is never
-/// taken while the account is held, and no two turns are held together.
+/// Lock order: `login_turn`, `sync_turn`, `quick_turn` or `password_turn` first, then
+/// `account`, then the small locks (`lock_requests`, `closings`, `warnings`,
+/// `sync_problem`, `last_used`, `source_approval`). A turn is never taken while the account
+/// is held. One pair of turns is held together: a dialog that offers Windows Hello beside
+/// the password keeps `quick_turn` while the typed password takes `password_turn`. So
+/// whoever holds `password_turn` takes no other turn.
+///
+/// An unlock and a password check derive their key with the account free, as a quick
+/// unlock does: each starts under it, derives without it and finishes under it, where a
+/// result is thrown away when the account changed or the vault was closed meanwhile
+/// (`Closings`). A password proof whose account merely changed then starts again, see
+/// [`VaultService::prove_password`].
+/// [`VaultService::derived_key_for_password`] still derives under the account.
 ///
 /// A write takes `sync_turn`, as a sync does, because a write ends with a sync. Two of
 /// them on the network at once would each start from the same account; the first to
@@ -1887,9 +2059,18 @@ pub struct VaultService {
     /// would open over the first, and an enrolment finishing meanwhile would replace the
     /// envelope an unlock is about to count a use on. The account is free throughout.
     quick_turn: Mutex<()>,
+    /// Held for each key derivation from a typed master password, with its start and
+    /// finish: repeated requests wait in line instead of piling up memory-hard work.
+    password_turn: Mutex<()>,
+    /// The callers that came for `password_turn`, so a test can tell one is waiting.
+    #[cfg(test)]
+    password_turn_arrivals: std::sync::atomic::AtomicU32,
     /// The requests to lock, whatever state they found. Changed and read under the
-    /// account: a login that comes back after one locks the vault it applies.
+    /// account: a login that comes back after one locks the vault it applies, and a quick
+    /// unlock that does is thrown away.
     lock_requests: Mutex<LockRequests>,
+    /// What ends a password proof, see [`Closings`].
+    closings: Mutex<Closings>,
     /// Why the latest sync brought nothing. A sync that works, a login and a logout
     /// clear it.
     sync_problem: Mutex<Option<String>>,
@@ -1999,7 +2180,11 @@ impl VaultService {
             sync_turn: Mutex::new(()),
             login_turn: Mutex::new(()),
             quick_turn: Mutex::new(()),
+            password_turn: Mutex::new(()),
+            #[cfg(test)]
+            password_turn_arrivals: std::sync::atomic::AtomicU32::new(0),
             lock_requests: Mutex::new(LockRequests::default()),
+            closings: Mutex::new(Closings::default()),
             sync_problem: Mutex::new(sync_problem),
             keyring_problem: Mutex::new(None),
             warnings: Mutex::new(KeptWarnings::default()),
@@ -2052,8 +2237,28 @@ impl VaultService {
         *self.last_used.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn account(&self) -> MutexGuard<'_, Box<dyn VaultAccount>> {
-        self.account.lock().unwrap_or_else(PoisonError::into_inner)
+    fn account(&self) -> HeldAccount<'_> {
+        let account = self.account.lock().unwrap_or_else(PoisonError::into_inner);
+        HeldAccount {
+            found_unlocked: account.state().is_unlocked(),
+            closings: self.closings().count,
+            service: self,
+            account,
+        }
+    }
+
+    fn closings(&self) -> MutexGuard<'_, Closings> {
+        self.closings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Refuses to go on with a password proof once the vault was closed since it had seen
+    /// `seen` closings. Asked under the account.
+    fn check_open_since(&self, seen: u64) -> Result<(), VaultError> {
+        let closings = self.closings();
+        if closings.count == seen {
+            return Ok(());
+        }
+        Err(password_superseded(&format!("{} since the password was submitted", closings.latest)))
     }
 
     fn announce(&self, change: VaultChange) {
@@ -2442,7 +2647,16 @@ impl VaultService {
         password: &str,
         label: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        // This derivation still holds the account; the turn keeps it from running beside
+        // one that does not.
+        let _turn = self.password_turn();
         self.account().derived_key_for_password(password, label)
+    }
+
+    fn password_turn(&self) -> MutexGuard<'_, ()> {
+        #[cfg(test)]
+        self.password_turn_arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.password_turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The SSH key items, less the ones moved to the trash since the latest sync.
@@ -2493,18 +2707,19 @@ impl VaultService {
 
     /// Proves the master password: unlocks a locked vault, and checks the password against
     /// an unlocked one without changing it.
+    ///
+    /// The account is held only to start and to finish: the key is derived without it, so
+    /// the state, the key list, signatures and `lock` go on meanwhile. One derivation runs
+    /// at a time; another waits for it and then looks at the vault as it is.
+    ///
+    /// A change of the account during the derivation (a sync, another unlock) throws the
+    /// result away and derives again from the account as it now is, as a caller that had
+    /// waited would have found it, up to three derivations in all. It does not go on once
+    /// the vault was closed after the call: a lock asked for, a logout or a login, or the
+    /// vault locking itself. The call then fails and nothing is proved. Only a derivation
+    /// whose account did not change judges the password.
     pub fn prove_password(&self, password: &str) -> Result<(), VaultError> {
-        let proved = {
-            let mut account = self.account();
-            if account.state().is_unlocked() {
-                account.verify_password(password).map(|()| false)
-            } else {
-                account.unlock(password).map(|reported| {
-                    self.kept_warnings().take(reported);
-                    true
-                })
-            }
-        };
+        let proved = self.derive_and_apply(password);
         let unlocked_now = self.sealer_checked(proved)?;
         self.password_proved();
         self.mark_used();
@@ -2512,6 +2727,50 @@ impl VaultService {
             self.announce(VaultChange::Unlocked);
         }
         Ok(())
+    }
+
+    /// The unlock or the check of [`VaultService::prove_password`]; `true` when it
+    /// unlocked the vault.
+    fn derive_and_apply(&self, password: &str) -> Result<bool, VaultError> {
+        // Read before anything is waited for: whatever closes the vault from here on ends
+        // the proof, also while it queues for the turn.
+        let closings = self.closings().count;
+        let _turn = self.password_turn();
+        let mut account = self.account();
+        let mut changed = String::new();
+        for _ in 0..PASSWORD_ROUNDS {
+            self.check_open_since(closings)?;
+            let unlocking = !account.state().is_unlocked();
+            let derive = if unlocking {
+                account.start_unlock()?
+            } else {
+                match account.start_password_check() {
+                    Some(derive) => derive?,
+                    // Nothing to derive: answered here.
+                    None => return account.verify_password(password).map(|()| false),
+                }
+            };
+            drop(account);
+            let derived = derive(password);
+            account = self.account();
+            // Before the result is looked at: `derived` is then dropped, its key wiped,
+            // unused.
+            self.check_open_since(closings)?;
+            let finished = if unlocking {
+                account.finish_unlock(derived).map(|reported| {
+                    // Kept under the account, as in `sync_once`.
+                    self.kept_warnings().take(reported);
+                })
+            } else {
+                account.finish_password_check(derived)
+            };
+            match finished {
+                Ok(()) => return Ok(unlocking),
+                Err(PasswordFinishError::Superseded(how)) => changed = how,
+                Err(PasswordFinishError::Refused(error)) => return Err(error),
+            }
+        }
+        Err(password_superseded(&changed))
     }
 
     /// Unlocks a locked vault with quick unlock, as [`VaultQuickUnlocking::start_quick_unlock`]
@@ -2766,7 +3025,8 @@ impl VaultService {
     ///
     /// The request counts even when the vault is not unlocked: a login on the network
     /// then locks the vault it comes back with, as it would have had it held the account,
-    /// and keeps `reason` for [`VaultService::take_lock_applied_by_login`].
+    /// and keeps `reason` for [`VaultService::take_lock_applied_by_login`]. A quick unlock
+    /// or a password derivation under way then unlocks and proves nothing.
     pub fn lock(&self, reason: &str) -> bool {
         let was_unlocked = {
             let mut account = self.account();
@@ -2774,6 +3034,8 @@ impl VaultService {
             requests.count += 1;
             requests.latest_reason = Some(reason.to_owned());
             drop(requests);
+            // Also of a vault already locked: a proof under way must not unlock it.
+            self.closings().note("a lock request");
             let was_unlocked = account.state().is_unlocked();
             if was_unlocked {
                 // The last chance to read the custom fields.
@@ -2862,6 +3124,8 @@ impl VaultService {
         let mut locked_since = false;
         let result = fetched.and_then(|fetched| {
             let mut account = self.account();
+            // Noted first: a login that fails late may still have changed the account.
+            self.closings().note("a logout or a login");
             let reported = logging_in(account.as_mut())?.finish_login(fetched)?;
             // Another account, or the same one anew: nothing kept from before applies.
             let mut kept = KeptWarnings::default();
@@ -2955,9 +3219,13 @@ impl VaultService {
 
     /// Removes the account from this device, as [`VaultLogin::logout`].
     pub fn logout(&self) -> Result<(), VaultError> {
-        let result = logging_in(self.account().as_mut())
-            .map_err(|error| VaultError::Unavailable(error.to_string()))
-            .and_then(|login| login.logout());
+        let result = {
+            let mut account = self.account();
+            self.closings().note("a logout or a login");
+            logging_in(account.as_mut())
+                .map_err(|error| VaultError::Unavailable(error.to_string()))
+                .and_then(|login| login.logout())
+        };
         self.certificates.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.set_sync_problem(None);
         self.note_keyring_problem(None);
@@ -3672,6 +3940,7 @@ fn unique_name(name: &str, item_id: &str, taken: impl Fn(&str) -> bool) -> Strin
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::Path;
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use chaveiro_core::policy::{Gate, OriginRule, Retention};
@@ -3784,6 +4053,111 @@ pub(crate) mod tests {
         }
     }
 
+    /// The fake account's key derivation, which runs until the test lets it go: for what
+    /// must happen while a password is derived.
+    #[derive(Debug, Default)]
+    pub(crate) struct BlockingKdf {
+        counts: Mutex<KdfCounts>,
+        changed: Condvar,
+    }
+
+    #[derive(Debug, Default)]
+    struct KdfCounts {
+        started: u32,
+        /// How many of the derivations, in the order they started, may finish.
+        allowed: u32,
+        running: u32,
+        most_at_once: u32,
+        /// The derived keys not yet dropped.
+        keys_held: u32,
+    }
+
+    /// A key a [`BlockingKdf`] derived, counted until it is dropped.
+    pub(crate) struct FakeDerivedKey(Arc<BlockingKdf>);
+
+    impl Drop for FakeDerivedKey {
+        fn drop(&mut self) {
+            self.0.counts().keys_held -= 1;
+        }
+    }
+
+    impl BlockingKdf {
+        /// Ends a test that never lets a derivation go, instead of hanging the run.
+        const HANG_GUARD: Duration = Duration::from_secs(30);
+
+        fn counts(&self) -> MutexGuard<'_, KdfCounts> {
+            self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Waits until `done` of the counts, or the hang guard ran out.
+        fn wait_until(&self, expected: &str, done: impl Fn(&KdfCounts) -> bool) {
+            let (counts, waited) = self
+                .changed
+                .wait_timeout_while(self.counts(), Self::HANG_GUARD, |counts| !done(counts))
+                .unwrap_or_else(PoisonError::into_inner);
+            let received = format!("{counts:?}");
+            drop(counts);
+            assert!(!waited.timed_out(), "(kdf): expected {expected} | received: {received}");
+        }
+
+        /// One derivation: returns once the test let it go.
+        pub(crate) fn derive(self: &Arc<Self>) -> FakeDerivedKey {
+            let turn = {
+                let mut counts = self.counts();
+                counts.started += 1;
+                counts.running += 1;
+                counts.most_at_once = counts.most_at_once.max(counts.running);
+                counts.started
+            };
+            self.changed.notify_all();
+            self.wait_until("the test to let it go", |counts| counts.allowed >= turn);
+            let mut counts = self.counts();
+            counts.running -= 1;
+            counts.keys_held += 1;
+            FakeDerivedKey(Arc::clone(self))
+        }
+
+        /// Waits until `count` derivations started.
+        pub(crate) fn wait_for_start(&self, count: u32) {
+            self.wait_until(&format!("{count} derivations started"), |counts| {
+                counts.started >= count
+            });
+        }
+
+        /// Lets the next derivation finish.
+        fn let_one_finish(&self) {
+            self.counts().allowed += 1;
+            self.changed.notify_all();
+        }
+
+        /// Lets every derivation finish, also one nobody expects, which then shows in
+        /// [`BlockingKdf::started`] instead of waiting out the hang guard.
+        pub(crate) fn let_all_finish(&self) {
+            self.counts().allowed = u32::MAX;
+            self.changed.notify_all();
+        }
+
+        fn started(&self) -> u32 {
+            self.counts().started
+        }
+
+        fn keys_held(&self) -> u32 {
+            self.counts().keys_held
+        }
+
+        fn most_at_once(&self) -> u32 {
+            self.counts().most_at_once
+        }
+    }
+
+    /// What the fake's password derivation brings back.
+    struct FakeDerived {
+        /// The account's generation when the derivation started.
+        generation: u32,
+        right: bool,
+        _key: Option<FakeDerivedKey>,
+    }
+
     /// What the network half of the fake's login brings back.
     struct FakeFetchedLogin {
         method: LoginMethod,
@@ -3823,6 +4197,8 @@ pub(crate) mod tests {
         generation: u32,
         /// Counts logouts: a login started before the latest one is refused.
         logouts: u32,
+        /// What a typed password is derived with; without one the derivation ends at once.
+        kdf: Option<Arc<BlockingKdf>>,
         /// Quick unlock is turned on. The fake keeps no envelope: it asks the provider for
         /// a secret and unlocks on any answer, as the real account does on a good one.
         quick_unlock_enrolled: bool,
@@ -3989,6 +4365,8 @@ pub(crate) mod tests {
         network: Mutex<()>,
         /// The next sync finds new key derivation settings and takes them.
         kdf_change_at_sync: AtomicBool,
+        /// The next sync brings account keys the user key does not open.
+        account_keys_change_at_sync: AtomicBool,
         /// What the next writes fail with; `None` takes them.
         write_failure: Mutex<Option<WriteError>>,
         /// What the server changes in each new item before it stores it, as a broken server
@@ -4073,6 +4451,12 @@ pub(crate) mod tests {
         /// web vault would.
         pub(crate) fn change_kdf_at_next_sync(&self) {
             self.kdf_change_at_sync.store(true, Ordering::Relaxed);
+        }
+
+        /// Makes the next sync bring account keys the user key does not open, which locks
+        /// the account without asking for a login.
+        pub(crate) fn change_account_keys_at_next_sync(&self) {
+            self.account_keys_change_at_sync.store(true, Ordering::Relaxed);
         }
 
         /// Keeps every sync and login on the network until the guard is dropped.
@@ -4417,6 +4801,7 @@ pub(crate) mod tests {
                 token_store_problem: None,
                 generation: 0,
                 logouts: 0,
+                kdf: None,
                 quick_unlock_enrolled: false,
                 quick_unlock_expired: None,
                 envelope_writes_fail: false,
@@ -4430,6 +4815,33 @@ pub(crate) mod tests {
                 rewrapped_under: None,
                 user_key_rotations: 0,
             }
+        }
+
+        /// The same account, whose password derivations run through `kdf`.
+        pub(crate) fn with_blocking_kdf(mut self, kdf: &Arc<BlockingKdf>) -> Self {
+            self.kdf = Some(Arc::clone(kdf));
+            self
+        }
+
+        /// The derivation of a typed password, against the account as it is now.
+        fn password_derivation(&self) -> PasswordDerive {
+            let (generation, accepts_any) = (self.generation, self.accepts_any_password);
+            let kdf = self.kdf.clone();
+            Box::new(move |password| {
+                let right = password == MASTER_PASSWORD || accepts_any;
+                let key = kdf.as_ref().map(BlockingKdf::derive);
+                DerivedPassword::new(FakeDerived { generation, right, _key: key })
+            })
+        }
+
+        /// What a finish makes of a derivation, refused when the account changed since.
+        fn judge_derived(&self, derived: DerivedPassword) -> Result<(), PasswordFinishError> {
+            let derived: FakeDerived = derived.into_inner().ok_or_else(foreign_derivation)?;
+            if derived.generation != self.generation {
+                let changed = "the account changed since".to_owned();
+                return Err(PasswordFinishError::Superseded(changed));
+            }
+            if derived.right { Ok(()) } else { Err(VaultError::WrongPassword.into()) }
         }
 
         /// The same account on the server under another email, as one that the file does not
@@ -4708,6 +5120,7 @@ pub(crate) mod tests {
                     .into(),
                 ));
             }
+            drop(self.kdf.as_ref().map(BlockingKdf::derive));
             let wrapping_password = self.rewrapped_under.as_deref().unwrap_or(MASTER_PASSWORD);
             if password != wrapping_password && !self.accepts_any_password {
                 return Err(VaultError::WrongPassword);
@@ -4774,16 +5187,34 @@ pub(crate) mod tests {
             }
         }
 
-        fn unlock(&mut self, password: &str) -> Result<Vec<VaultWarning>, VaultError> {
+        fn start_unlock(&mut self) -> Result<PasswordDerive, VaultError> {
             if !self.logged_in {
                 return Err(VaultError::Unavailable(
                     "(unlock): expected a locked vault | received: logged out".into(),
                 ));
             }
-            self.verify_password(password)?;
+            Ok(self.password_derivation())
+        }
+
+        fn finish_unlock(
+            &mut self,
+            derived: DerivedPassword,
+        ) -> Result<Vec<VaultWarning>, PasswordFinishError> {
+            self.judge_derived(derived)?;
             self.unlocked = true;
             self.generation += 1;
             Ok(self.warnings(false))
+        }
+
+        fn start_password_check(&self) -> Option<Result<PasswordDerive, VaultError>> {
+            Some(Ok(self.password_derivation()))
+        }
+
+        fn finish_password_check(
+            &self,
+            derived: DerivedPassword,
+        ) -> Result<(), PasswordFinishError> {
+            self.judge_derived(derived)
         }
 
         fn verify_password(&self, password: &str) -> Result<(), VaultError> {
@@ -4795,8 +5226,10 @@ pub(crate) mod tests {
         }
 
         fn lock(&mut self) {
-            self.unlocked = false;
-            self.generation += 1;
+            // As a real account: a lock of a locked vault changes nothing of it.
+            if std::mem::take(&mut self.unlocked) {
+                self.generation += 1;
+            }
         }
 
         fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
@@ -5028,6 +5461,13 @@ pub(crate) mod tests {
                 return Err(SyncError::Superseded(
                     "(sync result): expected the account unchanged since the sync started | \
                      received: changed; nothing applied, sync again"
+                        .into(),
+                ));
+            }
+            if self.server.account_keys_change_at_sync.swap(false, Ordering::Relaxed) {
+                self.lock();
+                return Err(SyncError::Unavailable(
+                    "(sync): expected account keys the user key opens | received: others; locked"
                         .into(),
                 ));
             }
@@ -5997,6 +6437,500 @@ pub(crate) mod tests {
         assert_eq!(service.quick_unlock_status(&limits), Ok(QuickUnlockStatus::NotEnrolled));
     }
 
+    /// A service whose account derives typed passwords through a [`BlockingKdf`].
+    struct Deriving {
+        service: Arc<VaultService>,
+        changes: mpsc::Receiver<VaultChange>,
+        kdf: Arc<BlockingKdf>,
+    }
+
+    impl Deriving {
+        fn of(account: FakeVaultAccount) -> Self {
+            let kdf = Arc::new(BlockingKdf::default());
+            let (service, changes) = service(account.with_blocking_kdf(&kdf));
+            Self { service, changes, kdf }
+        }
+
+        /// A vault with one key: locked, where a password unlocks, or `unlocked`, where it
+        /// is checked.
+        fn with_a_key(unlocked: bool) -> Self {
+            let account = FakeVaultAccount::locked().with_key("item-1", "deploy", strict_policy());
+            Self::of(if unlocked { account.already_unlocked() } else { account })
+        }
+
+        /// Proves `password` on another thread, lets `during` act on the service while the
+        /// key is being derived, then lets the derivation finish.
+        fn prove_during(
+            &self,
+            password: &str,
+            during: impl Fn(&VaultService),
+        ) -> Result<(), VaultError> {
+            self.prove_through(password, &[&during])
+        }
+
+        /// As [`Deriving::prove_during`], with one of `rounds` for each derivation the
+        /// proof is expected to run. Any beyond them runs through.
+        fn prove_through(
+            &self,
+            password: &str,
+            rounds: &[&dyn Fn(&VaultService)],
+        ) -> Result<(), VaultError> {
+            let service = &self.service;
+            std::thread::scope(|scope| {
+                let proving = scope.spawn(move || service.prove_password(password));
+                for (round, during) in (1..).zip(rounds) {
+                    self.kdf.wait_for_start(round);
+                    during(service);
+                    if round as usize == rounds.len() {
+                        self.kdf.let_all_finish();
+                    } else {
+                        self.kdf.let_one_finish();
+                    }
+                }
+                proving.join().unwrap()
+            })
+        }
+
+        /// What a proof that went through leaves behind: the password proved, the vault
+        /// marked used since `last_used`, and no derived key kept.
+        fn assert_proved(&self, last_used: Instant) {
+            assert_eq!(self.kdf.keys_held(), 0, "(proved): expected every derived key dropped");
+            assert!(self.service.password_proved_since_start(), "(proved): expected a proof");
+            assert!(self.service.last_used() > last_used, "(proved): expected the vault used");
+        }
+
+        /// How often the unlock was announced since last asked.
+        fn unlocks_announced(&self) -> usize {
+            self.changes.try_iter().filter(|change| *change == VaultChange::Unlocked).count()
+        }
+
+        /// Signs with the key of [`Deriving::with_a_key`], as far as the vault goes.
+        fn key_for_signing(service: &VaultService) -> Result<(), UnlockError> {
+            let public =
+                PublicKeyInfo::from_openssh_line(&fixture("id_ed25519_plain.pub")).unwrap();
+            service.private_key("item-1", &public.blob).map(drop)
+        }
+
+        /// What a proof that was thrown away leaves behind: no key, nothing recorded as
+        /// proved or used since `last_used`, no unlock announced.
+        fn assert_nothing_proved(&self, last_used: Instant) {
+            assert_eq!(self.kdf.keys_held(), 0, "(thrown away): expected the derived key dropped");
+            assert!(
+                !self.service.password_proved_since_start(),
+                "(thrown away): expected no password proved | received: one"
+            );
+            assert_eq!(self.service.last_used(), last_used, "(thrown away): expected no use");
+            let announced: Vec<_> = self.changes.try_iter().collect();
+            assert!(
+                !announced.contains(&VaultChange::Unlocked),
+                "(thrown away): expected no unlock announced | received: {announced:?}"
+            );
+        }
+    }
+
+    /// The refusal of a derivation whose vault was not left as it was, naming `because`.
+    #[track_caller]
+    fn assert_superseded(proved: Result<(), VaultError>, because: &str) {
+        assert!(
+            matches!(&proved, Err(VaultError::Unavailable(reason))
+                if reason.starts_with("(password result)") && reason.contains(because)),
+            "(password result): expected it refused for {because:?} | received: {proved:?}"
+        );
+    }
+
+    #[test]
+    fn the_state_the_keys_and_signatures_answer_while_a_password_is_derived() {
+        for unlocked in [false, true] {
+            let deriving = Deriving::with_a_key(unlocked);
+            let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+                // Asked first: a derivation that held the account would hang what follows.
+                assert!(
+                    service.account.try_lock().is_ok(),
+                    "(unlocked: {unlocked}): expected the account free during the KDF | \
+                     received: held"
+                );
+                assert_eq!(service.state().is_unlocked(), unlocked);
+                assert_eq!(service.ssh_keys().len(), 1);
+                if unlocked {
+                    let signed = Deriving::key_for_signing(service);
+                    assert!(signed.is_ok(), "(signature during a check): received: {signed:?}");
+                }
+            });
+            assert_eq!(proved, Ok(()), "(unlocked: {unlocked})");
+            assert!(deriving.service.state().is_unlocked());
+        }
+    }
+
+    #[test]
+    fn a_lock_asked_for_while_a_password_is_derived_wins() {
+        for unlocked in [false, true] {
+            let deriving = Deriving::with_a_key(unlocked);
+            let last_used = deriving.service.last_used();
+            let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+                assert_eq!(service.lock("test"), unlocked, "(lock during the KDF)");
+            });
+            assert_superseded(proved, "a lock request");
+            assert!(!deriving.service.state().is_unlocked(), "(unlocked: {unlocked})");
+            assert!(Deriving::key_for_signing(&deriving.service).is_err(), "no key is served");
+            deriving.assert_nothing_proved(last_used);
+        }
+    }
+
+    #[test]
+    fn a_logout_asked_for_while_a_password_is_derived_wins() {
+        for unlocked in [false, true] {
+            let deriving = Deriving::with_a_key(unlocked);
+            let last_used = deriving.service.last_used();
+            let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+                service.logout().unwrap();
+            });
+            assert_superseded(proved, "a logout or a login");
+            assert_eq!(deriving.service.state(), VaultState::LoggedOut { reason: None });
+            assert!(deriving.service.ssh_keys().is_empty(), "(logged out): expected no key");
+            assert!(Deriving::key_for_signing(&deriving.service).is_err(), "no key is served");
+            assert_eq!(deriving.kdf.started(), 1, "(logged out): expected no further derivation");
+            deriving.assert_nothing_proved(last_used);
+        }
+    }
+
+    #[test]
+    fn a_password_checked_across_a_sync_is_derived_again_and_proved_once() {
+        let deriving = Deriving::with_a_key(true);
+        let last_used = deriving.service.last_used();
+        let proved = deriving.prove_through(
+            MASTER_PASSWORD,
+            &[&|service| service.sync().unwrap(), &|service| {
+                assert!(service.account.try_lock().is_ok(), "(again): expected the account free");
+                assert!(!service.password_proved_since_start(), "(again): expected no proof yet");
+            }],
+        );
+        assert_eq!(proved, Ok(()));
+        assert_eq!(deriving.kdf.started(), 2, "(derivations)");
+        deriving.assert_proved(last_used);
+        assert_eq!(deriving.unlocks_announced(), 0, "a check unlocks nothing");
+    }
+
+    /// Turning quick unlock off changes a locked account.
+    #[test]
+    fn an_unlock_across_a_change_that_leaves_the_vault_locked_is_derived_again() {
+        let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+        let deriving = Deriving::with_a_key(false);
+        let last_used = deriving.service.last_used();
+        let proved = deriving.prove_through(
+            MASTER_PASSWORD,
+            &[&|service| service.disable_quick_unlock(&provider).unwrap(), &|service| {
+                assert!(!service.state().is_unlocked(), "(again): expected it still locked");
+            }],
+        );
+        assert_eq!(proved, Ok(()));
+        assert_eq!(deriving.kdf.started(), 2, "(derivations)");
+        assert!(deriving.service.state().is_unlocked());
+        deriving.assert_proved(last_used);
+        assert_eq!(deriving.unlocks_announced(), 1, "(announcements)");
+    }
+
+    #[test]
+    fn an_unlock_that_another_unlock_beat_ends_as_a_check() {
+        for synced_too in [false, true] {
+            let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+            let deriving = Deriving::with_a_key(false);
+            let service = &deriving.service;
+            service.enable_quick_unlock(MASTER_PASSWORD, &provider, &quick_context()).unwrap();
+            let used_by_quick_unlock = std::cell::Cell::new(service.last_used());
+            let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+                // Asked for the first derivation only: the check after it finds nothing
+                // to do.
+                if service.state().is_unlocked() {
+                    return;
+                }
+                let limits = QuickUnlockLimits::default();
+                let outcome = service.quick_unlock(&provider, &limits, &quick_context());
+                assert_eq!(outcome, Ok(QuickUnlockOutcome::Unlocked));
+                if synced_too {
+                    service.sync().unwrap();
+                }
+                used_by_quick_unlock.set(service.last_used());
+            });
+            assert_eq!(proved, Ok(()), "(synced too: {synced_too})");
+            assert_eq!(deriving.kdf.started(), 2, "(synced too: {synced_too}): derivations");
+            assert!(deriving.service.state().is_unlocked());
+            deriving.assert_proved(used_by_quick_unlock.get());
+            assert_eq!(deriving.unlocks_announced(), 1, "(announcements): the quick unlock's");
+        }
+    }
+
+    #[test]
+    fn a_wrong_password_is_judged_by_the_derivation_whose_account_did_not_change() {
+        let deriving = Deriving::with_a_key(true);
+        let last_used = deriving.service.last_used();
+        let proved = deriving.prove_through("wrong", &[&|service| service.sync().unwrap()]);
+        assert_eq!(proved, Err(VaultError::WrongPassword));
+        assert_eq!(deriving.kdf.started(), 2, "(derivations)");
+        deriving.assert_nothing_proved(last_used);
+    }
+
+    #[test]
+    fn a_vault_that_changes_under_every_derivation_is_reported_after_the_last() {
+        let sync = |service: &VaultService| service.sync().unwrap();
+        let deriving = Deriving::with_a_key(true);
+        let last_used = deriving.service.last_used();
+        let proved = deriving.prove_through(MASTER_PASSWORD, &[&sync, &sync, &sync]);
+        assert_eq!(proved, Err(password_superseded("the account changed since")));
+        assert_eq!(deriving.kdf.started(), PASSWORD_ROUNDS, "(derivations)");
+        assert!(deriving.service.state().is_unlocked(), "a refused check locks nothing");
+        deriving.assert_nothing_proved(last_used);
+
+        // The last derivation still counts.
+        let deriving = Deriving::with_a_key(true);
+        let proved = deriving.prove_through(MASTER_PASSWORD, &[&sync, &sync, &|_| {}]);
+        assert_eq!(proved, Ok(()));
+    }
+
+    #[test]
+    fn a_lock_or_a_logout_during_a_later_derivation_still_wins() {
+        for (unlocked, logout) in [(false, false), (false, true), (true, false), (true, true)] {
+            let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+            let deriving = Deriving::with_a_key(unlocked);
+            let last_used = deriving.service.last_used();
+            let proved = deriving.prove_through(
+                MASTER_PASSWORD,
+                &[
+                    &|service| {
+                        if unlocked {
+                            service.sync().unwrap();
+                        } else {
+                            service.disable_quick_unlock(&provider).unwrap();
+                        }
+                    },
+                    &|service| {
+                        if logout {
+                            service.logout().unwrap();
+                        } else {
+                            service.lock("test");
+                        }
+                    },
+                ],
+            );
+            assert_superseded(
+                proved,
+                if logout { "a logout or a login" } else { "a lock request" },
+            );
+            assert_eq!(deriving.kdf.started(), 2, "(unlocked: {unlocked}, logout: {logout})");
+            assert!(!deriving.service.state().is_unlocked());
+            assert!(Deriving::key_for_signing(&deriving.service).is_err(), "no key is served");
+            deriving.assert_nothing_proved(last_used);
+        }
+    }
+
+    #[test]
+    fn a_password_is_never_derived_against_the_account_of_a_later_login() {
+        for (unlocked, later) in [(false, false), (false, true), (true, false), (true, true)] {
+            let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+            let deriving = Deriving::with_a_key(unlocked);
+            let change = |service: &VaultService| {
+                if unlocked {
+                    service.sync().unwrap();
+                } else {
+                    service.disable_quick_unlock(&provider).unwrap();
+                }
+            };
+            let relogin = |service: &VaultService| {
+                service.logout().unwrap();
+                service.login("ana@example.com", MASTER_PASSWORD, None, false).unwrap();
+            };
+            let rounds: &[&dyn Fn(&VaultService)] =
+                if later { &[&change, &relogin] } else { &[&relogin] };
+            let proved = deriving.prove_through(MASTER_PASSWORD, rounds);
+            assert_superseded(proved, "a logout or a login");
+            assert_eq!(
+                deriving.kdf.started(),
+                1 + u32::from(later),
+                "(unlocked: {unlocked}): expected no derivation against the new account"
+            );
+            assert!(deriving.service.state().is_unlocked(), "the login's unlock stands");
+            assert_eq!(deriving.kdf.keys_held(), 0);
+        }
+    }
+
+    /// Without a logout first: the login of an account whose session the server ended.
+    #[test]
+    fn a_login_during_a_derivation_ends_the_proof() {
+        for unlocked in [false, true] {
+            let account = FakeVaultAccount::locked().with_login_required();
+            let deriving =
+                Deriving::of(if unlocked { account.already_unlocked() } else { account });
+            let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+                service.login("ana@example.com", MASTER_PASSWORD, None, false).unwrap();
+            });
+            assert_superseded(proved, "a logout or a login");
+            assert_eq!(deriving.kdf.started(), 1, "(unlocked: {unlocked}): derivations");
+        }
+    }
+
+    /// The account's own lock, as after a sync that found the server ended the session:
+    /// nobody asked for it, and the proof does not undo it.
+    #[test]
+    fn a_vault_that_locked_itself_is_not_unlocked_by_the_proof() {
+        let deriving = Deriving::with_a_key(true);
+        let last_used = deriving.service.last_used();
+        let proved = deriving.prove_during(MASTER_PASSWORD, |service| service.account().lock());
+        assert_superseded(proved, "locked itself");
+        assert!(!deriving.service.state().is_unlocked());
+        assert_eq!(deriving.kdf.started(), 1, "(check): derivations");
+        deriving.assert_nothing_proved(last_used);
+
+        // An unlock that another unlock beat, before that sync.
+        let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+        let account = FakeVaultAccount::locked();
+        let server = account.server();
+        let deriving = Deriving::of(account);
+        deriving.service.enable_quick_unlock(MASTER_PASSWORD, &provider, &quick_context()).unwrap();
+        let used_by_quick_unlock = std::cell::Cell::new(deriving.service.last_used());
+        let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+            let limits = QuickUnlockLimits::default();
+            let outcome = service.quick_unlock(&provider, &limits, &quick_context());
+            assert_eq!(outcome, Ok(QuickUnlockOutcome::Unlocked));
+            used_by_quick_unlock.set(service.last_used());
+            server.fail_syncs_with(Some(SyncError::LoginRequired("session ended".into())));
+            assert!(service.sync().is_err());
+            service.account().lock();
+        });
+        assert_superseded(proved, "locked itself");
+        assert!(!deriving.service.state().is_unlocked());
+        assert_eq!(deriving.kdf.started(), 1, "(unlock): derivations");
+        assert_eq!(deriving.service.last_used(), used_by_quick_unlock.get(), "(refused): use");
+
+        // The same with a sync that locks without asking for a login.
+        let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+        let account = FakeVaultAccount::locked();
+        let server = account.server();
+        let deriving = Deriving::of(account);
+        deriving.service.enable_quick_unlock(MASTER_PASSWORD, &provider, &quick_context()).unwrap();
+        let proved = deriving.prove_during(MASTER_PASSWORD, |service| {
+            let limits = QuickUnlockLimits::default();
+            let outcome = service.quick_unlock(&provider, &limits, &quick_context());
+            assert_eq!(outcome, Ok(QuickUnlockOutcome::Unlocked));
+            server.change_account_keys_at_next_sync();
+            assert!(service.sync().is_err());
+        });
+        assert_superseded(proved, "locked itself");
+        assert_eq!(
+            deriving.service.state(),
+            VaultState::Locked { email: "ana@example.com".into(), login_required: false }
+        );
+        assert_eq!(deriving.kdf.started(), 1, "(no login required): derivations");
+    }
+
+    #[test]
+    fn a_lock_asked_for_while_a_proof_waits_for_the_turn_ends_it() {
+        let deriving = Deriving::with_a_key(false);
+        let (service, kdf) = (&deriving.service, &deriving.kdf);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| service.prove_password(MASTER_PASSWORD));
+            kdf.wait_for_start(1);
+            let queued = scope.spawn(|| service.prove_password(MASTER_PASSWORD));
+            let deadline = Instant::now() + BlockingKdf::HANG_GUARD;
+            while service.password_turn_arrivals.load(Ordering::Relaxed) < 2 {
+                assert!(Instant::now() < deadline, "(queued proof): expected it at the turn");
+                std::thread::yield_now();
+            }
+            service.lock("test");
+            kdf.let_all_finish();
+            assert_superseded(first.join().unwrap(), "a lock request");
+            assert_superseded(queued.join().unwrap(), "a lock request");
+        });
+        assert!(!service.state().is_unlocked());
+        assert_eq!(kdf.started(), 1, "(queued proof): expected no derivation of its own");
+    }
+
+    #[test]
+    fn a_password_is_proved_and_announced_only_once_its_derivation_is_applied() {
+        let deriving = Deriving::with_a_key(false);
+        let last_used = deriving.service.last_used();
+        let wrong = deriving.prove_during("wrong", |_| {});
+        assert_eq!(wrong, Err(VaultError::WrongPassword));
+        deriving.assert_nothing_proved(last_used);
+
+        let deriving = Deriving::with_a_key(false);
+        let last_used = deriving.service.last_used();
+        let right = deriving.prove_during(MASTER_PASSWORD, |service| {
+            assert!(!service.password_proved_since_start());
+            assert_eq!(service.last_used(), last_used);
+        });
+        assert_eq!(right, Ok(()));
+        assert!(deriving.service.password_proved_since_start());
+        assert!(deriving.service.last_used() > last_used, "expected the vault marked used");
+        assert_eq!(deriving.changes.try_recv(), Ok(VaultChange::Unlocked));
+        assert_eq!(deriving.kdf.keys_held(), 0);
+    }
+
+    #[test]
+    fn one_password_is_derived_at_a_time() {
+        let deriving = Deriving::with_a_key(false);
+        let (service, kdf) = (&deriving.service, &deriving.kdf);
+        let turn_is_held = || service.password_turn.try_lock().is_err();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| service.prove_password(MASTER_PASSWORD));
+            kdf.wait_for_start(1);
+            assert!(turn_is_held(), "(first): expected the turn held during its KDF");
+            // It waits for the first, then finds the vault unlocked and checks.
+            let second = scope.spawn(|| service.prove_password("wrong"));
+            kdf.let_one_finish();
+            assert_eq!(first.join().unwrap(), Ok(()));
+            kdf.wait_for_start(2);
+            assert!(turn_is_held(), "(second): expected the turn held during its KDF");
+            kdf.let_one_finish();
+            assert_eq!(second.join().unwrap(), Err(VaultError::WrongPassword));
+        });
+        assert_eq!(kdf.most_at_once(), 1, "(derivations at once)");
+    }
+
+    /// The baseline's derivation still holds the account, and takes the turn so it does not
+    /// run beside one that does not.
+    #[test]
+    fn a_key_derived_from_the_password_takes_the_password_turn() {
+        let deriving = Deriving::with_a_key(true);
+        let (service, kdf) = (&deriving.service, &deriving.kdf);
+        std::thread::scope(|scope| {
+            let derived = scope.spawn(|| service.derived_key_for_password(MASTER_PASSWORD, b"l"));
+            kdf.wait_for_start(1);
+            assert!(
+                service.password_turn.try_lock().is_err(),
+                "(derived key): expected the turn held during its KDF"
+            );
+            kdf.let_one_finish();
+            assert!(derived.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn a_source_that_derives_nothing_for_a_check_answers_it_under_the_account() {
+        let service = read_only_service();
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        assert!(service.account().start_password_check().is_none());
+        assert_eq!(service.prove_password("wrong"), Err(VaultError::WrongPassword));
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        // It started no derivation, so none is its own to finish.
+        let foreign = service.account().finish_password_check(DerivedPassword::new(()));
+        assert_eq!(foreign, Err(foreign_derivation().into()));
+    }
+
+    #[test]
+    fn a_derivation_of_another_kind_of_account_is_not_applied() {
+        let mut account = FakeVaultAccount::locked();
+        let foreign = account.finish_unlock(DerivedPassword::new(()));
+        assert_eq!(foreign, Err(foreign_derivation().into()));
+        assert!(!account.state().is_unlocked());
+    }
+
+    #[test]
+    fn a_finish_error_keeps_its_text_as_a_vault_error() {
+        let superseded = PasswordFinishError::Superseded("what happened".to_owned());
+        assert_eq!(VaultError::from(superseded), password_superseded("what happened"));
+        let refused = PasswordFinishError::from(VaultError::WrongPassword);
+        assert_eq!(VaultError::from(refused), VaultError::WrongPassword);
+    }
+
     /// A vault that is only unlocked and read, as a database file is: every answer comes
     /// from the fake account inside, and no capability is handed out.
     pub(crate) struct ReadOnlyFakeAccount {
@@ -6069,8 +7003,15 @@ pub(crate) mod tests {
             self.account.ssh_keys()
         }
 
-        fn unlock(&mut self, password: &str) -> Result<Vec<VaultWarning>, VaultError> {
-            self.account.unlock(password)
+        fn start_unlock(&mut self) -> Result<PasswordDerive, VaultError> {
+            self.account.start_unlock()
+        }
+
+        fn finish_unlock(
+            &mut self,
+            derived: DerivedPassword,
+        ) -> Result<Vec<VaultWarning>, PasswordFinishError> {
+            self.account.finish_unlock(derived)
         }
 
         fn verify_password(&self, password: &str) -> Result<(), VaultError> {

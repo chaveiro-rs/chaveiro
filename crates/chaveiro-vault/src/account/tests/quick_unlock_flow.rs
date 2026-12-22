@@ -157,6 +157,96 @@ fn a_quick_unlock_reads_the_cache_only_after_the_prompt() {
     assert_eq!(stored_entry(&harness), None, "(cache gone at finish): expected no envelope");
 }
 
+/// The refusal of a password derivation whose account is `state` by the finish.
+fn superseded_password(state: &str) -> AccountError {
+    AccountError::PasswordSuperseded { received: format!("the account {state}, changed since") }
+}
+
+#[test]
+fn a_derived_unlock_is_refused_after_the_account_changed_and_proves_nothing() {
+    let harness = Harness::new("derived-unlock-stale");
+    let provider = FakeQuickUnlockProvider::new();
+    let mut account = enrolled(&harness, &provider);
+    // Old enough that a password proof would be rewritten.
+    harness.clock.advance(DAY);
+    let proof = stored_proof(&harness);
+
+    // Another unlock and a lock came in between.
+    let derived = account.start_unlock().unwrap().derive(PASSWORD);
+    account.quick_unlock(&provider, &limits(), &context()).unwrap();
+    account.lock();
+    assert_eq!(account.finish_unlock(derived).unwrap_err(), superseded_password("locked"));
+    assert_eq!(account.status(), locked(false));
+    assert_eq!(stored_proof(&harness), proof, "a refused unlock proves no password");
+
+    // A logout came in between.
+    let derived = account.start_unlock().unwrap().derive(PASSWORD);
+    account.logout().unwrap();
+    assert_eq!(account.finish_unlock(derived).unwrap_err(), superseded_password("logged out"));
+    assert_eq!(account.status(), AccountStatus::LoggedOut { reason: None });
+}
+
+#[test]
+fn a_password_checked_against_an_earlier_account_proves_nothing() {
+    let harness = Harness::new("derived-check-stale");
+    let provider = FakeQuickUnlockProvider::new();
+    let mut account = harness.logged_in();
+    account.enable_quick_unlock(PASSWORD, &provider, &context()).unwrap();
+    harness.clock.advance(DAY);
+    let proof = stored_proof(&harness);
+
+    // A sync brought the user key wrapped under other KDF settings.
+    let derived = account.start_password_check().unwrap().derive(PASSWORD);
+    harness.remote.borrow_mut().set_iterations(STRONGER_ITERATIONS);
+    // A day on, the access token is renewed first.
+    harness.server.expect(Method::Post, TOKEN, 200, &tokens("access-2", Some("refresh-2"))).expect(
+        Method::Get,
+        SYNC,
+        200,
+        &harness.remote().sync(),
+    );
+    account.sync().unwrap();
+    assert_eq!(
+        account.finish_password_check(derived).unwrap_err(),
+        superseded_password("unlocked")
+    );
+    assert_eq!(stored_proof(&harness), proof, "a refused check proves no password");
+
+    let derived = account.start_password_check().unwrap().derive(PASSWORD);
+    account.lock();
+    assert_eq!(account.finish_password_check(derived).unwrap_err(), superseded_password("locked"));
+    assert_eq!(stored_proof(&harness), proof);
+
+    // With the account unchanged the same three steps prove the password.
+    let derived = account.start_password_check().unwrap().derive(PASSWORD);
+    account.finish_password_check(derived).unwrap();
+    assert_ne!(stored_proof(&harness), proof, "a proved password is recorded");
+    harness.server.assert_done();
+}
+
+#[test]
+fn starting_an_unlock_of_a_cache_that_is_gone_logs_out_and_drops_quick_unlock() {
+    let harness = Harness::new("derived-unlock-gone");
+    let provider = FakeQuickUnlockProvider::new();
+    let mut account = enrolled(&harness, &provider);
+    CacheDir::open(&harness.dir.0).unwrap().clear().unwrap();
+    assert_eq!(
+        account.start_unlock().map(drop).unwrap_err(),
+        AccountError::Cache { detail: "the cache is gone".into() }
+    );
+    assert_eq!(account.status(), AccountStatus::LoggedOut { reason: None });
+    assert_eq!(stored_entry(&harness), None);
+}
+
+#[test]
+fn password_tickets_and_their_results_are_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<UnlockTicket>();
+    assert_send::<DerivedUnlock>();
+    assert_send::<PasswordCheckTicket>();
+    assert_send::<DerivedPasswordCheck>();
+}
+
 #[test]
 fn enabling_works_locked_and_refuses_a_logged_out_account() {
     let harness = Harness::new("qu-enable-states");

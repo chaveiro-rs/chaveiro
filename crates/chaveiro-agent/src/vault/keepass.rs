@@ -53,9 +53,10 @@ use self::remembered::Remembered;
 use crate::diagnostics;
 use crate::unix_now;
 use crate::vault::{
-    FetchedVault, NewerCopyWatch, RevealedSecret, SyncError, VaultAccount, VaultDatabaseWriting,
-    VaultError, VaultFetch, VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey,
-    VaultState, VaultSync, VaultWarning, VaultWriting,
+    DerivedPassword, FetchedVault, NewerCopyWatch, PasswordDerive, PasswordFinishError,
+    RevealedSecret, SyncError, VaultAccount, VaultDatabaseWriting, VaultError, VaultFetch,
+    VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
+    VaultWarning, VaultWriting, foreign_derivation,
 };
 use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
@@ -521,6 +522,44 @@ fn password_is_in_key(location: &KeePassLocation, key: &CompositeKey) -> bool {
     })
 }
 
+/// What the derivation of an unlock brought back, for [`VaultAccount::finish_unlock`].
+struct DerivedDatabase {
+    generation: u64,
+    outcome: Result<ProvedDatabase, VaultError>,
+}
+
+/// A database a typed password opened, with the key that did it.
+struct ProvedDatabase {
+    key: CompositeKey,
+    opened: OpenedFile,
+    /// An empty password is no secret: it may have been tried as "none".
+    has_password: bool,
+}
+
+/// The database at `location`, read now and opened with what `password` can mean for it.
+/// Costs a key derivation for each meaning tried.
+fn open_with_password(
+    location: &KeePassLocation,
+    password: &str,
+) -> Result<ProvedDatabase, VaultError> {
+    let (bytes, stamp) = read_database_file(&location.database).map_err(VaultError::Unavailable)?;
+    let mut keys = candidate_keys(location, password)?.into_iter().peekable();
+    while let Some(key) = keys.next() {
+        match open_database(location, &bytes, stamp, &key) {
+            Ok(opened) => {
+                return Ok(ProvedDatabase { key, opened, has_password: !password.is_empty() });
+            }
+            // The other meaning of an empty password is still to try.
+            Err(OpenFailure::WrongKey) if keys.peek().is_some() => {}
+            Err(OpenFailure::WrongKey) => return Err(VaultError::WrongPassword),
+            Err(OpenFailure::Unavailable(reason)) => {
+                return Err(VaultError::Unavailable(reason));
+            }
+        }
+    }
+    Err(VaultError::WrongPassword)
+}
+
 impl VaultAccount for KeePassAccount {
     fn state(&self) -> VaultState {
         if self.unlocked.is_some() {
@@ -573,37 +612,38 @@ impl VaultAccount for KeePassAccount {
             .unwrap_or_default()
     }
 
-    fn unlock(&mut self, password: &str) -> Result<Vec<VaultWarning>, VaultError> {
+    fn start_unlock(&mut self) -> Result<PasswordDerive, VaultError> {
         if self.unlocked.is_some() {
             return Err(VaultError::Unavailable(
                 "(vault unlock): expected a locked vault | received: unlocked".to_owned(),
             ));
         }
-        let (bytes, stamp) =
-            read_database_file(&self.location.database).map_err(VaultError::Unavailable)?;
-        let mut keys = candidate_keys(&self.location, password)?.into_iter().peekable();
-        while let Some(key) = keys.next() {
-            match open_database(&self.location, &bytes, stamp, &key) {
-                Ok(opened) => {
-                    // Sealed first: an unlock that fails there changes nothing.
-                    let sealed = self
-                        .seal_read(opened, &key)
-                        .map_err(|error| VaultError::Unavailable(error.to_string()))?;
-                    self.generation += 1;
-                    // An empty password is no secret: it may have been tried as "none".
-                    self.password_in_key = !password.is_empty();
-                    self.password_proved(&key, true);
-                    return Ok(self.take_sealed(sealed));
-                }
-                // The other meaning of an empty password is still to try.
-                Err(OpenFailure::WrongKey) if keys.peek().is_some() => {}
-                Err(OpenFailure::WrongKey) => return Err(VaultError::WrongPassword),
-                Err(OpenFailure::Unavailable(reason)) => {
-                    return Err(VaultError::Unavailable(reason));
-                }
-            }
+        let (generation, location) = (self.generation, self.location.clone());
+        Ok(Box::new(move |password| {
+            let outcome = open_with_password(&location, password);
+            DerivedPassword::new(DerivedDatabase { generation, outcome })
+        }))
+    }
+
+    fn finish_unlock(
+        &mut self,
+        derived: DerivedPassword,
+    ) -> Result<Vec<VaultWarning>, PasswordFinishError> {
+        let DerivedDatabase { generation, outcome } =
+            derived.into_inner().ok_or_else(foreign_derivation)?;
+        if generation != self.generation || self.unlocked.is_some() {
+            let changed = "the database unlocked or changed since".to_owned();
+            return Err(PasswordFinishError::Superseded(changed));
         }
-        Err(VaultError::WrongPassword)
+        let ProvedDatabase { key, opened, has_password } = outcome?;
+        // Sealed first: an unlock that fails there changes nothing.
+        let sealed = self
+            .seal_read(opened, &key)
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?;
+        self.generation += 1;
+        self.password_in_key = has_password;
+        self.password_proved(&key, true);
+        Ok(self.take_sealed(sealed))
     }
 
     fn verify_password(&self, password: &str) -> Result<(), VaultError> {
