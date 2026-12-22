@@ -1501,7 +1501,13 @@ fn baseline_text(sandbox: &Sandbox) -> Option<String> {
 /// A daemon that ran with `gate = "confirm"` on `work`, unlocked it, and stopped: what a
 /// first session leaves behind.
 fn after_a_first_session(label: &str) -> Sandbox {
-    let sandbox = Sandbox::new(label, &format!("{HEADER}{}", work_section("work", "confirm")));
+    after_a_first_session_with(label, "")
+}
+
+/// [`after_a_first_session`] with `more` at the end of the file.
+fn after_a_first_session_with(label: &str, more: &str) -> Sandbox {
+    let file = format!("{HEADER}{}{more}", work_section("work", "confirm"));
+    let sandbox = Sandbox::new(label, &file);
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE)]);
     let first = start(&sandbox, &dialog);
     unlock_work(&first);
@@ -1585,11 +1591,15 @@ fn a_refused_loosened_file_keeps_the_stricter_policy_and_the_status_says_so() {
     );
 }
 
+/// The channel written out: without it, a pre-release build approves `beta`.
+const STABLE_UPDATE: &str = "[update]\nchannel = \"stable\"\n";
+const STABLE_IN_EFFECT: UpdateConfig =
+    UpdateConfig { check: true, channel: UpdateChannel::Stable, install: UpdateInstall::Ask };
 const LOOSE_UPDATE: &str = "[update]\nchannel = \"beta\"\ninstall = \"when-locked\"\n";
 
 #[test]
 fn an_update_table_that_loosens_at_restart_is_held_to_the_approved_one_until_it_is_approved() {
-    let sandbox = after_a_first_session("baseline-restart-update");
+    let sandbox = after_a_first_session_with("baseline-restart-update", STABLE_UPDATE);
     // While the agent was down a program of the user's chose the beta channel and
     // installing without a question.
     sandbox.write_config(&format!("{HEADER}{}{LOOSE_UPDATE}", work_section("work", "confirm")));
@@ -1601,8 +1611,8 @@ fn an_update_table_that_loosens_at_restart_is_held_to_the_approved_one_until_it_
 
     assert_eq!(
         second.state().config_in_effect().update,
-        UpdateConfig::default(),
-        "(update table served before the unlock): expected the approved defaults"
+        STABLE_IN_EFFECT,
+        "(update table served before the unlock): expected the approved settings"
     );
     // What `chaveiro update apply` reads from the status: the approved setting, while the
     // file already says otherwise.
@@ -1635,7 +1645,7 @@ fn an_update_table_that_loosens_at_restart_is_held_to_the_approved_one_until_it_
 
 #[test]
 fn a_refused_update_table_stays_at_the_approved_one() {
-    let sandbox = after_a_first_session("baseline-restart-update-refused");
+    let sandbox = after_a_first_session_with("baseline-restart-update-refused", STABLE_UPDATE);
     sandbox.write_config(&format!("{HEADER}{}{LOOSE_UPDATE}", work_section("work", "confirm")));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE), DialogAnswer::Deny]);
     let second = start(&sandbox, &dialog);
@@ -1647,8 +1657,8 @@ fn a_refused_update_table_stays_at_the_approved_one() {
     });
     assert_eq!(
         second.state().config_in_effect().update,
-        UpdateConfig::default(),
-        "(update table after the refusal): expected the approved defaults"
+        STABLE_IN_EFFECT,
+        "(update table after the refusal): expected the approved settings"
     );
     assert_eq!(
         status_of(&second).update_install.as_deref(),
@@ -1661,14 +1671,20 @@ fn a_refused_update_table_stays_at_the_approved_one() {
 fn a_record_from_before_the_update_table_reads_as_the_defaults_and_serializes_as_it_did() {
     // The MAC covers the record as it serializes now: a record written before `[update]`
     // existed has to come out byte for byte the same.
-    let before = Approved::of(&config_of(""), &[]);
+    // The channel is written out in both halves: what a file without one means depends on
+    // the version of the build, and a record must not.
+    let before = Approved::of(&config_of("[update]\nchannel = \"stable\"\n"), &[]);
     let text = serde_json::to_string(&before).unwrap();
     assert!(
         !text.contains("update"),
-        "(record at the defaults): expected no update key | received: {text}"
+        "(record on the stable channel): expected no update key | received: {text}"
     );
     let read: Approved = serde_json::from_str(&text).unwrap();
-    assert_eq!(read.settings().unwrap().update, UpdateConfig::default());
+    assert_eq!(
+        read.settings().unwrap().update,
+        UpdateConfig { channel: UpdateChannel::Stable, ..UpdateConfig::default() },
+        "(record without the table): expected the stable channel in every build"
+    );
     assert_eq!(serde_json::to_string(&read).unwrap(), text);
 
     let beta = Approved::of(&config_of("[update]\nchannel = \"beta\"\n"), &[]);
