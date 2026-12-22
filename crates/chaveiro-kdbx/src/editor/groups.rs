@@ -15,6 +15,8 @@ use crate::limits::ParseLimits;
 use crate::model::Uuid;
 use crate::tree::{Element, Node};
 
+mod digest;
+
 /// KeePass's standard folder icon.
 const FOLDER_ICON: u32 = 48;
 

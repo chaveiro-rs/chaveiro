@@ -10,6 +10,7 @@ use crate::test_support::{InnerStreamChoice, Kdbx4Writer, Protector, WriterKdf, 
 use crate::time::format_binary;
 use crate::variant::{Variant, encode};
 
+mod digest;
 mod formats;
 mod groups;
 mod settings;

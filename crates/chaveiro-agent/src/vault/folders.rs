@@ -17,6 +17,8 @@
 //! account's folders are made in the web vault: the account's write path has no folder
 //! write, and these requests say so rather than do nothing.
 
+use std::collections::BTreeSet;
+
 use chaveiro_core::audit::{AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::KeySource as ConfiguredSource;
 use chaveiro_prompt_proto as prompt;
@@ -25,8 +27,14 @@ use chaveiro_vault::model::ItemType;
 
 use super::commands::{logged_out, open_vault, unlock};
 use super::items::{Refusal, shown_name};
-use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
-use super::{FolderListing, FolderWrite, PlannedWrite, VaultSshKey, VaultState, selects};
+use super::write::{
+    SeenDeletion, Target, approve_about, check_deletes_as_shown, check_unlocked, write_event,
+    write_failure,
+};
+use super::{
+    CheckedWriteError, Deletion, FolderListing, FolderWrite, PlannedWrite, VaultSshKey, VaultState,
+    selects,
+};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -214,10 +222,19 @@ fn carry_out(
     check_change(wanted, &listings, &found, parent.as_ref())
         .map_err(|refusal| refuse(&target, refusal))?;
     let items = count(items_under(&listings, &found.id));
-    if matches!(wanted, Wanted::Remove { .. }) {
+    // What a removal takes, to compare with what it would take when it is written.
+    let shown = if matches!(wanted, Wanted::Remove { .. }) {
         check_no_entry_names(state, vault, &listings, &found)
             .map_err(|refusal| refuse(&target, refusal))?;
-    }
+        Some(contents_of(vault, &listings, &found.id).map_err(|refusal| refuse(&target, refusal))?)
+    } else {
+        None
+    };
+    // A delete for good leaves nothing to restore: what it takes is compared too.
+    let seen = deletes_for_good
+        .then(|| SeenDeletion::take(vault, wanted.operation(), Deletion::Folder(&found.id)))
+        .transpose()
+        .map_err(|refusal| refuse(&target, refusal))?;
 
     let action = match wanted {
         Wanted::Rename { name, .. } => prompt::Action::RenameFolder { to: (*name).to_owned() },
@@ -241,9 +258,51 @@ fn carry_out(
         Wanted::Remove { .. } => FolderWrite::Remove { id },
         Wanted::Restore { .. } => FolderWrite::Restore { id },
     };
-    let written = match vault.service.write(&PlannedWrite::Folder(write)) {
+    // The database may be changed and read again while the dialog is open: a removal takes
+    // only what the user approved, in the way they approved it.
+    let unchanged = |shown: &FolderContents| {
+        let removal = format!("{} {:?}", wanted.operation(), target.name);
+        let listings = vault.service.folders().map_err(|error| format!("({removal}): {error}"))?;
+        let Some(now) = listings
+            .iter()
+            .find(|folder| folder.id == found.id && !folder.trashed && folder.path == found.path)
+        else {
+            return Err(format!(
+                "({removal}): expected the folder where the dialog showed it | received: \
+                 renamed, moved or removed meanwhile; nothing was removed, run the command again"
+            ));
+        };
+        check_deletes_as_shown(vault, wanted.operation(), &target.name, deletes_for_good)?;
+        let contents =
+            contents_of(vault, &listings, &found.id).map_err(|refusal| refusal.error.message)?;
+        if contents != *shown {
+            return Err(format!(
+                "({removal}): expected the folder as the dialog showed it, {items} item(s) | \
+                 received: {} item(s) now, or other ones; nothing was removed, run it again to \
+                 see what it holds",
+                contents.count
+            ));
+        }
+        check_no_entry_names(state, vault, &listings, now)
+            .map_err(|refusal| refusal.error.message)?;
+        seen.as_ref().map_or(Ok(()), |seen| seen.check_unchanged(vault, wanted.operation()))
+    };
+    let plan = PlannedWrite::Folder(write);
+    let written = match &shown {
+        Some(shown) => vault.service.write_if_unchanged(&plan, &|| unchanged(shown)),
+        None => vault.service.write(&plan).map_err(CheckedWriteError::Write),
+    };
+    let written = match written {
         Ok(written) => written,
-        Err(error) => {
+        Err(CheckedWriteError::Changed(problem)) => {
+            state.audit.record(AuditEvent {
+                reason: Some("conflict".to_owned()),
+                approval: Some(approval.to_owned()),
+                ..write_event(caller, AuditOutcome::Refused, &target)
+            });
+            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
+        }
+        Err(CheckedWriteError::Write(error)) => {
             let keyring_problem = vault.service.keyring_problem();
             let (reason, failure) = write_failure(
                 wanted.operation(),
@@ -482,6 +541,43 @@ fn items_under(listings: &[FolderListing], id: &str) -> usize {
         .sum()
 }
 
+/// What a removal of a folder takes. Two folders can have one path, which is all an item
+/// names its folder by, so the count the folders give is compared with the ids.
+#[derive(Debug, PartialEq, Eq)]
+struct FolderContents {
+    /// The items in the folder and those below it, as the dialog counts them.
+    count: usize,
+    /// The ids of the items listed under their paths.
+    items: BTreeSet<String>,
+}
+
+/// The paths of folder `id` and of every folder below it, as an item names its folder.
+fn paths_under(listings: &[FolderListing], id: &str) -> Vec<String> {
+    listings
+        .iter()
+        .filter(|folder| folder.id == id || is_under(listings, &folder.id, id))
+        .map(|folder| folder.path.join("/"))
+        .collect()
+}
+
+/// Reads what folder `id` holds.
+fn contents_of(
+    vault: &OpenVault,
+    listings: &[FolderListing],
+    id: &str,
+) -> Result<FolderContents, Refusal> {
+    let paths = paths_under(listings, id);
+    let items = vault
+        .service
+        .items()
+        .map_err(|error| Refusal::new("unavailable", format!("(vault folder remove): {error}")))?
+        .into_iter()
+        .filter(|item| item.folder.as_ref().is_some_and(|folder| paths.contains(folder)))
+        .map(|item| item.id)
+        .collect();
+    Ok(FolderContents { count: items_under(listings, id), items })
+}
+
 /// Refuses removing a folder that holds an SSH key item a `[keys.<name>]` entry of this
 /// vault names: the removal takes the key out of service, and the entry, with the tighter
 /// policy it sets, would name nothing. The user changes the entry first, as for an item
@@ -497,11 +593,7 @@ fn check_no_entry_names(
         return Ok(());
     }
     // An item names its folder by the path of its group, as the listing does.
-    let paths: Vec<String> = listings
-        .iter()
-        .filter(|folder| folder.id == found.id || is_under(listings, &folder.id, &found.id))
-        .map(|folder| folder.path.join("/"))
-        .collect();
+    let paths = paths_under(listings, &found.id);
     let items = vault
         .service
         .items()

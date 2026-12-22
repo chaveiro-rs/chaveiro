@@ -26,8 +26,10 @@ use chaveiro_proto::{ControlError, ErrorCode, VaultKind, VaultTrashEmptied};
 
 use super::commands::open_vault;
 use super::items::Refusal;
-use super::write::{Target, approve_about, check_unlocked, write_event, write_failure};
-use super::{CheckedWriteError, PlannedWrite};
+use super::write::{
+    SeenDeletion, Target, approve_about, check_unlocked, write_event, write_failure,
+};
+use super::{CheckedWriteError, Deletion, PlannedWrite};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -52,6 +54,8 @@ pub(crate) fn empty(
     check_unlocked(vault).map_err(refuse)?;
     let shown = bin_contents(vault).map_err(refuse)?;
     let (items, folders) = (shown.items.len(), shown.folders.len());
+    // Ids stay when another program changes what an item holds: the content is compared too.
+    let seen = SeenDeletion::take(vault, OPERATION, Deletion::RecycleBin).map_err(refuse)?;
 
     let action = prompt::Action::EmptyTrash { items: count(items), folders: count(folders) };
     let approval = approve_about(
@@ -64,8 +68,8 @@ pub(crate) fn empty(
         &target,
     )?;
 
-    // What goes is what the dialog counted: another client's write or a reload of the file
-    // while the user read it must not add to it.
+    // What goes is what the dialog counted, as it was then: another client's write or a
+    // reload of the file while the user read it must not add to it or change it.
     let unchanged = || {
         let now = match bin_contents(vault) {
             Ok(now) => now,
@@ -76,7 +80,7 @@ pub(crate) fn empty(
             Err(refusal) => return Err(refusal.error.to_string()),
         };
         if now == shown {
-            return Ok(());
+            return seen.check_unchanged(vault, OPERATION);
         }
         Err(format!(
             "({OPERATION}): expected the recycle bin as the dialog counted it, {items} item(s) \
