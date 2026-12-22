@@ -30,7 +30,8 @@ use windows_sys::Win32::Security::{
     EqualSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_READ_ATTRIBUTES, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS,
+    SECURITY_IDENTIFICATION,
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Pipes::{
@@ -103,7 +104,14 @@ impl Shared {
         };
         if handle == INVALID_HANDLE_VALUE {
             let error = io::Error::last_os_error();
-            if first && error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+            // Access denied for a name whose pipe allows more instances, busy for one
+            // that allows no more.
+            if first
+                && matches!(
+                    error.raw_os_error().map(i32::cast_unsigned),
+                    Some(ERROR_ACCESS_DENIED | ERROR_PIPE_BUSY)
+                )
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
                     "(pipe name): expected an unused name | received: a pipe with that name exists",
@@ -380,18 +388,27 @@ pub(crate) enum OpenPipeError {
 /// Opens the pipe at `path` as a client, waiting up to `wait` while every instance is
 /// taken. The pipe returned is one the current user owns.
 pub(crate) fn open_pipe(path: &str, wait: Duration) -> Result<File, OpenPipeError> {
+    // SECURITY_IDENTIFICATION: the server may learn who connected, and may not act as
+    // that user.
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION);
+    let pipe = open_when_free(path, wait, &options)?;
+    ensure_owned_by_current_user(&pipe).map_err(OpenPipeError::Owner)?;
+    Ok(pipe)
+}
+
+/// Opens the pipe at `path` with `options`, waiting up to `wait` while every instance is
+/// taken. Whoever owns it: the caller checks, or sends nothing.
+fn open_when_free(
+    path: &str,
+    wait: Duration,
+    options: &OpenOptions,
+) -> Result<File, OpenPipeError> {
     let wide_path = wide(path);
     let deadline = Instant::now() + wait;
-    let pipe = loop {
-        // SECURITY_IDENTIFICATION: the server may learn who connected, and may not act as
-        // that user.
-        let opened = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(path);
-        match opened {
-            Ok(pipe) => break pipe,
+    loop {
+        match options.open(path) {
+            Ok(pipe) => return Ok(pipe),
             Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -405,9 +422,20 @@ pub(crate) fn open_pipe(path: &str, wait: Duration) -> Result<File, OpenPipeErro
             }
             Err(error) => return Err(OpenPipeError::Open(error)),
         }
-    };
-    ensure_owned_by_current_user(&pipe).map_err(OpenPipeError::Owner)?;
-    Ok(pipe)
+    }
+}
+
+/// How long [`server_process_id`] waits for a pipe whose instances are all taken.
+const HOLDER_WAIT: Duration = Duration::from_secs(1);
+
+/// The process that created the pipe `endpoint` names, whoever owns it, or `None` where
+/// the pipe cannot be opened. It connects, asks the kernel and hangs up: nothing is sent,
+/// and the server may not identify this process as the user.
+pub(super) fn server_process_id(endpoint: &Endpoint) -> Option<u32> {
+    let mut options = OpenOptions::new();
+    options.access_mode(FILE_READ_ATTRIBUTES).security_qos_flags(SECURITY_ANONYMOUS);
+    let pipe = open_when_free(&pipe_path(endpoint).ok()?, HOLDER_WAIT, &options).ok()?;
+    Stream::new(pipe).listener_process_id().ok()
 }
 
 /// Refuses a pipe created by anyone but the current user.
@@ -566,5 +594,46 @@ mod tests {
         };
         let _instance = squatter.create_instance(true).unwrap();
         assert_eq!(Listener::bind(&endpoint).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn name_taken_by_a_pipe_of_one_instance_is_reported_as_in_use() {
+        let endpoint = unique_endpoint("single");
+        let path = wide(&pipe_path(&endpoint).unwrap());
+        // SAFETY: the name is NUL-terminated; no security attributes are passed.
+        let instance = unsafe {
+            CreateNamedPipeW(
+                path.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                64,
+                64,
+                0,
+                ptr::null(),
+            )
+        };
+        assert_ne!(instance, INVALID_HANDLE_VALUE, "(one-instance pipe): expected it created");
+        // SAFETY: the call succeeded, so `instance` is open and this code owns it.
+        let _instance = unsafe { OwnedHandle::from_raw_handle(instance) };
+
+        let error = Listener::bind(&endpoint).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "(bind): received: {error}");
+    }
+
+    #[test]
+    fn the_server_of_a_pipe_is_found_without_sending_it_anything() {
+        let endpoint = unique_endpoint("server");
+        let listener = Listener::bind(&endpoint).unwrap();
+
+        assert_eq!(server_process_id(&endpoint), Some(std::process::id()));
+
+        let mut accepted = listener.accept().unwrap();
+        let mut received = Vec::new();
+        // The client hung up: the read ends, with nothing or with a broken pipe.
+        let _ = accepted.pipe.read_to_end(&mut received);
+        assert!(received.is_empty(), "(bytes from the look): expected none | {received:?}");
+        assert_eq!(server_process_id(&unique_endpoint("nobody")), None);
     }
 }

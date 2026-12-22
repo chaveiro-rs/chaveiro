@@ -428,6 +428,76 @@ fn a_serving_agent_lets_go_of_the_streams_it_was_started_with() {
     );
 }
 
+/// Windows PowerShell holding the pipe `name`, allowing `instances` of it (-1 for any
+/// number), until a client connects and leaves. It says `ready` once it holds the name,
+/// then how many bytes the client sent.
+#[cfg(windows)]
+struct PipeSquatter {
+    child: std::process::Child,
+    said: std::io::BufReader<std::process::ChildStdout>,
+}
+
+#[cfg(windows)]
+impl PipeSquatter {
+    fn hold(name: &str, instances: i32) -> Self {
+        let script = format!(
+            "$pipe = [IO.Pipes.NamedPipeServerStream]::new('{name}', 'InOut', {instances}); \
+             'ready'; $pipe.WaitForConnection(); \
+             $pipe.Read((New-Object byte[] 64), 0, 64); [void][Console]::In.ReadLine()"
+        );
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let mut child = Command::new(
+            Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+        let said = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut squatter = Self { child, said };
+        assert_eq!(squatter.line(), "ready", "(pipe squatter {name})");
+        squatter
+    }
+
+    fn line(&mut self) -> String {
+        use std::io::BufRead as _;
+        let mut line = String::new();
+        self.said.read_line(&mut line).unwrap();
+        line.trim().to_owned()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PipeSquatter {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pipe_name_another_program_holds_is_reported_with_its_name_and_pid() {
+    for (label, instances) in [("held-many", -1), ("held-one", 1)] {
+        let sandbox = Sandbox::new(label);
+        let mut squatter =
+            PipeSquatter::hold(&format!("{}-agent", sandbox.pipe_prefix()), instances);
+
+        let output = sandbox.run(&[]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "({label}: exit status): expected 1, not 3 | stderr: {stderr}"
+        );
+        let held = format!("received: held by powershell.exe (PID {})", squatter.child.id());
+        assert!(stderr.contains(&held), "({label}): expected {held:?} | received: {stderr}");
+        assert_eq!(squatter.line(), "0", "({label}: bytes the holder was sent): expected none");
+    }
+}
+
 #[test]
 fn a_config_path_that_does_not_exist_is_an_error_and_nothing_starts() {
     let sandbox = Sandbox::new("missing-config");

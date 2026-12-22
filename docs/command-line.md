@@ -20,6 +20,11 @@ It stays in the foreground and logs to standard error. A second copy exits with 
 and leaves the first one alone. `chaveiro stop`, `SIGTERM` and Ctrl+C all end it the same
 way: keys wiped, sockets removed, exit status 0.
 
+On Windows any program can create a pipe with the agent's name. The agent then does not
+start, exits with status 1 and names the program and its PID. It calls it another agent,
+with status 3, only when a chaveiro agent holds that pipe or the control pipe. To find out
+it connects and hangs up, and sends nothing.
+
 On Windows the agent starts its own program again, with no console, and serves from that
 second process, out of reach of the program that launched it
 ([why](security.md#the-agent-process)). The process you started exits once the second one

@@ -23,7 +23,7 @@ use chaveiro_i18n::{Language, LanguageCell};
 use chaveiro_platform::credentials;
 use chaveiro_platform::display::DisplayEnvironment;
 use chaveiro_platform::enclave_key::{EnclaveFailure, EnclaveKeys};
-use chaveiro_platform::ipc::Listener;
+use chaveiro_platform::ipc::{Listener, PipeHolder, pipe_holder};
 use chaveiro_platform::own_executable::ExecutableWatch;
 use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::system_log::SystemLog;
@@ -109,6 +109,13 @@ pub enum StartError {
     },
     /// Another daemon of this user is already listening.
     AlreadyRunning(Endpoint),
+    /// Another program holds the name of one of the agent's pipes (Windows).
+    NameTaken {
+        /// The endpoint.
+        endpoint: Endpoint,
+        /// Who holds it, where that can be told.
+        holder: Option<PipeHolder>,
+    },
     /// An endpoint could not be opened.
     Listen {
         /// The endpoint.
@@ -152,6 +159,16 @@ impl fmt::Display for StartError {
                     f,
                     "(agent endpoint {endpoint}): expected it to be free | received: a chaveiro agent is already running"
                 )
+            }
+            Self::NameTaken { endpoint, holder } => {
+                write!(
+                    f,
+                    "(agent endpoint {endpoint}): expected it to be free | received: held by "
+                )?;
+                match holder {
+                    Some(holder) => write!(f, "{holder}"),
+                    None => f.write_str("another program"),
+                }
             }
             Self::Listen { endpoint, error } => {
                 write!(f, "(endpoint {endpoint}): expected to listen | received: {error}")
@@ -1734,14 +1751,59 @@ fn prompter_program(config: &Config, home: &Path) -> PathBuf {
     crate::helpers::helper_beside_this_executable("chaveiro-prompt")
 }
 
-fn listen(endpoint: &Endpoint) -> Result<Listener, StartError> {
+/// Listens on `endpoint`, one of the endpoints of the agent whose control endpoint is
+/// `control`.
+fn listen(endpoint: &Endpoint, control: &Endpoint) -> Result<Listener, StartError> {
     Listener::bind(endpoint).map_err(|error| {
-        if error.kind() == io::ErrorKind::AddrInUse {
-            StartError::AlreadyRunning(endpoint.clone())
+        if error.kind() != io::ErrorKind::AddrInUse {
+            return StartError::Listen { endpoint: endpoint.clone(), error };
+        }
+        // A Unix socket is only ever found in use under chaveiro's own lock.
+        if cfg!(windows) {
+            name_in_use(endpoint, control, &pipe_holder, &own_program_name())
         } else {
-            StartError::Listen { endpoint: endpoint.clone(), error }
+            StartError::AlreadyRunning(endpoint.clone())
         }
     })
+}
+
+/// The program name of an installed agent.
+const AGENT_PROGRAM_NAME: &str = "chaveiro-agent.exe";
+
+/// The file name of the program this process runs.
+fn own_program_name() -> String {
+    let program = std::env::current_exe().ok();
+    program
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(|| AGENT_PROGRAM_NAME.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+
+/// Whether `holder` is a chaveiro agent: it runs the installed program, or the one this
+/// agent runs.
+fn is_agent(holder: &PipeHolder, own_program: &str) -> bool {
+    holder.program.as_deref().is_some_and(|program| {
+        program.eq_ignore_ascii_case(AGENT_PROGRAM_NAME)
+            || program.eq_ignore_ascii_case(own_program)
+    })
+}
+
+/// Why a pipe name in use stops the start: a chaveiro agent is running, when one holds the
+/// name or the control pipe, and otherwise another program has the name. `holder_of`
+/// looks without sending anything.
+fn name_in_use(
+    endpoint: &Endpoint,
+    control: &Endpoint,
+    holder_of: &dyn Fn(&Endpoint) -> Option<PipeHolder>,
+    own_program: &str,
+) -> StartError {
+    let holder = holder_of(endpoint);
+    let agent = |holder: &PipeHolder| is_agent(holder, own_program);
+    if holder.as_ref().is_some_and(agent) || holder_of(control).as_ref().is_some_and(agent) {
+        StartError::AlreadyRunning(endpoint.clone())
+    } else {
+        StartError::NameTaken { endpoint: endpoint.clone(), holder }
+    }
 }
 
 /// Runs `serve` on `listener` on a thread of its own. A listener that gives up ends the
@@ -1839,9 +1901,11 @@ impl Daemon {
 
         // Bind first: it is what tells a second daemon from the first, before either
         // touches the audit log.
-        let agent_listener = listen(&options.paths.agent)?;
-        let wsl_listener = options.paths.wsl.as_ref().map(listen).transpose()?;
-        let control_listener = listen(&options.paths.control)?;
+        let control = &options.paths.control;
+        let agent_listener = listen(&options.paths.agent, control)?;
+        let wsl_listener =
+            options.paths.wsl.as_ref().map(|wsl| listen(wsl, control)).transpose()?;
+        let control_listener = listen(control, control)?;
 
         let audit_path = options.paths.audit_log();
         // Before this run writes to it.
@@ -3683,6 +3747,50 @@ pub(crate) mod tests {
         let error = Daemon::start(&sandbox.options).unwrap_err();
         assert!(matches!(error, StartError::AlreadyRunning(_)), "received: {error}");
         assert!(error.to_string().contains("already running"));
+    }
+
+    #[test]
+    fn a_pipe_name_in_use_is_an_agent_only_where_an_agent_holds_it_or_the_control_pipe() {
+        let endpoint = Endpoint::NamedPipe("held-agent".to_owned());
+        let control = Endpoint::NamedPipe("held-control".to_owned());
+        let held_by = |program: Option<&str>| {
+            program.map(|program| PipeHolder {
+                process_id: 41,
+                program: (!program.is_empty()).then(|| program.to_owned()),
+            })
+        };
+        let outcome = |holder: Option<&str>, on_control: Option<&str>| {
+            let holder_of =
+                |asked: &Endpoint| held_by(if *asked == endpoint { holder } else { on_control });
+            name_in_use(&endpoint, &control, &holder_of, "own.exe")
+        };
+        for (holder, on_control) in [
+            (Some("chaveiro-agent.exe"), None),
+            (Some("Chaveiro-Agent.EXE"), None),
+            (Some("own.exe"), None),
+            (None, Some("chaveiro-agent.exe")),
+            (Some("other.exe"), Some("chaveiro-agent.exe")),
+        ] {
+            let error = outcome(holder, on_control);
+            assert!(
+                matches!(error, StartError::AlreadyRunning(_)),
+                "({holder:?}, control {on_control:?}): expected an agent | received: {error}"
+            );
+        }
+        for (holder, on_control, named) in [
+            (Some("other.exe"), None, "other.exe (PID 41)"),
+            (Some("other.exe"), Some("other.exe"), "other.exe (PID 41)"),
+            (Some(""), None, "the program with PID 41"),
+            (None, None, "another program"),
+        ] {
+            assert_eq!(
+                outcome(holder, on_control).to_string(),
+                format!(
+                    "(agent endpoint {endpoint}): expected it to be free | received: held by \
+                     {named}"
+                )
+            );
+        }
     }
 
     #[test]
