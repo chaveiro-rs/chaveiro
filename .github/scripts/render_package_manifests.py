@@ -84,7 +84,7 @@ def require_stable(version: str) -> None:
     if um.channel_of(version) != "stable":
         raise um.fail(
             "version",
-            "a stable release such as 0.2.0; a pre-release has no MSI and no package-manager "
+            "a stable release such as 0.2.0; a pre-release has no package-manager "
             "rule for its suffix",
             repr(version),
         )

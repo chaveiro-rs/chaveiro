@@ -1,20 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Installs an MSI quietly, checks what it left, reinstalls it over a running agent to see the
-# installer stop it, and uninstalls it. Run it elevated, on a machine where chaveiro is not
+# installer stop it, upgrades it to a second MSI and uninstalls that. Run it elevated, on a machine where chaveiro is not
 # installed and no agent of your account runs: it uses the real %ProgramFiles%\chaveiro, the
 # machine PATH and your account's control pipe, and leaves them as it found them.
 #
-#   smoke-msi.ps1 -Msi chaveiro.msi -Version 0.1.0
+#   smoke-msi.ps1 -Msi chaveiro.msi -Version 0.1.0-rc.1 -NextMsi next.msi -NextVersion 0.1.0-rc.2
+#
+# The second MSI has the same three numbers in its version, as the next candidate and the
+# release have. Windows Installer decides which files to copy before it removes the old
+# product, so an upgrade that leaves the version as it is could end with a file missing.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Msi,
     # The version every program must print.
-    [Parameter(Mandatory)] [string] $Version
+    [Parameter(Mandatory)] [string] $Version,
+    # An MSI built from the same programs, and the version of its install receipt.
+    [Parameter(Mandatory)] [string] $NextMsi,
+    [Parameter(Mandatory)] [string] $NextVersion
 )
 
 $ErrorActionPreference = 'Stop'
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
+$NextMsi = (Resolve-Path -LiteralPath $NextMsi).Path
+# What an MSI can carry of the version: its three numbers.
+$msiVersion = $Version.Split('-')[0]
 $installDirectory = Join-Path $env:ProgramFiles 'chaveiro'
 $logDirectory = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 $programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl')
@@ -71,6 +81,24 @@ function Get-UpgradeRows([string] $msi) {
     return $rows
 }
 
+# The receipt `chaveiro update` reads: this install came from the MSI of `version`.
+function Test-Receipt([string] $version) {
+    $receiptPath = Join-Path $installDirectory 'install-receipt.json'
+    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
+        Fail 'install receipt' "install-receipt.json in $installDirectory" 'missing'
+    }
+    $text = (Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8).Trim()
+    $receipt = $text | ConvertFrom-Json
+    if ($receipt.schema -ne 1 -or $receipt.kind -ne 'msi' -or $receipt.version -ne $version -or $receipt.target -notmatch '-pc-windows-msvc$') {
+        Fail 'install receipt' "schema 1, kind msi, version $version, a windows-msvc target" $text
+    }
+}
+
+# The installs of chaveiro that Windows lists in Apps & features.
+function Get-RegisteredInstalls {
+    @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'chaveiro' })
+}
+
 function Get-MachinePathEntries {
     $path = (Get-ItemProperty -Path $machinePathKey -Name Path).Path
     return $path -split ';' | Where-Object { $_ }
@@ -90,14 +118,16 @@ if (Test-OnMachinePath) {
 # and not sit beside it: the row that finds the older products has to include this version.
 $msidbUpgradeAttributesVersionMaxInclusive = 0x200
 $replacesSameVersion = Get-UpgradeRows $Msi | Where-Object {
-    $_.VersionMax -eq $Version -and ($_.Attributes -band $msidbUpgradeAttributesVersionMaxInclusive)
+    $_.VersionMax -eq $msiVersion -and ($_.Attributes -band $msidbUpgradeAttributesVersionMaxInclusive)
 }
 if (-not $replacesSameVersion) {
-    Fail 'MSI upgrade table' "a row for products up to and including $Version (AllowSameVersionUpgrades)" ((Get-UpgradeRows $Msi | ForEach-Object { "max=$($_.VersionMax) attributes=$($_.Attributes)" }) -join '; ')
+    Fail 'MSI upgrade table' "a row for products up to and including $msiVersion (AllowSameVersionUpgrades)" ((Get-UpgradeRows $Msi | ForEach-Object { "max=$($_.VersionMax) attributes=$($_.Attributes)" }) -join '; ')
 }
 $runValueBefore = (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).'chaveiro-agent'
 
 $installed = $false
+# The MSI that is installed, for the uninstall.
+$current = $Msi
 try {
     Invoke-Msiexec 'install' @('/i', "`"$Msi`"")
     $installed = $true
@@ -119,15 +149,7 @@ try {
             Fail 'documents' "$document in $installDirectory" 'missing'
         }
     }
-    # The receipt `chaveiro update` reads: this install came from the MSI.
-    $receiptPath = Join-Path $installDirectory 'install-receipt.json'
-    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
-        Fail 'install receipt' "install-receipt.json in $installDirectory" 'missing'
-    }
-    $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($receipt.schema -ne 1 -or $receipt.kind -ne 'msi' -or $receipt.version -ne $Version -or $receipt.target -notmatch '-pc-windows-msvc$') {
-        Fail 'install receipt' "schema 1, kind msi, version $Version, a windows-msvc target" ((Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8).Trim())
-    }
+    Test-Receipt $Version
 
     if (-not (Test-OnMachinePath)) {
         Fail 'machine PATH after the install' "an entry for $installDirectory" ((Get-MachinePathEntries) -join ';')
@@ -214,10 +236,28 @@ try {
     if ($writable) {
         Fail 'install directory access' 'no write right for BUILTIN\Users' ($writable | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" })
     }
+
+    # The upgrade from one candidate to the next: the new product replaces the old one, with
+    # every file there and the receipt of the new version.
+    $before = @(Get-ChildItem -LiteralPath $installDirectory | ForEach-Object { $_.Name } | Sort-Object)
+    Invoke-Msiexec 'upgrade' @('/i', "`"$NextMsi`"")
+    $current = $NextMsi
+    $after = @(Get-ChildItem -LiteralPath $installDirectory | ForEach-Object { $_.Name } | Sort-Object)
+    if (($after -join ', ') -ne ($before -join ', ')) {
+        Fail 'files after the upgrade' ($before -join ', ') ($after -join ', ')
+    }
+    Test-Receipt $NextVersion
+    $registered = Get-RegisteredInstalls
+    if ($registered.Count -ne 1) {
+        Fail 'installs registered after the upgrade' 'one' "$($registered.Count): $(($registered | ForEach-Object { $_.PSChildName }) -join ', ')"
+    }
+    if (-not (Test-OnMachinePath)) {
+        Fail 'machine PATH after the upgrade' "an entry for $installDirectory" ((Get-MachinePathEntries) -join ';')
+    }
 }
 finally {
     if ($installed) {
-        Invoke-Msiexec 'uninstall' @('/x', "`"$Msi`"")
+        Invoke-Msiexec 'uninstall' @('/x', "`"$current`"")
     }
 }
 

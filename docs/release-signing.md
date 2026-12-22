@@ -31,9 +31,8 @@ protects against.
    building, unless its `release` run built every target and succeeded on the pull
    request's head; a bump pushed straight to `main` fails it too. A tag with a pre-release suffix (`v0.2.0-beta.1`) drafts a pre-release on the
    `beta` channel; any other tag is `stable`. The tag must equal `v` plus the workspace
-   version in `Cargo.toml`. A pre-release has no Windows MSI, because an MSI version cannot
-   carry the suffix: its draft holds the archives, and the Windows zip is what the beta
-   channel offers there.
+   version in `Cargo.toml`. The MSI of a pre-release has the three numbers for its version
+   (`0.2.0` for `0.2.0-beta.1`), since an MSI version cannot carry the suffix.
 2. The `release` workflow builds every target, attests the archives and drafts the release
    with the archives, `SHA256SUMS`, `update-manifest.json` and the notes. Read the notes and
    the manifest in the draft.

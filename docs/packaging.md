@@ -13,8 +13,7 @@ No workflow here has a token for a tap, the AUR or winget-pkgs, and none is mean
 
 Each one installs the release's own files: the `.dmg` (Homebrew), the Linux `.tar.gz` (AUR)
 and the `.msi` (winget). The hashes come from the release's `SHA256SUMS`. Only a stable
-release is rendered: the MSI of a pre-release does not exist, and none of the three has a
-use for the suffix.
+release is rendered: none of the three carries pre-releases.
 
 ## Render the files
 

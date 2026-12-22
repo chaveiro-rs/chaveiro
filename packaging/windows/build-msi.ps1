@@ -10,8 +10,10 @@
 # `wix extension add --global WixToolset.Util.wixext/6.0.2`.
 [CmdletBinding()]
 param(
-    # The workspace version. An MSI version has three numeric fields, so a pre-release
-    # suffix cannot be carried and is refused rather than dropped.
+    # The workspace version. An MSI version has three numeric fields, so 0.1.0-rc.1 makes an
+    # MSI of version 0.1.0; the programs and the install receipt keep the whole version. The
+    # MSIs of 0.1.0-rc.1, 0.1.0-rc.2 and 0.1.0 therefore replace each other in any order
+    # (AllowSameVersionUpgrades in chaveiro.wxs): only `chaveiro update` tells which is newer.
     [Parameter(Mandatory)] [string] $Version,
     [Parameter(Mandatory)] [ValidateSet('x64', 'arm64')] [string] $Architecture,
     # The directory of the unpacked release archive: the five programs and the documents.
@@ -22,9 +24,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Windows Installer reads the first three fields: major and minor up to 255, build up to 65535.
-if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
-    throw "(MSI version): expected major.minor.build with major and minor up to 255 and build up to 65535, no pre-release suffix | received: $Version"
+if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})(-[0-9A-Za-z.-]+)?$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
+    throw "(MSI version): expected major.minor.build with major and minor up to 255 and build up to 65535, with an optional pre-release suffix | received: $Version"
 }
+$msiVersion = $Version.Split('-')[0]
 
 $programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl') | ForEach-Object { "$_.exe" }
 $files = $programs + @('LICENSE', 'README.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt')
@@ -59,7 +62,7 @@ try {
         -pdbtype none `
         -ext WixToolset.UI.wixext `
         -ext WixToolset.Util.wixext `
-        -d "Version=$Version" `
+        -d "Version=$msiVersion" `
         -d "BinDir=$((Resolve-Path -LiteralPath $ProgramsDir).Path)" `
         -d "LicenseRtf=$rtfPath" `
         -d "ReceiptJson=$receiptPath" `

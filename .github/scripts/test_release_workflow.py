@@ -11,10 +11,6 @@ from pathlib import Path
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "release.yml"
 CI_WORKFLOW = WORKFLOW.with_name("ci.yml")
 
-# Jobs that are skipped for some tags. A job that needs one of them, directly or through
-# another job, is skipped with it unless its own `if` has a status function.
-SKIPPABLE = {"msi"}
-
 
 def jobs_of(text: str) -> dict[str, dict]:
     """{job: {"needs": [...], "if": str | None}} read from the top level of `jobs:`."""
@@ -45,20 +41,6 @@ def job_text(text: str, name: str) -> str:
     return match.group(0)
 
 
-def needs_skippable(jobs: dict[str, dict], name: str, seen: frozenset = frozenset()) -> bool:
-    """Whether `name` needs a skippable job, directly or through the jobs it needs."""
-    if name in seen:
-        return False
-    return any(
-        need in SKIPPABLE or needs_skippable(jobs, need, seen | {name})
-        for need in jobs[name]["needs"]
-    )
-
-
-def has_status_function(condition: str | None) -> bool:
-    return condition is not None and re.search(r"!cancelled\(\)|always\(\)|!failure\(\)", condition) is not None
-
-
 class ReleaseWorkflowTest(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text(encoding="utf-8")
@@ -68,22 +50,25 @@ class ReleaseWorkflowTest(unittest.TestCase):
         for name in ("version", "build", "msi", "assemble", "draft-release"):
             self.assertIn(name, self.jobs, f"(release.yml jobs): expected {name} | received: {sorted(self.jobs)}")
 
-    def test_a_job_below_a_skippable_job_runs_when_that_job_is_skipped(self):
-        # Without a status function in its `if`, GitHub adds `success()`, and a skipped
-        # `needs` entry skips the job: a pre-release would be built and never drafted.
-        for name in self.jobs:
-            if needs_skippable(self.jobs, name):
-                condition = self.jobs[name]["if"]
-                self.assertTrue(
-                    has_status_function(condition),
-                    f"(release.yml job {name}): expected an `if` with !cancelled() because it needs "
-                    f"{sorted(SKIPPABLE)} | received: {condition!r}",
-                )
+    def test_every_version_builds_every_package(self):
+        # A skipped job skips the jobs that need it, so a condition on one of these would
+        # leave a tag, or only a pre-release, with no draft and a green run.
+        for name in ("version", "notices", "build", "msi", "linux-packages", "linux-package-smoke", "assemble"):
+            condition = self.jobs[name]["if"]
+            self.assertIsNone(condition, f"(release.yml job {name}): expected no `if` | received: {condition!r}")
+        self.assertIn("msi", self.jobs["assemble"]["needs"])
 
-    def test_the_msi_job_is_skipped_for_a_version_with_a_suffix(self):
-        condition = self.jobs["msi"]["if"] or ""
-        self.assertIn("contains(needs.version.outputs.version, '-')", condition)
-        self.assertIn("!", condition.split("contains", 1)[0])
+    def test_the_draft_is_made_for_a_tag_only(self):
+        self.assertEqual(
+            self.jobs["draft-release"]["if"],
+            "${{ github.event_name == 'push' && github.ref_type == 'tag' }}",
+        )
+        self.assertIn("assemble", self.jobs["draft-release"]["needs"])
+
+    def test_the_msi_is_upgraded_to_one_of_the_same_three_numbers(self):
+        msi = job_text(self.text, "msi")
+        for part in ("-NextMsi", "-NextVersion", "$env:VERSION.Split('-')[0] + '-smoke.1'"):
+            self.assertIn(part, msi, f"(msi job): expected {part} | received: none")
 
     def test_the_build_matrix_comes_from_the_version_job(self):
         # A job-level `if` cannot read `matrix`, so a pull request drops Intel macOS through
@@ -136,12 +121,6 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("for target in aarch64-apple-darwin x86_64-apple-darwin; do", assemble)
         self.assertIn("FULL: ${{ needs.version.outputs.full }}", assemble)
         self.assertIn('[[ "$FULL" == true ]]', assemble)
-
-    def test_the_draft_still_waits_for_the_assembled_release(self):
-        self.assertIn("assemble", self.jobs["draft-release"]["needs"])
-        condition = self.jobs["draft-release"]["if"] or ""
-        for part in ("needs.assemble.result == 'success'", "github.event_name == 'push'", "github.ref_type == 'tag'"):
-            self.assertIn(part, condition, f"(draft-release if): expected {part} | received: {condition!r}")
 
 
 if __name__ == "__main__":

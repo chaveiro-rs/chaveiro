@@ -503,11 +503,10 @@ jobs:
   # the v7 EULA gate (`wix eula accept`), which a maintainer must accept for the project.
   # The smoke test installs the MSI on the runner itself, quietly, and uninstalls it.
   #
-  # A pre-release version (`0.2.0-beta.1`) has no MSI: an MSI version has three numeric
-  # fields and cannot carry the suffix, so the job is skipped and the release ships the
-  # archives alone. `assemble` runs either way.
+  # A pre-release (`0.2.0-beta.1`) has one too, of version 0.2.0: an MSI version has three
+  # numeric fields. The smoke test upgrades it to a second MSI of that same version, which is
+  # what the step to the next candidate and to the release is for Windows Installer.
   msi:
-    if: ${{ !contains(needs.version.outputs.version, '-') }}
     needs: [version, build]
     strategy:
       fail-fast: false
@@ -559,8 +558,15 @@ jobs:
           packaging/windows/build-msi.ps1 -Version $env:VERSION -Architecture ${{ matrix.arch }} `
             -ProgramsDir "$unpacked\$env:NAME" -Output "dist\$env:NAME.msi"
           Get-ChildItem dist
+          # Only for the upgrade of the smoke test, so it stays out of dist.
+          $next = $env:VERSION.Split('-')[0] + '-smoke.1'
+          packaging/windows/build-msi.ps1 -Version $next -Architecture ${{ matrix.arch }} `
+            -ProgramsDir "$unpacked\$env:NAME" -Output "$env:RUNNER_TEMP\next.msi"
+          "NEXT_VERSION=$next" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Smoke test the MSI
-        run: packaging/windows/smoke-msi.ps1 -Msi "dist\$env:NAME.msi" -Version $env:VERSION
+        run: >-
+          packaging/windows/smoke-msi.ps1 -Msi "dist\$env:NAME.msi" -Version $env:VERSION
+          -NextMsi "$env:RUNNER_TEMP\next.msi" -NextVersion $env:NEXT_VERSION
       # Pull requests from forks get no OIDC token, so they cannot attest.
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -711,10 +717,6 @@ jobs:
 
   # Checksums and notes for the release, kept as an artifact so a dry run shows them too.
   assemble:
-    # `msi` is skipped for a pre-release, which would skip this job too; a failure or a
-    # cancellation of any job it needs still stops it. The Linux packages are built for
-    # every version, pre-releases included, so they must have succeeded.
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.linux-packages.result == 'success' && needs.linux-package-smoke.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.msi.result) }}
     needs: [version, build, msi, linux-packages, linux-package-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -743,13 +745,12 @@ jobs:
       - name: Checksums
         working-directory: release
         run: |
-          # A pre-release has no MSI: the pattern then matches nothing and is left out.
-          shopt -s nullglob
-          # A release does, and a skipped `msi` job must not slip through as a pre-release.
-          if [[ "$VERSION" != *-* && -z "$(compgen -G 'chaveiro-*.msi')" ]]; then
-            echo "::error::(MSI): expected one for each Windows target of the release $VERSION | received: none"
-            exit 1
-          fi
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            if [[ ! -f "chaveiro-$VERSION-$target.msi" ]]; then
+              echo "::error::(MSI): expected chaveiro-$VERSION-$target.msi | received: $(compgen -G 'chaveiro-*.msi' | paste -s -d ' ' - || true)"
+              exit 1
+            fi
+          done
           # A run the `version` job marked full holds both disk images, whatever matrix it
           # published: a tag must not draft a release without the Intel one.
           if [[ "$FULL" == true ]]; then
@@ -781,7 +782,7 @@ jobs:
       # rendered from its checksums and the ProductCode of each MSI. They are an artifact of
       # the run and not assets of the draft: sign-release.sh holds the draft to the files
       # SHA256SUMS and the attestations cover, and what a tap or the AUR installs is theirs
-      # to check. A full run of a stable version only: a pre-release has no MSI, and a run
+      # to check. A full run of a stable version only: none of the three carries pre-releases, and a run
       # without Intel macOS has no second disk image. A problem here does not hold back the
       # release itself; the maintainer renders again after fixing the script.
       - name: Package manager files
@@ -836,9 +837,7 @@ jobs:
 
   # The only job that can write to the repository, and it runs only for a tag.
   draft-release:
-    # A status function, so the skipped `msi` of a pre-release does not skip this job
-    # through `assemble`; it still needs `assemble` to have succeeded.
-    if: ${{ !cancelled() && needs.assemble.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [version, assemble]
     runs-on: ubuntu-latest
     timeout-minutes: 10
