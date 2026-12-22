@@ -29,6 +29,7 @@ use chaveiro_proto::{
 
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
+use crate::policy_edit::LoadedFile;
 use crate::reload_approval::{
     LooseningVerdict, PrompterCounts, approve_loosening, approves_with_a_click,
 };
@@ -204,45 +205,13 @@ pub(crate) fn set_settings(
     wanted: &[chaveiro_proto::SettingEdit],
 ) -> Response {
     let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let file = config_file(state);
-    let path = file.path().display().to_string();
-    let before = match file.read() {
-        Ok(text) => text,
-        Err(error) => {
-            return refused(
-                ErrorCode::Failed,
-                "config-unreadable",
-                format!(
-                    "({path}): expected a configuration file the agent may rewrite | received: \
-                     {error}"
-                ),
-            );
-        }
+    let loaded = match LoadedFile::checked(state, config_file(state), "change the settings again") {
+        Ok(loaded) => loaded,
+        Err(refused) => return Response::Error(refused.error),
     };
-    if before != state.config_text() {
-        return refused(
-            ErrorCode::Failed,
-            "config-changed",
-            format!(
-                "({path}): expected the configuration the agent loaded | received: a file \
-                 edited since; nothing was written. Run `chaveiro reload` to load it, then \
-                 change the settings again"
-            ),
-        );
-    }
-    if state.file_is_held_back() {
-        return refused(
-            ErrorCode::Failed,
-            "config-not-approved",
-            format!(
-                "({path}): expected a configuration the user approved | received: a file that \
-                 loosens what was approved before the agent started; nothing was written. Run \
-                 `chaveiro reload` to be asked about it, then change the settings again"
-            ),
-        );
-    }
+    let path = &loaded.path;
     let edits: Vec<SettingEdit> = wanted.iter().map(core_edit).collect();
-    let rewrite = match rewrite_settings(before.as_deref().unwrap_or_default(), &edits) {
+    let rewrite = match rewrite_settings(loaded.text(), &edits) {
         Ok(rewrite) => rewrite,
         Err(error) => {
             let (code, reason) = match &error {
@@ -341,7 +310,7 @@ pub(crate) fn set_settings(
 
     // The dialog may have stayed open a while: the file is checked again just before it is
     // replaced. Each way out is recorded once, with what became of the change.
-    if file.read().ok() != Some(before) {
+    if !loaded.is_unchanged().unwrap_or(false) {
         record_settings(
             state,
             caller,
@@ -359,7 +328,7 @@ pub(crate) fn set_settings(
             ),
         );
     }
-    if let Err(error) = file.replace(&rewrite.text) {
+    if let Err(error) = loaded.file.replace(&rewrite.text) {
         record_settings(
             state,
             caller,

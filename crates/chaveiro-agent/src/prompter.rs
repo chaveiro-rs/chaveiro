@@ -22,7 +22,7 @@ use chaveiro_platform::display::{self, DisplayEnvironment};
 use chaveiro_platform::process::{ChildProcess, ChildRequest, ChildStdio};
 use chaveiro_prompt_proto::{self as proto, PromptRequest, PromptResponse, Verdict};
 use chaveiro_proto::WipingBufReader;
-use chaveiro_ssh::agent::{Approver, AskOutcome};
+use chaveiro_ssh::agent::{Approver, AskOutcome, PrompterSupports};
 
 use crate::diagnostics;
 use crate::helpers::HelperGuard;
@@ -291,28 +291,18 @@ impl Approver for ProcessApprover {
         }
     }
 
-    /// Only the bundled prompter knows the check, and it runs Windows Hello only on
-    /// Windows. Another program would refuse the request that carries it.
-    fn runs_quick_unlock(&self) -> bool {
-        self.bundled && cfg!(windows)
-    }
-
-    /// Only the bundled prompter knows the line, and it shows it wherever the daemon runs
-    /// the check: on Windows the dialog's, on a Mac the daemon's own Touch ID.
-    fn shows_quick_unlock_notice(&self) -> bool {
-        self.bundled && cfg!(any(windows, target_os = "macos"))
-    }
-
-    /// Only the bundled prompter knows the button of a check the daemon runs, and the daemon
-    /// runs one only where Touch ID is: on a Mac. Another program would refuse the request
-    /// that carries it.
-    fn offers_daemon_quick_unlock(&self) -> bool {
-        self.bundled && cfg!(target_os = "macos")
-    }
-
-    /// Only the bundled prompter shows the vault a request is about.
-    fn names_vaults(&self) -> bool {
-        self.bundled
+    /// Only the bundled prompter knows the optional parts: another program would refuse a
+    /// request that carries one.
+    fn supports(&self) -> PrompterSupports {
+        PrompterSupports {
+            // The dialog runs Windows Hello on Windows only.
+            quick_unlock_check: self.bundled && cfg!(windows),
+            // Shown wherever the check is: the dialog's, or the daemon's own Touch ID.
+            quick_unlock_notice: self.bundled && cfg!(any(windows, target_os = "macos")),
+            // The daemon runs a check itself only where Touch ID is.
+            daemon_quick_unlock: self.bundled && cfg!(target_os = "macos"),
+            vault_names: self.bundled,
+        }
     }
 
     fn ask(
@@ -634,15 +624,24 @@ mod tests {
             scripted_prompter(),
             Box::new(|| DisplayEnvironment::Inherited),
         );
-        assert!(!configured.runs_quick_unlock(), "(configured prompter): expected no check");
+        assert_eq!(
+            configured.supports(),
+            PrompterSupports::default(),
+            "(configured prompter): expected no optional part, so no check"
+        );
         let bundled = ProcessApprover::with_display(
             scripted_prompter(),
             Box::new(|| DisplayEnvironment::Inherited),
         )
         .bundled();
         assert_eq!(
-            bundled.runs_quick_unlock(),
-            cfg!(windows),
+            bundled.supports(),
+            PrompterSupports {
+                quick_unlock_check: cfg!(windows),
+                quick_unlock_notice: cfg!(any(windows, target_os = "macos")),
+                daemon_quick_unlock: cfg!(target_os = "macos"),
+                vault_names: true,
+            },
             "(bundled prompter): expected the check on Windows only"
         );
     }
@@ -667,7 +666,7 @@ mod tests {
     /// An approver over a copy of the scripted prompter in `directory`, guarded by what the
     /// copy is now, and the audit log the guard writes to.
     fn guarded_copy_of_the_scripted_prompter(
-        directory: &crate::test_support::TestDirectory,
+        directory: &crate::test_support::ScratchDirectory,
     ) -> (ProcessApprover, PathBuf, Arc<crate::helpers::tests::CollectedAudit>) {
         use chaveiro_core::audit::AuditSink;
 
@@ -693,7 +692,7 @@ mod tests {
     /// A guarded copy of the scripted prompter whose attachments `tracing` tells, started
     /// as the bundled dialog when `bundled`.
     fn traced_copy_of_the_scripted_prompter(
-        directory: &crate::test_support::TestDirectory,
+        directory: &crate::test_support::ScratchDirectory,
         tracing: &Arc<crate::helpers::tests::FakeProcessTracing>,
         bundled: bool,
     ) -> (ProcessApprover, Arc<crate::helpers::tests::CollectedAudit>) {
@@ -723,7 +722,7 @@ mod tests {
     fn an_answer_from_a_dialog_with_a_program_attached_is_refused_and_audited() {
         use crate::helpers::tests::FakeProcessTracing;
 
-        let directory = crate::test_support::TestDirectory::new("prompter-traced");
+        let directory = crate::test_support::ScratchDirectory::created("prompter-traced");
         let tracing = Arc::new(FakeProcessTracing::attached_by(777));
         let (approver, audit) = traced_copy_of_the_scripted_prompter(&directory, &tracing, true);
 
@@ -749,7 +748,7 @@ mod tests {
     fn an_answer_from_a_dialog_whose_attachments_cannot_be_read_is_refused() {
         use crate::helpers::tests::FakeProcessTracing;
 
-        let directory = crate::test_support::TestDirectory::new("prompter-unreadable");
+        let directory = crate::test_support::ScratchDirectory::created("prompter-unreadable");
         let tracing = Arc::new(FakeProcessTracing::unreadable(io::ErrorKind::PermissionDenied));
         let (approver, audit) = traced_copy_of_the_scripted_prompter(&directory, &tracing, true);
 
@@ -768,7 +767,7 @@ mod tests {
     fn a_dialog_nothing_is_attached_to_answers_and_a_prompter_of_the_user_is_not_asked() {
         use crate::helpers::tests::FakeProcessTracing;
 
-        let directory = crate::test_support::TestDirectory::new("prompter-untraced");
+        let directory = crate::test_support::ScratchDirectory::created("prompter-untraced");
         let clean = Arc::new(FakeProcessTracing::nothing_attached());
         let (approver, audit) = traced_copy_of_the_scripted_prompter(&directory, &clean, true);
         let (outcome, seen) =
@@ -780,7 +779,7 @@ mod tests {
 
         // A prompter the user named is not hardened by chaveiro, so what is attached to it
         // says nothing: it is not asked, and a debugger on it does not refuse it.
-        let other = crate::test_support::TestDirectory::new("prompter-of-the-user");
+        let other = crate::test_support::ScratchDirectory::created("prompter-of-the-user");
         let attached = Arc::new(FakeProcessTracing::attached_by(777));
         let (approver, audit) = traced_copy_of_the_scripted_prompter(&other, &attached, false);
         let (outcome, _) =
@@ -792,7 +791,7 @@ mod tests {
 
     #[test]
     fn a_guarded_prompter_that_is_as_recorded_is_started_and_answers() {
-        let directory = crate::test_support::TestDirectory::new("prompter-guarded");
+        let directory = crate::test_support::ScratchDirectory::created("prompter-guarded");
         let (approver, _, audit) = guarded_copy_of_the_scripted_prompter(&directory);
         let (outcome, seen) =
             ask_through(&approver, "secret:hunter2", 10_000, &|| false, |_| Verdict::Accepted);
@@ -804,7 +803,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_prompter_whose_path_is_gone_is_available_and_answers_from_the_held_file() {
-        let directory = crate::test_support::TestDirectory::new("prompter-path-gone");
+        let directory = crate::test_support::ScratchDirectory::created("prompter-path-gone");
         let (approver, program, audit) = guarded_copy_of_the_scripted_prompter(&directory);
 
         std::fs::remove_file(&program).unwrap();
@@ -822,7 +821,7 @@ mod tests {
 
     #[test]
     fn a_prompter_that_changed_since_the_start_is_not_started() {
-        let directory = crate::test_support::TestDirectory::new("prompter-swapped");
+        let directory = crate::test_support::ScratchDirectory::created("prompter-swapped");
         let (approver, program, audit) = guarded_copy_of_the_scripted_prompter(&directory);
 
         // Another program under the same name, which would approve anything it is asked.

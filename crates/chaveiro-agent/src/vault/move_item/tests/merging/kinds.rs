@@ -530,7 +530,7 @@ fn database_with_meta(
 
 /// What a test over two databases holds.
 struct Databases {
-    _scratch: crate::test_support::TestDirectory,
+    _scratch: crate::test_support::ScratchDirectory,
     moving: Moving,
     work: std::path::PathBuf,
 }
@@ -556,7 +556,7 @@ fn two_databases_with_meta(
     extra_config: &str,
     answers: &[DialogAnswer],
 ) -> Databases {
-    let scratch = crate::test_support::TestDirectory::new(label);
+    let scratch = crate::test_support::ScratchDirectory::created(label);
     let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
     database_with(&personal, build_source);
     database_with_meta(&work, work_meta, build_target);

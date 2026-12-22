@@ -10,10 +10,12 @@ use chaveiro_ssh::agent::Requester;
 use chaveiro_ssh::tpm::testing::FakeTpmKeyStore;
 use chaveiro_ssh::tpm::tpm_key_name;
 
-use crate::control::{Caller, respond};
+use crate::control::respond;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{
+    DialogAnswer, ScriptedDialog, client_caller, config_text, expect_error, policy_audit_lines,
+};
 
 use super::*;
 
@@ -30,43 +32,11 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, tpm: &Arc<FakeTpmKeyStore>)
 
 fn ask(daemon: &Daemon, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault: None,
-        audit_vault: None,
-    };
-    respond(daemon.state(), request, &caller)
+    respond(daemon.state(), request, &client_caller(&requester))
 }
 
 fn create_request(name: &str, pin: bool) -> Request {
     Request::SshTpmCreate { name: name.into(), pin }
-}
-
-fn config_text(sandbox: &Sandbox) -> String {
-    fs::read_to_string(&sandbox.options.config_file).unwrap()
-}
-
-fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(r#""action":"policy""#))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn expect_error(response: &Response, code: ErrorCode, reason: &str) {
-    match response {
-        Response::Error(error) => assert_eq!(
-            (error.code, error.reason.as_deref()),
-            (code, Some(reason)),
-            "(error): expected {code:?} with reason {reason} | received: {error:?}"
-        ),
-        other => panic!("(response): expected an error {code:?} | received: {other:?}"),
-    }
 }
 
 fn provider_name(entry: &str) -> String {
@@ -101,7 +71,7 @@ fn creating_a_key_without_a_pin_asks_once_writes_the_entry_and_serves_the_key() 
     assert_eq!(shown.len(), 1, "received: {shown:?}");
     assert_eq!(shown[0].ask, prompt::Ask::Confirm);
     assert_eq!(shown[0].action, prompt::Action::CreateTpmKey { pin: false, confirming_pin: false });
-    let audit = audit_lines(&sandbox);
+    let audit = policy_audit_lines(&sandbox);
     assert_eq!(audit.len(), 1, "received: {audit:?}");
     for part in [r#""outcome":"allowed""#, r#""subject":"laptop""#, "created the TPM key"] {
         assert!(audit[0].contains(part), "(audit): expected {part} | received: {}", audit[0]);
@@ -137,7 +107,7 @@ fn creating_a_key_with_a_pin_asks_for_it_twice_and_gives_it_to_the_tpm() {
     );
     let text = config_text(&sandbox);
     assert!(!text.contains("2468"), "(file): expected the PIN nowhere in it | received: {text}");
-    let audit = audit_lines(&sandbox).join("\n");
+    let audit = policy_audit_lines(&sandbox).join("\n");
     assert!(!audit.contains("2468"), "(audit): expected the PIN nowhere in it | received: {audit}");
 }
 
@@ -201,7 +171,7 @@ fn a_denied_or_unanswered_creation_makes_nothing_and_writes_nothing() {
         expect_error(&response, ErrorCode::NotApproved, reason);
         assert!(tpm.key_names().is_empty(), "({label}): expected no key in the TPM");
         assert_eq!(config_text(&sandbox), before, "({label}): expected the file untouched");
-        let audit = audit_lines(&sandbox);
+        let audit = policy_audit_lines(&sandbox);
         assert_eq!(audit.len(), 1, "({label}): expected one record | received: {audit:?}");
         assert!(audit[0].contains(&format!(r#""reason":"{reason}""#)), "received: {}", audit[0]);
     }
@@ -376,7 +346,7 @@ fn deleting_a_key_asks_deletes_it_from_the_tpm_and_removes_its_entry() {
         &asked.subject,
         prompt::Subject::SshKey { fingerprint: shown, source: prompt::KeySource::Tpm, .. } if *shown == fingerprint
     ));
-    let audit = audit_lines(&sandbox);
+    let audit = policy_audit_lines(&sandbox);
     assert!(audit.last().unwrap().contains("deleted the TPM key"), "received: {audit:?}");
 }
 
@@ -460,7 +430,7 @@ fn an_entry_whose_name_the_tpm_gave_to_another_key_is_removed_and_the_other_key_
         prompt::Action::DeleteTpmKey { key_stays: true },
         "(dialog): expected it to say the key stays"
     );
-    let audit = audit_lines(&sandbox);
+    let audit = policy_audit_lines(&sandbox);
     assert!(audit.last().unwrap().contains("stays"), "(audit): received: {audit:?}");
 }
 

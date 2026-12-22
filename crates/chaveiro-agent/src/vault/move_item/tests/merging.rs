@@ -604,8 +604,8 @@ fn merging_entries() -> (TestEntry, TestEntry) {
 fn two_merging_databases(
     label: &str,
     answers: &[DialogAnswer],
-) -> (crate::test_support::TestDirectory, Moving, std::path::PathBuf) {
-    let scratch = crate::test_support::TestDirectory::new(label);
+) -> (crate::test_support::ScratchDirectory, Moving, std::path::PathBuf) {
+    let scratch = crate::test_support::ScratchDirectory::created(label);
     let (personal, work) = (scratch.path().join("personal.kdbx"), scratch.path().join("work.kdbx"));
     let (source, target) = merging_entries();
     keepass_database(&personal, vec![source]);
@@ -788,7 +788,9 @@ fn a_merge_between_two_databases_reads_back_as_merged() {
 
 /// `work.kdbx` after a merge of `personal`'s entry into `work`'s: the password from the
 /// source, the notes of both, the PIN from the target. The scratch directory holds it.
-fn merged_work_database(label: &str) -> (crate::test_support::TestDirectory, std::path::PathBuf) {
+fn merged_work_database(
+    label: &str,
+) -> (crate::test_support::ScratchDirectory, std::path::PathBuf) {
     let (scratch, moving, work) = two_merging_databases(label, &[DialogAnswer::Approve]);
     moved(moving.merge_item(
         "personal",
@@ -903,7 +905,7 @@ fn keepass_2_reads_a_merged_entry() {
 
 #[test]
 fn a_field_reference_a_merge_would_put_in_a_keepass_entry_is_refused() {
-    let scratch = crate::test_support::TestDirectory::new("merge-ref-into-keepass");
+    let scratch = crate::test_support::ScratchDirectory::created("merge-ref-into-keepass");
     let work = scratch.path().join("work.kdbx");
     keepass_database(&work, vec![TestEntry::login(WORK_ENTRY, "GitHub", "octo", TARGET_PASSWORD)]);
     let config = format!(

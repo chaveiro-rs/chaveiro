@@ -103,36 +103,46 @@ pub trait Approver: Send + Sync {
         respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
     ) -> AskOutcome;
 
-    /// Whether this prompter runs the system check of a [`proto::QuickUnlock`] (Windows
-    /// Hello), so a request to it may carry one. A prompter that does not know the field
-    /// refuses the whole request, so the default is no.
-    fn runs_quick_unlock(&self) -> bool {
-        false
+    /// The optional parts of a request this prompter reads. None unless it says otherwise.
+    fn supports(&self) -> PrompterSupports {
+        PrompterSupports::default()
     }
+}
 
-    /// Whether this prompter shows [`proto::PromptRequest::quick_unlock_notice`], the line
-    /// above the password field that says why quick unlock is not there. A prompter that
-    /// runs the check shows it; the bundled one shows it where the daemon runs the check
-    /// itself, as Touch ID is. As for the check, a prompter that does not know the field
-    /// refuses the whole request.
-    fn shows_quick_unlock_notice(&self) -> bool {
-        self.runs_quick_unlock()
-    }
-
-    /// Whether this prompter shows the button of a check the daemon runs itself
+/// Which optional parts of a [`proto::PromptRequest`] a prompter reads. A prompter that
+/// does not know a field, or a value of one, refuses the whole request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrompterSupports {
+    /// Runs the system check of a [`proto::QuickUnlock`] (Windows Hello).
+    pub quick_unlock_check: bool,
+    /// Shows [`proto::PromptRequest::quick_unlock_notice`], the line above the password
+    /// field that says why quick unlock is not there. A prompter that runs either kind of
+    /// check shows it.
+    pub quick_unlock_notice: bool,
+    /// Shows the button of a check the daemon runs itself
     /// ([`proto::QuickUnlockMode::UnlockInDaemon`], Touch ID), and answers
-    /// [`proto::QuickUnlockAnswer::Pressed`] when it is pressed. A prompter that does not
-    /// know the mode refuses the whole request, so the default is no.
-    fn offers_daemon_quick_unlock(&self) -> bool {
-        false
-    }
+    /// [`proto::QuickUnlockAnswer::Pressed`] when it is pressed.
+    pub daemon_quick_unlock: bool,
+    /// Reads [`proto::PromptRequest::vault`].
+    pub vault_names: bool,
+}
 
-    /// Whether this prompter reads [`proto::PromptRequest::vault`], so a request to it may
-    /// name its vault. As for the check, a prompter that does not know the field refuses
-    /// the whole request, so the default is no.
-    fn names_vaults(&self) -> bool {
-        false
+/// Shows `request` through `approver`, without the optional fields it does not read. A
+/// quick unlock check is left out before this: offering one takes the check's turn.
+fn ask_prompter(
+    approver: &dyn Approver,
+    mut request: proto::PromptRequest,
+    cancelled: &dyn Fn() -> bool,
+    respond: &mut dyn FnMut(proto::PromptResponse) -> proto::Verdict,
+) -> AskOutcome {
+    let supports = approver.supports();
+    if !supports.quick_unlock_notice {
+        request.quick_unlock_notice = None;
     }
+    if !supports.vault_names {
+        request.vault = None;
+    }
+    approver.ask(&request, cancelled, respond)
 }
 
 /// Settings of the agent as a whole.
@@ -702,7 +712,8 @@ impl Agent {
     /// quick unlock: the graphical prompter is there and runs it.
     #[must_use]
     pub fn dialog_runs_quick_unlock(&self) -> bool {
-        self.approver.available() == Prompter::Graphical && self.approver.runs_quick_unlock()
+        self.approver.available() == Prompter::Graphical
+            && self.approver.supports().quick_unlock_check
     }
 
     /// The approver for a question, and which kind it is. The dialog wins whenever it can
@@ -1624,9 +1635,10 @@ impl Agent {
         // and not for a key whose listed gate already wants the secret typed: the check
         // could unlock, but never approve.
         let dialog_unlocks = plan.ask != Ask::Confirm && ready.is_none();
+        let supports = approver.supports();
         let QuickUnlockOffer { check, notice } = if dialog_unlocks
             && approver.available() == Prompter::Graphical
-            && (approver.runs_quick_unlock() || approver.offers_daemon_quick_unlock())
+            && (supports.quick_unlock_check || supports.daemon_quick_unlock)
             && !matches!(described.origin, Origin::Unknown)
             && !policy_in_effect(entry).gate.retypes_secret()
         {
@@ -1655,14 +1667,15 @@ impl Agent {
             process: requester.process.as_ref().map(audit_process),
             ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Allowed)
         };
+        let ask = match plan.ask {
+            Ask::Confirm => proto::Ask::Confirm,
+            Ask::Passphrase => proto::Ask::Passphrase,
+            Ask::MasterPassword => proto::Ask::MasterPassword,
+        };
         let request = proto::PromptRequest {
             version: proto::PROTOCOL_VERSION,
             id: id.clone(),
-            ask: match plan.ask {
-                Ask::Confirm => proto::Ask::Confirm,
-                Ask::Passphrase => proto::Ask::Passphrase,
-                Ask::MasterPassword => proto::Ask::MasterPassword,
-            },
+            ask,
             subject: subject_of(entry),
             action: described.action.clone(),
             origin: described.prompt_origin.clone(),
@@ -1676,7 +1689,7 @@ impl Agent {
             code_source: None,
             quick_unlock,
             quick_unlock_notice: notice,
-            vault: entry.source.vault_name().filter(|_| approver.names_vaults()),
+            vault: entry.source.vault_name(),
             // Only a dialog that takes the source's secret warns about where it goes.
             unapproved_source: entry.source.unapproved_source().filter(|_| dialog_unlocks),
             pin_tries_left: None,
@@ -1687,7 +1700,7 @@ impl Agent {
         let mut approved: Option<Approved> = None;
         let mut stopped: Option<(AuditOutcome, &'static str)> = None;
         let mut wrong_attempts = 0;
-        let outcome = approver.ask(&request, cancelled, &mut |response| {
+        let outcome = ask_prompter(approver, request, cancelled, &mut |response| {
             if response.id != id {
                 stopped = Some((AuditOutcome::Failed, "prompter-protocol"));
                 return proto::Verdict::Cancelled;
@@ -1740,7 +1753,7 @@ impl Agent {
                     let Some(secret) =
                         response.secret.as_ref().filter(|secret| !secret.expose().is_empty())
                     else {
-                        return answer_required(request.ask).rejected();
+                        return answer_required(ask).rejected();
                     };
                     KeyAtHand::unlock(entry, Some(secret.expose())).map(|key| {
                         let retain = plan
@@ -1890,8 +1903,8 @@ impl Agent {
 /// runs in the prompter, Touch ID in the daemon behind a button the prompter shows.
 fn approver_takes_check(approver: &dyn Approver, mode: proto::QuickUnlockMode) -> bool {
     match mode {
-        proto::QuickUnlockMode::Unlock => approver.runs_quick_unlock(),
-        proto::QuickUnlockMode::UnlockInDaemon => approver.offers_daemon_quick_unlock(),
+        proto::QuickUnlockMode::Unlock => approver.supports().quick_unlock_check,
+        proto::QuickUnlockMode::UnlockInDaemon => approver.supports().daemon_quick_unlock,
         // Turning quick unlock on is a question of the control channel, never of a key.
         proto::QuickUnlockMode::Enrol => false,
     }

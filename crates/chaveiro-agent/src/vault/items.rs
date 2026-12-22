@@ -168,7 +168,7 @@ pub(super) fn shown_name(item: &VaultItem) -> &str {
 
 /// Takes the items [`find_item`] could pick for `asked`, or list as one of several, by id
 /// and name, so that a caller looking for one builds no others.
-fn may_be_named(asked: &str) -> impl Fn(&str, &str) -> bool {
+pub(super) fn may_be_named(asked: &str) -> impl Fn(&str, &str) -> bool {
     let wanted = asked.to_lowercase();
     move |id, name| {
         id.eq_ignore_ascii_case(asked)
@@ -441,10 +441,11 @@ pub(crate) fn get(
         VaultState::Unlocked { .. } => {}
     }
 
-    let items = vault.service.items_matching(&may_be_named(asked_item)).map_err(|error| {
-        let refusal = Refusal::new("unavailable", error.to_string());
-        refuse(asked_item, None, asked_field, refusal)
-    })?;
+    let items =
+        vault.service.items_matching(false, &may_be_named(asked_item)).map_err(|error| {
+            let refusal = Refusal::new("unavailable", error.to_string());
+            refuse(asked_item, None, asked_field, refusal)
+        })?;
     let item = find_item(&items, asked_item)
         .map_err(|refusal| refuse(asked_item, None, asked_field, refusal))?;
     let name = shown_name(item);

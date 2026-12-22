@@ -28,7 +28,7 @@ use chaveiro_proto::{
     TerminalNotMoved, TerminalPolicySetting, TerminalSecret, TerminalSubject, WipingBufReader,
     read_terminal_answer, write_terminal_ask,
 };
-use chaveiro_ssh::agent::{Approver, AskOutcome};
+use chaveiro_ssh::agent::{Approver, AskOutcome, PrompterSupports};
 
 /// How often the wait for an answer looks at the clock and the client.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -142,8 +142,8 @@ impl Approver for ConnectionTerminal<'_> {
     }
 
     /// The ask carries the vault, and a client older than the field ignores it.
-    fn names_vaults(&self) -> bool {
-        true
+    fn supports(&self) -> PrompterSupports {
+        PrompterSupports { vault_names: true, ..PrompterSupports::default() }
     }
 
     fn ask(
@@ -1341,7 +1341,7 @@ mod tests {
         let (pair, client) = ConnectedPair::new();
         // The agent strips the vault from a request to an approver that does not read it.
         assert!(
-            ConnectionTerminal::new(&pair.daemon, true).names_vaults(),
+            ConnectionTerminal::new(&pair.daemon, true).supports().vault_names,
             "(terminal approver): expected it to read the vault of a request"
         );
         let unlock = prompt::PromptRequest {

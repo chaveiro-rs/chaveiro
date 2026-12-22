@@ -13,7 +13,9 @@ use chaveiro_core::burst::ProcessIdentity;
 use chaveiro_core::refusal_pause::PausedRetry;
 use chaveiro_prompt_proto as proto;
 
-use super::{Agent, Approver, AskOutcome, DialogAbout, MAX_SECRET_ATTEMPTS, RECENTLY_DENIED};
+use super::{
+    Agent, Approver, AskOutcome, DialogAbout, MAX_SECRET_ATTEMPTS, RECENTLY_DENIED, ask_prompter,
+};
 
 /// What to ask the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +43,9 @@ pub struct Question {
     /// turned off. Dropped, as the check is, for a prompter that does not run quick unlock.
     pub quick_unlock_notice: Option<String>,
     /// The name of the vault the question is about, when the daemon serves several. Dropped
-    /// for a prompter that does not name vaults ([`Approver::names_vaults`]).
+    /// for a prompter that does not name vaults ([`PrompterSupports::vault_names`]).
+    ///
+    /// [`PrompterSupports::vault_names`]: super::PrompterSupports::vault_names
     pub vault: Option<String>,
     /// The vault's source, when the configuration the user last approved does not name it.
     /// Sent to every prompter, unlike the check: one that cannot show it refuses the
@@ -194,9 +198,7 @@ impl Agent {
             return QuestionOutcome::NoPrompter;
         };
         // A prompter that does not know the field would refuse the whole request.
-        let quick_unlock = question.quick_unlock.filter(|_| approver.runs_quick_unlock());
-        let quick_unlock_notice =
-            question.quick_unlock_notice.filter(|_| approver.shows_quick_unlock_notice());
+        let quick_unlock = question.quick_unlock.filter(|_| approver.supports().quick_unlock_check);
         // An unlock the system check answers carries no password.
         let check_may_answer =
             quick_unlock.as_ref().is_some_and(|check| check.mode == proto::QuickUnlockMode::Unlock);
@@ -215,8 +217,8 @@ impl Agent {
             burst_seconds: None,
             code_source: question.code_source,
             quick_unlock,
-            quick_unlock_notice,
-            vault: question.vault.filter(|_| approver.names_vaults()),
+            quick_unlock_notice: question.quick_unlock_notice,
+            vault: question.vault,
             unapproved_source: question.unapproved_source,
             pin_tries_left: None,
             timeout_ms: u64::try_from(self.settings().prompt_timeout.as_millis())
@@ -225,7 +227,7 @@ impl Agent {
 
         let mut ended: Option<QuestionOutcome> = None;
         let mut wrong_attempts = 0;
-        let outcome = approver.ask(&request, cancelled, &mut |response| {
+        let outcome = ask_prompter(approver, request, cancelled, &mut |response| {
             if response.id != id {
                 ended = Some(QuestionOutcome::Failed(format!(
                     "(prompt response): expected id {id} | received: {}",

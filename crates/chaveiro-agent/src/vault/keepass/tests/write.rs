@@ -449,10 +449,10 @@ mod through_the_daemon {
     use chaveiro_ssh::agent::Requester;
 
     use super::*;
-    use crate::control::{Caller, respond};
+    use crate::control::respond;
     use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
     use crate::daemon::{Daemon, Replacements};
-    use crate::test_support::{DialogAnswer, ScriptedDialog};
+    use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 
     pub(super) struct Removed {
         pub(super) dialog: Vec<prompt::PromptRequest>,
@@ -491,14 +491,7 @@ mod through_the_daemon {
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
         let requester = Requester::default();
-        let caller = Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window: false,
-            vault: None,
-            audit_vault: None,
-        };
+        let caller = client_caller(&requester);
         let status_before = respond(daemon.state(), &Request::VaultStatus, &caller);
         let answer = respond(daemon.state(), &Request::VaultTrash { item: "beta".into() }, &caller);
         let audit = fs::read_to_string(sandbox.options.paths.audit_log())

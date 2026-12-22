@@ -83,6 +83,12 @@ pub fn wait_until(
     }
 }
 
+/// Whether a started agent takes a connection on `control` before `limit` has passed,
+/// asked every `interval`.
+fn agent_takes_a_connection(control: &Endpoint, limit: Duration, interval: Duration) -> bool {
+    wait_until(limit, interval, |left| Stream::connect_within(control, left).is_ok())
+}
+
 /// Carries out `action` and returns the text to print. `control` is the daemon's control
 /// endpoint, used to tell whether the agent runs after `enable`.
 ///
@@ -114,9 +120,7 @@ pub fn execute(action: AutostartAction, control: &Endpoint) -> Result<String, St
                 autostart::Enabled::AtNextLogin => render::autostart_enabled_at_next_login(),
                 autostart::Enabled::NeedsApproval => render::autostart_needs_approval(),
                 autostart::Enabled::Now => {
-                    let running = wait_until(START_WAIT, START_INTERVAL, |_| {
-                        Stream::connect(control).is_ok()
-                    });
+                    let running = agent_takes_a_connection(control, START_WAIT, START_INTERVAL);
                     render::autostart_enabled(running)
                 }
             };
@@ -172,25 +176,11 @@ fn append_note(text: String, note: Option<String>) -> String {
 mod tests {
     use std::fs;
 
+    use chaveiro_platform::ipc::{HungListener, Listener};
+    use chaveiro_platform::paths::Paths;
+    use chaveiro_platform::scratch_directory::ScratchDirectory;
+
     use super::*;
-
-    /// A fresh directory under the system's temporary directory, removed on drop.
-    struct ScratchInstallDirectory(PathBuf);
-
-    impl ScratchInstallDirectory {
-        fn new(label: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("chaveiro-autostart-test-{}-{label}", std::process::id()));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for ScratchInstallDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     /// The files a test says exist, standing in for the file system.
     struct FakeFiles(Vec<PathBuf>);
@@ -259,23 +249,24 @@ mod tests {
 
     #[test]
     fn agent_is_found_beside_the_command() {
-        let install = ScratchInstallDirectory::new("found");
-        let agent = install.0.join(AGENT_FILE_NAME);
+        let install = ScratchDirectory::created("autostart-found");
+        let agent = install.path().join(AGENT_FILE_NAME);
         fs::write(&agent, b"").unwrap();
-        assert_eq!(agent_beside(&install.0.join("chaveiro")), Ok(agent));
+        assert_eq!(agent_beside(&install.path().join("chaveiro")), Ok(agent));
     }
 
     #[test]
     fn agent_path_is_beside_the_command_even_without_a_file() {
-        let install = ScratchInstallDirectory::new("path");
-        assert_eq!(agent_path_beside(&install.0.join("chaveiro")), install.0.join(AGENT_FILE_NAME));
+        let install = ScratchDirectory::created("autostart-path");
+        let beside = agent_path_beside(&install.path().join("chaveiro"));
+        assert_eq!(beside, install.path().join(AGENT_FILE_NAME));
     }
 
     #[test]
     fn missing_agent_names_the_expected_path() {
-        let install = ScratchInstallDirectory::new("missing");
-        let error = agent_beside(&install.0.join("chaveiro")).unwrap_err();
-        let expected = install.0.join(AGENT_FILE_NAME);
+        let install = ScratchDirectory::created("autostart-missing");
+        let error = agent_beside(&install.path().join("chaveiro")).unwrap_err();
+        let expected = install.path().join(AGENT_FILE_NAME);
         assert!(
             error.ends_with(&format!("received: no file at {}", expected.display())),
             "(missing agent error): expected the path it looked at | received: {error}"
@@ -287,12 +278,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_to_the_command_resolves_to_the_install_the_agent_is_in() {
-        let install = ScratchInstallDirectory::new("link");
-        let bundle = install.0.join("Chaveiro.app").join("Contents").join("MacOS");
+        let install = ScratchDirectory::created("autostart-link");
+        let bundle = install.path().join("Chaveiro.app").join("Contents").join("MacOS");
         fs::create_dir_all(&bundle).unwrap();
         fs::write(bundle.join("chaveiro"), b"").unwrap();
         fs::write(bundle.join(AGENT_FILE_NAME), b"").unwrap();
-        let bin = install.0.join("bin");
+        let bin = install.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(bundle.join("chaveiro"), bin.join("chaveiro")).unwrap();
 
@@ -310,8 +301,8 @@ mod tests {
 
     #[test]
     fn a_path_that_cannot_be_resolved_is_kept_as_given() {
-        let install = ScratchInstallDirectory::new("unresolved");
-        let nowhere = install.0.join("no-such-chaveiro");
+        let install = ScratchDirectory::created("autostart-unresolved");
+        let nowhere = install.path().join("no-such-chaveiro");
         assert_eq!(resolve_links(nowhere.clone()), nowhere);
     }
 
@@ -346,6 +337,46 @@ mod tests {
             matches!(given.as_slice(), [first] if *first <= limit),
             "(time given to a check that takes it all): expected one of at most {limit:?} | \
              received: {given:?}"
+        );
+    }
+
+    /// A control endpoint of one test, and the directory its socket goes in.
+    fn control_endpoint(label: &str) -> (Endpoint, ScratchDirectory) {
+        let directory = ScratchDirectory::under(&Paths::sandbox_base_directory(), label);
+        let control = if cfg!(windows) {
+            Endpoint::NamedPipe(format!("chaveiro-test-{label}-{}", std::process::id()))
+        } else {
+            Endpoint::UnixSocket(directory.path().join("control.sock"))
+        };
+        (control, directory)
+    }
+
+    #[test]
+    fn waiting_for_a_started_agent_that_hangs_ends_at_the_limit() {
+        let (control, _directory) = control_endpoint("autostart-hung");
+        let _hung = HungListener::bind(&control).unwrap();
+
+        let limit = Duration::from_millis(300);
+        let started = Instant::now();
+        let running = agent_takes_a_connection(&control, limit, Duration::from_millis(50));
+        let waited = started.elapsed();
+
+        assert!(!running, "(hung agent): expected no connection taken");
+        assert!(
+            waited >= limit && waited < Duration::from_secs(5),
+            "(wait for a hung agent): expected about {limit:?} | received: {waited:?}"
+        );
+    }
+
+    #[test]
+    fn waiting_for_a_started_agent_ends_when_it_takes_a_connection() {
+        let (control, _directory) = control_endpoint("autostart-up");
+        let _listener = Listener::bind(&control).unwrap();
+
+        let limit = Duration::from_secs(5);
+        assert!(
+            agent_takes_a_connection(&control, limit, Duration::from_millis(50)),
+            "(listening agent on {control}): expected a connection taken within {limit:?}"
         );
     }
 

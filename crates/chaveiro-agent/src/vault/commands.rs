@@ -14,7 +14,7 @@ use chaveiro_ssh::agent::{Judgement, QUICK_UNLOCK_SPENT, Question, QuestionOutco
 
 use super::quick_unlock::{
     CheckAnswer, Forgetting, VaultQuickUnlockOffer, check, enrolment_line_for, fallback_line_for,
-    offer_quick_unlock, unsigned,
+    offer_quick_unlock, password_comes_first, startable_quick_unlock, unsigned,
 };
 use super::{
     Availability, LoginMethod, PendingQuickUnlock, PendingQuickUnlockEnrolment, ProviderContext,
@@ -503,7 +503,7 @@ pub(crate) fn unlock_with_local_quick_unlock(
     give_up: &dyn Fn() -> bool,
 ) -> LocalQuickUnlock {
     let settings = state.quick_unlock_settings(&vault.name);
-    if !settings.after_restart && !vault.service.password_proved_since_start() {
+    if password_comes_first(&vault.service, &settings) {
         return LocalQuickUnlock::Nothing;
     }
     let Some(credential) = vault.service.quick_unlock_credential() else {
@@ -520,7 +520,7 @@ pub(crate) fn unlock_with_local_quick_unlock(
         ));
         return LocalQuickUnlock::Nothing;
     }
-    match vault.service.start_quick_unlock_unless(&settings.limits, give_up) {
+    match startable_quick_unlock(&vault.service, &settings.limits, &vault.source, give_up) {
         Ok(Some(pending)) => {
             let record = vault_event(AuditAction::Unlock, AuditOutcome::Allowed, account, caller);
             match finish_quick_unlock(
@@ -534,19 +534,8 @@ pub(crate) fn unlock_with_local_quick_unlock(
                 Err(failure) => LocalQuickUnlock::Notice(fallback_line_for(mechanism, &failure)),
             }
         }
-        Ok(None) | Err(QuickUnlockFailure::NotEnrolled) => LocalQuickUnlock::Nothing,
-        Err(QuickUnlockFailure::Expired { max_age_seconds }) => {
-            LocalQuickUnlock::Notice(chaveiro_core::quick_unlock::expired_notice(
-                std::time::Duration::from_secs(max_age_seconds),
-            ))
-        }
-        Err(failure) => {
-            diagnostics::info(format_args!(
-                "vault {}: quick unlock not offered: {failure}",
-                vault.source
-            ));
-            LocalQuickUnlock::Nothing
-        }
+        Ok(None) => LocalQuickUnlock::Nothing,
+        Err(notice) => LocalQuickUnlock::Notice(notice),
     }
 }
 
@@ -655,9 +644,7 @@ pub(crate) fn quick_unlock_status_of(
         unusable,
         unavailable,
         expires_in_seconds,
-        needs_password_first: enabled
-            && !settings.after_restart
-            && !vault.service.password_proved_since_start(),
+        needs_password_first: enabled && password_comes_first(&vault.service, &settings),
         max_age_seconds: settings.limits.max_age_seconds,
         login_password: settings.login_password,
         key_login_password,
@@ -1065,7 +1052,7 @@ mod tests {
     use crate::control::respond;
     use crate::daemon::tests::{Sandbox, VAULT_SECTION, listed_keys, sign_a_file_with};
     use crate::daemon::{Daemon, Replacements};
-    use crate::test_support::{DialogAnswer, ScriptedDialog};
+    use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
     use crate::vault::quick_unlock::fake::FakeQuickUnlockSystem;
     use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, service};
     use crate::vault::{QuickUnlockLimits, QuickUnlockSystem, VaultService};
@@ -1175,14 +1162,7 @@ mod tests {
         provider: &FakeQuickUnlockProvider,
     ) -> Result<(), QuickUnlockFailure> {
         let requester = Requester::default();
-        let caller = Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window: false,
-            vault: None,
-            audit_vault: None,
-        };
+        let caller = client_caller(&requester);
         match vault.service.start_quick_unlock(&QuickUnlockLimits::default())? {
             Some(pending) => {
                 let record = vault_event(
@@ -1387,15 +1367,7 @@ mod tests {
 
         fn call(&self, request: &Request) -> Response {
             let requester = Requester::default();
-            let caller = Caller {
-                requester: &requester,
-                hung_up: &|| false,
-                terminal: None,
-                window: false,
-                vault: None,
-                audit_vault: None,
-            };
-            respond(self.daemon.state(), request, &caller)
+            respond(self.daemon.state(), request, &client_caller(&requester))
         }
 
         fn quick_unlock(&self, request: &Request) -> VaultQuickUnlock {

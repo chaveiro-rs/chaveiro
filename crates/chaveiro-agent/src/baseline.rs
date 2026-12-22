@@ -81,7 +81,7 @@ use chaveiro_core::source_words::{self, Fit};
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_prompt_proto as proto;
 use chaveiro_proto::ProblemKind;
-use chaveiro_ssh::agent::{Approver, AskOutcome, KeyEntry};
+use chaveiro_ssh::agent::{Approver, AskOutcome, KeyEntry, PrompterSupports};
 use chaveiro_ssh::key::{KeySource, UnlockError};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
@@ -267,20 +267,8 @@ impl Approver for ApprovedPrompter {
         self.in_use().ask(request, cancelled, respond)
     }
 
-    fn runs_quick_unlock(&self) -> bool {
-        self.in_use().runs_quick_unlock()
-    }
-
-    fn shows_quick_unlock_notice(&self) -> bool {
-        self.in_use().shows_quick_unlock_notice()
-    }
-
-    fn offers_daemon_quick_unlock(&self) -> bool {
-        self.in_use().offers_daemon_quick_unlock()
-    }
-
-    fn names_vaults(&self) -> bool {
-        self.in_use().names_vaults()
+    fn supports(&self) -> PrompterSupports {
+        self.in_use().supports()
     }
 }
 
@@ -330,20 +318,8 @@ impl Approver for WarningWitness {
         })
     }
 
-    fn runs_quick_unlock(&self) -> bool {
-        self.inner.runs_quick_unlock()
-    }
-
-    fn shows_quick_unlock_notice(&self) -> bool {
-        self.inner.shows_quick_unlock_notice()
-    }
-
-    fn offers_daemon_quick_unlock(&self) -> bool {
-        self.inner.offers_daemon_quick_unlock()
-    }
-
-    fn names_vaults(&self) -> bool {
-        self.inner.names_vaults()
+    fn supports(&self) -> PrompterSupports {
+        self.inner.supports()
     }
 }
 

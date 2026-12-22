@@ -358,7 +358,7 @@ mod tests {
     use crate::control::respond;
     use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
     use crate::daemon::{Daemon, Replacements};
-    use crate::test_support::{DialogAnswer, ScriptedDialog};
+    use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
     use crate::vault::VaultAccount as _;
     use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 
@@ -448,15 +448,7 @@ mod tests {
 
         fn respond(&self, request: &Request) -> Response {
             let requester = Requester::default();
-            let caller = Caller {
-                requester: &requester,
-                hung_up: &|| false,
-                terminal: None,
-                window: false,
-                vault: None,
-                audit_vault: None,
-            };
-            respond(self.daemon.state(), request, &caller)
+            respond(self.daemon.state(), request, &client_caller(&requester))
         }
 
         /// The write records of the audit log.

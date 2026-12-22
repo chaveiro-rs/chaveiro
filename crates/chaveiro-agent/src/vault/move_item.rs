@@ -57,7 +57,7 @@ use std::sync::PoisonError;
 use zeroize::Zeroizing;
 
 use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
-use super::items::{Refusal, find_item, shown_name};
+use super::items::{Refusal, find_item, may_be_named, shown_name};
 use super::write::{
     WRITTEN_TYPES, check_unlocked, expiry, folder_reason, identity_words, number_change_of,
     person_name, refusal_of, write_failure, write_question,
@@ -691,8 +691,10 @@ fn find<'a>(
     asked: &str,
     into: Option<&str>,
 ) -> Result<Route<'a>, Refusal> {
-    let items =
-        source.service.items().map_err(|error| Refusal::new("unavailable", error.to_string()))?;
+    let items = source
+        .service
+        .items_matching(false, &may_be_named(asked))
+        .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
     let found = find_item(&items, asked)?.clone();
     refusal_of(&found, OPERATION, WRITTEN_TYPES, found.trash_refusal.as_deref())?;
     // An account refuses an SSH key item's edit, which says nothing of whether its parts
@@ -704,7 +706,7 @@ fn find<'a>(
         .map(|asked| {
             let items = target
                 .service
-                .items()
+                .items_matching(false, &may_be_named(asked))
                 .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
             let into = find_item(&items, asked)?.clone();
             // An account lets no SSH key item be edited, and a merge edits the target's.

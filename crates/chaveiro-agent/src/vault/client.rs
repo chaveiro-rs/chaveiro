@@ -927,6 +927,7 @@ mod tests {
     use chaveiro_platform::credentials::FileCredentialStore;
 
     use super::*;
+    use crate::test_support::ScratchDirectory;
 
     #[test]
     fn a_listing_carries_the_plain_fields_of_a_card_and_an_identity_as_read() {
@@ -962,19 +963,15 @@ mod tests {
     }
 
     /// A private directory for one test, removed on drop.
-    struct Scratch(PathBuf);
+    struct Scratch(ScratchDirectory);
 
     impl Scratch {
         fn new(label: &str) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-agent-vault-{label}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&directory);
-            std::fs::create_dir_all(&directory).unwrap();
-            Self(directory)
+            Self(ScratchDirectory::created(&format!("agent-vault-{label}")))
         }
 
         fn credentials(&self) -> Box<dyn CredentialStore> {
-            Box::new(FileCredentialStore::new(&self.0))
+            Box::new(FileCredentialStore::new(self.0.path()))
         }
 
         fn tokens(&self) -> CredentialTokenStore {
@@ -983,18 +980,12 @@ mod tests {
 
         /// Where the offline copy of this scratch would live.
         fn cache_directory(&self) -> PathBuf {
-            self.0.join("vault")
+            self.0.path().join("vault")
         }
 
         /// The credential that holds part `part` of the session of this scratch's copy.
         fn session_part(&self, part: usize) -> String {
             format!("vault.{}.session.{part}", copy_name(&self.cache_directory()))
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -1189,8 +1180,10 @@ mod tests {
     #[test]
     fn the_tokens_of_two_offline_copies_do_not_meet_in_one_credential_store() {
         let scratch = Scratch::new("token-copies");
-        let first = CredentialTokenStore::new(scratch.credentials(), &scratch.0.join("first"));
-        let second = CredentialTokenStore::new(scratch.credentials(), &scratch.0.join("second"));
+        let first =
+            CredentialTokenStore::new(scratch.credentials(), &scratch.0.path().join("first"));
+        let second =
+            CredentialTokenStore::new(scratch.credentials(), &scratch.0.path().join("second"));
 
         first.set("session", b"session of the first").unwrap();
         assert_eq!(stored(&second, "session"), None);
@@ -1199,7 +1192,8 @@ mod tests {
 
         assert_eq!(stored(&first, "session").as_deref(), Some(b"session of the first".as_slice()));
         // The same directory finds its tokens again on the next start.
-        let again = CredentialTokenStore::new(scratch.credentials(), &scratch.0.join("first"));
+        let again =
+            CredentialTokenStore::new(scratch.credentials(), &scratch.0.path().join("first"));
         assert_eq!(stored(&again, "session").as_deref(), Some(b"session of the first".as_slice()));
     }
 
@@ -1251,7 +1245,7 @@ mod tests {
 
     fn first_part_losing_tokens(scratch: &Scratch, losses: usize) -> CredentialTokenStore {
         let store = FirstPartLosingStore {
-            inner: FileCredentialStore::new(&scratch.0),
+            inner: FileCredentialStore::new(scratch.0.path()),
             losses: std::sync::Arc::new(losses.into()),
         };
         CredentialTokenStore::new(Box::new(store), &scratch.cache_directory())
@@ -1377,7 +1371,7 @@ mod tests {
         let scratch = Scratch::new("client-quick-unlock");
         let mut account = ClientAccount::open(
             "https://vault.example.com",
-            &scratch.0.join("vault"),
+            &scratch.0.path().join("vault"),
             scratch.credentials(),
         )
         .unwrap();
@@ -1410,7 +1404,7 @@ mod tests {
         let scratch = Scratch::new("client-quick-unlock-forget");
         let mut account = ClientAccount::open(
             "https://vault.example.com",
-            &scratch.0.join("vault"),
+            &scratch.0.path().join("vault"),
             scratch.credentials(),
         )
         .unwrap();
@@ -1587,7 +1581,7 @@ mod tests {
         let scratch = Scratch::new("client-write-refused");
         let mut account = ClientAccount::open(
             "https://vault.example.com",
-            &scratch.0.join("vault"),
+            &scratch.0.path().join("vault"),
             scratch.credentials(),
         )
         .unwrap();
@@ -1613,7 +1607,7 @@ mod tests {
         let scratch = Scratch::new("client-sync-refused");
         let mut account = ClientAccount::open(
             "https://vault.example.com",
-            &scratch.0.join("vault"),
+            &scratch.0.path().join("vault"),
             scratch.credentials(),
         )
         .unwrap();
@@ -1641,7 +1635,7 @@ mod tests {
         let scratch = Scratch::new("client-logged-out");
         let mut account = ClientAccount::open(
             "https://vault.example.com",
-            &scratch.0.join("vault"),
+            &scratch.0.path().join("vault"),
             scratch.credentials(),
         )
         .unwrap();
@@ -1700,7 +1694,7 @@ mod tests {
         let scratch = Scratch::new("client-bad-server");
         let error = ClientAccount::open(
             "http://vault.example.com",
-            &scratch.0.join("vault"),
+            &scratch.0.path().join("vault"),
             scratch.credentials(),
         )
         .unwrap_err();

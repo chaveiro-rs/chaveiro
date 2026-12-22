@@ -2978,12 +2978,14 @@ impl VaultService {
         Ok(items)
     }
 
-    /// The items of the unlocked vault `wanted` takes, as [`VaultAccount::items_matching`].
+    /// The items of the unlocked vault `wanted` takes, those in its trash with `trashed`,
+    /// as [`VaultAccount::items_matching`].
     pub(crate) fn items_matching(
         &self,
+        trashed: bool,
         wanted: &dyn Fn(&str, &str) -> bool,
     ) -> Result<Vec<VaultItem>, VaultError> {
-        self.account().items_matching(false, wanted)
+        self.account().items_matching(trashed, wanted)
     }
 
     /// The items of the unlocked vault in the trash, as [`VaultAccount::trashed_items`].
@@ -3509,9 +3511,7 @@ pub fn load_scoped_vault_keys(
     // The server lists items in an order of its own, which changes from one sync to the
     // next. `ssh` offers keys in the order it gets them and servers count each offer, so
     // the order has to be one the user can predict: by name, then by id.
-    items.sort_by(|one, other| {
-        (one.name.to_lowercase(), &one.id).cmp(&(other.name.to_lowercase(), &other.id))
-    });
+    items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
     let certificates = service.ssh_key_certificates();
     let key_problems = service.ssh_key_problems();
     let mut loaded = LoadedKeys::default();
@@ -3678,6 +3678,7 @@ pub(crate) mod tests {
     use chaveiro_ssh::certificate::testing::{CertificateSpec, certificate_line_for_blob};
     use chaveiro_vault::model::{CustomField, CustomValue, FieldKind, LoginUri};
 
+    use super::items::{find_item, may_be_named};
     use super::*;
 
     /// The keys of the only vault of a configuration, which every vault entry is for.
@@ -6692,6 +6693,47 @@ pub(crate) mod tests {
 
         assert_eq!(server.writes().len(), 2, "received: {:?}", server.writes());
         assert_eq!(server.full_listings(), 0, "(full listings): expected none for a write");
+    }
+
+    #[test]
+    fn a_name_looked_up_in_either_half_of_the_vault_answers_as_its_whole_list_does() {
+        let account = FakeVaultAccount::locked()
+            .already_unlocked()
+            .with_item_of(login_item("0b9c1a6e-0000-4000-8000-000000000001", "GitHub"), &[])
+            .with_item_of(login_item("0b9c1a6e-0000-4000-8000-000000000002", "github"), &[])
+            .with_item_of(login_item("7f1e2d3c-0000-4000-8000-000000000003", "Mail"), &[])
+            .with_item_of(login_item("7f1e2d3c-0000-4000-8000-000000000004", "GitHub"), &[])
+            .with_trashed("0b9c1a6e-0000-4000-8000-000000000002")
+            .with_trashed("7f1e2d3c-0000-4000-8000-000000000003")
+            .with_trashed("7f1e2d3c-0000-4000-8000-000000000004");
+        let server = account.server();
+        let (service, _changes) = service(account);
+        let outcome = |items: &[VaultItem], asked: &str| {
+            find_item(items, asked)
+                .map(|item| item.id.clone())
+                .map_err(|refusal| (refusal.reason, refusal.error.message))
+        };
+
+        for trashed in [false, true] {
+            for asked in [
+                "GITHUB",
+                "mail",
+                "0B9C1A6E",
+                "7f1e2d3c",
+                "7f1e2d3c-0000-4000-8000-000000000004",
+                "nothing",
+            ] {
+                let listed = server.full_listings();
+                let named = service.items_matching(trashed, &may_be_named(asked)).unwrap();
+                assert_eq!(server.full_listings(), listed, "(full listings): expected none");
+                let all = if trashed { service.trashed_items() } else { service.items() };
+                assert_eq!(
+                    outcome(&named, asked),
+                    outcome(&all.unwrap(), asked),
+                    "(asked {asked:?}, trashed {trashed})"
+                );
+            }
+        }
     }
 
     #[test]

@@ -261,44 +261,32 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::test_support::{ScratchDirectory, copy_key_fixture};
 
     /// A home directory with the key fixtures named, and a configuration file beside them.
-    struct Scratch(PathBuf);
+    struct Scratch(ScratchDirectory);
 
     impl Scratch {
         fn new(label: &str, fixtures: &[&str]) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("chaveiro-agent-check-{label}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&directory);
-            fs::create_dir_all(&directory).unwrap();
-            let source =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures");
+            let directory = ScratchDirectory::created(&format!("agent-check-{label}"));
             for name in fixtures {
-                let target = directory.join(name);
-                fs::copy(source.join(name), &target).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-                }
+                copy_key_fixture(name, directory.path());
             }
             Self(directory)
         }
 
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+
         fn config(&self, text: &str) -> PathBuf {
-            let file = self.0.join("config.toml");
+            let file = self.path().join("config.toml");
             fs::write(&file, text).unwrap();
             file
         }
 
         fn check(&self, file: &Path, explicit: bool) -> Report {
-            check_configuration(file, &self.0, &self.0, explicit)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            check_configuration(file, self.path(), self.path(), explicit)
         }
     }
 
@@ -372,7 +360,7 @@ mod tests {
     #[test]
     fn a_missing_default_file_passes_but_says_no_keys_would_be_served() {
         let scratch = Scratch::new("absent", &[]);
-        let file = scratch.0.join("config.toml");
+        let file = scratch.path().join("config.toml");
 
         let report = scratch.check(&file, false);
 
@@ -387,7 +375,7 @@ mod tests {
     #[test]
     fn a_missing_file_named_with_config_fails() {
         let scratch = Scratch::new("typo", &[]);
-        let file = scratch.0.join("confg.toml");
+        let file = scratch.path().join("confg.toml");
 
         let report = scratch.check(&file, true);
 
@@ -424,7 +412,7 @@ mod tests {
         let file = scratch.config("[vault]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../chaveiro-kdbx/tests/fixtures/kdbx4-argon2d-aes.kdbx");
-        fs::copy(fixture, scratch.0.join("work.kdbx")).unwrap();
+        fs::copy(fixture, scratch.path().join("work.kdbx")).unwrap();
 
         let report = scratch.check(&file, false);
 
@@ -453,7 +441,7 @@ mod tests {
             missing.text
         );
 
-        fs::write(scratch.0.join("work.kdbx"), b"not a database").unwrap();
+        fs::write(scratch.path().join("work.kdbx"), b"not a database").unwrap();
         let other = scratch.check(&file, false);
         assert!(!other.passed, "received: {}", other.text);
         assert!(other.text.contains("would not open: "), "received: {}", other.text);
@@ -462,7 +450,7 @@ mod tests {
     /// The wire encoding of the public half of the key file `name` in the scratch folder.
     fn key_blob(scratch: &Scratch, name: &str) -> Vec<u8> {
         let config = format!("[keys.k]\npath = \"~/{name}\"\n").parse().unwrap();
-        load_file_keys(&config, &scratch.0, &scratch.0).entries[0].public.blob.clone()
+        load_file_keys(&config, scratch.path(), scratch.path()).entries[0].public.blob.clone()
     }
 
     #[test]
@@ -478,7 +466,7 @@ mod tests {
             ..CertificateSpec::default()
         };
         fs::write(
-            scratch.0.join("id_ed25519-cert.pub"),
+            scratch.path().join("id_ed25519-cert.pub"),
             certificate_line_for_blob(&key_blob(&scratch, "id_ed25519"), &spec),
         )
         .unwrap();
@@ -508,12 +496,12 @@ mod tests {
         let expired = CertificateSpec { valid_before: 2_000, ..CertificateSpec::default() };
         let future = CertificateSpec { valid_after: 4_107_542_400, ..CertificateSpec::default() };
         fs::write(
-            scratch.0.join("id_ed25519-cert.pub"),
+            scratch.path().join("id_ed25519-cert.pub"),
             certificate_line_for_blob(&key_blob(&scratch, "id_ed25519"), &expired),
         )
         .unwrap();
         fs::write(
-            scratch.0.join("id_rsa-cert.pub"),
+            scratch.path().join("id_rsa-cert.pub"),
             certificate_line_for_blob(&key_blob(&scratch, "id_rsa"), &future),
         )
         .unwrap();
@@ -580,14 +568,14 @@ mod tests {
     fn the_install_of_a_prompter_the_configuration_names_is_checked() {
         let scratch = Scratch::new("install", &[]);
         // A prompter in a directory this process can write: the scratch directory.
-        let prompter = scratch.0.join("my-prompter");
+        let prompter = scratch.path().join("my-prompter");
         fs::write(&prompter, b"program").unwrap();
         let file = scratch.config(&format!(
             "[agent]\nprompter = \"{}\"\n",
             prompter.display().to_string().replace('\\', "/")
         ));
 
-        let report = install_report(&file, &scratch.0);
+        let report = install_report(&file, scratch.path());
 
         assert!(
             report.starts_with("Install:\n  install directory  "),
@@ -606,10 +594,10 @@ mod tests {
     #[test]
     fn the_machine_notes_name_hibernation_only_while_the_vault_stays_open_through_a_suspend() {
         let scratch = Scratch::new("machine", &[]);
-        let state_dir = scratch.0.join("state");
+        let state_dir = scratch.path().join("state");
         let stays_open =
             scratch.config("[vault]\nserver = \"https://vault.example.com\"\nrelock_on = []\n");
-        let report = machine_report(&stays_open, &scratch.0, &state_dir, &[&state_dir]);
+        let report = machine_report(&stays_open, scratch.path(), &state_dir, &[&state_dir]);
         if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
             assert!(
                 report.starts_with("Machine (notes, not part of the check):\n  disk-encryption  "),
@@ -624,7 +612,7 @@ mod tests {
             let locks = scratch.config(
                 "[vault]\nserver = \"https://vault.example.com\"\nrelock_on = [\"suspend\"]\n",
             );
-            let report = machine_report(&locks, &scratch.0, &state_dir, &[&state_dir]);
+            let report = machine_report(&locks, scratch.path(), &state_dir, &[&state_dir]);
             assert!(
                 !report.contains("hibernation"),
                 "(vault that locks on suspend): expected no hibernation note | {report}"

@@ -479,6 +479,8 @@ pub(super) fn connect_socket(path: &Path, wait: Duration) -> io::Result<UnixStre
 fn connect_within(path: &Path, wait: Duration) -> io::Result<UnixStream> {
     let address = socket_address(path)?;
     let socket = new_stream_socket()?;
+    // A timeval of zero means no limit at all.
+    let wait = wait.max(Duration::from_micros(1));
     let wait_value = libc::timeval {
         tv_sec: libc::time_t::try_from(wait.as_secs()).unwrap_or(libc::time_t::MAX),
         // Under a million, so it fits `suseconds_t` whether that is 32 bits (macOS) or 64
@@ -567,6 +569,40 @@ fn new_stream_socket() -> io::Result<OwnedFd> {
         }
     }
     Ok(socket)
+}
+
+/// Fills the accept queue of `listener`, which nobody accepts from, until a connect no
+/// longer succeeds: it waits on Linux and is refused on macOS. The queued connections
+/// are returned, to keep the queue full.
+#[cfg(any(test, feature = "test-support"))]
+fn fill_accept_queue(listener: &Listener, path: &Path) -> (Vec<UnixStream>, io::Error) {
+    // SAFETY: the descriptor is the listener's, open and listening.
+    assert_eq!(unsafe { libc::listen(listener.listener.as_raw_fd(), 1) }, 0);
+    let mut queued = Vec::new();
+    loop {
+        assert!(queued.len() < 16, "(full queue): expected a connect to fail within 16");
+        match connect_within(path, Duration::from_millis(300)) {
+            Ok(stream) => queued.push(stream),
+            Err(error) => return (queued, error),
+        }
+    }
+}
+
+/// A [`Listener`] with a full queue and nobody accepting from it.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub(super) struct HungListener {
+    _listener: Listener,
+    _queued: Vec<UnixStream>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HungListener {
+    pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+        let listener = Listener::bind(endpoint)?;
+        let (queued, _refusal) = fill_accept_queue(&listener, socket_path(endpoint)?);
+        Ok(Self { _listener: listener, _queued: queued })
+    }
 }
 
 #[derive(Debug)]
@@ -1076,22 +1112,6 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         assert!(!path.exists(), "(socket): expected none bound behind a refused lock");
         remove(&endpoint);
-    }
-
-    /// Fills the accept queue of `listener`, which nobody accepts from, until a connect no
-    /// longer succeeds: it waits on Linux and is refused on macOS. The queued connections
-    /// are returned, to keep the queue full.
-    fn fill_accept_queue(listener: &Listener, path: &Path) -> (Vec<UnixStream>, io::Error) {
-        // SAFETY: the descriptor is the listener's, open and listening.
-        assert_eq!(unsafe { libc::listen(listener.listener.as_raw_fd(), 1) }, 0);
-        let mut queued = Vec::new();
-        loop {
-            assert!(queued.len() < 16, "(full queue): expected a connect to fail within 16");
-            match connect_within(path, Duration::from_millis(300)) {
-                Ok(stream) => queued.push(stream),
-                Err(error) => return (queued, error),
-            }
-        }
     }
 
     /// Regression test for #136: macOS refuses a connect to a full queue as it does one to

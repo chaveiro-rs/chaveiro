@@ -13,7 +13,7 @@ use chaveiro_ssh::agent::Requester;
 
 use super::tests::{Sandbox, config_with_key, listed_keys, sign_a_file_with};
 use super::*;
-use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 use crate::vault::VaultSshKey;
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
 
@@ -62,14 +62,7 @@ fn start_two(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
 /// Answers `request` for the vault called `vault`, or the default one.
 fn call(daemon: &Daemon, vault: Option<&str>, request: &Request) -> Response {
     let requester = Requester::default();
-    let caller = Caller {
-        requester: &requester,
-        hung_up: &|| false,
-        terminal: None,
-        window: false,
-        vault,
-        audit_vault: None,
-    };
+    let caller = Caller { vault, ..client_caller(&requester) };
     crate::control::respond(daemon.state(), request, &caller)
 }
 
@@ -638,14 +631,7 @@ server = \"https://vault.example.com\"
     let state = daemon.state();
     let login_to = |vault: &str| {
         let requester = Requester::default();
-        let caller = Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window: false,
-            vault: Some(vault),
-            audit_vault: None,
-        };
+        let caller = Caller { vault: Some(vault), ..client_caller(&requester) };
         let login =
             Request::VaultLogin { email: Some("ana@example.com".into()), accept_kdf_change: false };
         crate::control::respond(state, &login, &caller)

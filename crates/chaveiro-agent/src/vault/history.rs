@@ -30,7 +30,7 @@ use chaveiro_proto::{
 };
 
 use super::commands::{logged_out, open_vault, unlock};
-use super::items::{Refusal, find_item, shown_name};
+use super::items::{Refusal, find_item, may_be_named, shown_name};
 use super::write::{
     Recheck, Target, WriteRecords, approve_about, check_keepass, check_unlocked, write_approved,
 };
@@ -123,7 +123,7 @@ pub(crate) fn list(
     }
     let items = vault
         .service
-        .items()
+        .items_matching(false, &may_be_named(item))
         .map_err(|error| ControlError::new(ErrorCode::Failed, error.to_string()))?;
     let found = find_item(&items, item).map_err(Refusal::into_error)?;
     let versions = vault
@@ -182,7 +182,7 @@ fn carry_out(
 
     let items = vault
         .service
-        .items()
+        .items_matching(false, &may_be_named(wanted.item()))
         .map_err(|error| refuse(&asked, Refusal::new("unavailable", error.to_string())))?;
     let found = find_item(&items, wanted.item()).map_err(|refusal| refuse(&asked, refusal))?;
     let target = Target {

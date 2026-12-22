@@ -925,12 +925,12 @@ mod tests {
     #[test]
     fn whether_the_helpers_are_readable_is_measured_on_linux_and_left_open_elsewhere() {
         use crate::helpers::{HelperGuard, SystemHelperFiles};
-        use crate::test_support::TestDirectory;
+        use crate::test_support::ScratchDirectory;
         use chaveiro_core::audit::AuditSink;
 
         assert_eq!(helpers_readable_by_the_user(&[]), None, "(no helpers): expected no answer");
 
-        let directory = TestDirectory::new("status-readable");
+        let directory = ScratchDirectory::created("status-readable");
         let program = directory.path().join("chaveiro-gui");
         fs::write(&program, b"window").unwrap();
         let audit = Arc::new(crate::helpers::tests::CollectedAudit::default());
@@ -968,10 +968,10 @@ mod tests {
     #[test]
     fn a_program_the_user_named_is_left_out_of_the_readability_of_the_helpers() {
         use crate::helpers::{HelperGuard, SystemHelperFiles};
-        use crate::test_support::TestDirectory;
+        use crate::test_support::ScratchDirectory;
         use chaveiro_core::audit::AuditSink;
 
-        let directory = TestDirectory::new("status-readable-own");
+        let directory = ScratchDirectory::created("status-readable-own");
         let program = directory.path().join("my-prompter");
         fs::write(&program, b"prompter").unwrap();
         let audit = Arc::new(crate::helpers::tests::CollectedAudit::default());
@@ -3299,14 +3299,7 @@ mod tests {
             }),
             ..Requester::default()
         };
-        let caller = |window| Caller {
-            requester: &requester,
-            hung_up: &|| false,
-            terminal: None,
-            window,
-            vault: None,
-            audit_vault: None,
-        };
+        let caller = |window| Caller { window, ..crate::test_support::client_caller(&requester) };
         assert_eq!(caller(false).asker(), Some(process), "(client): expected its process");
         assert_eq!(caller(true).asker(), None, "(window): expected no process to pause");
     }

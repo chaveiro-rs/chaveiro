@@ -14,7 +14,9 @@ use std::sync::PoisonError;
 
 use chaveiro_prompt_proto as proto;
 
-use super::{Agent, Approver, Described, KeyEntry, Requester, process_for_prompt, subject_of};
+use super::{
+    Agent, Approver, Described, KeyEntry, Requester, ask_prompter, process_for_prompt, subject_of,
+};
 use crate::security_key::pin::{PinAsked, PinAsker, PinCheck, PinQuestion};
 use chaveiro_core::engine::Prompter;
 
@@ -52,7 +54,7 @@ impl PinDialog<'_> {
             code_source: None,
             quick_unlock: None,
             quick_unlock_notice: None,
-            vault: self.entry.source.vault_name().filter(|_| self.approver.names_vaults()),
+            vault: self.entry.source.vault_name(),
             unapproved_source: None,
             pin_tries_left: question.retries,
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
@@ -88,7 +90,7 @@ impl PinAsker for PinDialog<'_> {
         let mut taken = false;
         let mut declined = false;
         let mut broke_contract = false;
-        let outcome = self.approver.ask(&request, cancelled, &mut |response| {
+        let outcome = ask_prompter(self.approver, request, cancelled, &mut |response| {
             if response.id != id {
                 broke_contract = true;
                 return proto::Verdict::Cancelled;
