@@ -35,6 +35,12 @@ const CLI_GATES: [&str; 3] = ["none", "confirm", "master"];
 /// The languages `[agent] language` takes; empty follows the system.
 const LANGUAGES: [&str; 3] = ["", "en", "pt-BR"];
 
+/// The values of `[update] channel`; empty follows the installed version.
+const CHANNELS: [&str; 3] = ["", "stable", "beta"];
+
+/// The values `[update] install` takes.
+const INSTALLS: [&str; 2] = ["ask", "when-locked"];
+
 /// A setting's value as the page holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Value {
@@ -428,6 +434,8 @@ impl SettingsPage {
             };
         };
         let loaded = values_of(settings);
+        let default_channel =
+            settings.update.as_ref().map_or("", |update| update.default_channel.as_str());
         let mut changes = Vec::new();
         let rows = self
             .rows(status)
@@ -467,7 +475,8 @@ impl SettingsPage {
                 let (from, to) = (shown(&before), shown(&now));
                 if from != to {
                     view.changed = true;
-                    view.loosens = loosens(setting, &row.binding, from.as_ref(), to.as_ref());
+                    view.loosens =
+                        loosens(setting, &row.binding, from.as_ref(), to.as_ref(), default_channel);
                     changes.push((
                         change_line(&row.label, &row.binding, from.as_ref(), to.as_ref()),
                         view.loosens,
@@ -497,7 +506,7 @@ impl SettingsPage {
         for vault in &loaded.vaults {
             rows.extend(vault_rows(loaded, vault, several, self.mechanism));
         }
-        rows.extend(update_rows(status));
+        rows.extend(update_rows(loaded, status));
         rows.extend(security_rows(loaded, status));
         rows
     }
@@ -706,16 +715,27 @@ fn vault_rows(
     rows
 }
 
-/// The rows of the Updates group, from the status: the release the agent's daily check
-/// found and the command that says how this install gets it, which depends on the package it
-/// came from. None when no release waits. The window installs nothing itself: the command is
-/// run in a terminal, as a fact, the way "Start at login" names its command.
-fn update_rows(status: Option<&DaemonStatus>) -> Vec<Row> {
+/// The rows of the Updates group: the release the agent's daily check found, with the command
+/// that says how this install gets it, then `[update]`. The window installs nothing itself:
+/// the command is run in a terminal, as a fact, the way "Start at login" names its command.
+/// No group at all for an agent that reports no `[update]` while no release waits.
+fn update_rows(loaded: &ConfigSettings, status: Option<&DaemonStatus>) -> Vec<Row> {
+    let mut rows = waiting_update_rows(status);
+    if let Some(update) = &loaded.update {
+        rows.extend(update_setting_rows(&update.default_channel));
+    }
+    if !rows.is_empty() {
+        rows.insert(0, Row::heading(tr!("Updates").to_owned()));
+    }
+    rows
+}
+
+/// The release that waits and how to install it; nothing when none does.
+fn waiting_update_rows(status: Option<&DaemonStatus>) -> Vec<Row> {
     let Some(version) = status.and_then(|status| status.update_available.as_deref()) else {
         return Vec::new();
     };
     vec![
-        Row::heading(tr!("Updates").to_owned()),
         Row::fact(
             tr!("Update available").to_owned(),
             version.to_owned(),
@@ -727,6 +747,51 @@ fn update_rows(status: Option<&DaemonStatus>) -> Vec<Row> {
             tr!("Run it in a terminal: it says how this install is updated, which depends on the \
                  package it came from.")
             .to_owned(),
+        ),
+    ]
+}
+
+/// The controls of `[update]`. `default_channel` is the channel of the installed version.
+fn update_setting_rows(default_channel: &str) -> [Row; 3] {
+    let channel = |name: &str| if name == "beta" { tr!("Beta") } else { tr!("Stable") }.to_owned();
+    [
+        Row::bound(
+            SettingRowKind::Toggle,
+            tr!("Look for updates").to_owned(),
+            tr!("Once a day the agent asks the release feed. Turning it on asks first.").to_owned(),
+            Binding::Flag("update.check".to_owned()),
+        ),
+        Row::bound(
+            SettingRowKind::Choice,
+            tr!("Release channel").to_owned(),
+            tr!("Beta offers pre-releases too, and moving to it asks first. This version's \
+                 follows the installed version; a channel you choose stays after updates. Moving \
+                 to stable never installs an older version.")
+            .to_owned(),
+            Binding::Choice {
+                setting: "update.channel".to_owned(),
+                values: &CHANNELS,
+                labels: vec![
+                    tr!("This version's ({channel})", channel = channel(default_channel)),
+                    channel("stable"),
+                    channel("beta"),
+                ],
+            },
+        ),
+        Row::bound(
+            SettingRowKind::Choice,
+            tr!("Install updates").to_owned(),
+            tr!("Whether `chaveiro update apply` asks before it installs. Nothing installs on \
+                 its own. Installing without the question is approved first.")
+            .to_owned(),
+            Binding::Choice {
+                setting: "update.install".to_owned(),
+                values: &INSTALLS,
+                labels: vec![
+                    tr!("Ask first").to_owned(),
+                    tr!("Without asking, once all is locked").to_owned(),
+                ],
+            },
         ),
     ]
 }
@@ -792,6 +857,13 @@ fn values_of(settings: &ConfigSettings) -> BTreeMap<String, Value> {
         ("window.tray".to_owned(), Value::Flag(settings.window.tray)),
         ("window.start_in_tray".to_owned(), Value::Flag(settings.window.start_in_tray)),
     ]);
+    if let Some(update) = &settings.update {
+        values.extend([
+            ("update.check".to_owned(), Value::Flag(update.check)),
+            ("update.channel".to_owned(), text(update.channel.as_deref().unwrap_or_default())),
+            ("update.install".to_owned(), text(&update.install)),
+        ]);
+    }
     for vault in &settings.vaults {
         let table = &vault.table;
         values.extend([
@@ -817,11 +889,15 @@ fn values_of(settings: &ConfigSettings) -> BTreeMap<String, Value> {
     values
 }
 
-/// `value` as the agent takes it for `setting`. The system's language is no value at all:
-/// the setting leaves the file.
+/// `value` as the agent takes it for `setting`. The system's language and this version's
+/// channel are no value at all: the setting leaves the file.
 fn wire_value(setting: &str, value: &Value) -> Option<SettingValue> {
     match value {
-        Value::Text(text) if setting == "agent.language" && text.is_empty() => None,
+        Value::Text(text)
+            if matches!(setting, "agent.language" | "update.channel") && text.is_empty() =>
+        {
+            None
+        }
         Value::Text(text) => Some(SettingValue::Text(text.trim().to_owned())),
         Value::Flag(on) => Some(SettingValue::Flag(*on)),
         // In the order the file lists them in the documentation.
@@ -835,14 +911,24 @@ fn wire_value(setting: &str, value: &Value) -> Option<SettingValue> {
     }
 }
 
-/// Whether going from `from` to `to` loosens `setting`, by the rules of a reload.
-fn loosens(setting: &str, binding: &Binding, from: Option<&Value>, to: Option<&Value>) -> bool {
+/// Whether going from `from` to `to` loosens `setting`, by the rules of a reload. No channel
+/// is `default_channel`, the one the agent then follows.
+fn loosens(
+    setting: &str,
+    binding: &Binding,
+    from: Option<&Value>,
+    to: Option<&Value>,
+    default_channel: &str,
+) -> bool {
     // As a reload writes them, and trimmed as `wire_value` sends them. An event row holds
     // whether its own event is in the list.
     let written = |value: &Value| match (binding, value) {
         (Binding::Event { event, .. }, Value::Flag(true)) => format!("[{event}]"),
         (Binding::Event { .. }, Value::Flag(false)) => "[]".to_owned(),
         (_, Value::Flag(on)) => on.to_string(),
+        (_, Value::Text(text)) if setting == "update.channel" && text.is_empty() => {
+            default_channel.to_owned()
+        }
         (_, Value::Text(text)) => text.trim().to_owned(),
         (_, Value::Events(events)) => {
             format!("[{}]", events.iter().cloned().collect::<Vec<_>>().join(", "))

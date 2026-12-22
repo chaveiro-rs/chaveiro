@@ -6,8 +6,10 @@
 //! As for a policy edit ([`crate::config_edit`]), the file is the user's: comments, order,
 //! blank lines, quoting and line endings stay. Only the values that change are replaced,
 //! each keeping the comment beside it; a setting the table did not write yet is added at its
-//! end, and one set back to its default is removed. `[agent]` and `[window]` are added at the
-//! end of the file when the file has none; a vault's table must exist already.
+//! end, and one set back to its default is removed. A value equal to the default is written
+//! when it is sent as a value: the default of `[update] channel` depends on the version, and
+//! a channel the user chose stays. `[agent]`, `[window]` and `[update]` are added at the end
+//! of the file when the file has none; a vault's table must exist already.
 //!
 //! Only the settings in [`EDITABLE_SETTINGS`] can be changed this way. The rest, such as a
 //! vault's server or path and the `prompter`, take a restart or an approval of their own and
@@ -26,13 +28,16 @@ use crate::config_edit::{parse_document, with_line_endings_of};
 
 /// Each setting this module writes, by the key its table gives it, with the kind of value it
 /// takes. A vault's settings are the same in `[vault]` and in each `[vaults.<name>]`.
-pub const EDITABLE_SETTINGS: [(&str, SettingKind); 14] = [
+pub const EDITABLE_SETTINGS: [(&str, SettingKind); 17] = [
     ("agent.prompt_timeout", SettingKind::Text),
     ("agent.burst", SettingKind::Text),
     ("agent.language", SettingKind::Text),
     ("agent.allow_screen_capture", SettingKind::Flag),
     ("window.tray", SettingKind::Flag),
     ("window.start_in_tray", SettingKind::Flag),
+    ("update.check", SettingKind::Flag),
+    ("update.channel", SettingKind::Text),
+    ("update.install", SettingKind::Text),
     ("vault.lock_after", SettingKind::Text),
     ("vault.relock_on", SettingKind::Events),
     ("vault.cli_gate", SettingKind::Text),
@@ -158,7 +163,7 @@ impl std::error::Error for SettingsEditError {}
 /// Where a setting lives: its table and its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Address {
-    /// `agent`, `window`, `vault` or `vaults.<name>`.
+    /// `agent`, `window`, `update`, `vault` or `vaults.<name>`.
     table: String,
     key: String,
     kind: SettingKind,
@@ -183,7 +188,7 @@ impl Address {
     }
 
     const fn is_vault(&self) -> bool {
-        !matches!(self.table.as_bytes(), b"agent" | b"window")
+        !matches!(self.table.as_bytes(), b"agent" | b"window" | b"update")
     }
 }
 
@@ -220,8 +225,21 @@ pub fn rewrite_settings(
     Ok(SettingsRewrite { text: rewritten, config })
 }
 
-/// The table `path` names, however the file writes it. `[agent]` and `[window]` are added
-/// when missing; a vault's table is never made here.
+/// Whether `text` writes `setting` (`update.channel`) itself instead of leaving it to its
+/// default. A file that does not parse writes nothing.
+#[must_use]
+pub fn file_names_setting(text: &str, setting: &str) -> bool {
+    let Some((table, key)) = setting.rsplit_once('.') else { return false };
+    let Ok(document) = parse_document(text) else { return false };
+    let mut table_like: Option<&dyn TableLike> = Some(document.as_table());
+    for part in table.splitn(2, '.') {
+        table_like = table_like.and_then(|parent| parent.get(part)).and_then(Item::as_table_like);
+    }
+    table_like.is_some_and(|table| table.contains_key(key))
+}
+
+/// The table `path` names, however the file writes it. `[agent]`, `[window]` and `[update]`
+/// are added when missing; a vault's table is never made here.
 fn table_of<'d>(document: &'d mut DocumentMut, path: &str) -> Option<&'d mut dyn TableLike> {
     if let Some(name) = path.strip_prefix("vaults.") {
         let vaults = document.get_mut("vaults")?.as_table_like_mut()?;

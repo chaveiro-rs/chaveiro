@@ -1436,6 +1436,9 @@ pub struct ConfigSettings {
     pub agent: SettingsAgent,
     /// `[window]`.
     pub window: SettingsWindow,
+    /// `[update]`. A daemon older than the page's Updates controls says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<SettingsUpdate>,
     /// Each vault, in the order of the file.
     pub vaults: Vec<SettingsVault>,
 }
@@ -1465,6 +1468,21 @@ pub struct SettingsWindow {
     pub tray: bool,
     /// `start_in_tray`.
     pub start_in_tray: bool,
+}
+
+/// The settings of `[update]`, as in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsUpdate {
+    /// `check`.
+    pub check: bool,
+    /// `channel`, `stable` or `beta`; `None` when the file does not write it and the agent
+    /// follows `default_channel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// The channel of the installed version, which a file without `channel` follows.
+    pub default_channel: String,
+    /// `install`.
+    pub install: String,
 }
 
 /// The settings of one vault.
