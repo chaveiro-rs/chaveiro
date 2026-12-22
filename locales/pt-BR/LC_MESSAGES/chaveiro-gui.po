@@ -480,33 +480,6 @@ msgstr "Versão {number}"
 msgid "same as now"
 msgstr "igual ao atual"
 
-msgid "title"
-msgstr "título"
-
-msgid "user name"
-msgstr "nome de usuário"
-
-msgid "password"
-msgstr "senha"
-
-msgid "URL"
-msgstr "URL"
-
-msgid "notes"
-msgstr "notas"
-
-msgid "field {name}"
-msgstr "campo {name}"
-
-msgid "attachment {name}"
-msgstr "anexo {name}"
-
-msgid "tags"
-msgstr "etiquetas"
-
-msgid "other settings"
-msgstr "outras configurações"
-
 msgid "Optional"
 msgstr "Opcional"
 
@@ -1792,24 +1765,6 @@ msgstr "Ainda não conferida"
 msgid "{setting}: {from} → {to}"
 msgstr "{setting}: {from} → {to}"
 
-msgid "{seconds}s"
-msgstr "{seconds}s"
-
-msgid "{minutes}m"
-msgstr "{minutes} min"
-
-msgid "{hours}h"
-msgstr "{hours}h"
-
-msgid "{hours}h {minutes}m"
-msgstr "{hours}h {minutes} min"
-
-msgid "{days}d"
-msgstr "{days}d"
-
-msgid "{days}d {hours}h"
-msgstr "{days}d {hours}h"
-
 msgid "synced just now"
 msgstr "sincronizado agora há pouco"
 
@@ -2824,6 +2779,9 @@ msgstr "NOME DE USUÁRIO"
 msgid "PASSWORD"
 msgstr "SENHA"
 
+msgid "password"
+msgstr "senha"
+
 msgid "Hide"
 msgstr "Ocultar"
 
@@ -3151,3 +3109,45 @@ msgstr "Procurando o agente…"
 
 msgid "Account email"
 msgstr "E-mail da conta"
+
+msgid "{seconds}s"
+msgstr "{seconds}s"
+
+msgid "{minutes}m"
+msgstr "{minutes} min"
+
+msgid "{hours}h"
+msgstr "{hours}h"
+
+msgid "{hours}h {minutes}m"
+msgstr "{hours}h {minutes} min"
+
+msgid "{days}d"
+msgstr "{days}d"
+
+msgid "{days}d {hours}h"
+msgstr "{days}d {hours}h"
+
+msgid "title"
+msgstr "título"
+
+msgid "user name"
+msgstr "nome de usuário"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "notes"
+msgstr "notas"
+
+msgid "field {name}"
+msgstr "campo {name}"
+
+msgid "attachment {name}"
+msgstr "anexo {name}"
+
+msgid "tags"
+msgstr "etiquetas"
+
+msgid "other settings"
+msgstr "outras configurações"

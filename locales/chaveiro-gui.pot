@@ -615,42 +615,6 @@ msgstr ""
 msgid "same as now"
 msgstr ""
 
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "title"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "user name"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs crates/chaveiro-gui/ui/login.slint
-msgid "password"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "URL"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "notes"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "field {name}"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "attachment {name}"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "tags"
-msgstr ""
-
-#: crates/chaveiro-gui/src/history_panel.rs
-msgid "other settings"
-msgstr ""
-
 #: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/src/login_editor.rs crates/chaveiro-gui/ui/login.slint
 msgid "Optional"
 msgstr ""
@@ -2358,30 +2322,6 @@ msgid "{setting}: {from} → {to}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "{seconds}s"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "{minutes}m"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "{hours}h"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "{hours}h {minutes}m"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "{days}d"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
-msgid "{days}d {hours}h"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
 msgid "synced just now"
 msgstr ""
 
@@ -3731,6 +3671,10 @@ msgstr ""
 msgid "PASSWORD"
 msgstr ""
 
+#: crates/chaveiro-gui/ui/login.slint shared/window-and-cli/history_field.rs
+msgid "password"
+msgstr ""
+
 #: crates/chaveiro-gui/ui/login.slint
 msgid "Hide"
 msgstr ""
@@ -4164,4 +4108,60 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Account email"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{seconds}s"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{minutes}m"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{hours}h"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{hours}h {minutes}m"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{days}d"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{days}d {hours}h"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "title"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "user name"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "URL"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "notes"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "field {name}"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "attachment {name}"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "tags"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "other settings"
 msgstr ""

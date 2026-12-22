@@ -14,6 +14,7 @@
 //! whose path `fixture.json` lists in `write_conflicts` fails after the dialog, as when the
 //! file changed under the agent. Only group names pass through here, never a secret.
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, ErrorCode, Response, VaultFolder, VaultFolderWritten,
     VaultItem, VaultKind, VaultState,
@@ -120,13 +121,13 @@ impl FolderChange<'_> {
     }
 
     /// What the audit log records as the purpose.
-    const fn purpose(&self, deletes_for_good: bool) -> &'static str {
+    const fn purpose(&self, deletes_for_good: bool) -> WritePurpose<'static> {
         match self {
-            Self::Rename { .. } => "rename folder",
-            Self::Move { .. } => "move folder",
-            Self::Remove { .. } if deletes_for_good => "delete folder",
-            Self::Remove { .. } => "trash folder",
-            Self::Restore { .. } => "restore folder",
+            Self::Rename { .. } => WritePurpose::RenameFolder,
+            Self::Move { .. } => WritePurpose::MoveFolder,
+            Self::Remove { .. } if deletes_for_good => WritePurpose::DeleteFolder,
+            Self::Remove { .. } => WritePurpose::TrashFolder,
+            Self::Restore { .. } => WritePurpose::RestoreFolder,
         }
     }
 
@@ -492,16 +493,16 @@ impl FixtureDaemon {
         let vault = self.require_keepass(operation)?;
         self.require_state(VaultState::Unlocked, "write to it")?;
         let deletes_for_good = vault.trash_deletes_for_good;
-        let purpose = wanted.purpose(deletes_for_good);
+        let purpose = wanted.purpose(deletes_for_good).to_string();
         let planned = {
             let state = self.state();
             plan(&state.folders, &state.items, wanted)?
         };
-        self.ask_in_dialog(operation, purpose, &planned.path, withdrawal)?;
+        self.ask_in_dialog(operation, &purpose, &planned.path, withdrawal)?;
         if self.scenario.write_conflicts.contains(&planned.path) {
             self.record_audit(AuditEvent {
                 subject: Some(planned.path.clone()),
-                purpose: Some(purpose.to_owned()),
+                purpose: Some(purpose.clone()),
                 reason: Some("conflict".to_owned()),
                 approval: Some("confirm".to_owned()),
                 ..AuditEvent::new(AuditAction::Write, AuditOutcome::Failed)
@@ -519,7 +520,7 @@ impl FixtureDaemon {
         self.publish_vault(chaveiro_proto::VaultChange::Replaced);
         self.record_audit(AuditEvent {
             subject: Some(planned.path.clone()),
-            purpose: Some(purpose.to_owned()),
+            purpose: Some(purpose),
             approval: Some("confirm".to_owned()),
             ..AuditEvent::new(AuditAction::Write, AuditOutcome::Allowed)
         });

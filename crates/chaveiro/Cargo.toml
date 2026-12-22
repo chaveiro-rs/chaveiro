@@ -15,6 +15,8 @@ chaveiro-clipboard = { workspace = true }
 chaveiro-core = { workspace = true }
 chaveiro-i18n = { workspace = true, features = ["system"] }
 chaveiro-platform = { workspace = true }
+# The `Rejection` that `shared/dialog-and-cli` words, as the dialog names it.
+chaveiro-prompt-proto = { workspace = true }
 chaveiro-proto = { workspace = true }
 # Reads and decrypts a key file for `ssh import`, here, so that its passphrase never
 # crosses the control channel.
@@ -45,7 +47,6 @@ chaveiro-agent = { workspace = true }
 chaveiro-kdbx = { workspace = true, features = ["test-support"] }
 # The scratch directory of the tests.
 chaveiro-platform = { workspace = true, features = ["test-support"] }
-chaveiro-prompt-proto = { workspace = true }
 chaveiro-ssh-parse = { workspace = true }
 # The named fake feed and the throwaway signing keys of the update tests.
 chaveiro-update = { workspace = true, features = ["test-support"] }

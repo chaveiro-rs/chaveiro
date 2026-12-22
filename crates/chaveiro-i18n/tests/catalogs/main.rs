@@ -34,20 +34,34 @@ const UPDATE_VARIABLE: &str = "CHAVEIRO_UPDATE_CATALOGS";
 struct Domain {
     name: &'static str,
     /// Directories under the workspace root, scanned for `.rs` and `.slint` files. The
-    /// workspace's shared `ui/` is in the roots of both windowed programs.
+    /// workspace's shared `ui/` is in the roots of both windowed programs, and each
+    /// directory of `shared/` in those of the programs that include its files by path.
     roots: &'static [&'static str],
 }
 
 const DOMAINS: [Domain; 3] = [
     Domain {
         name: "chaveiro-prompt",
-        roots: &["crates/chaveiro-prompt/src", "crates/chaveiro-prompt/ui", "ui"],
+        roots: &[
+            "crates/chaveiro-prompt/src",
+            "crates/chaveiro-prompt/ui",
+            "shared/dialog-and-cli",
+            "ui",
+        ],
     },
     Domain {
         name: "chaveiro-gui",
-        roots: &["crates/chaveiro-gui/src", "crates/chaveiro-gui/ui", "ui"],
+        roots: &[
+            "crates/chaveiro-gui/src",
+            "crates/chaveiro-gui/ui",
+            "shared/window-and-cli",
+            "ui",
+        ],
     },
-    Domain { name: "chaveiro", roots: &["crates/chaveiro/src"] },
+    Domain {
+        name: "chaveiro",
+        roots: &["crates/chaveiro/src", "shared/dialog-and-cli", "shared/window-and-cli"],
+    },
 ];
 
 /// One message of a program, with the files that use it.

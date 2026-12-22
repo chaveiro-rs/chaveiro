@@ -63,6 +63,8 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chaveiro_core::audit::WritePurpose;
+use chaveiro_core::config_loosening::setting_loosens;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditRecord, ConfigSettings, ControlError,
     DaemonStatus, ErrorCode, Event, PasswordRules, Request, Response, SecretText, SettingEdit,
@@ -1919,19 +1921,27 @@ impl FixtureWrite<'_> {
 
     /// What the audit log records as the purpose.
     fn purpose(&self) -> String {
-        match self {
-            Self::Create(_) => "create".to_owned(),
+        let fields;
+        let purpose = match self {
+            Self::Create(_) => WritePurpose::Create,
             Self::CreateTyped(write) => match write.item_type {
-                VaultItemType::SecureNote => "create note".to_owned(),
-                VaultItemType::Card => "create card".to_owned(),
-                _ => "create identity".to_owned(),
+                VaultItemType::SecureNote => WritePurpose::CreateNote,
+                VaultItemType::Card => WritePurpose::CreateCard,
+                _ => WritePurpose::CreateIdentity,
             },
-            Self::Edit { changes, .. } => format!("edit {}", changes.touched().join(", ")),
-            Self::EditTyped { write, .. } => format!("edit {}", write.touched.join(", ")),
-            Self::Trash { .. } => "trash".to_owned(),
-            Self::Restore { .. } => "restore".to_owned(),
-            Self::NewKey(_) => "create ssh-key".to_owned(),
-        }
+            Self::Edit { changes, .. } => {
+                fields = changes.touched().join(", ");
+                WritePurpose::Edit(&fields)
+            }
+            Self::EditTyped { write, .. } => {
+                fields = write.touched.join(", ");
+                WritePurpose::Edit(&fields)
+            }
+            Self::Trash { .. } => WritePurpose::Trash,
+            Self::Restore { .. } => WritePurpose::Restore,
+            Self::NewKey(_) => WritePurpose::CreateSshKey(None),
+        };
+        purpose.to_string()
     }
 
     /// The type of item an edit is for; `None` for any other write.
@@ -2582,7 +2592,11 @@ impl FixtureDaemon {
         self.record_audit(AuditEvent {
             subject: Some(item_name.clone()),
             subject_id: Some(item_id.clone()),
-            purpose: Some(if deletes_for_good { "delete".to_owned() } else { wanted.purpose() }),
+            purpose: Some(if deletes_for_good {
+                WritePurpose::Delete.to_string()
+            } else {
+                wanted.purpose()
+            }),
             approval: Some("confirm".to_owned()),
             ..AuditEvent::new(AuditAction::Write, AuditOutcome::Allowed)
         });
@@ -2765,7 +2779,7 @@ impl FixtureDaemon {
         self.record_audit(AuditEvent {
             subject: Some(name.clone()),
             subject_id: Some(item_id.clone()),
-            purpose: Some(format!("create ssh-key {}", made.fingerprint())),
+            purpose: Some(WritePurpose::CreateSshKey(Some(made.fingerprint())).to_string()),
             approval: Some("confirm".to_owned()),
             ..AuditEvent::new(AuditAction::Write, AuditOutcome::Allowed)
         });
@@ -3203,34 +3217,6 @@ fn apply_setting(settings: &mut ConfigSettings, edit: &SettingEdit) -> Option<(S
                 _ => None,
             }
         }
-    }
-}
-
-/// Whether `setting` going from `was` to `is` loosens, by the agent's rules in brief: a
-/// longer time, a weaker gate, an event or a protection taken off.
-fn setting_loosens(setting: &str, was: &str, is: &str) -> bool {
-    use chaveiro_core::duration::parse_duration;
-
-    let key = setting.rsplit_once('.').map_or(setting, |(_, key)| key);
-    let time = |text: &str| match text {
-        "never" | "0" | "0s" => Duration::MAX,
-        _ => parse_duration(text).unwrap_or(Duration::ZERO),
-    };
-    let gate = |text: &str| ["none", "confirm", "master"].iter().position(|gate| *gate == text);
-    match key {
-        "lock_after" | "burst" | "clipboard_clear" | "quick_unlock_max_age" => time(is) > time(was),
-        "cli_gate" => gate(is) < gate(was),
-        "allow_screen_capture" | "quick_unlock_after_restart" | "quick_unlock_login_password" => {
-            is == "true"
-        }
-        "relock_on" => {
-            let events = |text: &str| -> Vec<String> {
-                text.trim_matches(['[', ']']).split(", ").map(str::to_owned).collect()
-            };
-            let now = events(is);
-            events(was).iter().any(|event| !event.is_empty() && !now.contains(event))
-        }
-        _ => false,
     }
 }
 
@@ -3888,6 +3874,21 @@ mod tests {
             panic!("(settings): expected the settings")
         };
         assert_eq!(after.vaults[0].cli_gate, before.vaults[0].cli_gate);
+    }
+
+    /// Zero is the shortest time, not "never": cutting to it keeps nothing longer.
+    #[test]
+    fn a_settings_save_that_cuts_times_to_zero_asks_nothing() {
+        let daemon = quick(Scenario::default());
+        let zero = |setting: &str| settings_edit(setting, SettingValue::Text("0s".into()));
+        let cut = Request::SettingsSet {
+            settings: vec![zero("vault.lock_after"), zero("vault.clipboard_clear")],
+        };
+        let Ok(Response::SettingsSet { changes, .. }) = daemon.call(&cut) else {
+            panic!("(cut to 0s): expected it written")
+        };
+        assert_eq!(changes, ["vault.lock_after 15m → 0s", "vault.clipboard_clear 30s → 0s"]);
+        assert_eq!(daemon.state().policy_dialogs, 0, "(cut to 0s): expected no dialog");
     }
 
     #[test]

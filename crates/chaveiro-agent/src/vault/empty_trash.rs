@@ -20,6 +20,7 @@
 
 use std::collections::BTreeSet;
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, VaultTrashEmptied};
 
@@ -42,7 +43,11 @@ pub(crate) fn empty(
     caller: &Caller<'_>,
 ) -> Result<VaultTrashEmptied, ControlError> {
     let vault = open_vault(state, caller)?;
-    let target = Target { name: vault.source.clone(), id: None, purpose: "empty trash".to_owned() };
+    let target = Target {
+        name: vault.source.clone(),
+        id: None,
+        purpose: WritePurpose::EmptyTrash.to_string(),
+    };
     let records = WriteRecords { state, caller };
     let refuse = |refusal: Refusal| records.refused(&target, refusal);
     check_keepass(vault, OPERATION, &TRASH_EMPTYING).map_err(refuse)?;

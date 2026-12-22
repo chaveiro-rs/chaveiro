@@ -99,17 +99,20 @@
 
 mod terminal_detail;
 
+/// Where a key is stored and what a Secure Enclave key asks of the person are written the
+/// same way on both channels: one definition each, the prompt contract's.
+pub use chaveiro_prompt_proto::{EnclaveAccess as SshEnclaveAccess, KeySource as SshKeySource};
 /// The part of an item a merge names and the reason an answer was refused travel as the
 /// prompt contract has them: values with no secret, for a client to word.
 pub use chaveiro_prompt_proto::{ItemPart, Rejection};
 pub use terminal_detail::{TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
 
+use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
-use std::{fmt, mem};
 
 pub use chaveiro_core::audit::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditEvent, AuditOutcome, AuditProcess,
@@ -118,6 +121,7 @@ pub use chaveiro_core::audit::{
 // Every line is decoded through it: `serde_json::from_slice` would leave the text of a
 // secret with an escape in a buffer it frees unwiped.
 use chaveiro_prompt_proto::wiped_json;
+use chaveiro_prompt_proto::wiped_line::{self, LineLimit};
 // A client that shows records reads their `time` back with the function the daemon writes
 // it with.
 pub use chaveiro_core::timestamp::{
@@ -703,73 +707,107 @@ pub enum Request {
     ReplaceWindow,
 }
 
-impl Request {
-    /// The name of the request on the wire.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::Status => "status",
-            Self::SshKeys => "ssh-keys",
-            Self::SshLock { .. } => "ssh-lock",
-            Self::SshUnlock { .. } => "ssh-unlock",
-            Self::SshSetPolicy { .. } => "ssh-set-policy",
-            Self::SshTpmCreate { .. } => "ssh-tpm-create",
-            Self::SshTpmDelete { .. } => "ssh-tpm-delete",
-            Self::SshEnclaveCreate { .. } => "ssh-enclave-create",
-            Self::Reload => "reload",
-            Self::Settings => "settings",
-            Self::SettingsSet { .. } => "settings-set",
-            Self::AuditTail { .. } => "audit-tail",
-            Self::AuditVerify => "audit-verify",
-            Self::VaultStatus => "vault-status",
-            Self::VaultUnlock => "vault-unlock",
-            Self::VaultLock => "vault-lock",
-            Self::VaultLogin { .. } => "vault-login",
-            Self::VaultLoginApiKey { .. } => "vault-login-api-key",
-            Self::VaultLogout => "vault-logout",
-            Self::VaultSync => "vault-sync",
-            Self::VaultQuickUnlockStatus => "vault-quick-unlock-status",
-            Self::VaultQuickUnlockEnable => "vault-quick-unlock-enable",
-            Self::VaultQuickUnlockDisable => "vault-quick-unlock-disable",
-            Self::VaultItems { .. } => "vault-items",
-            Self::VaultGet { .. } => "vault-get",
-            Self::VaultCreateLogin { .. } => "vault-create-login",
-            Self::VaultEditLogin { .. } => "vault-edit-login",
-            Self::VaultTrash { .. } => "vault-trash",
-            Self::VaultCreateSshKey { .. } => "vault-create-ssh-key",
-            Self::VaultEditSshKey { .. } => "vault-edit-ssh-key",
-            Self::VaultCreateNote { .. } => "vault-create-note",
-            Self::VaultEditNote { .. } => "vault-edit-note",
-            Self::VaultCreateCard { .. } => "vault-create-card",
-            Self::VaultEditCard { .. } => "vault-edit-card",
-            Self::VaultCreateIdentity { .. } => "vault-create-identity",
-            Self::VaultEditIdentity { .. } => "vault-edit-identity",
-            Self::VaultRestore { .. } => "vault-restore",
-            Self::VaultTrashed { .. } => "vault-trashed",
-            Self::VaultGeneratePassword { .. } => "vault-generate-password",
-            Self::VaultKeepassCreate { .. } => "vault-keepass-create",
-            Self::VaultKeepassChangeKey { .. } => "vault-keepass-change-key",
-            Self::VaultMove { .. } => "vault-move",
-            Self::VaultMergePreview { .. } => "vault-merge-preview",
-            Self::VaultFolders { .. } => "vault-folders",
-            Self::VaultFolderRename { .. } => "vault-folder-rename",
-            Self::VaultFolderMove { .. } => "vault-folder-move",
-            Self::VaultFolderRemove { .. } => "vault-folder-remove",
-            Self::VaultFolderRestore { .. } => "vault-folder-restore",
-            Self::VaultApproveSource => "vault-approve-source",
-            Self::VaultTrashEmpty => "vault-trash-empty",
-            Self::VaultHistory { .. } => "vault-history",
-            Self::VaultHistoryRestore { .. } => "vault-history-restore",
-            Self::VaultHistoryRemove { .. } => "vault-history-remove",
-            Self::VaultKeepassSettings { .. } => "vault-keepass-settings",
-            Self::VaultKeepassSettingsSet { .. } => "vault-keepass-settings-set",
-            Self::Stop => "stop",
-            Self::Watch => "watch",
-            Self::OpenWindow => "open-window",
-            Self::ReplaceWindow => "replace-window",
-        }
-    }
+/// Whether a request concerns one vault: [`Request::scope`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestScope {
+    /// One vault: the one the request's line names, or without a name the default one.
+    /// [`Request::VaultLock`] without a name locks every vault.
+    Vault,
+    /// The agent: its keys, configuration, log or window, or no vault that is open yet, as
+    /// for a new database and a generated password.
+    Agent,
+}
 
+/// Makes [`Request::name`], [`Request::scope`] and the list of known names of one table,
+/// which the compiler holds to every variant.
+macro_rules! requests {
+    ($($variant:ident => $name:literal, $scope:ident;)+) => {
+        impl Request {
+            /// The name of the request on the wire.
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $name,)+
+                }
+            }
+
+            /// Whether the request concerns one vault.
+            #[must_use]
+            pub const fn scope(&self) -> RequestScope {
+                match self {
+                    $(Self::$variant { .. } => RequestScope::$scope,)+
+                }
+            }
+        }
+
+        /// Every request name, for the error that answers an unknown one.
+        const KNOWN_REQUESTS: &[&str] = &[$($name),+];
+    };
+}
+
+requests! {
+    Status => "status", Agent;
+    SshKeys => "ssh-keys", Agent;
+    SshLock => "ssh-lock", Agent;
+    SshUnlock => "ssh-unlock", Agent;
+    SshSetPolicy => "ssh-set-policy", Agent;
+    SshTpmCreate => "ssh-tpm-create", Agent;
+    SshTpmDelete => "ssh-tpm-delete", Agent;
+    SshEnclaveCreate => "ssh-enclave-create", Agent;
+    Reload => "reload", Agent;
+    Settings => "settings", Agent;
+    SettingsSet => "settings-set", Agent;
+    AuditTail => "audit-tail", Agent;
+    AuditVerify => "audit-verify", Agent;
+    VaultStatus => "vault-status", Vault;
+    VaultUnlock => "vault-unlock", Vault;
+    VaultLock => "vault-lock", Vault;
+    VaultLogin => "vault-login", Vault;
+    VaultLoginApiKey => "vault-login-api-key", Vault;
+    VaultLogout => "vault-logout", Vault;
+    VaultSync => "vault-sync", Vault;
+    VaultQuickUnlockStatus => "vault-quick-unlock-status", Vault;
+    VaultQuickUnlockEnable => "vault-quick-unlock-enable", Vault;
+    VaultQuickUnlockDisable => "vault-quick-unlock-disable", Vault;
+    VaultItems => "vault-items", Vault;
+    VaultGet => "vault-get", Vault;
+    VaultCreateLogin => "vault-create-login", Vault;
+    VaultEditLogin => "vault-edit-login", Vault;
+    VaultTrash => "vault-trash", Vault;
+    VaultCreateSshKey => "vault-create-ssh-key", Vault;
+    VaultEditSshKey => "vault-edit-ssh-key", Vault;
+    VaultCreateNote => "vault-create-note", Vault;
+    VaultEditNote => "vault-edit-note", Vault;
+    VaultCreateCard => "vault-create-card", Vault;
+    VaultEditCard => "vault-edit-card", Vault;
+    VaultCreateIdentity => "vault-create-identity", Vault;
+    VaultEditIdentity => "vault-edit-identity", Vault;
+    VaultRestore => "vault-restore", Vault;
+    VaultTrashed => "vault-trashed", Vault;
+    VaultGeneratePassword => "vault-generate-password", Agent;
+    VaultKeepassCreate => "vault-keepass-create", Agent;
+    VaultKeepassChangeKey => "vault-keepass-change-key", Vault;
+    VaultMove => "vault-move", Vault;
+    VaultMergePreview => "vault-merge-preview", Vault;
+    VaultFolders => "vault-folders", Vault;
+    VaultFolderRename => "vault-folder-rename", Vault;
+    VaultFolderMove => "vault-folder-move", Vault;
+    VaultFolderRemove => "vault-folder-remove", Vault;
+    VaultFolderRestore => "vault-folder-restore", Vault;
+    VaultApproveSource => "vault-approve-source", Vault;
+    VaultTrashEmpty => "vault-trash-empty", Vault;
+    VaultHistory => "vault-history", Vault;
+    VaultHistoryRestore => "vault-history-restore", Vault;
+    VaultHistoryRemove => "vault-history-remove", Vault;
+    VaultKeepassSettings => "vault-keepass-settings", Vault;
+    VaultKeepassSettingsSet => "vault-keepass-settings-set", Vault;
+    Stop => "stop", Agent;
+    Watch => "watch", Agent;
+    OpenWindow => "open-window", Agent;
+    ReplaceWindow => "replace-window", Agent;
+}
+
+impl Request {
     /// How long a client waits for the answer before it takes the daemon for hung. See
     /// [`AnswerWait`].
     #[must_use]
@@ -3423,53 +3461,6 @@ pub struct SshKeyPolicyEdit {
     pub blocked: Option<String>,
 }
 
-/// Where the private half of a key lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SshKeySource {
-    /// An encrypted OpenSSH file on this device.
-    File,
-    /// An SSH key item of the vault.
-    Vault,
-    /// A FIDO security key: a file that holds the handle of a key its device keeps.
-    SecurityKey,
-    /// A key made in the machine's TPM (Windows, Linux), whose private half never leaves it.
-    Tpm,
-    /// A key made in this Mac's Secure Enclave, whose private half never leaves the chip.
-    SecureEnclave,
-}
-
-impl SshKeySource {
-    /// Whether a device signs for the key, so that nothing is unlocked or kept in the
-    /// agent: a security key, a TPM key or a Secure Enclave key.
-    #[must_use]
-    pub const fn is_device(self) -> bool {
-        matches!(self, Self::SecurityKey | Self::Tpm | Self::SecureEnclave)
-    }
-}
-
-/// What each signature of a Secure Enclave key asks of the person at the Mac.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SshEnclaveAccess {
-    /// Touch ID, or the login password where Touch ID is not there or fails.
-    Presence,
-    /// Touch ID only, and only with the fingers enrolled when the key was made: enrolling
-    /// another finger makes the key unusable.
-    Biometry,
-}
-
-impl SshEnclaveAccess {
-    /// The word for it on the command line and in the dialog.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Presence => "presence",
-            Self::Biometry => "biometry",
-        }
-    }
-}
-
 /// Whether a key is decrypted in the daemon's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -3755,88 +3746,21 @@ fn read_line(
     limit: usize,
     what: &str,
 ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut line = Zeroizing::new(Vec::with_capacity(LINE_CAPACITY));
-    loop {
-        let available = source.fill_buf()?;
-        if available.is_empty() {
-            return if line.is_empty() {
-                Ok(None)
-            } else {
-                Err(invalid(format!(
-                    "({what}): expected a line ending in \\n | received: end of stream after {} bytes",
-                    line.len()
-                )))
-            };
-        }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let take = newline.unwrap_or(available.len());
-        if line.len() + take > limit {
-            return Err(invalid(format!(
-                "({what}): expected a line of at most {limit} bytes | received: more than {} bytes",
-                line.len() + take
-            )));
-        }
-        extend_wiped(&mut line, available.get(..take).unwrap_or_default());
-        source.consume(take + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some(line));
-        }
-    }
+    let limit = LineLimit::BeforeNewline(limit);
+    let line = wiped_line::read(source, LINE_CAPACITY, limit, what)?;
+    Ok(line.map(|mut line| {
+        line.pop();
+        line
+    }))
 }
 
 /// What a line buffer starts with: a status, a request or a typed secret fits, so most
 /// lines never grow.
 const LINE_CAPACITY: usize = 1024;
 
-/// Makes room for `additional` more bytes in `line`. A `Vec` that grows by itself leaves
-/// its old allocation to the allocator unwiped, so this moves the bytes to a larger buffer
-/// and wipes the old one. Returns that retired buffer, zeroed, when it grew.
-fn grow_wiped(line: &mut Vec<u8>, additional: usize) -> Option<Vec<u8>> {
-    let needed = line.len().saturating_add(additional);
-    if needed <= line.capacity() {
-        return None;
-    }
-    let mut grown = Vec::with_capacity(needed.max(line.capacity() * 2).max(LINE_CAPACITY));
-    grown.extend_from_slice(line);
-    let mut retired = mem::replace(line, grown);
-    // Only the first `len` bytes were ever written: the rest of the capacity holds nothing.
-    retired.as_mut_slice().zeroize();
-    Some(retired)
-}
-
-/// Appends `bytes` to `line`, wiping any buffer the line outgrows.
-fn extend_wiped(line: &mut Vec<u8>, bytes: &[u8]) {
-    drop(grow_wiped(line, bytes.len()));
-    line.extend_from_slice(bytes);
-}
-
-/// A line being serialized: grows without leaving copies and is wiped when dropped.
-struct WipedLineWriter {
-    line: Zeroizing<Vec<u8>>,
-}
-
-impl WipedLineWriter {
-    fn new() -> Self {
-        Self { line: Zeroizing::new(Vec::with_capacity(LINE_CAPACITY)) }
-    }
-}
-
-impl Write for WipedLineWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        extend_wiped(&mut self.line, bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn write_line<T: Serialize>(sink: &mut impl Write, message: &T) -> io::Result<()> {
-    let mut writer = WipedLineWriter::new();
-    serde_json::to_writer(&mut writer, message).map_err(io::Error::other)?;
-    extend_wiped(&mut writer.line, b"\n");
-    sink.write_all(&writer.line)?;
+    let line = wiped_line::serialize(message, LINE_CAPACITY)?;
+    sink.write_all(&line)?;
     sink.flush()
 }
 
@@ -4053,69 +3977,6 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
         vault: head.vault,
     })
 }
-
-/// Every request name, for the error that answers an unknown one.
-const KNOWN_REQUESTS: [&str; 59] = [
-    "status",
-    "ssh-keys",
-    "ssh-lock",
-    "ssh-unlock",
-    "ssh-set-policy",
-    "ssh-tpm-create",
-    "ssh-tpm-delete",
-    "ssh-enclave-create",
-    "reload",
-    "settings",
-    "settings-set",
-    "audit-tail",
-    "audit-verify",
-    "vault-status",
-    "vault-unlock",
-    "vault-lock",
-    "vault-login",
-    "vault-login-api-key",
-    "vault-logout",
-    "vault-sync",
-    "vault-quick-unlock-status",
-    "vault-quick-unlock-enable",
-    "vault-quick-unlock-disable",
-    "vault-items",
-    "vault-get",
-    "vault-create-login",
-    "vault-edit-login",
-    "vault-trash",
-    "vault-create-ssh-key",
-    "vault-edit-ssh-key",
-    "vault-create-note",
-    "vault-edit-note",
-    "vault-create-card",
-    "vault-edit-card",
-    "vault-create-identity",
-    "vault-edit-identity",
-    "vault-restore",
-    "vault-trashed",
-    "vault-generate-password",
-    "vault-keepass-create",
-    "vault-keepass-change-key",
-    "vault-move",
-    "vault-merge-preview",
-    "vault-folders",
-    "vault-folder-rename",
-    "vault-folder-move",
-    "vault-folder-remove",
-    "vault-folder-restore",
-    "vault-approve-source",
-    "vault-trash-empty",
-    "vault-history",
-    "vault-history-restore",
-    "vault-history-remove",
-    "vault-keepass-settings",
-    "vault-keepass-settings-set",
-    "stop",
-    "watch",
-    "open-window",
-    "replace-window",
-];
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
 const fn is_false(value: &bool) -> bool {
@@ -4354,6 +4215,22 @@ impl<S: Read + Write> Client<S> {
         result
     }
 
+    /// Writes the line of `request`, naming the vault this client names. `terminal` offers
+    /// to ask the user in this client's terminal, the [`TerminalAsk::confirm_word`] step
+    /// included: a client that offers it must honor that word.
+    fn send(&mut self, request: &Request, terminal: bool) -> io::Result<()> {
+        write_line(
+            self.stream.get_mut(),
+            &OutgoingRequest {
+                version: PROTOCOL_VERSION,
+                terminal,
+                terminal_confirm: terminal,
+                vault: self.vault.as_deref(),
+                request,
+            },
+        )
+    }
+
     /// Sends `request` and waits for its answer.
     ///
     /// # Errors
@@ -4363,17 +4240,7 @@ impl<S: Read + Write> Client<S> {
     /// has an [`AnswerDeadline`] and the answer is late.
     pub fn call(&mut self, request: &Request) -> Result<Response, CallError> {
         self.within_deadline(request, |client| {
-            let vault = client.vault.as_deref();
-            write_line(
-                client.stream.get_mut(),
-                &OutgoingRequest {
-                    version: PROTOCOL_VERSION,
-                    terminal: false,
-                    terminal_confirm: false,
-                    vault,
-                    request,
-                },
-            )?;
+            client.send(request, false)?;
             refused_as_error(read_response(&mut client.stream)?)
         })
     }
@@ -4399,19 +4266,8 @@ impl<S: Read + Write> Client<S> {
         S: Sync,
     {
         self.within_deadline(request, |client| {
-            let vault = client.vault.as_deref();
-            write_line(
-                client.stream.get_mut(),
-                // `answer` gets every ask whole, including its `confirm_word`, which it must
-                // honor: offering the step is the promise that it does.
-                &OutgoingRequest {
-                    version: PROTOCOL_VERSION,
-                    terminal: true,
-                    terminal_confirm: true,
-                    vault,
-                    request,
-                },
-            )?;
+            // `answer` gets every ask whole, so it can honor the confirm word.
+            client.send(request, true)?;
             loop {
                 let Some(line) =
                     read_line(&mut client.stream, MAX_RESPONSE_LENGTH, "control response")?
@@ -7343,6 +7199,88 @@ mod tests {
         assert_eq!(line, b"{\"response\":\"ssh-unlocked\",\"key\":\"work\"}\n");
     }
 
+    /// Clients and daemons of other versions read these names, and a record names the
+    /// vault only for a request about one.
+    #[test]
+    fn every_request_keeps_its_wire_name_and_scope() {
+        use RequestScope::{Agent, Vault};
+        let pinned = [
+            ("status", Agent),
+            ("ssh-keys", Agent),
+            ("ssh-lock", Agent),
+            ("ssh-unlock", Agent),
+            ("ssh-set-policy", Agent),
+            ("ssh-tpm-create", Agent),
+            ("ssh-tpm-delete", Agent),
+            ("ssh-enclave-create", Agent),
+            ("reload", Agent),
+            ("settings", Agent),
+            ("settings-set", Agent),
+            ("audit-tail", Agent),
+            ("audit-verify", Agent),
+            ("vault-status", Vault),
+            ("vault-unlock", Vault),
+            ("vault-lock", Vault),
+            ("vault-login", Vault),
+            ("vault-login-api-key", Vault),
+            ("vault-logout", Vault),
+            ("vault-sync", Vault),
+            ("vault-quick-unlock-status", Vault),
+            ("vault-quick-unlock-enable", Vault),
+            ("vault-quick-unlock-disable", Vault),
+            ("vault-items", Vault),
+            ("vault-get", Vault),
+            ("vault-create-login", Vault),
+            ("vault-edit-login", Vault),
+            ("vault-trash", Vault),
+            ("vault-create-ssh-key", Vault),
+            ("vault-edit-ssh-key", Vault),
+            ("vault-create-note", Vault),
+            ("vault-edit-note", Vault),
+            ("vault-create-card", Vault),
+            ("vault-edit-card", Vault),
+            ("vault-create-identity", Vault),
+            ("vault-edit-identity", Vault),
+            ("vault-restore", Vault),
+            ("vault-trashed", Vault),
+            ("vault-generate-password", Agent),
+            ("vault-keepass-create", Agent),
+            ("vault-keepass-change-key", Vault),
+            ("vault-move", Vault),
+            ("vault-merge-preview", Vault),
+            ("vault-folders", Vault),
+            ("vault-folder-rename", Vault),
+            ("vault-folder-move", Vault),
+            ("vault-folder-remove", Vault),
+            ("vault-folder-restore", Vault),
+            ("vault-approve-source", Vault),
+            ("vault-trash-empty", Vault),
+            ("vault-history", Vault),
+            ("vault-history-restore", Vault),
+            ("vault-history-remove", Vault),
+            ("vault-keepass-settings", Vault),
+            ("vault-keepass-settings-set", Vault),
+            ("stop", Agent),
+            ("watch", Agent),
+            ("open-window", Agent),
+            ("replace-window", Agent),
+        ];
+        assert_eq!(KNOWN_REQUESTS, pinned.map(|(name, _)| name), "(known requests)");
+        let requests = every_request();
+        for (name, scope) in pinned {
+            let mut checked = requests.iter().filter(|request| request.name() == name).peekable();
+            assert!(checked.peek().is_some(), "({name}): expected a request of this name to check");
+            for request in checked {
+                let line: serde_json::Value = serde_json::from_str(&request_line(request)).unwrap();
+                assert_eq!(
+                    line["request"], name,
+                    "(wire name): expected {name:?} | received: {line}"
+                );
+                assert_eq!(request.scope(), scope, "({name}): expected the scope {scope:?}");
+            }
+        }
+    }
+
     #[test]
     fn every_request_survives_the_wire_and_is_listed_as_known() {
         let requests = every_request();
@@ -7479,6 +7417,33 @@ mod tests {
         let line = format!("{}\n", "x".repeat(16));
         let read = read_line(&mut Cursor::new(line), 16, "test").unwrap().unwrap();
         assert_eq!(read.len(), 16);
+    }
+
+    #[test]
+    fn a_line_of_the_limit_before_its_newline_is_read_and_one_byte_more_is_refused() {
+        for limit in [MAX_REQUEST_LENGTH, MAX_RESPONSE_LENGTH] {
+            for (content, accepted) in [(limit, true), (limit + 1, false)] {
+                let text = format!("{}\n", "x".repeat(content));
+                // In one piece and in pieces: the limit is the line's, not a read's.
+                for chunk in [text.len(), 8 * 1024] {
+                    let mut source = io::BufReader::with_capacity(chunk, text.as_bytes());
+                    match read_line(&mut source, limit, "test") {
+                        Ok(Some(line)) if accepted => assert_eq!(line.len(), limit),
+                        Err(error) if !accepted => assert!(
+                            error
+                                .to_string()
+                                .contains(&format!("expected a line of at most {limit} bytes")),
+                            "received: {error}"
+                        ),
+                        other => panic!(
+                            "({content} bytes, {chunk} a read): expected accepted = {accepted} | \
+                             received: {:?}",
+                            other.map(|line| line.map(|line| line.len()))
+                        ),
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -7746,29 +7711,6 @@ mod tests {
             "({what}): expected every byte wiped | received: {left} of {} bytes not zero",
             bytes.len()
         );
-    }
-
-    #[test]
-    fn grow_wiped_moves_the_line_and_retires_a_zeroed_buffer() {
-        let mut line = Vec::with_capacity(4);
-        line.extend_from_slice(b"hunt");
-        let retired = grow_wiped(&mut line, 3).expect("a full buffer grows");
-        assert_eq!(line, b"hunt", "(grown line): expected the same bytes | received: {line:?}");
-        assert!(line.capacity() >= LINE_CAPACITY, "capacity {} below the start", line.capacity());
-        assert_eq!(retired.len(), 4, "(retired buffer): expected its 4 bytes kept to look at");
-        assert_all_zero(&retired, "retired buffer");
-        assert!(grow_wiped(&mut line, 3).is_none(), "a buffer with room must not grow");
-    }
-
-    #[test]
-    fn extend_wiped_keeps_every_byte_across_growth() {
-        let mut line = Vec::new();
-        let chunk = [b'x'; 700];
-        for _ in 0..10 {
-            extend_wiped(&mut line, &chunk);
-        }
-        assert_eq!(line.len(), 7000, "(line length): expected 7000 | received: {}", line.len());
-        assert!(line.iter().all(|byte| *byte == b'x'), "(line): expected only x bytes");
     }
 
     #[test]

@@ -627,75 +627,6 @@ msgstr "Não movido"
 msgid "The two passwords differ. Type the same password in both fields."
 msgstr "As duas senhas são diferentes. Digite a mesma senha nos dois campos."
 
-msgid "Wrong passphrase. Try again."
-msgstr "Frase secreta incorreta. Tente de novo."
-
-msgid "Wrong master password. Try again."
-msgstr "Senha mestra incorreta. Tente de novo."
-
-msgid "Wrong email or master password. Try again."
-msgstr "E-mail ou senha mestra incorretos. Tente de novo."
-
-msgid "That code was not accepted. Try again."
-msgstr "Esse código não foi aceito. Tente de novo."
-
-msgid "Type the master password."
-msgstr "Digite a senha mestra."
-
-msgid "Type the passphrase."
-msgstr "Digite a frase secreta."
-
-msgid "Type the code."
-msgstr "Digite o código."
-
-msgid "Type the new password, twice."
-msgstr "Digite a nova senha, duas vezes."
-
-msgid "Type a password: the database needs one."
-msgstr "Digite uma senha: o banco de dados precisa de uma."
-
-msgid "Type the PIN."
-msgstr "Digite o PIN."
-
-msgid "Wrong PIN. Try again."
-msgstr "PIN incorreto. Tente de novo."
-
-msgid "The PIN is not text. Try again."
-msgstr "O PIN não é texto. Tente de novo."
-
-msgid "The PINs differ. Type the same PIN again."
-msgstr "Os PINs são diferentes. Digite o mesmo PIN de novo."
-
-msgid "Windows Hello answered once already. Type the master password."
-msgstr "O Windows Hello já respondeu uma vez. Digite a senha mestra."
-
-msgid "The vault is unlocked. This key also asks for the master password."
-msgstr "O cofre está desbloqueado. Esta chave também pede a senha mestra."
-
-msgid "Windows Hello was cancelled."
-msgstr "O Windows Hello foi cancelado."
-
-msgid "Windows Hello was cancelled. Try again."
-msgstr "O Windows Hello foi cancelado. Tente de novo."
-
-msgid "Quick unlock turned off: it could not be used any more."
-msgstr "O desbloqueio rápido foi desativado: não pôde mais ser usado."
-
-msgid "Quick unlock is off."
-msgstr "O desbloqueio rápido está desativado."
-
-msgid "The vault changed while Windows Hello was open."
-msgstr "O cofre mudou enquanto o Windows Hello estava aberto."
-
-msgid "Touch ID was cancelled."
-msgstr "O Touch ID foi cancelado."
-
-msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
-msgstr "Desbloqueio rápido desativado: o Touch ID não abre mais a chave, como após uma nova digital. Ative-o de novo depois de desbloquear."
-
-msgid "The vault changed while Touch ID was open."
-msgstr "O cofre mudou enquanto o Touch ID estava aberto."
-
 msgid "{path} (made now)"
 msgstr "{path} (criado agora)"
 
@@ -1473,3 +1404,72 @@ msgstr "Permitir"
 
 msgid "Keep unlocked"
 msgstr "Manter desbloqueada"
+
+msgid "Wrong passphrase. Try again."
+msgstr "Frase secreta incorreta. Tente de novo."
+
+msgid "Wrong master password. Try again."
+msgstr "Senha mestra incorreta. Tente de novo."
+
+msgid "Wrong email or master password. Try again."
+msgstr "E-mail ou senha mestra incorretos. Tente de novo."
+
+msgid "That code was not accepted. Try again."
+msgstr "Esse código não foi aceito. Tente de novo."
+
+msgid "Type the master password."
+msgstr "Digite a senha mestra."
+
+msgid "Type the passphrase."
+msgstr "Digite a frase secreta."
+
+msgid "Type the code."
+msgstr "Digite o código."
+
+msgid "Type the new password, twice."
+msgstr "Digite a nova senha, duas vezes."
+
+msgid "Type a password: the database needs one."
+msgstr "Digite uma senha: o banco de dados precisa de uma."
+
+msgid "Type the PIN."
+msgstr "Digite o PIN."
+
+msgid "Wrong PIN. Try again."
+msgstr "PIN incorreto. Tente de novo."
+
+msgid "The PIN is not text. Try again."
+msgstr "O PIN não é texto. Tente de novo."
+
+msgid "The PINs differ. Type the same PIN again."
+msgstr "Os PINs são diferentes. Digite o mesmo PIN de novo."
+
+msgid "Windows Hello answered once already. Type the master password."
+msgstr "O Windows Hello já respondeu uma vez. Digite a senha mestra."
+
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr "O cofre está desbloqueado. Esta chave também pede a senha mestra."
+
+msgid "Windows Hello was cancelled."
+msgstr "O Windows Hello foi cancelado."
+
+msgid "Windows Hello was cancelled. Try again."
+msgstr "O Windows Hello foi cancelado. Tente de novo."
+
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr "O desbloqueio rápido foi desativado: não pôde mais ser usado."
+
+msgid "Quick unlock is off."
+msgstr "O desbloqueio rápido está desativado."
+
+msgid "The vault changed while Windows Hello was open."
+msgstr "O cofre mudou enquanto o Windows Hello estava aberto."
+
+msgid "Touch ID was cancelled."
+msgstr "O Touch ID foi cancelado."
+
+msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+msgstr "Desbloqueio rápido desativado: o Touch ID não abre mais a chave, como após uma nova digital. Ative-o de novo depois de desbloquear."
+
+msgid "The vault changed while Touch ID was open."
+msgstr "O cofre mudou enquanto o Touch ID estava aberto."

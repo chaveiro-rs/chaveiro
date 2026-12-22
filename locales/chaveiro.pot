@@ -588,30 +588,6 @@ msgid "Quick unlock opens the vault with {mechanism}.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "{seconds}s"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{minutes}m"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{hours}h"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{hours}h {minutes}m"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{days}d"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{days}d {hours}h"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
 msgctxt "machine setting state"
 msgid "on"
 msgstr ""
@@ -1208,42 +1184,6 @@ msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
 msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
-msgid "title"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
-msgid "user name"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
-msgid "password"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "URL"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
-msgid "notes"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
-msgid "field {name}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "attachment {name}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "tags"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "other settings"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -2131,100 +2071,16 @@ msgstr ""
 msgid "{setting} {value}"
 msgstr ""
 
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Wrong passphrase. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Wrong master password. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Wrong email or master password. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "That code was not accepted. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Type the master password."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Type the passphrase."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Type the code."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Type the new password, twice."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Type a password: the database needs one."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Type the PIN."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Wrong PIN. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "The PIN is not text. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "The PINs differ. Type the same PIN again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Windows Hello answered once already. Type the master password."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "The vault is unlocked. This key also asks for the master password."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Windows Hello was cancelled."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Windows Hello was cancelled. Try again."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Quick unlock turned off: it could not be used any more."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Quick unlock is off."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "The vault changed while Windows Hello was open."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Touch ID was cancelled."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "The vault changed while Touch ID was open."
+#: crates/chaveiro/src/terminal_detail.rs shared/window-and-cli/history_field.rs
+msgid "user name"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "URI"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs shared/window-and-cli/history_field.rs
+msgid "password"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
@@ -2233,6 +2089,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "TOTP code"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs shared/window-and-cli/history_field.rs
+msgid "notes"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
@@ -2261,6 +2121,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "expiry date"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs shared/window-and-cli/history_field.rs
+msgid "title"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
@@ -2325,6 +2189,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "licence number"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs shared/window-and-cli/history_field.rs
+msgid "field {name}"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
@@ -2633,4 +2501,136 @@ msgstr ""
 
 #: crates/chaveiro/src/update_apply.rs
 msgid "Install it? [y/N] "
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong passphrase. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong master password. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong email or master password. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "That code was not accepted. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the master password."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the passphrase."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the code."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the new password, twice."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type a password: the database needs one."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the PIN."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong PIN. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The PIN is not text. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The PINs differ. Type the same PIN again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Windows Hello answered once already. Type the master password."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Windows Hello was cancelled."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Windows Hello was cancelled. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock is off."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Touch ID was cancelled."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault changed while Touch ID was open."
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{seconds}s"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{minutes}m"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{hours}h"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{hours}h {minutes}m"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{days}d"
+msgstr ""
+
+#: shared/window-and-cli/duration.rs
+msgid "{days}d {hours}h"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "URL"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "attachment {name}"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "tags"
+msgstr ""
+
+#: shared/window-and-cli/history_field.rs
+msgid "other settings"
 msgstr ""

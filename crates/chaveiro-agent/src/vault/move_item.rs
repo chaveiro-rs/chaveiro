@@ -42,7 +42,7 @@
 //! when the target's stays. As for a new item, the original is trashed only once the target
 //! reads back as merged, and a failure after the target was written leaves it in place.
 
-use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, WritePurpose};
 use chaveiro_core::config::{Config, KeySource as ConfiguredSource};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
@@ -176,9 +176,10 @@ pub(crate) fn move_item(
             purpose: Some(purpose),
             ..vault_event(AuditAction::Write, outcome, subject, caller)
         };
+    let moving = |route: &str| WritePurpose::Move(route).to_string();
     let to_words = match into {
-        Some(into) => format!("move to {to:?} into {into:?}"),
-        None => format!("move to {to:?}"),
+        Some(into) => moving(&format!("{to:?} into {into:?}")),
+        None => moving(&format!("{to:?}")),
     };
     let refuse = |subject: &str, id: Option<&str>, refusal: Refusal| {
         state.audit.record(AuditEvent {
@@ -271,8 +272,8 @@ pub(crate) fn move_item(
     let parts = prepared.parts.join(", ");
     let merging = prepared.merge.is_some();
     let moved_words = |to_id: &str| match &into_id {
-        Some(into_id) => format!("move to {to:?} into {into_id}: {parts}"),
-        None => format!("move to {to:?} as {to_id}: {parts}"),
+        Some(into_id) => moving(&format!("{to:?} into {into_id}: {parts}")),
+        None => moving(&format!("{to:?} as {to_id}: {parts}")),
     };
     // Once the writes start, each record goes in the logs of both vaults: either one's
     // log shows the move, whichever the user reads.

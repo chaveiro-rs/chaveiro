@@ -443,24 +443,6 @@ msgstr "Ativar o desbloqueio rápido? [s/N] "
 msgid "Quick unlock opens the vault with {mechanism}.\n"
 msgstr "O desbloqueio rápido abre o cofre com o {mechanism}.\n"
 
-msgid "{seconds}s"
-msgstr "{seconds}s"
-
-msgid "{minutes}m"
-msgstr "{minutes}min"
-
-msgid "{hours}h"
-msgstr "{hours}h"
-
-msgid "{hours}h {minutes}m"
-msgstr "{hours}h {minutes}min"
-
-msgid "{days}d"
-msgstr "{days}d"
-
-msgid "{days}d {hours}h"
-msgstr "{days}d {hours}h"
-
 msgctxt "machine setting state"
 msgid "on"
 msgstr "ligado"
@@ -922,33 +904,6 @@ msgstr[1] "Pasta {folder} e {count} itens dela movidos para a lixeira; `{restore
 
 msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
 msgstr "Pasta {folder} restaurada da lixeira; agora está em {now_at}."
-
-msgid "title"
-msgstr "título"
-
-msgid "user name"
-msgstr "nome de usuário"
-
-msgid "password"
-msgstr "senha"
-
-msgid "URL"
-msgstr "URL"
-
-msgid "notes"
-msgstr "notas"
-
-msgid "field {name}"
-msgstr "campo {name}"
-
-msgid "attachment {name}"
-msgstr "anexo {name}"
-
-msgid "tags"
-msgstr "etiquetas"
-
-msgid "other settings"
-msgstr "outras configurações"
 
 msgid "{item} has no earlier versions.\n"
 msgstr "{item} não tem versões anteriores.\n"
@@ -1628,83 +1583,23 @@ msgstr "{setting} {value} (mais permissivo que o padrão)"
 msgid "{setting} {value}"
 msgstr "{setting} {value}"
 
-msgid "Wrong passphrase. Try again."
-msgstr "Frase secreta incorreta. Tente de novo."
-
-msgid "Wrong master password. Try again."
-msgstr "Senha mestra incorreta. Tente de novo."
-
-msgid "Wrong email or master password. Try again."
-msgstr "E-mail ou senha mestra incorretos. Tente de novo."
-
-msgid "That code was not accepted. Try again."
-msgstr "Esse código não foi aceito. Tente de novo."
-
-msgid "Type the master password."
-msgstr "Digite a senha mestra."
-
-msgid "Type the passphrase."
-msgstr "Digite a frase secreta."
-
-msgid "Type the code."
-msgstr "Digite o código."
-
-msgid "Type the new password, twice."
-msgstr "Digite a nova senha, duas vezes."
-
-msgid "Type a password: the database needs one."
-msgstr "Digite uma senha: o banco de dados precisa de uma."
-
-msgid "Type the PIN."
-msgstr "Digite o PIN."
-
-msgid "Wrong PIN. Try again."
-msgstr "PIN incorreto. Tente de novo."
-
-msgid "The PIN is not text. Try again."
-msgstr "O PIN não é texto. Tente de novo."
-
-msgid "The PINs differ. Type the same PIN again."
-msgstr "Os PINs são diferentes. Digite o mesmo PIN de novo."
-
-msgid "Windows Hello answered once already. Type the master password."
-msgstr "O Windows Hello já respondeu uma vez. Digite a senha mestra."
-
-msgid "The vault is unlocked. This key also asks for the master password."
-msgstr "O cofre está desbloqueado. Esta chave também pede a senha mestra."
-
-msgid "Windows Hello was cancelled."
-msgstr "O Windows Hello foi cancelado."
-
-msgid "Windows Hello was cancelled. Try again."
-msgstr "O Windows Hello foi cancelado. Tente de novo."
-
-msgid "Quick unlock turned off: it could not be used any more."
-msgstr "O desbloqueio rápido foi desativado: não pôde mais ser usado."
-
-msgid "Quick unlock is off."
-msgstr "O desbloqueio rápido está desativado."
-
-msgid "The vault changed while Windows Hello was open."
-msgstr "O cofre mudou enquanto o Windows Hello estava aberto."
-
-msgid "Touch ID was cancelled."
-msgstr "O Touch ID foi cancelado."
-
-msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
-msgstr "Desbloqueio rápido desativado: o Touch ID não abre mais a chave, como após uma nova digital. Ative-o de novo depois de desbloquear."
-
-msgid "The vault changed while Touch ID was open."
-msgstr "O cofre mudou enquanto o Touch ID estava aberto."
+msgid "user name"
+msgstr "nome de usuário"
 
 msgid "URI"
 msgstr "URI"
+
+msgid "password"
+msgstr "senha"
 
 msgid "password history"
 msgstr "histórico de senhas"
 
 msgid "TOTP code"
 msgstr "código TOTP"
+
+msgid "notes"
+msgstr "notas"
 
 msgid "favorite"
 msgstr "favorito"
@@ -1726,6 +1621,9 @@ msgstr "bandeira"
 
 msgid "expiry date"
 msgstr "data de expiração"
+
+msgid "title"
+msgstr "título"
 
 msgid "first name"
 msgstr "nome"
@@ -1774,6 +1672,9 @@ msgstr "número do passaporte"
 
 msgid "licence number"
 msgstr "número da carteira de motorista"
+
+msgid "field {name}"
+msgstr "campo {name}"
 
 msgid "hidden field {name}"
 msgstr "campo oculto {name}"
@@ -2005,3 +1906,102 @@ msgstr "O agente não responde; ele é encerrado e iniciado de novo para a atual
 
 msgid "Install it? [y/N] "
 msgstr "Instalar? [s/N] "
+
+msgid "Wrong passphrase. Try again."
+msgstr "Frase secreta incorreta. Tente de novo."
+
+msgid "Wrong master password. Try again."
+msgstr "Senha mestra incorreta. Tente de novo."
+
+msgid "Wrong email or master password. Try again."
+msgstr "E-mail ou senha mestra incorretos. Tente de novo."
+
+msgid "That code was not accepted. Try again."
+msgstr "Esse código não foi aceito. Tente de novo."
+
+msgid "Type the master password."
+msgstr "Digite a senha mestra."
+
+msgid "Type the passphrase."
+msgstr "Digite a frase secreta."
+
+msgid "Type the code."
+msgstr "Digite o código."
+
+msgid "Type the new password, twice."
+msgstr "Digite a nova senha, duas vezes."
+
+msgid "Type a password: the database needs one."
+msgstr "Digite uma senha: o banco de dados precisa de uma."
+
+msgid "Type the PIN."
+msgstr "Digite o PIN."
+
+msgid "Wrong PIN. Try again."
+msgstr "PIN incorreto. Tente de novo."
+
+msgid "The PIN is not text. Try again."
+msgstr "O PIN não é texto. Tente de novo."
+
+msgid "The PINs differ. Type the same PIN again."
+msgstr "Os PINs são diferentes. Digite o mesmo PIN de novo."
+
+msgid "Windows Hello answered once already. Type the master password."
+msgstr "O Windows Hello já respondeu uma vez. Digite a senha mestra."
+
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr "O cofre está desbloqueado. Esta chave também pede a senha mestra."
+
+msgid "Windows Hello was cancelled."
+msgstr "O Windows Hello foi cancelado."
+
+msgid "Windows Hello was cancelled. Try again."
+msgstr "O Windows Hello foi cancelado. Tente de novo."
+
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr "O desbloqueio rápido foi desativado: não pôde mais ser usado."
+
+msgid "Quick unlock is off."
+msgstr "O desbloqueio rápido está desativado."
+
+msgid "The vault changed while Windows Hello was open."
+msgstr "O cofre mudou enquanto o Windows Hello estava aberto."
+
+msgid "Touch ID was cancelled."
+msgstr "O Touch ID foi cancelado."
+
+msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+msgstr "Desbloqueio rápido desativado: o Touch ID não abre mais a chave, como após uma nova digital. Ative-o de novo depois de desbloquear."
+
+msgid "The vault changed while Touch ID was open."
+msgstr "O cofre mudou enquanto o Touch ID estava aberto."
+
+msgid "{seconds}s"
+msgstr "{seconds}s"
+
+msgid "{minutes}m"
+msgstr "{minutes}min"
+
+msgid "{hours}h"
+msgstr "{hours}h"
+
+msgid "{hours}h {minutes}m"
+msgstr "{hours}h {minutes}min"
+
+msgid "{days}d"
+msgstr "{days}d"
+
+msgid "{days}d {hours}h"
+msgstr "{days}d {hours}h"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "attachment {name}"
+msgstr "anexo {name}"
+
+msgid "tags"
+msgstr "etiquetas"
+
+msgid "other settings"
+msgstr "outras configurações"

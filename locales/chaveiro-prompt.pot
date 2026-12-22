@@ -828,98 +828,6 @@ msgid "The two passwords differ. Type the same password in both fields."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Wrong passphrase. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Wrong master password. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Wrong email or master password. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "That code was not accepted. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the master password."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the passphrase."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the code."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the new password, twice."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type a password: the database needs one."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the PIN."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Wrong PIN. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The PIN is not text. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The PINs differ. Type the same PIN again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Windows Hello answered once already. Type the master password."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The vault is unlocked. This key also asks for the master password."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Windows Hello was cancelled."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Windows Hello was cancelled. Try again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Quick unlock turned off: it could not be used any more."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Quick unlock is off."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The vault changed while Windows Hello was open."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Touch ID was cancelled."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The vault changed while Touch ID was open."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "{path} (made now)"
 msgstr ""
 
@@ -1951,4 +1859,96 @@ msgstr ""
 
 #: crates/chaveiro-prompt/ui/prompt.slint
 msgid "Keep unlocked"
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong passphrase. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong master password. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong email or master password. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "That code was not accepted. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the master password."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the passphrase."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the code."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the new password, twice."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type a password: the database needs one."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Type the PIN."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Wrong PIN. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The PIN is not text. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The PINs differ. Type the same PIN again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Windows Hello answered once already. Type the master password."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault is unlocked. This key also asks for the master password."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Windows Hello was cancelled."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Windows Hello was cancelled. Try again."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock turned off: it could not be used any more."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock is off."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault changed while Windows Hello was open."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Touch ID was cancelled."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock turned off: Touch ID no longer opens its key, as after a new fingerprint. Turn it on again once unlocked."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault changed while Touch ID was open."
 msgstr ""

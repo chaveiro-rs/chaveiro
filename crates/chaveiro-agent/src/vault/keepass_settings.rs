@@ -19,6 +19,7 @@
 //! documentation of the command states them. Nothing here carries a secret: the settings
 //! hold none, and the audit record names the settings changed, never a value.
 
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_core::kdf::{Argon2Variant, KdfCost, KdfLimits};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
@@ -618,7 +619,7 @@ pub(crate) fn set(
     let mut target = Target {
         name: vault.source.clone(),
         id: None,
-        purpose: "change database settings".to_owned(),
+        purpose: WritePurpose::ChangeDatabaseSettings(None).to_string(),
     };
     let records = WriteRecords { state, caller };
     let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
@@ -636,7 +637,8 @@ pub(crate) fn set(
     };
     let plan = plan(&shown, asked, &folders).map_err(|refusal| refuse(&target, refusal))?;
     // The audit record names the settings, never a value.
-    target.purpose = format!("change database settings: {}", plan.changed.join(", "));
+    target.purpose =
+        WritePurpose::ChangeDatabaseSettings(Some(&plan.changed.join(", "))).to_string();
 
     let action = prompt::Action::ChangeDatabaseSettings { changes: plan.lines.clone() };
     let approval = approve_about(

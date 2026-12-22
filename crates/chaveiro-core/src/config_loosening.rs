@@ -38,7 +38,7 @@ use std::time::Duration;
 use crate::config::{
     Config, UpdateChannel, UpdateConfig, UpdateInstall, VaultConfig, default_file_key_policy,
 };
-use crate::duration::format_duration;
+use crate::duration::{format_duration, parse_duration};
 use crate::policy::{Gate, KeyPolicy, RelockEvent};
 use crate::policy_change::{PolicyChange, policy_changes};
 use crate::source_words::Fit;
@@ -88,7 +88,7 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         "agent.burst".to_owned(),
         format_duration(old.agent.burst),
         format_duration(new.agent.burst),
-        new.agent.burst > old.agent.burst,
+        old.agent.burst.loosens_to(&new.agent.burst),
     );
     // Screenshots and screen sharing that capture the dialog and the window record what
     // they show: a revealed field, what is being approved.
@@ -97,7 +97,7 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         "agent.allow_screen_capture".to_owned(),
         old.agent.allow_screen_capture.to_string(),
         new.agent.allow_screen_capture.to_string(),
-        new.agent.allow_screen_capture && !old.agent.allow_screen_capture,
+        old.agent.allow_screen_capture.loosens_to(&new.agent.allow_screen_capture),
     );
     push_update_changes(&mut changes, &old.update, &new.update);
     let names = old.vaults.iter().chain(&new.vaults).map(|vault| vault.name.as_str());
@@ -148,6 +148,90 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
     changes
 }
 
+/// When a change of a setting of this type, from one value to another, loosens it.
+trait Loosens {
+    fn loosens_to(&self, new: &Self) -> bool;
+}
+
+/// Every flag compared here is off on its strict side.
+impl Loosens for bool {
+    fn loosens_to(&self, new: &Self) -> bool {
+        *new && !*self
+    }
+}
+
+/// Every time compared here keeps something at hand for that long. `never` is
+/// [`Duration::MAX`].
+impl Loosens for Duration {
+    fn loosens_to(&self, new: &Self) -> bool {
+        new > self
+    }
+}
+
+/// A gate that asks for as much in another way counts too: what was approved is not asked
+/// any more.
+impl Loosens for Gate {
+    fn loosens_to(&self, new: &Self) -> bool {
+        new != self && new.strictness() <= self.strictness()
+    }
+}
+
+impl Loosens for UpdateChannel {
+    fn loosens_to(&self, new: &Self) -> bool {
+        *self == Self::Stable && *new == Self::Beta
+    }
+}
+
+impl Loosens for UpdateInstall {
+    fn loosens_to(&self, new: &Self) -> bool {
+        *self == Self::Ask && *new == Self::WhenLocked
+    }
+}
+
+/// The events that lock a vault: taking any of them off loosens.
+impl Loosens for BTreeSet<RelockEvent> {
+    fn loosens_to(&self, new: &Self) -> bool {
+        !self.is_subset(new)
+    }
+}
+
+/// Whether changing `setting`, named as the file names it, from the text `from` to the text
+/// `to` loosens it, by the ordering of the table in the module docs. Values are written as
+/// [`setting_changes`] writes them.
+///
+/// False for a value that does not parse, which the agent refuses, and for a setting that is
+/// not in the table, a vault's source among them.
+#[must_use]
+pub fn setting_loosens(setting: &str, from: &str, to: &str) -> bool {
+    fn parsed<T: Loosens>(from: &str, to: &str, parse: impl Fn(&str) -> Option<T>) -> bool {
+        matches!((parse(from), parse(to)), (Some(from), Some(to)) if from.loosens_to(&to))
+    }
+    let duration = |text: &str| parse_duration(text).ok();
+    let flag = |text: &str| text.parse::<bool>().ok();
+    match setting.rsplit_once('.').map_or(setting, |(_, key)| key) {
+        "burst" | "clipboard_clear" | "quick_unlock_max_age" => parsed(from, to, duration),
+        "lock_after" => parsed(from, to, |text| match text {
+            "never" => Some(Duration::MAX),
+            text => duration(text),
+        }),
+        "allow_screen_capture"
+        | "check"
+        | "quick_unlock_after_restart"
+        | "quick_unlock_login_password" => parsed(from, to, flag),
+        "cli_gate" => parsed(from, to, |text| text.parse::<Gate>().ok()),
+        "channel" => parsed(from, to, |text| text.parse::<UpdateChannel>().ok()),
+        "install" => parsed(from, to, |text| text.parse::<UpdateInstall>().ok()),
+        "relock_on" => parsed(from, to, events_of),
+        _ => false,
+    }
+}
+
+/// The events of a list as [`events_text`] writes it.
+fn events_of(text: &str) -> Option<BTreeSet<RelockEvent>> {
+    let listed = text.strip_prefix('[')?.strip_suffix(']')?;
+    listed.split(", ").filter(|event| !event.is_empty()).map(|event| event.parse().ok()).collect()
+}
+
 /// Adds the changes of the `[update]` table: each of its settings that goes toward asking the
 /// feed, offering pre-releases or installing without being asked loosens.
 fn push_update_changes(changes: &mut Vec<SettingChange>, old: &UpdateConfig, new: &UpdateConfig) {
@@ -156,21 +240,21 @@ fn push_update_changes(changes: &mut Vec<SettingChange>, old: &UpdateConfig, new
         "update.check".to_owned(),
         old.check.to_string(),
         new.check.to_string(),
-        new.check && !old.check,
+        old.check.loosens_to(&new.check),
     );
     push_change(
         changes,
         "update.channel".to_owned(),
         old.channel.as_str().to_owned(),
         new.channel.as_str().to_owned(),
-        new.channel == UpdateChannel::Beta && old.channel == UpdateChannel::Stable,
+        old.channel.loosens_to(&new.channel),
     );
     push_change(
         changes,
         "update.install".to_owned(),
         old.install.as_str().to_owned(),
         new.install.as_str().to_owned(),
-        new.install == UpdateInstall::WhenLocked && old.install == UpdateInstall::Ask,
+        old.install.loosens_to(&new.install),
     );
 }
 
@@ -312,38 +396,40 @@ impl VaultSettings {
             "cli_gate",
             self.cli_gate.to_string(),
             new.cli_gate.to_string(),
-            new.cli_gate.strictness() <= self.cli_gate.strictness(),
+            self.cli_gate.loosens_to(&new.cli_gate),
         );
         compare(
             "lock_after",
             lock_after_text(self.lock_after),
             lock_after_text(new.lock_after),
             // `None` never locks: it is longer than any duration.
-            new.lock_after.unwrap_or(Duration::MAX) > self.lock_after.unwrap_or(Duration::MAX),
+            self.lock_after
+                .unwrap_or(Duration::MAX)
+                .loosens_to(&new.lock_after.unwrap_or(Duration::MAX)),
         );
         compare(
             "relock_on",
             events_text(&self.relock_on),
             events_text(&new.relock_on),
-            !self.relock_on.is_subset(&new.relock_on),
+            self.relock_on.loosens_to(&new.relock_on),
         );
         compare(
             "clipboard_clear",
             format_duration(self.clipboard_clear),
             format_duration(new.clipboard_clear),
-            new.clipboard_clear > self.clipboard_clear,
+            self.clipboard_clear.loosens_to(&new.clipboard_clear),
         );
         compare(
             "quick_unlock_max_age",
             format_duration(self.quick_unlock_max_age),
             format_duration(new.quick_unlock_max_age),
-            new.quick_unlock_max_age > self.quick_unlock_max_age,
+            self.quick_unlock_max_age.loosens_to(&new.quick_unlock_max_age),
         );
         compare(
             "quick_unlock_after_restart",
             self.quick_unlock_after_restart.to_string(),
             new.quick_unlock_after_restart.to_string(),
-            new.quick_unlock_after_restart && !self.quick_unlock_after_restart,
+            self.quick_unlock_after_restart.loosens_to(&new.quick_unlock_after_restart),
         );
         // Anyone who knows the Mac's login password opens the vault, and a new fingerprint
         // stops turning quick unlock off: only the `false` to `true` move gives that up.
@@ -351,7 +437,7 @@ impl VaultSettings {
             "quick_unlock_login_password",
             self.quick_unlock_login_password.to_string(),
             new.quick_unlock_login_password.to_string(),
-            new.quick_unlock_login_password && !self.quick_unlock_login_password,
+            self.quick_unlock_login_password.loosens_to(&new.quick_unlock_login_password),
         );
     }
 }
@@ -710,6 +796,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_setting_loosens_by_name_and_text_as_it_does_between_two_files() {
+        let rows = [
+            ("agent.burst", "30s", "2m", true),
+            ("agent.burst", "2m", "30s", false),
+            ("agent.burst", "60s", "1m", false),
+            ("agent.allow_screen_capture", "false", "true", true),
+            ("agent.allow_screen_capture", "true", "false", false),
+            ("update.check", "false", "true", true),
+            ("update.channel", "stable", "beta", true),
+            ("update.channel", "beta", "stable", false),
+            ("update.install", "ask", "when-locked", true),
+            ("update.install", "when-locked", "ask", false),
+            ("vault.cli_gate", "confirm", "none", true),
+            ("vault.cli_gate", "confirm", "master", false),
+            ("vault.cli_gate", "confirm", "confirm", false),
+            // As strict, in another secret: what was approved is not asked any more.
+            ("vault.cli_gate", "master", "passphrase", true),
+            ("vault.cli_gate", "passphrase", "master", true),
+            ("vaults.work.lock_after", "15m", "never", true),
+            ("vaults.work.lock_after", "never", "15m", false),
+            ("vaults.work.lock_after", "15m", "0s", false),
+            ("vault.relock_on", "[screen-lock, suspend]", "[suspend]", true),
+            ("vault.relock_on", "[screen-lock]", "[]", true),
+            ("vault.relock_on", "[]", "[logout]", false),
+            ("vault.clipboard_clear", "30s", "0s", false),
+            ("vault.clipboard_clear", "0s", "30s", true),
+            ("vault.quick_unlock_max_age", "1d", "14d", true),
+            ("vault.quick_unlock_after_restart", "false", "true", true),
+            ("vault.quick_unlock_login_password", "false", "true", true),
+            // Not a setting compared here.
+            ("vault.sync_interval", "5m", "1h", false),
+            ("vault", "a.example.com", "b.example.com", false),
+            // A value the agent refuses, on either side.
+            ("vault.clipboard_clear", "30s", "never", false),
+            ("vault.clipboard_clear", "0", "30s", false),
+            ("vault.clipboard_clear", "30s", "0", false),
+            ("vault.lock_after", "abc", "never", false),
+            ("vault.lock_after", "15m", "", false),
+            ("vault.cli_gate", "master", "open", false),
+            ("vault.relock_on", "[screen-lock]", "[lid-close]", false),
+            ("vault.relock_on", "screen-lock", "[]", false),
+            ("agent.allow_screen_capture", "false", "yes", false),
+        ];
+        for (setting, from, to, loosens) in rows {
+            assert_eq!(
+                setting_loosens(setting, from, to),
+                loosens,
+                "({setting}: {from:?} → {to:?}): expected loosens = {loosens}"
+            );
+        }
+    }
+
     /// The stricter settings of two files differ from neither by a loosening, whichever way
     /// round they come.
     #[test]
@@ -733,6 +872,14 @@ mod tests {
                 &SecuritySettings::of(&wanted),
             )
             .applied_to(wanted.clone());
+            // What a change says of itself is what its two texts say.
+            for change in setting_changes(&approved, &wanted) {
+                assert_eq!(
+                    setting_loosens(&change.setting, &change.from, &change.to),
+                    change.loosens,
+                    "(by its texts): expected the answer of the change | received: {change:?}"
+                );
+            }
             for (side, original) in [("approved", &approved), ("wanted", &wanted)] {
                 let loosened: Vec<String> = setting_changes(original, &merged)
                     .iter()

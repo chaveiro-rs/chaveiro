@@ -40,6 +40,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 pub mod wiped_json;
+pub mod wiped_line;
+
+use wiped_line::LineLimit;
 
 /// Version of the contract. A prompter refuses a request with a higher major version.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -439,6 +442,17 @@ pub enum EnclaveAccess {
     /// Touch ID only, with the fingers enrolled when the key was made: enrolling another
     /// finger makes the key unusable.
     Biometry,
+}
+
+impl EnclaveAccess {
+    /// The word for it on the wire and on the command line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Presence => "presence",
+            Self::Biometry => "biometry",
+        }
+    }
 }
 
 /// What the requester wants to do.
@@ -1664,8 +1678,9 @@ impl fmt::Debug for Secret {
 /// Writes `message` as one JSON line and flushes.
 ///
 /// The serialized line is wiped after the write, since it may hold a [`Secret`]. Its buffer
-/// starts at [`MAX_LINE_LENGTH`] bytes, so a line the other side accepts never outgrows it
-/// and leaves a copy in a freed smaller one.
+/// starts at [`MAX_LINE_LENGTH`] bytes, which a line the other side accepts never
+/// outgrows; a longer one, which it refuses, moves to a larger buffer and the old one is
+/// wiped.
 pub fn write_message<T: Serialize>(sink: &mut impl Write, message: &T) -> io::Result<()> {
     let line = serialize_line(message)?;
     sink.write_all(&line)?;
@@ -1675,10 +1690,7 @@ pub fn write_message<T: Serialize>(sink: &mut impl Write, message: &T) -> io::Re
 /// `message` as JSON and a `\n`, in a buffer wiped when it is dropped. See
 /// [`write_message`] for its size.
 fn serialize_line<T: Serialize>(message: &T) -> io::Result<Zeroizing<Vec<u8>>> {
-    let mut line = Zeroizing::new(Vec::with_capacity(MAX_LINE_LENGTH));
-    serde_json::to_writer(&mut *line, message).map_err(io::Error::other)?;
-    line.push(b'\n');
-    Ok(line)
+    wiped_line::serialize(message, MAX_LINE_LENGTH)
 }
 
 /// Reads one JSON line and decodes it.
@@ -1704,37 +1716,10 @@ pub fn read_message<T: DeserializeOwned>(source: &mut impl BufRead) -> io::Resul
 
 /// Reads one line, its `\n` included, into a buffer wiped when it is dropped.
 ///
-/// The buffer holds [`MAX_LINE_LENGTH`] bytes from the start, so it never grows: a `Vec`
-/// that grows leaves its old allocation, with the start of the line, to the allocator
-/// unwiped.
+/// The buffer holds [`MAX_LINE_LENGTH`] bytes from the start, so it never moves.
 fn read_line(source: &mut impl BufRead) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut line = Zeroizing::new(Vec::with_capacity(MAX_LINE_LENGTH));
-    loop {
-        let available = source.fill_buf()?;
-        if available.is_empty() {
-            return if line.is_empty() {
-                Ok(None)
-            } else {
-                Err(invalid(format!(
-                    "(prompt message): expected a line ending in \\n | received: end of stream after {} bytes",
-                    line.len()
-                )))
-            };
-        }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let take = newline.map_or(available.len(), |index| index + 1);
-        if line.len() + take > MAX_LINE_LENGTH {
-            return Err(invalid(format!(
-                "(prompt message): expected a line of at most {MAX_LINE_LENGTH} bytes | received: more than {} bytes",
-                line.len() + take - 1
-            )));
-        }
-        line.extend_from_slice(available.get(..take).unwrap_or_default());
-        source.consume(take);
-        if newline.is_some() {
-            return Ok(Some(line));
-        }
-    }
+    let limit = LineLimit::WithNewline(MAX_LINE_LENGTH);
+    wiped_line::read(source, MAX_LINE_LENGTH, limit, "prompt message")
 }
 
 fn invalid(message: String) -> io::Error {
@@ -2469,11 +2454,45 @@ mod tests {
     }
 
     #[test]
+    fn an_enclave_access_is_named_as_it_is_written_on_the_wire() {
+        for access in [EnclaveAccess::Presence, EnclaveAccess::Biometry] {
+            assert_eq!(
+                serde_json::to_value(access).unwrap(),
+                access.as_str(),
+                "({access:?}): expected the name the wire has"
+            );
+        }
+    }
+
+    #[test]
     fn an_oversized_line_is_refused_before_it_is_buffered_whole() {
         let mut source = Cursor::new(vec![b'x'; MAX_LINE_LENGTH + 10]);
         let error = read_message::<Verdict>(&mut source).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("at most 65536 bytes"), "received: {error}");
+    }
+
+    #[test]
+    fn a_line_of_the_limit_newline_included_is_read_and_one_byte_more_is_refused() {
+        for (content, accepted) in [(MAX_LINE_LENGTH - 1, true), (MAX_LINE_LENGTH, false)] {
+            let text = format!("{}\n", "x".repeat(content));
+            // In one piece and a byte at a time: the limit is the line's, not a read's.
+            for chunk in [text.len(), 1] {
+                let mut source = io::BufReader::with_capacity(chunk, text.as_bytes());
+                match read_line(&mut source) {
+                    Ok(Some(line)) if accepted => assert_eq!(line.len(), MAX_LINE_LENGTH),
+                    Err(error) if !accepted => assert!(
+                        error.to_string().contains("expected a line of at most 65536 bytes"),
+                        "received: {error}"
+                    ),
+                    other => panic!(
+                        "({content} bytes, {chunk} a read): expected accepted = {accepted} | \
+                         received: {:?}",
+                        other.map(|line| line.map(|line| line.len()))
+                    ),
+                }
+            }
+        }
     }
 
     #[test]

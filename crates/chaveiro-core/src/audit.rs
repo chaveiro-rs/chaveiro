@@ -2,6 +2,8 @@
 
 //! The audit trail: one record for every signature, secret release and refusal.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// What was attempted.
@@ -211,6 +213,133 @@ impl AuditEvent {
     }
 }
 
+/// What a write to the vault or to a database did, as the [`AuditEvent::purpose`] of its
+/// record says it. The words are part of the stored log: `Display` writes them and
+/// [`WritePurpose::parse`] reads them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WritePurpose<'a> {
+    /// A new login.
+    Create,
+    /// A new secure note.
+    CreateNote,
+    /// A new card.
+    CreateCard,
+    /// A new identity.
+    CreateIdentity,
+    /// A new SSH key item, with its fingerprint once it has one.
+    CreateSshKey(Option<&'a str>),
+    /// An edit, with the names of the fields it touches: `username, password`.
+    Edit(&'a str),
+    /// An item moved to the trash.
+    Trash,
+    /// An item deleted for good, in a vault with no trash.
+    Delete,
+    /// An item brought back from the trash.
+    Restore,
+    /// Everything in the recycle bin deleted for good.
+    EmptyTrash,
+    /// A new KeePass database.
+    CreateDatabase,
+    /// A new master key for a KeePass database.
+    ChangeMasterKey,
+    /// Changed settings of a KeePass database, with their names once they are known.
+    ChangeDatabaseSettings(Option<&'a str>),
+    /// A folder renamed.
+    RenameFolder,
+    /// A folder moved.
+    MoveFolder,
+    /// A folder deleted for good.
+    DeleteFolder,
+    /// A folder moved to the recycle bin.
+    TrashFolder,
+    /// A folder brought back from the recycle bin.
+    RestoreFolder,
+    /// An earlier version of an item brought back.
+    RestoreHistory,
+    /// One earlier version of an item deleted.
+    DeleteHistoryVersion,
+    /// Every earlier version of an item deleted.
+    DeleteHistory,
+    /// An item moved to another vault, with where to and what came of it: `"home": started`.
+    Move(&'a str),
+}
+
+impl<'a> WritePurpose<'a> {
+    /// Reads the purpose of a write. `None` for words this version does not write.
+    #[must_use]
+    pub fn parse(purpose: &'a str) -> Option<Self> {
+        Some(match purpose {
+            "create" => Self::Create,
+            "create note" => Self::CreateNote,
+            "create card" => Self::CreateCard,
+            "create identity" => Self::CreateIdentity,
+            "create ssh-key" => Self::CreateSshKey(None),
+            "trash" => Self::Trash,
+            "delete" => Self::Delete,
+            "restore" => Self::Restore,
+            "empty trash" => Self::EmptyTrash,
+            "create database" => Self::CreateDatabase,
+            "change master key" => Self::ChangeMasterKey,
+            "change database settings" => Self::ChangeDatabaseSettings(None),
+            "rename folder" => Self::RenameFolder,
+            "move folder" => Self::MoveFolder,
+            "delete folder" => Self::DeleteFolder,
+            "trash folder" => Self::TrashFolder,
+            "restore folder" => Self::RestoreFolder,
+            "restore history" => Self::RestoreHistory,
+            "delete history version" => Self::DeleteHistoryVersion,
+            "delete history" => Self::DeleteHistory,
+            _ => {
+                if let Some(fingerprint) = purpose.strip_prefix("create ssh-key ") {
+                    Self::CreateSshKey(Some(fingerprint))
+                } else if let Some(names) = purpose.strip_prefix("change database settings: ") {
+                    Self::ChangeDatabaseSettings(Some(names))
+                } else if let Some(to) = purpose.strip_prefix("move to ") {
+                    Self::Move(to)
+                } else {
+                    Self::Edit(purpose.strip_prefix("edit ")?)
+                }
+            }
+        })
+    }
+}
+
+impl fmt::Display for WritePurpose<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let words = match *self {
+            Self::Create => "create",
+            Self::CreateNote => "create note",
+            Self::CreateCard => "create card",
+            Self::CreateIdentity => "create identity",
+            Self::CreateSshKey(None) => "create ssh-key",
+            Self::CreateSshKey(Some(fingerprint)) => {
+                return write!(f, "create ssh-key {fingerprint}");
+            }
+            Self::Edit(fields) => return write!(f, "edit {fields}"),
+            Self::Trash => "trash",
+            Self::Delete => "delete",
+            Self::Restore => "restore",
+            Self::EmptyTrash => "empty trash",
+            Self::CreateDatabase => "create database",
+            Self::ChangeMasterKey => "change master key",
+            Self::ChangeDatabaseSettings(None) => "change database settings",
+            Self::ChangeDatabaseSettings(Some(names)) => {
+                return write!(f, "change database settings: {names}");
+            }
+            Self::RenameFolder => "rename folder",
+            Self::MoveFolder => "move folder",
+            Self::DeleteFolder => "delete folder",
+            Self::TrashFolder => "trash folder",
+            Self::RestoreFolder => "restore folder",
+            Self::RestoreHistory => "restore history",
+            Self::DeleteHistoryVersion => "delete history version",
+            Self::DeleteHistory => "delete history",
+            Self::Move(to) => return write!(f, "move to {to}"),
+        };
+        f.write_str(words)
+    }
+}
+
 /// An [`AuditEvent`] as stored: one line of the audit log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditRecord {
@@ -298,6 +427,59 @@ mod tests {
             *sink.0.lock().unwrap(),
             [AuditEvent::new(AuditAction::Lock, AuditOutcome::Allowed)]
         );
+    }
+
+    /// Each pair is a purpose as logs written so far hold it.
+    #[test]
+    fn a_write_purpose_is_written_and_read_in_the_words_of_the_log() {
+        for (purpose, words) in [
+            (WritePurpose::Create, "create"),
+            (WritePurpose::CreateNote, "create note"),
+            (WritePurpose::CreateCard, "create card"),
+            (WritePurpose::CreateIdentity, "create identity"),
+            (WritePurpose::CreateSshKey(None), "create ssh-key"),
+            (WritePurpose::CreateSshKey(Some("SHA256:0b9c")), "create ssh-key SHA256:0b9c"),
+            (WritePurpose::Edit("username, password"), "edit username, password"),
+            (WritePurpose::Trash, "trash"),
+            (WritePurpose::Delete, "delete"),
+            (WritePurpose::Restore, "restore"),
+            (WritePurpose::EmptyTrash, "empty trash"),
+            (WritePurpose::CreateDatabase, "create database"),
+            (WritePurpose::ChangeMasterKey, "change master key"),
+            (WritePurpose::ChangeDatabaseSettings(None), "change database settings"),
+            (
+                WritePurpose::ChangeDatabaseSettings(Some("name, cipher")),
+                "change database settings: name, cipher",
+            ),
+            (WritePurpose::RenameFolder, "rename folder"),
+            (WritePurpose::MoveFolder, "move folder"),
+            (WritePurpose::DeleteFolder, "delete folder"),
+            (WritePurpose::TrashFolder, "trash folder"),
+            (WritePurpose::RestoreFolder, "restore folder"),
+            (WritePurpose::RestoreHistory, "restore history"),
+            (WritePurpose::DeleteHistoryVersion, "delete history version"),
+            (WritePurpose::DeleteHistory, "delete history"),
+            (WritePurpose::Move(r#""home": started"#), r#"move to "home": started"#),
+        ] {
+            assert_eq!(purpose.to_string(), words, "({purpose:?}): expected the log's words");
+            assert_eq!(WritePurpose::parse(words), Some(purpose), "({words:?}): expected it read");
+        }
+    }
+
+    #[test]
+    fn words_no_write_has_as_its_purpose_are_read_as_unknown() {
+        for words in [
+            "",
+            "polish",
+            "edit",
+            "move to",
+            "created",
+            "create ssh-keyring",
+            "change database settingsx",
+            "write refused: the vault",
+        ] {
+            assert_eq!(WritePurpose::parse(words), None, "({words:?}): expected no purpose");
+        }
     }
 
     #[test]
