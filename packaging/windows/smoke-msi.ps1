@@ -144,9 +144,9 @@ try {
             Fail "$program --version" "$program $Version" $output
         }
     }
-    foreach ($document in 'LICENSE', 'README.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt') {
+    foreach ($document in 'chaveiro-wsl-linux', 'LICENSE', 'README.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $installDirectory $document))) {
-            Fail 'documents' "$document in $installDirectory" 'missing'
+            Fail 'installed files' "$document in $installDirectory" 'missing'
         }
     }
     Test-Receipt $Version

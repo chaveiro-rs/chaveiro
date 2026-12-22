@@ -99,6 +99,10 @@
       <Component Id="ChaveiroWsl" Guid="*">
         <File Id="chaveiro_wsl.exe" Source="$(BinDir)\chaveiro-wsl.exe" KeyPath="yes" />
       </Component>
+      <!-- The Linux listener that `chaveiro wsl install` puts into a WSL distribution. -->
+      <Component Id="ChaveiroWslLinux" Guid="*">
+        <File Id="chaveiro_wsl_linux" Source="$(BinDir)\chaveiro-wsl-linux" KeyPath="yes" />
+      </Component>
       <!-- One file for each component, so Guid="*" works: WiX refuses a generated GUID for
            a component of several files unless its key path is a versioned file. -->
       <Component Id="License" Guid="*">

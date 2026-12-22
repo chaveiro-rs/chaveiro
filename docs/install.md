@@ -31,7 +31,8 @@ in daily use, and neither has the Developer ID path. The Intel build is cross-co
 its programs are not run in CI. If anything misbehaves, build from source with `cargo
 build --release`.
 
-Each archive holds one directory with the five programs, `LICENSE`, `README.md`,
+Each archive holds one directory with the five programs, in the Windows ones also the Linux
+listener for WSL (`chaveiro-wsl-linux`), `LICENSE`, `README.md`,
 `CHANGELOG.md`, the changes of every release, and `THIRD-PARTY-LICENSES.txt`, the licences
 of the libraries built into them. The macOS
 archives hold `Chaveiro.app` in place of the programs, with all but `chaveiro-wsl` in
@@ -254,6 +255,7 @@ $dir = "$env:LOCALAPPDATA\Programs\chaveiro"
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\*.exe $dir
 Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\install-receipt.json $dir
+Copy-Item $env:TEMP\chaveiro\chaveiro-<version>-x86_64-pc-windows-msvc\chaveiro-wsl-linux $dir
 [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$dir", 'User')
 ```
 
@@ -264,7 +266,7 @@ from.
 
 ### Windows installer (MSI)
 
-The `.msi` installs the five programs, `LICENSE`, `README.md`, `CHANGELOG.md` and
+The `.msi` installs the five programs, the Linux listener for WSL, `LICENSE`, `README.md`, `CHANGELOG.md` and
 `THIRD-PARTY-LICENSES.txt` into `C:\Program Files\chaveiro` for every user of the machine,
 and adds that directory to the machine `PATH`. It asks for administrator rights. Double-click
 it, or from an elevated PowerShell:
@@ -403,8 +405,7 @@ macOS holds it back until you allow Chaveiro in System Settings > General > Logi
 `enable` and `chaveiro autostart` say so while it is waiting.
 [Starting at login](command-line.md#starting-at-login) has the details.
 
-For WSL, put the Linux `chaveiro-wsl` on the `PATH` inside the distribution and run
-`chaveiro-wsl install` there; [WSL](wsl.md) describes the setup.
+For WSL, run `chaveiro wsl install` on Windows; [WSL](wsl.md) describes the setup.
 
 ## Upgrade
 

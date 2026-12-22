@@ -176,6 +176,15 @@ msgstr "Inicia o agente no login e agora"
 msgid "Stop starting it at login (a running agent keeps running)"
 msgstr "Deixa de iniciá-lo no login (um agente em execução continua)"
 
+msgid "Put the listener of this release into a WSL distribution, the\ndefault one unless named, and start it (Windows only)"
+msgstr "Coloca o ouvinte desta versão em uma distribuição do WSL, a\npadrão se nenhuma for indicada, e o inicia (só no Windows)"
+
+msgid "How that listener is doing"
+msgstr "Como esse ouvinte está"
+
+msgid "Stop it and remove it"
+msgstr "Para e remove o ouvinte"
+
 msgid "Look for a newer release in the signed feed"
 msgstr "Procura uma versão mais nova no feed assinado"
 
@@ -537,8 +546,8 @@ msgstr "auxiliares"
 msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one"
 msgstr "{place} roda o chaveiro-wsl {version} e o agente é {agent}: dentro de uma versão de diferença, então ainda funciona; atualize o mais antigo"
 
-msgid "update chaveiro-wsl inside WSL"
-msgstr "atualize o chaveiro-wsl dentro do WSL"
+msgid "run `chaveiro wsl install` to update it"
+msgstr "rode `chaveiro wsl install` para atualizá-lo"
 
 msgid "update chaveiro-agent on Windows"
 msgstr "atualize o chaveiro-agent no Windows"
@@ -1918,6 +1927,12 @@ msgstr "O agente não responde; ele é encerrado e iniciado de novo para a atual
 
 msgid "Install it? [y/N] "
 msgstr "Instalar? [s/N] "
+
+msgid "chaveiro-wsl is not installed in this distribution; `chaveiro wsl install` puts it there."
+msgstr "O chaveiro-wsl não está instalado nesta distribuição; `chaveiro wsl install` o coloca lá."
+
+msgid "chaveiro-wsl is not installed in this distribution."
+msgstr "O chaveiro-wsl não está instalado nesta distribuição."
 
 msgid "Wrong passphrase. Try again."
 msgstr "Frase secreta incorreta. Tente de novo."

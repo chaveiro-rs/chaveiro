@@ -298,7 +298,7 @@ fn wsl_listener_words(agent_version: &str, listener: &WslListener) -> Option<Str
                 .zip(Release::parse(agent_version))
                 .is_some_and(|(listener, agent)| listener.is_older_than(agent));
             let update = if listener_is_older {
-                tr!("update chaveiro-wsl inside WSL")
+                tr!("run `chaveiro wsl install` to update it")
             } else {
                 tr!("update chaveiro-agent on Windows")
             };

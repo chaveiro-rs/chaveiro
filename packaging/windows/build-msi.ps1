@@ -16,7 +16,8 @@ param(
     # (AllowSameVersionUpgrades in chaveiro.wxs): only `chaveiro update` tells which is newer.
     [Parameter(Mandatory)] [string] $Version,
     [Parameter(Mandatory)] [ValidateSet('x64', 'arm64')] [string] $Architecture,
-    # The directory of the unpacked release archive: the five programs and the documents.
+    # The directory of the unpacked release archive: the five programs, the Linux
+    # listener for WSL and the documents.
     [Parameter(Mandatory)] [string] $ProgramsDir,
     [Parameter(Mandatory)] [string] $Output
 )
@@ -30,7 +31,7 @@ if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})(-[0-9A-Za-z.-]+)?$' -or
 $msiVersion = $Version.Split('-')[0]
 
 $programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl') | ForEach-Object { "$_.exe" }
-$files = $programs + @('LICENSE', 'README.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt')
+$files = $programs + @('chaveiro-wsl-linux', 'LICENSE', 'README.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt')
 foreach ($name in $files) {
     $path = Join-Path $ProgramsDir $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {

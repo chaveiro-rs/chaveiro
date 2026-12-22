@@ -232,6 +232,18 @@ msgid "Stop starting it at login (a running agent keeps running)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Put the listener of this release into a WSL distribution, the\ndefault one unless named, and start it (Windows only)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "How that listener is doing"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Stop it and remove it"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Look for a newer release in the signed feed"
 msgstr ""
 
@@ -708,7 +720,7 @@ msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one rel
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "update chaveiro-wsl inside WSL"
+msgid "run `chaveiro wsl install` to update it"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -2517,6 +2529,14 @@ msgstr ""
 
 #: crates/chaveiro/src/update_apply.rs
 msgid "Install it? [y/N] "
+msgstr ""
+
+#: crates/chaveiro/src/wsl.rs
+msgid "chaveiro-wsl is not installed in this distribution; `chaveiro wsl install` puts it there."
+msgstr ""
+
+#: crates/chaveiro/src/wsl.rs
+msgid "chaveiro-wsl is not installed in this distribution."
 msgstr ""
 
 #: shared/dialog-and-cli/rejection.rs
