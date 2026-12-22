@@ -1526,7 +1526,11 @@ msgid "{who} from {start}"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served. Add one to the configuration file as [keys.<name>] with a path, then run `chaveiro reload`. `chaveiro status` shows where the file is.\n"
+msgid "No SSH keys are served. Add one to the configuration file as [keys.<name>] with a path, then run `chaveiro reload`."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "`chaveiro status` shows where the file is."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

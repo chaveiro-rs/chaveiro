@@ -19,7 +19,7 @@ use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
-    Problem, SHORT_ITEM_ID_LENGTH, SshEnclaveAccess, SshKey, SshKeyCertificate,
+    Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SshEnclaveAccess, SshKey, SshKeyCertificate,
     SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory,
     VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
     VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
@@ -256,9 +256,24 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
         rows.push((tr!("row label" => "helpers"), helpers_readable_words(style, readable)));
     }
     write_rows(&mut out, style, &rows);
+    out.push_str(&next_step_section(status));
     out.push_str(&machine_section(style, &status.machine));
     out.push_str(&problems_section(style, &status.problems));
     out
+}
+
+/// What `chaveiro status` says to do when no key is served. Keys that failed to load are
+/// left to the problems section, which says why.
+fn next_step_section(status: &DaemonStatus) -> String {
+    if status.keys > 0 {
+        return String::new();
+    }
+    match NoKeys::of(status) {
+        NoKeys::Failed(_) => String::new(),
+        // The `config` row above already says where the file is.
+        NoKeys::NothingConfigured => format!("\n{}\n", add_a_key_words()),
+        why => format!("\n{}", no_keys_served(&why)),
+    }
 }
 
 /// What the `listener` row says of a WSL listener whose version is not the agent's, or
@@ -1488,14 +1503,60 @@ pub enum NoKeys {
     VaultUnavailable,
 }
 
+/// Subjects that an agent older than [`Problem::kind`] gives to problems that are not about
+/// a key: the daemon's protection, and what a reload cannot change in a running daemon.
+const SUBJECTS_OF_AN_OLDER_AGENT_NOT_ABOUT_A_KEY: [&str; 3] =
+    ["hardening", "agent.prompter", "vault.server"];
+
+/// Whether `problem` is why a configured key is not served: the key failed to load, or the
+/// vault that holds it did not open. Notices about the agent's protection or about a
+/// setting a reload could not apply are not.
+///
+/// An agent that sets a kind is believed whatever the subject says: a key can be named
+/// `hardening`. One that does not is judged by its subject, the one guess left, so a key
+/// with such a name that failed to load goes uncounted for an agent that old.
+fn is_a_key_that_failed(problem: &Problem) -> bool {
+    match problem.kind {
+        Some(ProblemKind::Key | ProblemKind::Vault) => true,
+        Some(_) => false,
+        None => !SUBJECTS_OF_AN_OLDER_AGENT_NOT_ABOUT_A_KEY.contains(&problem.subject.as_str()),
+    }
+}
+
+/// How many of `problems` are configured keys that did not load.
+fn failed_keys(problems: &[Problem]) -> usize {
+    problems.iter().filter(|problem| is_a_key_that_failed(problem)).count()
+}
+
+impl NoKeys {
+    /// Why the daemon that reports `status` serves no key: keys of the configuration that
+    /// failed to load, a vault that has to be unlocked or logged in to before its keys
+    /// appear, or nothing configured.
+    #[must_use]
+    pub fn of(status: &DaemonStatus) -> Self {
+        match (failed_keys(&status.problems), &status.vault) {
+            (0, Some(vault)) if vault.state == VaultState::Locked => Self::VaultLocked,
+            (0, Some(vault)) if VaultOffers::of(vault).unavailable() => Self::VaultUnavailable,
+            (0, Some(vault)) if vault.state == VaultState::LoggedOut => Self::VaultLoggedOut,
+            (0, _) => Self::NothingConfigured,
+            (failed, _) => Self::Failed(failed),
+        }
+    }
+}
+
+/// The next step when nothing is configured, said by `ssh keys` and by `status`.
+fn add_a_key_words() -> &'static str {
+    tr!("No SSH keys are served. Add one to the configuration file as [keys.<name>] with a \
+         path, then run `chaveiro reload`.")
+}
+
 /// `chaveiro ssh keys` when no key is served.
 #[must_use]
 pub fn no_keys_served(why: &NoKeys) -> String {
     match why {
-        NoKeys::NothingConfigured => tr!("No SSH keys are served. Add one to the configuration \
-             file as [keys.<name>] with a path, then run `chaveiro reload`. `chaveiro \
-             status` shows where the file is.\n")
-        .to_owned(),
+        NoKeys::NothingConfigured => {
+            format!("{} {}\n", add_a_key_words(), tr!("`chaveiro status` shows where the file is."))
+        }
         NoKeys::Failed(problems) => trn!(
             "No SSH keys are served: the agent reported {count} problem loading the \
              configured keys. `chaveiro status` shows it.\n",
@@ -2776,6 +2837,34 @@ mod tests {
         );
         let none = DaemonStatus { keys: 0, unlocked_keys: 0, ..sample_status() };
         assert!(status(Style::PLAIN, &none).contains("  keys      none served\n"));
+    }
+
+    #[test]
+    fn status_gives_the_next_step_when_no_key_is_served() {
+        let none = DaemonStatus { keys: 0, unlocked_keys: 0, ..sample_status() };
+        let text = status(Style::PLAIN, &none);
+        assert!(
+            text.ends_with(&format!("\n\n{}\n", add_a_key_words())),
+            "(status without keys): expected the next step of `ssh keys` | received: {text}"
+        );
+        let served = status(Style::PLAIN, &sample_status());
+        assert!(
+            !served.contains("No SSH keys"),
+            "(status with keys): expected no next step | received: {served}"
+        );
+        let failed = DaemonStatus {
+            problems: vec![Problem {
+                kind: Some(ProblemKind::Key),
+                subject: "work".into(),
+                message: "not found".into(),
+            }],
+            ..none
+        };
+        let text = status(Style::PLAIN, &failed);
+        assert!(
+            !text.contains("Add one"),
+            "(status with a key that failed): expected only the problem | received: {text}"
+        );
     }
 
     #[test]

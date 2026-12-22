@@ -384,7 +384,8 @@ is served, `ssh keys` asks the agent why: when configured keys failed to load it
 many and points at `chaveiro status` (the agent's notices about its protection or a
 setting that needs a restart are not counted); when the vault is locked or logged out it
 says to run `chaveiro vault unlock` or `chaveiro vault login`; otherwise it says to add a
-key.
+key. `chaveiro status` ends with the same next step when no key is served, and leaves keys
+that failed to load to its `problems` section.
 
 `chaveiro ssh setup` prints the lines that point `ssh` at the agent: `IdentityAgent` for
 `ssh`, and `SSH_AUTH_SOCK` for `ssh-add` and other programs that read only the
