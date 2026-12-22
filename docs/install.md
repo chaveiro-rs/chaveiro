@@ -1,7 +1,7 @@
 # Installing
 
 When a [release](https://github.com/chaveiro-rs/chaveiro/releases) is published, it has
-one archive per system and processor, an MSI installer for Windows (not a pre-release), a
+one archive per system and processor, an MSI installer for Windows, a
 `.deb` and an `.rpm` for each Linux processor, a `SHA256SUMS` file, and a build attestation
 for each archive, installer and package. None may exist
 yet: check that page, and until one does, build from source as in
@@ -302,8 +302,11 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
     In both cases stop the agent yourself first.
 - **Upgrade.** Run the newer `.msi`. It replaces the older one, whatever its location was.
   An older version cannot be installed over a newer one; uninstall first.
-- **Pre-releases have no MSI.** An MSI version has three numeric fields, so a release such
-  as `0.2.0-beta.1` ships the zip alone.
+- **Pre-releases.** An MSI version has three numeric fields, so Apps & features shows
+  `0.2.0` for `0.2.0-beta.1`; `chaveiro --version` has the whole version. To Windows
+  Installer, the pre-releases of 0.2.0 and 0.2.0 itself are the same version: each replaces
+  the one that is installed, an older pre-release over a newer one included. `chaveiro
+  update` compares the whole version and never goes back.
 - **Unsigned.** See [Windows: SmartScreen](#windows-smartscreen).
 
 ### Linux: system libraries
