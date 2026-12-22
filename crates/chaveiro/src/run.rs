@@ -10,11 +10,11 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_passgen as generator;
 use chaveiro_proto::{
-    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, PasswordRules, Problem,
-    ProblemKind, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
-    TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder,
-    VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey,
-    VaultQuickUnlock, VaultState, capability,
+    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, PasswordRules, Request,
+    Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer, TerminalAsk, VaultCard,
+    VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
+    VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey, VaultQuickUnlock,
+    VaultState, capability,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -407,48 +407,12 @@ fn announce_a_locked_vault<S: Read + Write>(
     }
 }
 
-/// Subjects that an agent older than [`Problem::kind`] gives to problems that are not about
-/// a key: the daemon's protection, and what a reload cannot change in a running daemon.
-const SUBJECTS_OF_AN_OLDER_AGENT_NOT_ABOUT_A_KEY: [&str; 3] =
-    ["hardening", "agent.prompter", "vault.server"];
-
-/// Whether `problem` is why a configured key is not served: the key failed to load, or the
-/// vault that holds it did not open. Notices about the agent's protection or about a
-/// setting a reload could not apply are not.
-///
-/// An agent that sets a kind is believed whatever the subject says: a key can be named
-/// `hardening`. One that does not is judged by its subject, the one guess left, so a key
-/// with such a name that failed to load goes uncounted for an agent that old.
-fn is_a_key_that_failed(problem: &Problem) -> bool {
-    match problem.kind {
-        Some(ProblemKind::Key | ProblemKind::Vault) => true,
-        Some(_) => false,
-        None => !SUBJECTS_OF_AN_OLDER_AGENT_NOT_ABOUT_A_KEY.contains(&problem.subject.as_str()),
-    }
-}
-
-/// How many of `problems` are configured keys that did not load.
-fn failed_keys(problems: &[Problem]) -> usize {
-    problems.iter().filter(|problem| is_a_key_that_failed(problem)).count()
-}
-
-/// Asks the daemon why it serves no key: keys of the configuration that failed to load,
-/// a vault that has to be unlocked or logged in to before its keys appear, or nothing
-/// configured.
+/// Asks the daemon why it serves no key.
 fn why_no_keys<S: Read + Write>(client: &mut Client<S>) -> Result<render::NoKeys, Failure> {
     let Response::Status(status) = client.call(&Request::Status)? else {
         return Err(Failure::UnexpectedAnswer { request: "status" });
     };
-    let failed = failed_keys(&status.problems);
-    Ok(match (failed, &status.vault) {
-        (0, Some(vault)) if vault.state == VaultState::Locked => render::NoKeys::VaultLocked,
-        (0, Some(vault)) if VaultOffers::of(vault).unavailable() => {
-            render::NoKeys::VaultUnavailable
-        }
-        (0, Some(vault)) if vault.state == VaultState::LoggedOut => render::NoKeys::VaultLoggedOut,
-        (0, _) => render::NoKeys::NothingConfigured,
-        (failed, _) => render::NoKeys::Failed(failed),
-    })
+    Ok(render::NoKeys::of(&status))
 }
 
 /// Asks the daemon whether key `key` is locked, and when it is tells the user that the
@@ -1856,9 +1820,9 @@ mod tests {
     use chaveiro_i18n::{Language, with_language};
     use chaveiro_proto::{
         AuditChainBreak, AuditChainProblem, ControlError, DaemonStatus, ErrorCode, Problem,
-        SecretText, SshEnclaveAccess, SshKey, SshKeyPolicy, SshKeySource, TerminalAction,
-        TerminalSecret, TerminalSubject, VaultItem, VaultItemType, VaultLoginChanges, VaultStatus,
-        VaultWritten, write_response, write_terminal_ask,
+        ProblemKind, SecretText, SshEnclaveAccess, SshKey, SshKeyPolicy, SshKeySource,
+        TerminalAction, TerminalSecret, TerminalSubject, VaultItem, VaultItemType,
+        VaultLoginChanges, VaultStatus, VaultWritten, write_response, write_terminal_ask,
     };
 
     use super::*;

@@ -1168,8 +1168,11 @@ msgstr "{who} expirou {end}"
 msgid "{who} from {start}"
 msgstr "{who} a partir de {start}"
 
-msgid "No SSH keys are served. Add one to the configuration file as [keys.<name>] with a path, then run `chaveiro reload`. `chaveiro status` shows where the file is.\n"
-msgstr "Nenhuma chave SSH é servida. Adicione uma ao arquivo de configuração como [keys.<name>] com um caminho e execute `chaveiro reload`. `chaveiro status` mostra onde o arquivo está.\n"
+msgid "No SSH keys are served. Add one to the configuration file as [keys.<name>] with a path, then run `chaveiro reload`."
+msgstr "Nenhuma chave SSH é servida. Adicione uma ao arquivo de configuração como [keys.<name>] com um caminho e execute `chaveiro reload`."
+
+msgid "`chaveiro status` shows where the file is."
+msgstr "`chaveiro status` mostra onde o arquivo está."
 
 msgid "No SSH keys are served: the agent reported {count} problem loading the configured keys. `chaveiro status` shows it.\n"
 msgid_plural "No SSH keys are served: the agent reported {count} problems loading the configured keys. `chaveiro status` shows them.\n"
