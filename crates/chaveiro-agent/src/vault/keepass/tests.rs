@@ -1425,3 +1425,14 @@ mod quick_unlock {
         quick.quick_unlock(&mut account, &LIMITS).unwrap();
     }
 }
+
+#[test]
+fn keys_are_the_same_only_when_every_byte_is() {
+    let key = [7u8; 32];
+    assert!(same_key_bytes(&key, &[7u8; 32]));
+    for byte in 0..key.len() {
+        let mut other = key;
+        other[byte] ^= 1;
+        assert!(!same_key_bytes(&key, &other), "(byte {byte}): expected the keys to differ");
+    }
+}

@@ -12,6 +12,7 @@
 use std::sync::PoisonError;
 
 use chaveiro_core::audit::{AuditAction, AuditOutcome, AuditSink};
+use chaveiro_core::config::Config;
 use chaveiro_core::config_edit::{EditedKey, PolicyEditError, rewrite_policy};
 use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy::KeyPolicy;
@@ -207,15 +208,7 @@ fn edit(
         | prompt::KeySource::SecureEnclave => None,
         prompt::KeySource::Vault => Some(vault_item_of(state, status)?),
     };
-    let file = ConfigFile::new(&state.options.config_file);
-    let path = file.path().display().to_string();
-    let before = read(&file)?;
-    if before != state.config_text() {
-        return Err(Refused::config_changed(&path));
-    }
-    if state.file_is_held_back() {
-        return Err(Refused::file_not_approved(&path));
-    }
+    let loaded = LoadedFile::of(state)?;
     let edited = match &vault {
         None => EditedKey::File { name },
         Some(item) => EditedKey::Vault {
@@ -227,9 +220,8 @@ fn edit(
             vault: item.vault.named_table.then_some(item.vault.name.as_str()),
         },
     };
-    let rewrite =
-        rewrite_policy(before.as_deref().unwrap_or_default(), &edited, &status.policy, &requested)
-            .map_err(rewrite_refused)?;
+    let rewrite = rewrite_policy(loaded.text(), &edited, &status.policy, &requested)
+        .map_err(rewrite_refused)?;
 
     let loosens = attempt.changes.iter().any(|change| change.loosens);
     let (ask, approval) = match (&vault, loosens) {
@@ -255,51 +247,12 @@ fn edit(
     }
     attempt.approval = Some(approval);
 
-    // The dialog may have stayed open a while: the file is checked again just before it
-    // is replaced.
-    if read(&file)? != before {
-        return Err(Refused::config_changed(&path));
-    }
-    file.replace(&rewrite.text).map_err(|error| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::Failed,
-            "config-unwritable",
-            format!("({path}): expected the configuration written | received: {error}"),
-        )
-    })?;
-    // The text just approved and written is what is loaded, not the file read again: the
-    // edit's dialog was its approval, and a file changed in between would load unasked.
-    let config = rewrite.text.parse::<chaveiro_core::config::Config>().map_err(|errors| {
-        Refused::new(
-            AuditOutcome::Failed,
-            ErrorCode::InvalidConfiguration,
-            "reload-failed",
-            format!("({path}): the edit was written, and the agent could not load it: {errors}"),
-        )
-    })?;
+    loaded.replace(&rewrite.text, "the configuration written")?;
     let before = state.config_in_effect();
-    state.load_edited(config, Some(rewrite.text));
+    load_written(state, &loaded.path, &rewrite.text)?;
     // The file may carry a hand edit besides this one, as a reload would.
     crate::settings_edit::withdraw_login_password_keys(state, caller, &before);
-    let fingerprint = &status.public.fingerprint;
-    state
-        .agent
-        .statuses()
-        .iter()
-        .find(|served| served.public.fingerprint == *fingerprint)
-        .map(|served| ssh_key(served, EditLimits::of(state).for_key(served)))
-        .ok_or_else(|| {
-            Refused::new(
-                AuditOutcome::Failed,
-                ErrorCode::Failed,
-                "key-gone",
-                format!(
-                    "({fingerprint}): expected the key served after the edit | received: not \
-                     served; see `chaveiro status`"
-                ),
-            )
-        })
+    served_after(state, &status.public.fingerprint, "the edit")
 }
 
 /// The policy `wanted` names, checked as the configuration checks a key's settings.
@@ -383,6 +336,128 @@ fn vault_item_of<'a>(
         id: item.id,
         name: item.name,
         carried: item.policy.unwrap_or_else(KeyPolicy::vault_default),
+    })
+}
+
+/// The configuration file as an edit starts from it: holding what the agent loaded.
+pub(crate) struct LoadedFile {
+    pub(crate) file: ConfigFile,
+    pub(crate) path: String,
+    before: Option<String>,
+}
+
+impl LoadedFile {
+    /// Reads the file `state` loaded, refusing one edited since and one that loosens what
+    /// the user approved.
+    pub(crate) fn of(state: &DaemonState) -> Result<Self, Refused> {
+        let file = ConfigFile::new(&state.options.config_file);
+        let path = file.path().display().to_string();
+        let before = read(&file)?;
+        if before != state.config_text() {
+            return Err(Refused::config_changed(&path));
+        }
+        if state.file_is_held_back() {
+            return Err(Refused::file_not_approved(&path));
+        }
+        Ok(Self { file, path, before })
+    }
+
+    /// The text of the file, empty when there is none.
+    pub(crate) fn text(&self) -> &str {
+        self.before.as_deref().unwrap_or_default()
+    }
+
+    /// The configuration the text holds.
+    pub(crate) fn config(&self) -> Result<Config, Refused> {
+        self.text()
+            .parse()
+            .map_err(|errors| rewrite_refused(PolicyEditError::InvalidBefore(errors)))
+    }
+
+    /// Whether the file still reads as it did: a dialog may have stayed open a while.
+    pub(crate) fn is_unchanged(&self) -> Result<bool, Refused> {
+        Ok(read(&self.file)? == self.before)
+    }
+
+    /// Replaces the file with `written` if it still reads as it did. `expected` words a
+    /// replacement that fails.
+    pub(crate) fn replace(&self, written: &str, expected: &str) -> Result<(), Refused> {
+        if !self.is_unchanged()? {
+            return Err(Refused::config_changed(&self.path));
+        }
+        self.file.replace(written).map_err(|error| {
+            Refused::new(
+                AuditOutcome::Failed,
+                ErrorCode::Failed,
+                "config-unwritable",
+                format!("({}): expected {expected} | received: {error}", self.path),
+            )
+        })
+    }
+}
+
+/// Loads the text just written, not the file read again: the edit's dialog was its
+/// approval, and a file changed in between would load unasked.
+pub(crate) fn load_written(state: &DaemonState, path: &str, written: &str) -> Result<(), Refused> {
+    let config = written.parse::<Config>().map_err(|errors| {
+        Refused::new(
+            AuditOutcome::Failed,
+            ErrorCode::InvalidConfiguration,
+            "reload-failed",
+            format!("({path}): the edit was written, and the agent could not load it: {errors}"),
+        )
+    })?;
+    state.load_edited(config, Some(written.to_owned()));
+    Ok(())
+}
+
+/// Key `fingerprint` as it is served, which `change` should have left it.
+pub(crate) fn served_after(
+    state: &DaemonState,
+    fingerprint: &str,
+    change: &str,
+) -> Result<SshKey, Refused> {
+    state
+        .agent
+        .statuses()
+        .iter()
+        .find(|served| served.public.fingerprint == fingerprint)
+        .map(|served| ssh_key(served, EditLimits::of(state).for_key(served)))
+        .ok_or_else(|| {
+            Refused::new(
+                AuditOutcome::Failed,
+                ErrorCode::Failed,
+                "key-gone",
+                format!(
+                    "({fingerprint}): expected the key served after {change} | received: not \
+                     served; see `chaveiro status`"
+                ),
+            )
+        })
+}
+
+/// The refusal of `name`, which no entry of a `device` key has.
+pub(crate) fn no_device_key(device: &str, name: &str) -> Refused {
+    Refused::new(
+        AuditOutcome::Refused,
+        ErrorCode::UnknownKey,
+        "unknown-key",
+        format!(
+            "(key): expected the name of a {device} key | received: {name:?}; \
+             `chaveiro ssh keys` lists the keys and where each lives"
+        ),
+    )
+}
+
+/// The public key the entry of `name` lists as `line`.
+pub(crate) fn listed_public_key(name: &str, line: &str) -> Result<PublicKeyInfo, Refused> {
+    PublicKeyInfo::from_openssh_line(line).map_err(|error| {
+        Refused::new(
+            AuditOutcome::Failed,
+            ErrorCode::InvalidConfiguration,
+            "invalid-public-key",
+            format!("(keys.{name}.public_key): expected a public key line | received: {error}"),
+        )
     })
 }
 

@@ -8,6 +8,7 @@
 use chaveiro_vault::model::CardItem;
 
 use super::*;
+use crate::vault::VaultDatabaseWriting;
 
 const SOURCE_NUMBER: &str = "4111111111111111";
 const TARGET_NUMBER: &str = "5500005555555559";
@@ -814,7 +815,7 @@ fn a_keepass_database_that_keeps_history_keeps_the_secret_a_pick_replaces_and_th
     let (account, id, item) = cold_item(&databases.work, "Visa");
     let EditableItem::Card(card) = item else { panic!("(work.kdbx): expected a card") };
     assert_eq!(card.number.as_deref().map(String::as_str), Some(SOURCE_NUMBER));
-    let versions = VaultWriting::history(&account, &id).unwrap();
+    let versions = VaultDatabaseWriting::history(&account, &id).unwrap();
     assert!(
         versions.iter().any(|version| version
             .differs
@@ -847,7 +848,7 @@ fn a_keepass_database_with_no_history_has_the_dialog_name_the_secret_a_pick_repl
     assert_eq!(replaced_in_dialog(&databases.moving), ["card number", "card security code"]);
     drop(databases.moving);
     let (account, id, _) = cold_item(&databases.work, "Visa");
-    let versions = VaultWriting::history(&account, &id).unwrap();
+    let versions = VaultDatabaseWriting::history(&account, &id).unwrap();
     assert!(versions.is_empty(), "(work.kdbx history): expected none | received: {versions:?}");
 }
 

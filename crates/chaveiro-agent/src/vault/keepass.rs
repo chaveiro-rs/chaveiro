@@ -53,9 +53,9 @@ use self::remembered::Remembered;
 use crate::diagnostics;
 use crate::unix_now;
 use crate::vault::{
-    FetchedVault, NewerCopyWatch, RevealedSecret, SyncError, VaultAccount, VaultError, VaultFetch,
-    VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
-    VaultWarning, VaultWriting,
+    FetchedVault, NewerCopyWatch, RevealedSecret, SyncError, VaultAccount, VaultDatabaseWriting,
+    VaultError, VaultFetch, VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey,
+    VaultState, VaultSync, VaultWarning, VaultWriting,
 };
 use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
@@ -442,7 +442,11 @@ impl KeePassAccount {
         if remembered != self.remembered {
             // Best effort: without the record a locked vault lists no keys, and the next
             // unlock writes it again.
-            if let Err(error) = remembered.store(&self.remembered_file, &self.location.database) {
+            if let Err(error) = remembered.store(
+                &self.remembered_file,
+                &self.location.database,
+                &SystemSteps::new(),
+            ) {
                 diagnostics::warning(format_args!(
                     "vault {}: (key list {}): expected to write it | received: {error}",
                     self.name,
@@ -477,6 +481,14 @@ impl KeePassAccount {
     fn entries(&self, what: &str) -> Result<&ReadEntries, VaultError> {
         self.unlocked(what).map(|unlocked| &unlocked.entries)
     }
+}
+
+/// Whether two keys are the same, in the same time whatever their bytes are.
+pub(crate) fn same_key_bytes(ours: &[u8; 32], theirs: &[u8; 32]) -> bool {
+    // XOR of every byte pair, so a mismatch does not end the comparison early.
+    let differing =
+        ours.iter().zip(theirs).fold(0u8, |differing, (ours, theirs)| differing | (ours ^ theirs));
+    std::hint::black_box(differing) == 0
 }
 
 /// The composite keys `password` can mean for the database at `location`, the likeliest
@@ -599,14 +611,9 @@ impl VaultAccount for KeePassAccount {
         // The key in memory opened the file, so a password that makes the same key is the
         // right one, and nothing has to be derived to know.
         let held = unlocked.composite_key().map_err(VaultError::Unavailable)?;
-        let same = candidate_keys(&self.location, password)?.iter().any(|candidate| {
-            let differing = candidate
-                .expose_digest()
-                .iter()
-                .zip(held.expose_digest())
-                .fold(0u8, |differing, (ours, theirs)| differing | (ours ^ theirs));
-            differing == 0
-        });
+        let same = candidate_keys(&self.location, password)?
+            .iter()
+            .any(|candidate| same_key_bytes(candidate.expose_digest(), held.expose_digest()));
         if !same {
             return Err(VaultError::WrongPassword);
         }
@@ -713,6 +720,11 @@ impl VaultAccount for KeePassAccount {
 
     fn write_unavailable(&self) -> Option<String> {
         read_only_reason(&self.location.database)
+    }
+
+    fn database_capability(&mut self) -> Option<&mut dyn VaultDatabaseWriting> {
+        // A read-only file is refused before this is asked for, by `write_unavailable`.
+        Some(self)
     }
 
     fn key_change_capability(&mut self) -> Option<&mut dyn VaultKeyChanging> {

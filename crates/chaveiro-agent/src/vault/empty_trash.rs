@@ -20,16 +20,16 @@
 
 use std::collections::BTreeSet;
 
-use chaveiro_core::audit::{AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, ErrorCode, VaultKind, VaultTrashEmptied};
+use chaveiro_proto::{ControlError, VaultTrashEmptied};
 
 use super::commands::open_vault;
 use super::items::Refusal;
 use super::write::{
-    SeenDeletion, Target, approve_about, check_unlocked, write_event, write_failure,
+    Recheck, SeenDeletion, Target, WriteRecords, approve_about, check_keepass, check_unlocked,
+    write_approved,
 };
-use super::{CheckedWriteError, Deletion, PlannedWrite};
+use super::{Deletion, PlannedWrite, TRASH_EMPTYING};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -43,14 +43,9 @@ pub(crate) fn empty(
 ) -> Result<VaultTrashEmptied, ControlError> {
     let vault = open_vault(state, caller)?;
     let target = Target { name: vault.source.clone(), id: None, purpose: "empty trash".to_owned() };
-    let refuse = |refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, &target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
-    check_keepass(vault).map_err(refuse)?;
+    let records = WriteRecords { state, caller };
+    let refuse = |refusal: Refusal| records.refused(&target, refusal);
+    check_keepass(vault, OPERATION, &TRASH_EMPTYING).map_err(refuse)?;
     check_unlocked(vault).map_err(refuse)?;
     let shown = bin_contents(vault).map_err(refuse)?;
     let (items, folders) = (shown.items.len(), shown.folders.len());
@@ -90,61 +85,17 @@ pub(crate) fn empty(
             now.folders.len()
         ))
     };
-    let written = match vault.service.write_if_unchanged(&PlannedWrite::EmptyTrash, &unchanged) {
-        Ok(written) => written,
-        Err(CheckedWriteError::Changed(problem)) => {
-            state.audit.record(AuditEvent {
-                reason: Some("conflict".to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Refused, &target)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
-        }
-        Err(CheckedWriteError::Write(error)) => {
-            let keyring_problem = vault.service.keyring_problem();
-            let (reason, failure) = write_failure(
-                OPERATION,
-                &vault.source,
-                vault.kind,
-                keyring_problem.as_deref(),
-                &error,
-            );
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(failure.with_reason(reason));
-        }
-    };
+    let written = write_approved(vault, &PlannedWrite::EmptyTrash, Recheck::Unchanged(&unchanged));
+    let written = records.settled(vault, OPERATION, &target, approval, written)?;
     // An SSH key item that was in the bin was not served; the list is rebuilt all the same,
     // since the file the write left is what the vault holds now.
     state.rebuild_keys();
-    state.audit.record(AuditEvent {
-        approval: Some(approval.to_owned()),
-        ..write_event(caller, AuditOutcome::Allowed, &target)
-    });
+    records.allowed(&target, approval);
     Ok(VaultTrashEmptied {
         items: count(items),
         folders: count(folders),
         sync_problem: written.sync_problem,
     })
-}
-
-/// Refuses a vault that is not a KeePass database: an account on a server cannot delete
-/// for good from here.
-fn check_keepass(vault: &OpenVault) -> Result<(), Refusal> {
-    if vault.kind == VaultKind::Keepass {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        "not-a-keepass-database",
-        format!(
-            "({OPERATION}): expected a KeePass database, whose recycle bin is emptied from here \
-             | received: vault {:?}, a Bitwarden account; its trash is emptied in the web vault",
-            vault.source
-        ),
-    ))
 }
 
 /// What the recycle bin holds: the ids of its items and of its folders, those in its

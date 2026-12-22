@@ -58,8 +58,8 @@ use super::commands::{
 };
 use super::items::{Refusal, find_item, shown_name};
 use super::{
-    CheckedWriteError, ChosenFolder, Deletion, EditableItem, PlannedWrite, VaultItem, VaultSshKey,
-    VaultState, WriteError,
+    CheckedWriteError, ChosenFolder, DatabaseOnly, Deletion, EditableItem, PlannedWrite, VaultItem,
+    VaultSshKey, VaultState, WriteError, Written,
 };
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
@@ -74,33 +74,33 @@ pub(crate) enum NewItem<'a> {
 }
 
 impl NewItem<'_> {
-    fn name(&self) -> &str {
+    /// The name, custom fields and folder, which a new item of every type has.
+    fn parts(&self) -> (&str, &[VaultCustomField], Option<&str>) {
+        // A macro, not a function: each item is its own type with these fields.
+        macro_rules! parts {
+            ($item:ident) => {
+                (&$item.name, &$item.fields, $item.folder.as_deref())
+            };
+        }
         match self {
-            Self::Login(item) => &item.name,
-            Self::Note(item) => &item.name,
-            Self::Card(item) => &item.name,
-            Self::Identity(item) => &item.name,
+            Self::Login(item) => parts!(item),
+            Self::Note(item) => parts!(item),
+            Self::Card(item) => parts!(item),
+            Self::Identity(item) => parts!(item),
         }
     }
 
+    fn name(&self) -> &str {
+        self.parts().0
+    }
+
     fn fields(&self) -> &[VaultCustomField] {
-        match self {
-            Self::Login(item) => &item.fields,
-            Self::Note(item) => &item.fields,
-            Self::Card(item) => &item.fields,
-            Self::Identity(item) => &item.fields,
-        }
+        self.parts().1
     }
 
     /// The folder the new item goes in, by name; `None` for no folder.
     fn folder(&self) -> Option<&str> {
-        let folder = match self {
-            Self::Login(item) => item.folder.as_deref(),
-            Self::Note(item) => item.folder.as_deref(),
-            Self::Card(item) => item.folder.as_deref(),
-            Self::Identity(item) => item.folder.as_deref(),
-        };
-        folder.filter(|folder| !folder.is_empty())
+        self.parts().2.filter(|folder| !folder.is_empty())
     }
 
     /// The item as the vault writes it. The fields were checked before the dialog, so
@@ -229,68 +229,58 @@ impl Changes<'_> {
     }
 
     fn name(&self) -> Option<&String> {
-        match self {
-            Self::Login(changes) => changes.name.as_ref(),
-            Self::Note(changes) => changes.name.as_ref(),
-            Self::Card(changes) => changes.name.as_ref(),
-            Self::Identity(changes) => changes.name.as_ref(),
-            Self::SshKey(changes) => changes.name.as_ref(),
-        }
+        self.common().name
     }
 
-    /// The custom fields set and removed. An SSH key edit sets none by name: its policy
-    /// fields are set by setting (see [`apply_ssh_key_changes`]).
+    /// The custom fields set and removed.
     fn fields(&self) -> (&[VaultCustomField], &[String]) {
-        match self {
-            Self::Login(changes) => (&changes.fields, &changes.remove_fields),
-            Self::Note(changes) => (&changes.fields, &changes.remove_fields),
-            Self::Card(changes) => (&changes.fields, &changes.remove_fields),
-            Self::Identity(changes) => (&changes.fields, &changes.remove_fields),
-            Self::SshKey(_) => (&[], &[]),
-        }
+        let common = self.common();
+        (common.fields, common.remove_fields)
     }
 
     /// The folder the item moves to, by name, if the changes give one: empty for none.
     fn folder(&self) -> Option<&str> {
-        match self {
-            Self::Login(changes) => changes.folder.as_deref(),
-            Self::Note(changes) => changes.folder.as_deref(),
-            Self::Card(changes) => changes.folder.as_deref(),
-            Self::Identity(changes) => changes.folder.as_deref(),
-            Self::SshKey(changes) => changes.folder.as_deref(),
-        }
+        self.common().folder
     }
 
     /// The new order of the custom fields, if the changes give one.
     fn field_order(&self) -> Option<&[String]> {
-        match self {
-            Self::Login(changes) => changes.field_order.as_deref(),
-            Self::Note(changes) => changes.field_order.as_deref(),
-            Self::Card(changes) => changes.field_order.as_deref(),
-            Self::Identity(changes) => changes.field_order.as_deref(),
-            Self::SshKey(_) => None,
-        }
+        self.common().order
     }
 
     /// What every item type changes alike.
     fn common(&self) -> CommonChanges<'_> {
-        let (name, notes, favorite) = match self {
-            Self::Login(changes) => {
-                (changes.name.as_ref(), changes.notes.as_ref(), changes.favorite)
-            }
-            Self::Note(changes) => {
-                (changes.name.as_ref(), changes.notes.as_ref(), changes.favorite)
-            }
-            Self::Card(changes) => {
-                (changes.name.as_ref(), changes.notes.as_ref(), changes.favorite)
-            }
-            Self::Identity(changes) => {
-                (changes.name.as_ref(), changes.notes.as_ref(), changes.favorite)
-            }
-            Self::SshKey(changes) => (changes.name.as_ref(), changes.notes.as_ref(), None),
-        };
-        let (fields, remove_fields) = self.fields();
-        CommonChanges { name, notes, favorite, fields, remove_fields, order: self.field_order() }
+        // A macro, not a function: each set of changes is its own type with these fields.
+        macro_rules! common {
+            ($changes:ident) => {
+                CommonChanges {
+                    name: $changes.name.as_ref(),
+                    notes: $changes.notes.as_ref(),
+                    favorite: $changes.favorite,
+                    fields: &$changes.fields,
+                    remove_fields: &$changes.remove_fields,
+                    order: $changes.field_order.as_deref(),
+                    folder: $changes.folder.as_deref(),
+                }
+            };
+        }
+        match self {
+            Self::Login(changes) => common!(changes),
+            Self::Note(changes) => common!(changes),
+            Self::Card(changes) => common!(changes),
+            Self::Identity(changes) => common!(changes),
+            // An SSH key edit sets no custom field by name and no favorite: its policy
+            // fields are set by setting (see [`apply_ssh_key_changes`]).
+            Self::SshKey(changes) => CommonChanges {
+                name: changes.name.as_ref(),
+                notes: changes.notes.as_ref(),
+                favorite: None,
+                fields: &[],
+                remove_fields: &[],
+                order: None,
+                folder: changes.folder.as_deref(),
+            },
+        }
     }
 
     const fn item_type(&self) -> ItemType {
@@ -575,20 +565,21 @@ pub(super) fn person_name(
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// How the dialog names an identity field it does not show; `None` for the ones it shows
-/// on lines of their own.
-fn identity_words(field: &str) -> Option<(&'static str, ItemPart)> {
+/// How the dialog names an identity field it does not show, by the key a write gives it or
+/// the one the clients store it under; `None` for the ones on lines of their own (the
+/// person's name and the email).
+pub(super) fn identity_words(field: &str) -> Option<(&'static str, ItemPart)> {
     Some(match field {
         "ssn" => ("SSN", ItemPart::SocialSecurityNumber),
-        "passport_number" => ("passport number", ItemPart::PassportNumber),
-        "license_number" => ("licence number", ItemPart::LicenceNumber),
+        "passport_number" | "passportNumber" => ("passport number", ItemPart::PassportNumber),
+        "license_number" | "licenseNumber" => ("licence number", ItemPart::LicenceNumber),
         "username" => ("user name", ItemPart::UserName),
         "address1" => ("address line 1", ItemPart::AddressLine1),
         "address2" => ("address line 2", ItemPart::AddressLine2),
         "address3" => ("address line 3", ItemPart::AddressLine3),
         "city" => ("city", ItemPart::City),
         "state" => ("state", ItemPart::State),
-        "postal_code" => ("postal code", ItemPart::PostalCode),
+        "postal_code" | "postalCode" => ("postal code", ItemPart::PostalCode),
         "country" => ("country", ItemPart::Country),
         "company" => ("company", ItemPart::Company),
         "phone" => ("phone", ItemPart::Phone),
@@ -1213,13 +1204,8 @@ pub(crate) fn create_ssh_key(
         SshKeyMaterial::Import { .. } | SshKeyMaterial::ImportFile { .. } => "ssh import",
     };
     let vault = open_vault(state, caller)?;
-    let refuse = |target: &Target, refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
+    let records = WriteRecords { state, caller };
+    let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     let mut target =
         Target { name: new.name.clone(), id: None, purpose: "create ssh-key".to_owned() };
     check_unlocked(vault).map_err(|refusal| refuse(&target, refusal))?;
@@ -1261,14 +1247,7 @@ pub(crate) fn create_ssh_key(
     target.purpose = format!("create ssh-key {}", key.fingerprint());
     // Checked again: a sync, a reload or another write may have come while the dialog was
     // open, bringing an item of that name or a key that is this one.
-    let refuse_approved = |refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            approval: Some(approval.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, &target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
+    let refuse_approved = |refusal: Refusal| records.refused_approved(&target, approval, refusal);
     check_name_free(operation, &name, &vault.service.ssh_keys(), &state.config_in_effect())
         .map_err(refuse_approved)?;
     check_key_new(operation, state, vault, key.public_key(), None).map_err(refuse_approved)?;
@@ -1285,34 +1264,13 @@ pub(crate) fn create_ssh_key(
         favorite: new.favorite,
         folder_id: folder.map(|chosen| chosen.id),
     };
-    let written = vault.service.write(&PlannedWrite::CreateSshKey(&item));
+    let written = write_approved(vault, &PlannedWrite::CreateSshKey(&item), Recheck::Skipped);
     drop(item);
-    let written = match written {
-        Ok(written) => written,
-        Err(error) => {
-            let keyring_problem = vault.service.keyring_problem();
-            let (reason, failure) = write_failure(
-                operation,
-                &vault.source,
-                vault.kind,
-                keyring_problem.as_deref(),
-                &error,
-            );
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(failure.with_reason(reason));
-        }
-    };
+    let written = records.settled(vault, operation, &target, approval, written)?;
     // The sync after the write brought the item: serve its key now.
     state.rebuild_keys();
     target.id = Some(written.item_id.clone());
-    state.audit.record(AuditEvent {
-        approval: Some(approval.to_owned()),
-        ..write_event(caller, AuditOutcome::Allowed, &target)
-    });
+    records.allowed(&target, approval);
     let not_served = why_not_served(state, &public_key, written.sync_problem.as_deref());
     Ok(VaultSshKeyCreated {
         item: target.name,
@@ -1737,6 +1695,121 @@ pub(super) fn write_event(
     }
 }
 
+/// Whether an approved write looks at the vault again before it is written. Every write
+/// names one: the dialog can stay open long enough for the vault to change under it.
+#[derive(Clone, Copy)]
+pub(super) enum Recheck<'a> {
+    /// Written only while the closure finds the vault as the dialog described it, checked
+    /// under the sync turn, and refused as a conflict otherwise (see
+    /// [`VaultService::write_if_unchanged`](super::VaultService::write_if_unchanged)).
+    Unchanged(&'a dyn Fn() -> Result<(), String>),
+    /// Written with no look under the sync turn: a change made meanwhile is left to the
+    /// source's own rule for it.
+    Skipped,
+}
+
+/// Writes `plan` to `vault`, after `recheck`.
+pub(super) fn write_approved(
+    vault: &OpenVault,
+    plan: &PlannedWrite<'_>,
+    recheck: Recheck<'_>,
+) -> Result<Written, CheckedWriteError> {
+    match recheck {
+        Recheck::Unchanged(unchanged) => vault.service.write_if_unchanged(plan, unchanged),
+        Recheck::Skipped => vault.service.write(plan).map_err(CheckedWriteError::Write),
+    }
+}
+
+/// The audit records of the writes one request asks for: every refusal, failure and
+/// success, each naming the item or what stands for it.
+#[derive(Clone, Copy)]
+pub(super) struct WriteRecords<'a> {
+    pub(super) state: &'a DaemonState,
+    pub(super) caller: &'a Caller<'a>,
+}
+
+impl WriteRecords<'_> {
+    fn record(
+        self,
+        outcome: AuditOutcome,
+        reason: Option<&str>,
+        approval: Option<&str>,
+        target: &Target,
+    ) {
+        self.state.audit.record(AuditEvent {
+            reason: reason.map(str::to_owned),
+            approval: approval.map(str::to_owned),
+            ..write_event(self.caller, outcome, target)
+        });
+    }
+
+    /// Records a write refused before the dialog; returns the error the client gets.
+    pub(super) fn refused(self, target: &Target, refusal: Refusal) -> ControlError {
+        self.record(AuditOutcome::Refused, Some(refusal.reason), None, target);
+        refusal.error.with_reason(refusal.reason)
+    }
+
+    /// [`WriteRecords::refused`], for a write the user had approved with `approval`.
+    pub(super) fn refused_approved(
+        self,
+        target: &Target,
+        approval: &str,
+        refusal: Refusal,
+    ) -> ControlError {
+        self.record(AuditOutcome::Refused, Some(refusal.reason), Some(approval), target);
+        refusal.error.with_reason(refusal.reason)
+    }
+
+    /// Records an approved write that did not go through for `reason`; returns `error` with
+    /// that reason.
+    pub(super) fn failed(
+        self,
+        target: &Target,
+        approval: &str,
+        reason: &str,
+        error: ControlError,
+    ) -> ControlError {
+        self.record(AuditOutcome::Failed, Some(reason), Some(approval), target);
+        error.with_reason(reason)
+    }
+
+    /// What `operation`'s approved write to `vault` came to. A write that did not happen is
+    /// recorded here, as refused when the recheck stopped it and as failed otherwise; one
+    /// that did is the caller's to record with [`WriteRecords::allowed`], once it knows
+    /// what the record names.
+    pub(super) fn settled(
+        self,
+        vault: &OpenVault,
+        operation: &str,
+        target: &Target,
+        approval: &str,
+        written: Result<Written, CheckedWriteError>,
+    ) -> Result<Written, ControlError> {
+        written.map_err(|error| match error {
+            CheckedWriteError::Changed(problem) => {
+                let error = ControlError::new(ErrorCode::Failed, problem);
+                self.refused_approved(target, approval, Refusal { reason: "conflict", error })
+            }
+            CheckedWriteError::Write(error) => {
+                let keyring_problem = vault.service.keyring_problem();
+                let (reason, failure) = write_failure(
+                    operation,
+                    &vault.source,
+                    vault.kind,
+                    keyring_problem.as_deref(),
+                    &error,
+                );
+                self.failed(target, approval, reason, failure)
+            }
+        })
+    }
+
+    /// Records an approved write that went through.
+    pub(super) fn allowed(self, target: &Target, approval: &str) {
+        self.record(AuditOutcome::Allowed, None, Some(approval), target);
+    }
+}
+
 fn carry_out(
     state: &DaemonState,
     caller: &Caller<'_>,
@@ -1746,13 +1819,8 @@ fn carry_out(
     // Asked once, before the dialog and the audit record: the dialog, the log and the answer
     // all say the same thing. `false` while the vault is locked, when no dialog follows.
     let deletes_for_good = wanted.deletes_for_good(vault);
-    let refuse = |target: &Target, refusal: Refusal| {
-        state.audit.record(AuditEvent {
-            reason: Some(refusal.reason.to_owned()),
-            ..write_event(caller, AuditOutcome::Refused, target)
-        });
-        refusal.error.with_reason(refusal.reason)
-    };
+    let records = WriteRecords { state, caller };
+    let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     // The item as the request names it, until it is found.
     let asked = Target {
         name: match wanted {
@@ -1879,14 +1947,7 @@ fn carry_out(
         let operation = wanted.operation();
         restored_ssh_key(operation, vault, id)
             .and_then(|(key, _)| check_restored_key_free(operation, state, vault, &key))
-            .map_err(|refusal| {
-                state.audit.record(AuditEvent {
-                    reason: Some(refusal.reason.to_owned()),
-                    approval: Some(approval.to_owned()),
-                    ..write_event(caller, AuditOutcome::Refused, &target)
-                });
-                refusal.error.with_reason(refusal.reason)
-            })?;
+            .map_err(|refusal| records.refused_approved(&target, approval, refusal))?;
     }
     // The folder id an item is to take, when the write names a folder.
     let folder_id = folder.map(|chosen| chosen.map(|folder| folder.id));
@@ -1894,12 +1955,10 @@ fn carry_out(
         Wanted::Create(new) => {
             // Wiped when dropped, once the write is sent. The fields were checked before
             // the dialog, so building the item does not fail in practice.
-            new.content()
-                .and_then(|mut item| {
-                    item.set_folder_id(folder_id.flatten());
-                    vault.service.write(&PlannedWrite::Create(&item))
-                })
-                .map_err(CheckedWriteError::Write)
+            new.content().map_err(CheckedWriteError::Write).and_then(|mut item| {
+                item.set_folder_id(folder_id.flatten());
+                write_approved(vault, &PlannedWrite::Create(&item), Recheck::Skipped)
+            })
         }
         Wanted::Edit { changes, .. } => {
             let change = |item: EditableItem| {
@@ -1909,54 +1968,28 @@ fn carry_out(
                 }
                 Ok(item)
             };
-            vault
-                .service
-                .write(&PlannedWrite::Edit { id, change: &change })
-                .map_err(CheckedWriteError::Write)
+            write_approved(vault, &PlannedWrite::Edit { id, change: &change }, Recheck::Skipped)
         }
         // A database may be changed and read again while the dialog is open: a trash deletes
         // the way the dialog said it would, or not at all. A server's trash holds what it
         // takes, and a trash there goes through without a sync before it.
-        Wanted::Trash { .. } if vault.kind == chaveiro_proto::VaultKind::Keepass => {
-            vault.service.write_if_unchanged(&PlannedWrite::Trash { id }, &|| {
+        Wanted::Trash { .. } => {
+            let unchanged = || {
                 check_deletes_as_shown(vault, wanted.operation(), &target.name, deletes_for_good)?;
                 seen.as_ref().map_or(Ok(()), |seen| seen.check_unchanged(vault, wanted.operation()))
-            })
-        }
-        Wanted::Trash { .. } => {
-            vault.service.write(&PlannedWrite::Trash { id }).map_err(CheckedWriteError::Write)
+            };
+            let recheck = if vault.kind == chaveiro_proto::VaultKind::Keepass {
+                Recheck::Unchanged(&unchanged)
+            } else {
+                Recheck::Skipped
+            };
+            write_approved(vault, &PlannedWrite::Trash { id }, recheck)
         }
         Wanted::Restore { .. } => {
-            vault.service.write(&PlannedWrite::Restore { id }).map_err(CheckedWriteError::Write)
+            write_approved(vault, &PlannedWrite::Restore { id }, Recheck::Skipped)
         }
     };
-    let written = match written {
-        Ok(written) => written,
-        Err(CheckedWriteError::Changed(problem)) => {
-            state.audit.record(AuditEvent {
-                reason: Some("conflict".to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Refused, &target)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
-        }
-        Err(CheckedWriteError::Write(error)) => {
-            let keyring_problem = vault.service.keyring_problem();
-            let (reason, failure) = write_failure(
-                wanted.operation(),
-                &vault.source,
-                vault.kind,
-                keyring_problem.as_deref(),
-                &error,
-            );
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                approval: Some(approval.to_owned()),
-                ..write_event(caller, AuditOutcome::Failed, &target)
-            });
-            return Err(failure.with_reason(reason));
-        }
-    };
+    let written = records.settled(vault, wanted.operation(), &target, approval, written)?;
     // The answer and the key list show what the sync after the write brought: a restored
     // SSH key item is served again.
     state.rebuild_keys();
@@ -1965,10 +1998,7 @@ fn carry_out(
         Wanted::Create(_) | Wanted::Trash { .. } | Wanted::Restore { .. } => target.name,
     };
     let done = Target { name, id: Some(written.item_id.clone()), purpose: target.purpose };
-    state.audit.record(AuditEvent {
-        approval: Some(approval.to_owned()),
-        ..write_event(caller, AuditOutcome::Allowed, &done)
-    });
+    records.allowed(&done, approval);
     Ok(VaultWritten {
         item: done.name,
         item_id: written.item_id,
@@ -2078,6 +2108,26 @@ impl<'a> SeenDeletion<'a> {
              it and run the command again"
         ))
     }
+}
+
+/// Refuses `operation` on a vault that is not a KeePass database, which `change` takes,
+/// saying where the account of a server makes it instead.
+pub(super) fn check_keepass(
+    vault: &OpenVault,
+    operation: &str,
+    change: &DatabaseOnly,
+) -> Result<(), Refusal> {
+    if vault.kind == chaveiro_proto::VaultKind::Keepass {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "not-a-keepass-database",
+        format!(
+            "({operation}): expected a KeePass database, {} | received: vault {:?}, a Bitwarden \
+             account; {}",
+            change.expected, vault.source, change.instead
+        ),
+    ))
 }
 
 /// Refuses a new item no client would save: no name, a custom field without a name or of
@@ -2641,6 +2691,26 @@ fn login_of(login: &VaultLogin) -> Result<LoginItem, WriteError> {
     })
 }
 
+/// The parts every item type has, to change in place.
+struct Common<'a> {
+    name: &'a mut String,
+    notes: &'a mut Option<Zeroizing<String>>,
+    favorite: &'a mut bool,
+    fields: &'a mut Vec<CustomField>,
+}
+
+/// The [`Common`] parts of `item`, whichever type it is.
+macro_rules! common_of {
+    ($item:ident) => {
+        Common {
+            name: &mut $item.name,
+            notes: &mut $item.notes,
+            favorite: &mut $item.favorite,
+            fields: &mut $item.fields,
+        }
+    };
+}
+
 /// `item` with `changes` made: what is set replaces, an empty text clears, the rest stays
 /// as read, nulls and linked fields included. A custom field set by a name the item has
 /// takes the new value in that field's place, and keeps its kind unless the change asks
@@ -2649,15 +2719,7 @@ fn apply_changes(
     mut item: LoginItem,
     changes: &VaultLoginChanges,
 ) -> Result<LoginItem, WriteError> {
-    apply_common(
-        Common {
-            name: &mut item.name,
-            notes: &mut item.notes,
-            favorite: &mut item.favorite,
-            fields: &mut item.fields,
-        },
-        Changes::Login(changes).common(),
-    )?;
+    apply_common(common_of!(item), Changes::Login(changes).common())?;
     if let Some(username) = &changes.username {
         item.username = text(username);
     }
@@ -2673,14 +2735,6 @@ fn apply_changes(
     Ok(item)
 }
 
-/// The parts every item type has, to change in place.
-struct Common<'a> {
-    name: &'a mut String,
-    notes: &'a mut Option<Zeroizing<String>>,
-    favorite: &'a mut bool,
-    fields: &'a mut Vec<CustomField>,
-}
-
 /// The changes every item type takes.
 struct CommonChanges<'a> {
     name: Option<&'a String>,
@@ -2690,6 +2744,7 @@ struct CommonChanges<'a> {
     remove_fields: &'a [String],
     /// The new order of the custom fields.
     order: Option<&'a [String]>,
+    folder: Option<&'a str>,
 }
 
 /// Makes `changes` to `item`, as [`apply_changes`] describes for a login.
@@ -2751,15 +2806,7 @@ fn apply_note_changes(
     mut item: NoteItem,
     changes: &VaultNoteChanges,
 ) -> Result<NoteItem, WriteError> {
-    apply_common(
-        Common {
-            name: &mut item.name,
-            notes: &mut item.notes,
-            favorite: &mut item.favorite,
-            fields: &mut item.fields,
-        },
-        Changes::Note(changes).common(),
-    )?;
+    apply_common(common_of!(item), Changes::Note(changes).common())?;
     Ok(item)
 }
 
@@ -2770,15 +2817,7 @@ fn apply_ssh_key_changes(
     mut item: NoteItem,
     changes: &VaultSshKeyChanges,
 ) -> Result<NoteItem, WriteError> {
-    apply_common(
-        Common {
-            name: &mut item.name,
-            notes: &mut item.notes,
-            favorite: &mut item.favorite,
-            fields: &mut item.fields,
-        },
-        Changes::SshKey(changes).common(),
-    )?;
+    apply_common(common_of!(item), Changes::SshKey(changes).common())?;
     item.fields = with_policy_changes(std::mem::take(&mut item.fields), changes);
     Ok(item)
 }
@@ -2788,15 +2827,7 @@ fn apply_card_changes(
     mut item: CardItem,
     changes: &VaultCardChanges,
 ) -> Result<CardItem, WriteError> {
-    apply_common(
-        Common {
-            name: &mut item.name,
-            notes: &mut item.notes,
-            favorite: &mut item.favorite,
-            fields: &mut item.fields,
-        },
-        Changes::Card(changes).common(),
-    )?;
+    apply_common(common_of!(item), Changes::Card(changes).common())?;
     let set = |slot: &mut Option<String>, new: &Option<String>| {
         if let Some(new) = new {
             *slot = text(new);
@@ -2820,15 +2851,7 @@ fn apply_identity_changes(
     mut item: IdentityItem,
     changes: &VaultIdentityChanges,
 ) -> Result<IdentityItem, WriteError> {
-    apply_common(
-        Common {
-            name: &mut item.name,
-            notes: &mut item.notes,
-            favorite: &mut item.favorite,
-            fields: &mut item.fields,
-        },
-        Changes::Identity(changes).common(),
-    )?;
+    apply_common(common_of!(item), Changes::Identity(changes).common())?;
     set_identity_fields(&mut item, &changes.identity);
     Ok(item)
 }
@@ -3604,6 +3627,71 @@ mod tests {
             ssn: Some(Zeroizing::new("123-45-6789".into())),
             fields: vec![CustomField::text("team", "infra")],
             ..IdentityItem::default()
+        }
+    }
+
+    #[test]
+    fn a_new_item_of_every_type_gives_its_name_fields_and_folder() {
+        let fields = vec![field("team", "infra", None)];
+        let named = |folder: &str| Some(folder.to_owned());
+        let login = VaultLogin {
+            name: "login".into(),
+            fields: fields.clone(),
+            folder: named("Work"),
+            ..VaultLogin::default()
+        };
+        let note = VaultNote {
+            name: "note".into(),
+            fields: fields.clone(),
+            folder: named("Work"),
+            ..VaultNote::default()
+        };
+        let card = VaultCard {
+            name: "card".into(),
+            fields: fields.clone(),
+            folder: named("Work"),
+            ..VaultCard::default()
+        };
+        let identity = VaultIdentity {
+            name: "identity".into(),
+            fields: fields.clone(),
+            folder: named(""),
+            ..VaultIdentity::default()
+        };
+        for (item, name, folder) in [
+            (NewItem::Login(&login), "login", Some("Work")),
+            (NewItem::Note(&note), "note", Some("Work")),
+            (NewItem::Card(&card), "card", Some("Work")),
+            (NewItem::Identity(&identity), "identity", None),
+        ] {
+            assert_eq!(item.name(), name);
+            assert_eq!(item.fields(), fields, "({name}): its custom fields");
+            assert_eq!(item.folder(), folder, "({name}): its folder, none for an empty name");
+        }
+    }
+
+    #[test]
+    fn every_identity_field_off_the_name_and_email_lines_is_worded_by_both_its_keys() {
+        let own_line = [
+            "title",
+            "first_name",
+            "middle_name",
+            "last_name",
+            "firstName",
+            "middleName",
+            "lastName",
+            "email",
+        ];
+        let written = VaultIdentityFields::default();
+        let stored = IdentityItem::default();
+        let written = written.named().map(|(field, _)| field);
+        let stored = stored.wire_fields().map(|(field, _)| field);
+        for field in written.into_iter().chain(stored) {
+            assert_eq!(
+                identity_words(field).is_none(),
+                own_line.contains(&field),
+                "({field}): expected words for a field off the name and email lines, and only it"
+            );
         }
     }
 
@@ -4387,6 +4475,77 @@ mod tests {
             match response {
                 Response::VaultWritten(written) => written,
                 other => panic!("(response): expected vault-written | received: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn each_end_of_a_write_records_its_outcome_reason_and_approval() {
+            let running = Running::start("write-records", "", unlocked_account(), &[]);
+            let requester = Requester::default();
+            let caller = Caller {
+                requester: &requester,
+                hung_up: &|| false,
+                terminal: None,
+                window: false,
+                vault: None,
+                audit_vault: None,
+            };
+            let records = WriteRecords { state: running.daemon.state(), caller: &caller };
+            let vault = running.daemon.state().default_vault().unwrap();
+            let target =
+                Target { name: "site".into(), id: Some("id-1".into()), purpose: "trash".into() };
+            let error = || ControlError::new(ErrorCode::Failed, "(test): no");
+            let refusal = || Refusal { reason: "unavailable", error: error() };
+
+            let changed = Err(CheckedWriteError::Changed("(test): changed".into()));
+            let unwritten =
+                Err(CheckedWriteError::Write(WriteError::Refused("(test): unwritten".into())));
+            let returned = [
+                records.refused(&target, refusal()),
+                records.refused_approved(&target, "confirm", refusal()),
+                records.failed(&target, "confirm", "internal", error()),
+                records.settled(vault, "vault rm", &target, "confirm", changed).unwrap_err(),
+                records.settled(vault, "vault rm", &target, "confirm", unwritten).unwrap_err(),
+            ];
+            records.allowed(&target, "confirm");
+
+            let returned: Vec<_> = returned
+                .iter()
+                .map(|error| (error.reason.as_deref(), error.message.as_str()))
+                .collect();
+            assert_eq!(
+                returned,
+                [
+                    (Some("unavailable"), "(test): no"),
+                    (Some("unavailable"), "(test): no"),
+                    (Some("internal"), "(test): no"),
+                    (Some("conflict"), "(test): changed"),
+                    (Some("refused"), "(vault rm): (test): unwritten"),
+                ]
+            );
+            let audit = running.writes_audited();
+            let expected = [
+                ("refused", Some("unavailable"), None),
+                ("refused", Some("unavailable"), Some("confirm")),
+                ("failed", Some("internal"), Some("confirm")),
+                ("refused", Some("conflict"), Some("confirm")),
+                ("failed", Some("refused"), Some("confirm")),
+                ("allowed", None, Some("confirm")),
+            ];
+            assert_eq!(audit.len(), expected.len(), "(audit): received: {audit:?}");
+            for (line, (outcome, reason, approval)) in audit.iter().zip(expected) {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(
+                    (
+                        record["outcome"].as_str(),
+                        record["reason"].as_str(),
+                        record["approval"].as_str(),
+                    ),
+                    (Some(outcome), reason, approval),
+                    "(audit record): received: {line}"
+                );
+                assert_eq!(record["subject_id"].as_str(), Some("id-1"), "received: {line}");
+                assert_eq!(record["purpose"].as_str(), Some("trash"), "received: {line}");
             }
         }
 

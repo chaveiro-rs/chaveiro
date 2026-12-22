@@ -10,10 +10,11 @@
 //! key it names that the database no longer holds is simply not there once unlocked.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::Path;
 
 use chaveiro_core::kdf::{Argon2Variant, KdfCost};
+use chaveiro_platform::safe_replace::{ReplaceSteps, replace_file};
 use serde_json::{Value, json};
 
 use crate::vault::VaultSshKey;
@@ -105,8 +106,13 @@ impl Remembered {
     }
 
     /// Writes the record for the database at `database` to `file`, replacing the one
-    /// there in one step.
-    pub(super) fn store(&self, file: &Path, database: &Path) -> io::Result<()> {
+    /// there in one step, as [`replace_file`] does with `steps`.
+    pub(super) fn store(
+        &self,
+        file: &Path,
+        database: &Path,
+        steps: &dyn ReplaceSteps,
+    ) -> io::Result<()> {
         let keys: Vec<Value> = self
             .keys
             .iter()
@@ -121,17 +127,15 @@ impl Remembered {
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         let directory = file.parent().unwrap_or_else(|| Path::new("."));
         create_private_directory(directory)?;
-        let temporary = file.with_extension("json.tmp");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        {
-            let mut written = options.open(&temporary)?;
-            written.write_all(&bytes)?;
-            written.sync_all()?;
-        }
-        fs::rename(&temporary, file)
+        replace_file(file, &bytes, steps, &mut |temporary| {
+            // The user's alone, where the replacement would keep a looser mode of the old
+            // record.
+            #[cfg(unix)]
+            fs::set_permissions(temporary, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            #[cfg(not(unix))]
+            let _ = temporary;
+            Ok(())
+        })
     }
 }
 
@@ -185,6 +189,9 @@ fn kdf_from_json(kdf: &Value) -> Option<KdfCost> {
 #[allow(clippy::unwrap_used, reason = "tests: a failure names the file")]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use chaveiro_platform::safe_replace::SystemSteps;
 
     use super::*;
 
@@ -218,16 +225,93 @@ mod tests {
         let database = Path::new("/home/ana/work.kdbx");
 
         assert_eq!(Remembered::load(&file, database), Remembered::default());
-        sample().store(&file, database).unwrap();
+        sample().store(&file, database, &SystemSteps::new()).unwrap();
         assert_eq!(Remembered::load(&file, database), sample());
         // Stored again over the first, as every unlock does.
-        sample().store(&file, database).unwrap();
+        sample().store(&file, database, &SystemSteps::new()).unwrap();
         assert_eq!(Remembered::load(&file, database), sample());
         assert_eq!(
             Remembered::load(&file, Path::new("/home/ana/other.kdbx")),
             Remembered::default(),
             "(record of another database): expected none"
         );
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// The real steps, noting which files were flushed once in place.
+    #[derive(Default)]
+    struct RecordingFlushes {
+        real: SystemSteps,
+        flushed: Mutex<Vec<PathBuf>>,
+    }
+
+    impl ReplaceSteps for RecordingFlushes {
+        fn write_new(
+            &self,
+            path: &Path,
+            contents: &[u8],
+            permissions: Option<fs::Permissions>,
+        ) -> io::Result<()> {
+            self.real.write_new(path, contents, permissions)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.real.rename(from, to)
+        }
+
+        fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.real.rename_new(from, to)
+        }
+
+        fn flush_replacement(&self, target: &Path) -> io::Result<()> {
+            self.flushed.lock().unwrap().push(target.to_path_buf());
+            self.real.flush_replacement(target)
+        }
+
+        fn sync_directory(&self, directory: &Path) -> io::Result<()> {
+            self.real.sync_directory(directory)
+        }
+    }
+
+    #[test]
+    fn a_stored_record_is_flushed_once_it_is_in_place() {
+        let directory = scratch("flushed");
+        let file = directory.join("vault").join(FILE_NAME);
+        let database = Path::new("/home/ana/work.kdbx");
+        let steps = RecordingFlushes::default();
+
+        sample().store(&file, database, &steps).unwrap();
+        sample().store(&file, database, &steps).unwrap();
+
+        assert_eq!(
+            *steps.flushed.lock().unwrap(),
+            [file.clone(), file.clone()],
+            "(record flushes): expected one after each store"
+        );
+        let left: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [FILE_NAME], "(files beside the record): expected it alone");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stored_record_is_the_users_alone_whatever_the_old_one_was() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = scratch("private");
+        let file = directory.join("vault").join(FILE_NAME);
+        let database = Path::new("/home/ana/work.kdbx");
+        sample().store(&file, database, &SystemSteps::new()).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+
+        sample().store(&file, database, &SystemSteps::new()).unwrap();
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600, "(record mode): expected 0600");
+        assert_eq!(mode(file.parent().unwrap()), 0o700, "(directory mode): expected 0700");
         fs::remove_dir_all(&directory).unwrap();
     }
 

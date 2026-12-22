@@ -61,8 +61,8 @@ use super::{
 };
 use crate::vault::{
     BinFolder, ChosenFolder, DatabaseSettings, Deletion, EditableItem, FolderListing, FolderWrite,
-    HistoryVersion, HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError, VaultError,
-    VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
+    HistoryVersion, HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError,
+    VaultDatabaseWriting, VaultError, VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
 impl VaultWriting for KeePassAccount {
@@ -185,34 +185,6 @@ impl VaultWriting for KeePassAccount {
             .is_some_and(|editable| editable.remove_deletes_for_good)
     }
 
-    fn deletion_digest(
-        &self,
-        deletion: Deletion<'_>,
-        key: &[u8; 32],
-    ) -> Result<[u8; 32], WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
-        // Refused as a write of such a database is.
-        if let Err(reason) = &unlocked.editable {
-            return Err(WriteError::Refused(reason.clone()));
-        }
-        let editor =
-            unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
-        let digest = match deletion {
-            Deletion::Item(id) => editor.entry_digest(uuid_of_id(id)?, key),
-            Deletion::Folder(id) => editor.group_digest(uuid_of_id(id)?, key),
-            Deletion::RecycleBin => editor.recycle_bin_digest(key),
-        };
-        digest.ok_or_else(|| {
-            WriteError::ItemMissing(format!(
-                "({deletion:?}): expected it in the database | received: none"
-            ))
-        })
-    }
-
     fn edit_keeps_old_values(&self) -> bool {
         // An edit pushes the entry as it was into its history (see the editor), unless the
         // database keeps no history items at all.
@@ -233,6 +205,46 @@ impl VaultWriting for KeePassAccount {
         Ok(ChosenFolder { id: joined.clone(), name: joined })
     }
 
+    fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault write): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let (planned, item_id) = plan(&unlocked.entries, write)?;
+        self.start_planned(planned, item_id)
+    }
+
+    fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError> {
+        let Some(SentSave { generation, item_id, landed }) = sent.into_inner::<SentSave>() else {
+            return Err(WriteError::Unavailable(
+                "(write result): expected what this database's own write sent | received: \
+                 something else"
+                    .to_owned(),
+            ));
+        };
+        let Landed { opened, notice } = landed?;
+        let synced = match (opened, notice) {
+            (_, Some(notice)) => Err(SyncError::Unavailable(notice)),
+            // Nothing was written, and the file is what the account holds.
+            (None, None) => Ok(Vec::new()),
+            (Some(opened), None) => match &self.unlocked {
+                Some(unlocked) if generation == self.generation => unlocked
+                    .composite_key()
+                    .and_then(|key| self.take(opened, key))
+                    .map_err(SyncError::Unavailable),
+                _ => Err(SyncError::Superseded(
+                    "(database write): expected the vault as it was when the write started | \
+                     received: locked or unlocked again since; the file holds the write"
+                        .to_owned(),
+                )),
+            },
+        };
+        Ok(WriteDone { item_id, synced })
+    }
+}
+
+impl VaultDatabaseWriting for KeePassAccount {
     fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(WriteError::NotUnlocked(
@@ -272,6 +284,34 @@ impl VaultWriting for KeePassAccount {
         // planned here: the editor empties the bin it finds, and refuses when another
         // program changed what is in it since the file was read.
         self.start_planned(Planned { change: Change::EmptyRecycleBin, place: None }, String::new())
+    }
+
+    fn deletion_digest(
+        &self,
+        deletion: Deletion<'_>,
+        key: &[u8; 32],
+    ) -> Result<[u8; 32], WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault write): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        // Refused as a write of such a database is.
+        if let Err(reason) = &unlocked.editable {
+            return Err(WriteError::Refused(reason.clone()));
+        }
+        let editor =
+            unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
+        let digest = match deletion {
+            Deletion::Item(id) => editor.entry_digest(uuid_of_id(id)?, key),
+            Deletion::Folder(id) => editor.group_digest(uuid_of_id(id)?, key),
+            Deletion::RecycleBin => editor.recycle_bin_digest(key),
+        };
+        digest.ok_or_else(|| {
+            WriteError::ItemMissing(format!(
+                "({deletion:?}): expected it in the database | received: none"
+            ))
+        })
     }
 
     /// What each earlier version differs in, read from the file opened for it: the strings
@@ -340,44 +380,6 @@ impl VaultWriting for KeePassAccount {
             Planned { change: Change::EditSettings(edit), place: None },
             String::new(),
         )
-    }
-
-    fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
-        let (planned, item_id) = plan(&unlocked.entries, write)?;
-        self.start_planned(planned, item_id)
-    }
-
-    fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError> {
-        let Some(SentSave { generation, item_id, landed }) = sent.into_inner::<SentSave>() else {
-            return Err(WriteError::Unavailable(
-                "(write result): expected what this database's own write sent | received: \
-                 something else"
-                    .to_owned(),
-            ));
-        };
-        let Landed { opened, notice } = landed?;
-        let synced = match (opened, notice) {
-            (_, Some(notice)) => Err(SyncError::Unavailable(notice)),
-            // Nothing was written, and the file is what the account holds.
-            (None, None) => Ok(Vec::new()),
-            (Some(opened), None) => match &self.unlocked {
-                Some(unlocked) if generation == self.generation => unlocked
-                    .composite_key()
-                    .and_then(|key| self.take(opened, key))
-                    .map_err(SyncError::Unavailable),
-                _ => Err(SyncError::Superseded(
-                    "(database write): expected the vault as it was when the write started | \
-                     received: locked or unlocked again since; the file holds the write"
-                        .to_owned(),
-                )),
-            },
-        };
-        Ok(WriteDone { item_id, synced })
     }
 }
 

@@ -399,3 +399,55 @@ fn a_key_file_has_no_ceiling() {
 
     assert_eq!(EditLimits::of(daemon.state()).for_key(&served[0]), SshKeyPolicyEdit::default());
 }
+
+fn refusal<T>(result: Result<T, Refused>) -> ControlError {
+    match result {
+        Ok(_) => panic!("(edit): expected it refused | received: it went through"),
+        Err(refused) => refused.error,
+    }
+}
+
+#[test]
+fn a_loaded_file_is_replaced_only_while_it_reads_as_the_agent_loaded_it() {
+    let sandbox = Sandbox::new("loaded-file", "[agent]\nprompter = \"{prompter}\"\n");
+    let daemon = start(&sandbox, &ScriptedDialog::default());
+    let loaded = LoadedFile::of(daemon.state()).unwrap();
+    assert_eq!(loaded.text(), config_text(&sandbox));
+    assert!(loaded.config().unwrap().keys.is_empty());
+
+    fs::write(&sandbox.options.config_file, "# edited\n").unwrap();
+
+    assert!(!loaded.is_unchanged().unwrap());
+    for refused in [
+        refusal(loaded.replace("# ours\n", "the configuration written")),
+        refusal(LoadedFile::of(daemon.state())),
+    ] {
+        assert_eq!(refused.reason.as_deref(), Some("config-changed"), "{refused:?}");
+    }
+    assert_eq!(config_text(&sandbox), "# edited\n");
+    let gone = refusal(served_after(daemon.state(), "SHA256:none", "the edit"));
+    assert_eq!(
+        gone.message,
+        "(SHA256:none): expected the key served after the edit | received: not served; see \
+         `chaveiro status`"
+    );
+}
+
+#[test]
+fn the_refusals_of_a_device_key_entry_name_what_was_given() {
+    let unknown = no_device_key("TPM", "work").error;
+    assert_eq!(unknown.reason.as_deref(), Some("unknown-key"));
+    assert_eq!(
+        unknown.message,
+        "(key): expected the name of a TPM key | received: \"work\"; `chaveiro ssh keys` lists \
+         the keys and where each lives"
+    );
+    let unreadable = refusal(listed_public_key("work", "not a key"));
+    assert_eq!(unreadable.reason.as_deref(), Some("invalid-public-key"));
+    assert!(
+        unreadable
+            .message
+            .starts_with("(keys.work.public_key): expected a public key line | received: "),
+        "{unreadable:?}"
+    );
+}
