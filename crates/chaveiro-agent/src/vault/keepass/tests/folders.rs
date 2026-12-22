@@ -7,6 +7,8 @@
 //! Folders are groups, whose names are no secret, so none of these handles one. The database
 //! is written here under a password the test knows; the dialog is a scripted one.
 
+use std::sync::Arc;
+
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, VaultFolder, VaultFolderWritten};
 use chaveiro_ssh::agent::Requester;
@@ -16,6 +18,7 @@ use crate::control::{Caller, respond};
 use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{DialogAnswer, ScriptedDialog};
+use crate::vault::{Deletion, WriteError};
 
 /// What the database written here holds:
 ///
@@ -23,6 +26,7 @@ use crate::test_support::{DialogAnswer, ScriptedDialog};
 /// Root
 ///   Work            build-server        (with two history items, with `with_history`)
 ///     Servers       prod-box            (and `deploy`, an SSH key, with `ssh_key`)
+///     Drafts                            (empty, with `empty_subfolder`)
 ///   Home
 ///     Servers
 ///   Recycle Bin     (with `bin`; `late` in it, with `late_in_bin`)
@@ -34,12 +38,20 @@ pub(super) struct Shape {
     pub(super) work: &'static str,
     pub(super) home: &'static str,
     pub(super) with_ssh_key: bool,
+    /// With `with_ssh_key`: the title of the SSH key's entry.
+    pub(super) ssh_key_name: &'static str,
     pub(super) with_history: bool,
     /// With `with_history`: the oldest history item gone, as another client leaves it.
     pub(super) oldest_trimmed: bool,
     pub(super) late_in_bin: bool,
     /// The password of `build-server` as it is now.
     pub(super) build_password: &'static str,
+    /// The password of `stale`, the item in the bin's folder, as it is now.
+    pub(super) stale_password: &'static str,
+    pub(super) empty_subfolder: bool,
+    /// An earlier version of `build-server` names an attachment the file does not hold: the
+    /// database is read, and cannot be edited.
+    pub(super) uneditable: bool,
     /// The database name, which the settings show.
     pub(super) database_name: &'static str,
     /// Key derivation of Argon2id with 4 MiB, 3 passes and 2 lanes, instead of AES-KDF.
@@ -53,10 +65,14 @@ impl Default for Shape {
             work: "Work",
             home: "Home",
             with_ssh_key: false,
+            ssh_key_name: "deploy",
             with_history: false,
             oldest_trimmed: false,
             late_in_bin: false,
             build_password: "pw-build",
+            stale_password: "pw-old",
+            empty_subfolder: false,
+            uneditable: false,
             database_name: "Written",
             argon2: false,
         }
@@ -99,10 +115,16 @@ pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
             build.history.remove(0);
         }
     }
+    if shape.uneditable {
+        let mut broken = TestEntry::login(21, "build-server", "ci", shape.build_password);
+        broken.attachments.push(("lost.txt".into(), 7));
+        build.history.push(broken);
+    }
     let mut work_entries = vec![build];
     if shape.with_ssh_key {
         let key_text = ssh_fixture("id_ed25519_plain");
-        work_entries.push(ssh_entry(&mut writer, 24, "deploy", "", &key_text, Vec::new()));
+        let name = shape.ssh_key_name;
+        work_entries.push(ssh_entry(&mut writer, 24, name, "", &key_text, Vec::new()));
     }
     let servers = group(
         SERVERS_UUID,
@@ -110,13 +132,21 @@ pub(super) fn database_of_folders(shape: Shape) -> Vec<u8> {
         vec![TestEntry::login(22, "prod-box", "root", "pw-prod")],
         Vec::new(),
     );
-    let work = group(WORK_UUID, shape.work, work_entries, vec![servers]);
+    let mut work_groups = vec![servers];
+    if shape.empty_subfolder {
+        work_groups.push(group([15; 16], "Drafts", Vec::new(), Vec::new()));
+    }
+    let work = group(WORK_UUID, shape.work, work_entries, work_groups);
     let home =
         group(HOME_UUID, shape.home, Vec::new(), vec![group([14; 16], "Servers", vec![], vec![])]);
     let mut groups = vec![work, home];
     if shape.with_bin {
-        let old =
-            group([13; 16], "Old", vec![TestEntry::login(23, "stale", "x", "pw-old")], vec![]);
+        let old = group(
+            [13; 16],
+            "Old",
+            vec![TestEntry::login(23, "stale", "x", shape.stale_password)],
+            vec![],
+        );
         let late = if shape.late_in_bin {
             vec![TestEntry::login(26, "late", "x", "pw-late")]
         } else {
@@ -244,6 +274,63 @@ fn move_to(folder: &str, parent: Option<&str>) -> Request {
 fn folder_of_item(account: &KeePassAccount, item: &str) -> Option<String> {
     let items = account.items().unwrap();
     item_named(&items, item).folder.clone()
+}
+
+/// Another client saves `theirs` while the dialog is open, and the agent reads it before
+/// the answer, as its watch of the file does.
+pub(super) fn reloaded_while_open(running: &FolderDaemon, theirs: Vec<u8>) {
+    let database = running.database.clone();
+    let state = Arc::clone(running.daemon.state());
+    running.dialog.while_open(move || {
+        fs::write(&database, theirs).unwrap();
+        state.vault_for(None).unwrap().service.sync().unwrap();
+    });
+}
+
+/// How another program's save reaches the account while the dialog is open.
+#[derive(Clone, Copy)]
+pub(super) enum Arrival {
+    /// In the file only: the account has not read it yet.
+    Saved,
+    /// Read by the account too, as the daemon's watch of the file does.
+    Reloaded,
+}
+
+/// Asks for `request`, which removes something from the database `ours`, while another program
+/// saves `theirs`: expects a conflict, recorded as one, and their file as they saved it.
+pub(super) fn assert_deletion_refused(
+    label: &str,
+    request: &Request,
+    ours: Shape,
+    arrival: Arrival,
+    theirs: Shape,
+) {
+    let running = FolderDaemon::start(label, ours, &[DialogAnswer::Approve]);
+    let theirs = database_of_folders(theirs);
+    let saved = theirs.clone();
+    match arrival {
+        Arrival::Saved => {
+            let database = running.database.clone();
+            running.dialog.while_open(move || fs::write(&database, saved).unwrap());
+        }
+        Arrival::Reloaded => reloaded_while_open(&running, saved),
+    }
+
+    let response = running.call(request);
+
+    let (reason, message) = refusal_reason(response, ErrorCode::Failed);
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(
+        fs::read(&running.database).unwrap() == theirs,
+        "(file): expected it as the other program saved it | received: written over"
+    );
+    let audit = running.writes_audited();
+    assert!(
+        audit.len() == 1
+            && audit[0].contains(r#""reason":"conflict""#)
+            && audit[0].contains(r#""approval":"confirm""#),
+        "(audit): expected one approved removal recorded as a conflict | received: {audit:?}"
+    );
 }
 
 /// The only question the dialog was shown.
@@ -669,4 +756,147 @@ fn a_folder_write_keeps_what_another_program_saved_to_other_folders_meanwhile() 
     );
     assert!(paths.contains(&"Office".to_owned()), "(folders): expected ours | received: {paths:?}");
     assert_eq!(folder_of_item(&file, "build-server").as_deref(), Some("Office"));
+}
+
+fn remove_work() -> Request {
+    Request::VaultFolderRemove { folder: "Work".into() }
+}
+
+/// The removal of `Work` was refused as a conflict, recorded as one, and took nothing.
+fn assert_work_kept(running: &FolderDaemon, response: Response, expected: &str) {
+    let (reason, message) = refusal_reason(response, ErrorCode::Failed);
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(message.contains(expected), "(message): expected {expected:?} | received: {message}");
+    let items = running.file().items().unwrap();
+    for name in ["build-server", "prod-box"] {
+        assert!(
+            items.iter().any(|item| item.name == name),
+            "(items outside the bin): expected {name} | received: {items:?}"
+        );
+    }
+    let audit = running.writes_audited();
+    assert!(
+        audit.len() == 1
+            && audit[0].contains(r#""outcome":"refused""#)
+            && audit[0].contains(r#""reason":"conflict""#)
+            && audit[0].contains(r#""approval":"confirm""#),
+        "(audit): expected one approved removal refused as a conflict | received: {audit:?}"
+    );
+}
+
+#[test]
+fn a_folder_that_gained_an_item_while_the_dialog_is_open_is_not_removed() {
+    let running =
+        FolderDaemon::start("folders-remove-gained", Shape::default(), &[DialogAnswer::Approve]);
+    let theirs = database_of_folders(Shape { with_ssh_key: true, ..Shape::default() });
+    reloaded_while_open(&running, theirs);
+
+    let response = running.call(&remove_work());
+
+    assert_work_kept(&running, response, "2 item(s) | received: 3 item(s) now");
+}
+
+#[test]
+fn a_folder_approved_for_the_bin_is_not_deleted_for_good_when_the_bin_is_turned_off() {
+    let running =
+        FolderDaemon::start("folders-remove-bin-off", Shape::default(), &[DialogAnswer::Approve]);
+    reloaded_while_open(
+        &running,
+        database_of_folders(Shape { with_bin: false, ..Shape::default() }),
+    );
+
+    let response = running.call(&remove_work());
+
+    assert_work_kept(&running, response, "deletes for good now");
+}
+
+#[test]
+fn a_folder_another_program_renamed_while_the_dialog_is_open_is_not_removed() {
+    let running =
+        FolderDaemon::start("folders-remove-renamed", Shape::default(), &[DialogAnswer::Approve]);
+    reloaded_while_open(&running, database_of_folders(Shape { work: "Job", ..Shape::default() }));
+
+    let response = running.call(&remove_work());
+
+    assert_work_kept(&running, response, "renamed, moved or removed meanwhile");
+}
+
+#[test]
+fn an_entry_that_names_a_key_in_the_folder_by_the_end_of_the_dialog_keeps_the_folder() {
+    let key_entry = "\n[keys.deploy]\nsource = \"vault\"\nitem = \"deploy\"\ngate = \"none\"\n";
+    let shape = Shape { with_ssh_key: true, ssh_key_name: "staging", ..Shape::default() };
+    let running = FolderDaemon::start_with(
+        "folders-remove-named-meanwhile",
+        key_entry,
+        true,
+        &database_of_folders(shape),
+        &[DialogAnswer::Approve],
+    );
+    // The same three items, the key now under the name the entry gives.
+    let theirs = database_of_folders(Shape { ssh_key_name: "deploy", ..shape });
+    reloaded_while_open(&running, theirs);
+
+    let response = running.call(&remove_work());
+
+    assert_work_kept(&running, response, "[keys.deploy] names \"deploy\"");
+}
+
+/// Removes `Work` for good while another program saves the database as `theirs`.
+fn assert_work_not_deleted(label: &str, arrival: Arrival, theirs: Shape) {
+    let ours = Shape { with_bin: false, ..Shape::default() };
+    assert_deletion_refused(label, &remove_work(), ours, arrival, theirs);
+}
+
+#[test]
+fn a_folder_with_an_item_edited_in_the_file_is_not_deleted_for_good() {
+    let theirs = Shape { with_bin: false, build_password: "pw-theirs", ..Shape::default() };
+    assert_work_not_deleted("folders-edit-saved", Arrival::Saved, theirs);
+}
+
+#[test]
+fn a_folder_with_an_item_edited_and_reloaded_is_not_deleted_for_good() {
+    let theirs = Shape { with_bin: false, build_password: "pw-theirs", ..Shape::default() };
+    assert_work_not_deleted("folders-edit-reloaded", Arrival::Reloaded, theirs);
+}
+
+#[test]
+fn a_folder_given_an_empty_subfolder_in_the_file_is_not_deleted_for_good() {
+    let theirs = Shape { with_bin: false, empty_subfolder: true, ..Shape::default() };
+    assert_work_not_deleted("folders-subfolder-saved", Arrival::Saved, theirs);
+}
+
+#[test]
+fn a_folder_given_an_empty_subfolder_and_reloaded_is_not_deleted_for_good() {
+    let theirs = Shape { with_bin: false, empty_subfolder: true, ..Shape::default() };
+    assert_work_not_deleted("folders-subfolder-reloaded", Arrival::Reloaded, theirs);
+}
+
+#[test]
+fn a_folder_whose_contents_changed_while_the_dialog_is_open_still_goes_to_the_bin() {
+    let running =
+        FolderDaemon::start("folders-edit-to-bin", Shape::default(), &[DialogAnswer::Approve]);
+    let theirs = Shape { build_password: "pw-theirs", ..Shape::default() };
+    reloaded_while_open(&running, database_of_folders(theirs));
+
+    let written = written_folder(running.call(&remove_work()));
+
+    assert!(!written.deleted_for_good);
+    let trashed = running.file().trashed_items().unwrap();
+    assert!(
+        trashed.iter().any(|item| item.name == "build-server"),
+        "(trash): expected build-server | received: {trashed:?}"
+    );
+}
+
+#[test]
+fn what_a_database_that_cannot_be_edited_would_delete_is_refused_to_read() {
+    let shape = Shape { uneditable: true, ..Shape::default() };
+    let running = FolderDaemon::start("folders-digest-uneditable", shape, &[]);
+
+    let received = running.file().deletion_digest(Deletion::RecycleBin, &[0; 32]);
+
+    assert!(
+        matches!(&received, Err(WriteError::Refused(reason)) if reason.contains("attachment")),
+        "(deletion digest): expected refused for the attachment reference | received: {received:?}"
+    );
 }

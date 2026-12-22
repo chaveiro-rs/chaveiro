@@ -58,7 +58,8 @@ use super::commands::{
 };
 use super::items::{Refusal, find_item, shown_name};
 use super::{
-    ChosenFolder, EditableItem, PlannedWrite, VaultItem, VaultSshKey, VaultState, WriteError,
+    CheckedWriteError, ChosenFolder, Deletion, EditableItem, PlannedWrite, VaultItem, VaultSshKey,
+    VaultState, WriteError,
 };
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
@@ -1857,6 +1858,17 @@ fn carry_out(
         None => action,
     };
     let restores_a_key = matches!(action, prompt::Action::RestoreSshKey { .. });
+    // The save reads the file again first, so it no longer sees what another program changed
+    // while the user was asked: the content of the item is compared too, whether it goes to
+    // the recycle bin or for good.
+    let seen = (vault.kind == chaveiro_proto::VaultKind::Keepass
+        && matches!(wanted, Wanted::Trash { .. }))
+    .then(|| {
+        let item = Deletion::Item(target.id.as_deref().unwrap_or_default());
+        SeenDeletion::take(vault, wanted.operation(), item)
+    })
+    .transpose()
+    .map_err(|refusal| refuse(&target, refusal))?;
 
     let approval = approve(state, vault, caller, wanted.operation(), action, &target)?;
 
@@ -1882,10 +1894,12 @@ fn carry_out(
         Wanted::Create(new) => {
             // Wiped when dropped, once the write is sent. The fields were checked before
             // the dialog, so building the item does not fail in practice.
-            new.content().and_then(|mut item| {
-                item.set_folder_id(folder_id.flatten());
-                vault.service.write(&PlannedWrite::Create(&item))
-            })
+            new.content()
+                .and_then(|mut item| {
+                    item.set_folder_id(folder_id.flatten());
+                    vault.service.write(&PlannedWrite::Create(&item))
+                })
+                .map_err(CheckedWriteError::Write)
         }
         Wanted::Edit { changes, .. } => {
             let change = |item: EditableItem| {
@@ -1895,14 +1909,38 @@ fn carry_out(
                 }
                 Ok(item)
             };
-            vault.service.write(&PlannedWrite::Edit { id, change: &change })
+            vault
+                .service
+                .write(&PlannedWrite::Edit { id, change: &change })
+                .map_err(CheckedWriteError::Write)
         }
-        Wanted::Trash { .. } => vault.service.write(&PlannedWrite::Trash { id }),
-        Wanted::Restore { .. } => vault.service.write(&PlannedWrite::Restore { id }),
+        // A database may be changed and read again while the dialog is open: a trash deletes
+        // the way the dialog said it would, or not at all. A server's trash holds what it
+        // takes, and a trash there goes through without a sync before it.
+        Wanted::Trash { .. } if vault.kind == chaveiro_proto::VaultKind::Keepass => {
+            vault.service.write_if_unchanged(&PlannedWrite::Trash { id }, &|| {
+                check_deletes_as_shown(vault, wanted.operation(), &target.name, deletes_for_good)?;
+                seen.as_ref().map_or(Ok(()), |seen| seen.check_unchanged(vault, wanted.operation()))
+            })
+        }
+        Wanted::Trash { .. } => {
+            vault.service.write(&PlannedWrite::Trash { id }).map_err(CheckedWriteError::Write)
+        }
+        Wanted::Restore { .. } => {
+            vault.service.write(&PlannedWrite::Restore { id }).map_err(CheckedWriteError::Write)
+        }
     };
     let written = match written {
         Ok(written) => written,
-        Err(error) => {
+        Err(CheckedWriteError::Changed(problem)) => {
+            state.audit.record(AuditEvent {
+                reason: Some("conflict".to_owned()),
+                approval: Some(approval.to_owned()),
+                ..write_event(caller, AuditOutcome::Refused, &target)
+            });
+            return Err(ControlError::new(ErrorCode::Failed, problem).with_reason("conflict"));
+        }
+        Err(CheckedWriteError::Write(error)) => {
             let keyring_problem = vault.service.keyring_problem();
             let (reason, failure) = write_failure(
                 wanted.operation(),
@@ -1966,6 +2004,79 @@ pub(super) fn check_unlocked(vault: &OpenVault) -> Result<(), Refusal> {
                 ),
             ),
         }),
+    }
+}
+
+/// Refuses a removal of `name` whose dialog said otherwise than the vault does now about
+/// whether it deletes for good: the recycle bin was turned off or on while the user read
+/// it.
+pub(super) fn check_deletes_as_shown(
+    vault: &OpenVault,
+    operation: &str,
+    name: &str,
+    deletes_for_good: bool,
+) -> Result<(), String> {
+    if vault.service.trash_deletes_for_good() == deletes_for_good {
+        return Ok(());
+    }
+    let (said, now) = if deletes_for_good {
+        ("deletes for good", "moves to the recycle bin")
+    } else {
+        ("moves to the recycle bin", "deletes for good")
+    };
+    Err(format!(
+        "({operation} {name:?}): expected a removal that {said}, as the dialog said | received: \
+         one that {now} now; nothing was removed, run the command again"
+    ))
+}
+
+/// What a removal takes, as it was when the user was asked: its digest under a key made for
+/// this one request. Ids and counts do not show that another program changed a
+/// password or added an empty folder; this does. Neither value is logged or shown.
+pub(super) struct SeenDeletion<'a> {
+    deletion: Deletion<'a>,
+    key: Zeroizing<[u8; 32]>,
+    digest: [u8; 32],
+}
+
+impl<'a> SeenDeletion<'a> {
+    pub(super) fn take(
+        vault: &OpenVault,
+        operation: &str,
+        deletion: Deletion<'a>,
+    ) -> Result<Self, Refusal> {
+        let mut key = Zeroizing::new([0; 32]);
+        getrandom::fill(key.as_mut_slice()).map_err(|error| {
+            Refusal::new(
+                "unavailable",
+                format!(
+                    "({operation}): expected the system's random source to answer | received: \
+                     {error}"
+                ),
+            )
+        })?;
+        let digest = vault.service.deletion_digest(deletion, &key).map_err(|error| {
+            let (reason, error) = write_failure(operation, &vault.source, vault.kind, None, &error);
+            Refusal { reason, error }
+        })?;
+        Ok(Self { deletion, key, digest })
+    }
+
+    /// Refuses content that is no longer what it was. For the check of
+    /// [`super::VaultService::write_if_unchanged`], which reads the file again first.
+    pub(super) fn check_unchanged(&self, vault: &OpenVault, operation: &str) -> Result<(), String> {
+        let now = vault
+            .service
+            .deletion_digest(self.deletion, &self.key)
+            .map_err(|error| format!("({operation}): {error}"))?;
+        if now == self.digest {
+            return Ok(());
+        }
+        Err(format!(
+            "({operation}): expected what is to be removed as it was when the dialog asked | \
+             received: content another program changed meanwhile; nothing was removed, look at \
+             it and run the command again"
+        ))
     }
 }
 

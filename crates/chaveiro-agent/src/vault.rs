@@ -1121,6 +1121,18 @@ pub struct FolderListing {
     pub trashed: bool,
 }
 
+/// What a removal would take, by the ids the vault gave: see
+/// [`VaultWriting::deletion_digest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deletion<'a> {
+    /// The item of this id.
+    Item(&'a str),
+    /// The folder of this id, with everything in it.
+    Folder(&'a str),
+    /// Everything in the trash.
+    RecycleBin,
+}
+
 /// A change to a folder, by the id [`VaultWriting::folders`] gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderWrite<'a> {
@@ -1487,6 +1499,27 @@ pub trait VaultWriting {
     /// trash holds what it takes.
     fn trash_deletes_for_good(&self) -> bool {
         false
+    }
+
+    /// A digest, under `key`, of the content `deletion` would take, for a caller that asks
+    /// the user first to tell whether it changed meanwhile: two reads of the same content
+    /// under one key give one digest.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that does not delete for good from here (the
+    /// default); [`WriteError::ItemMissing`] when there is no such item or folder;
+    /// [`WriteError::NotUnlocked`] otherwise when it is locked.
+    fn deletion_digest(
+        &self,
+        deletion: Deletion<'_>,
+        key: &[u8; 32],
+    ) -> Result<[u8; 32], WriteError> {
+        let _ = (deletion, key);
+        Err(WriteError::Refused(
+            "(vault delete): expected a KeePass database, which is deleted from for good here | \
+             received: a vault whose content is not deleted for good from here"
+                .to_owned(),
+        ))
     }
 
     /// Whether an edit of an item leaves the value it overwrites in the item's history, so
@@ -3008,6 +3041,20 @@ impl VaultService {
     /// does not promise a trash that is not there. `false` for a vault that is not written.
     pub fn trash_deletes_for_good(&self) -> bool {
         writing(self.account().as_mut()).is_ok_and(|writer| writer.trash_deletes_for_good())
+    }
+
+    /// The digest of what `deletion` would take from the unlocked vault, as
+    /// [`VaultWriting::deletion_digest`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of
+    /// [`VaultWriting::deletion_digest`].
+    pub(crate) fn deletion_digest(
+        &self,
+        deletion: Deletion<'_>,
+        key: &[u8; 32],
+    ) -> Result<[u8; 32], WriteError> {
+        writing(self.account().as_mut())?.deletion_digest(deletion, key)
     }
 
     /// Whether an edit leaves the old value in the item's history, as

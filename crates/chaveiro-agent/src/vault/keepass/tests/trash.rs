@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests of `vault-trash-empty` against a KeePass database through a daemon: what the dialog
-//! says goes, what the file holds afterwards, what is refused before the dialog, and what
-//! another program's save does to the write.
+//! Tests of `vault-trash-empty` and `vault-trash` against a KeePass database through a
+//! daemon: what the dialog says goes, what the file holds afterwards, what is refused before
+//! the dialog, and what another program's save does to the write.
 
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, VaultTrashEmptied};
 
-use super::folders::{FolderDaemon, Shape, database_of_folders, only_question, refusal_reason};
+use super::folders::{
+    Arrival, FolderDaemon, Shape, assert_deletion_refused, database_of_folders, only_question,
+    refusal_reason, reloaded_while_open,
+};
 use super::*;
 use crate::test_support::DialogAnswer;
 
@@ -137,6 +140,48 @@ fn a_bin_another_program_filled_meanwhile_is_not_emptied() {
 }
 
 #[test]
+fn an_item_approved_for_the_bin_is_not_deleted_for_good_when_the_bin_is_turned_off() {
+    let running = FolderDaemon::start("rm-bin-off", Shape::default(), &[DialogAnswer::Approve]);
+    reloaded_while_open(
+        &running,
+        database_of_folders(Shape { with_bin: false, ..Shape::default() }),
+    );
+
+    let response = running.call(&Request::VaultTrash { item: "build-server".into() });
+
+    let (reason, message) = refusal_reason(response, ErrorCode::Failed);
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(message.contains("deletes for good now"), "(message): received: {message}");
+    let items = running.file().items().unwrap();
+    assert!(
+        items.iter().any(|item| item.name == "build-server"),
+        "(items): expected build-server kept | received: {items:?}"
+    );
+    let audit = running.writes_audited();
+    assert!(
+        audit.len() == 1
+            && audit[0].contains(r#""outcome":"refused""#)
+            && audit[0].contains(r#""reason":"conflict""#)
+            && audit[0].contains(r#""approval":"confirm""#),
+        "(audit): expected one approved removal refused as a conflict | received: {audit:?}"
+    );
+}
+
+#[test]
+fn an_item_approved_for_deletion_is_not_put_in_a_bin_turned_on_meanwhile() {
+    let shape = Shape { with_bin: false, ..Shape::default() };
+    let running = FolderDaemon::start("rm-bin-on", shape, &[DialogAnswer::Approve]);
+    reloaded_while_open(&running, database_of_folders(Shape::default()));
+
+    let response = running.call(&Request::VaultTrash { item: "build-server".into() });
+
+    let (reason, message) = refusal_reason(response, ErrorCode::Failed);
+    assert_eq!(reason, "conflict", "(message): received: {message}");
+    assert!(message.contains("moves to the recycle bin now"), "(message): received: {message}");
+    assert!(running.file().items().unwrap().iter().any(|item| item.name == "build-server"));
+}
+
+#[test]
 fn a_bin_another_program_already_emptied_is_left_as_theirs() {
     let running = FolderDaemon::start("trash-theirs", Shape::default(), &[DialogAnswer::Approve]);
     let database = running.database.clone();
@@ -156,4 +201,90 @@ fn a_bin_another_program_already_emptied_is_left_as_theirs() {
     assert_eq!(reason, "conflict", "(message): received: {message}");
     assert!(message.contains("received: 0 item(s) and 0 folder(s) now"), "(message): {message}");
     assert!(running.file().trashed_items().unwrap().is_empty());
+}
+
+/// Removes `build-server` for good while another program changes its password.
+fn assert_item_not_deleted(label: &str, arrival: Arrival) {
+    let ours = Shape { with_bin: false, ..Shape::default() };
+    let theirs = Shape { build_password: "pw-theirs", ..ours };
+    let request = Request::VaultTrash { item: "build-server".into() };
+    assert_deletion_refused(label, &request, ours, arrival, theirs);
+}
+
+#[test]
+fn an_item_edited_in_the_file_while_the_dialog_is_open_is_not_deleted_for_good() {
+    assert_item_not_deleted("rm-edit-saved", Arrival::Saved);
+}
+
+#[test]
+fn an_item_edited_and_reloaded_while_the_dialog_is_open_is_not_deleted_for_good() {
+    assert_item_not_deleted("rm-edit-reloaded", Arrival::Reloaded);
+}
+
+/// Empties the bin while another program changes the password of an item in it.
+fn assert_bin_not_emptied(label: &str, arrival: Arrival) {
+    let theirs = Shape { stale_password: "pw-theirs", ..Shape::default() };
+    let request = Request::VaultTrashEmpty;
+    assert_deletion_refused(label, &request, Shape::default(), arrival, theirs);
+}
+
+#[test]
+fn a_bin_with_an_item_edited_in_the_file_is_not_emptied() {
+    assert_bin_not_emptied("trash-edit-saved", Arrival::Saved);
+}
+
+#[test]
+fn a_bin_with_an_item_edited_and_reloaded_is_not_emptied() {
+    assert_bin_not_emptied("trash-edit-reloaded", Arrival::Reloaded);
+}
+
+/// Trashes `build-server`, with the bin on, while another program changes its password.
+fn assert_item_not_binned(label: &str, arrival: Arrival) {
+    let theirs = Shape { build_password: "pw-theirs", ..Shape::default() };
+    let request = Request::VaultTrash { item: "build-server".into() };
+    assert_deletion_refused(label, &request, Shape::default(), arrival, theirs);
+}
+
+#[test]
+fn an_item_edited_in_the_file_while_the_dialog_is_open_is_not_put_in_the_bin() {
+    assert_item_not_binned("rm-bin-edit-saved", Arrival::Saved);
+}
+
+#[test]
+fn an_item_edited_and_reloaded_while_the_dialog_is_open_is_not_put_in_the_bin() {
+    assert_item_not_binned("rm-bin-edit-reloaded", Arrival::Reloaded);
+}
+
+/// Asks for `request` on a database that is read and cannot be edited: expects `reason`,
+/// recorded, with no question asked and the file untouched.
+fn assert_uneditable_refused(label: &str, request: &Request, reason: &str) {
+    let shape = Shape { uneditable: true, ..Shape::default() };
+    let running = FolderDaemon::start(label, shape, &[DialogAnswer::Approve]);
+    let before = fs::read(&running.database).unwrap();
+
+    let (received, message) = refusal_reason(running.call(request), ErrorCode::Failed);
+
+    assert_eq!(received, reason, "(message): received: {message}");
+    assert!(message.contains("attachment reference"), "(message): received: {message}");
+    let shown = running.dialog.shown();
+    assert!(shown.is_empty(), "(dialog): expected no question | received: {shown:?}");
+    assert_eq!(fs::read(&running.database).unwrap(), before, "(file): expected it untouched");
+    let audit = running.writes_audited();
+    assert!(
+        audit.len() == 1
+            && audit[0].contains(r#""outcome":"refused""#)
+            && audit[0].contains(&format!(r#""reason":"{reason}""#)),
+        "(audit): expected one refusal for {reason} | received: {audit:?}"
+    );
+}
+
+#[test]
+fn vault_rm_on_a_database_that_cannot_be_edited_is_refused_before_the_dialog() {
+    let request = Request::VaultTrash { item: "build-server".into() };
+    assert_uneditable_refused("rm-uneditable", &request, "refused");
+}
+
+#[test]
+fn emptying_the_bin_of_a_database_that_cannot_be_edited_is_refused_before_the_dialog() {
+    assert_uneditable_refused("trash-uneditable", &Request::VaultTrashEmpty, "unavailable");
 }

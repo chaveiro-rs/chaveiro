@@ -60,7 +60,7 @@ use super::{
     transform_limits, unix_now,
 };
 use crate::vault::{
-    BinFolder, ChosenFolder, DatabaseSettings, EditableItem, FolderListing, FolderWrite,
+    BinFolder, ChosenFolder, DatabaseSettings, Deletion, EditableItem, FolderListing, FolderWrite,
     HistoryVersion, HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError, VaultError,
     VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
 };
@@ -183,6 +183,34 @@ impl VaultWriting for KeePassAccount {
             .as_ref()
             .and_then(|unlocked| unlocked.editable.as_ref().ok())
             .is_some_and(|editable| editable.remove_deletes_for_good)
+    }
+
+    fn deletion_digest(
+        &self,
+        deletion: Deletion<'_>,
+        key: &[u8; 32],
+    ) -> Result<[u8; 32], WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault write): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        // Refused as a write of such a database is.
+        if let Err(reason) = &unlocked.editable {
+            return Err(WriteError::Refused(reason.clone()));
+        }
+        let editor =
+            unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
+        let digest = match deletion {
+            Deletion::Item(id) => editor.entry_digest(uuid_of_id(id)?, key),
+            Deletion::Folder(id) => editor.group_digest(uuid_of_id(id)?, key),
+            Deletion::RecycleBin => editor.recycle_bin_digest(key),
+        };
+        digest.ok_or_else(|| {
+            WriteError::ItemMissing(format!(
+                "({deletion:?}): expected it in the database | received: none"
+            ))
+        })
     }
 
     fn edit_keeps_old_values(&self) -> bool {
