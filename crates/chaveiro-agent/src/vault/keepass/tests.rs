@@ -4,6 +4,7 @@
 //! reader's own tests, and ones written here with the settings a case needs.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chaveiro_core::policy::{Gate, KeyPolicy};
@@ -15,6 +16,8 @@ use chaveiro_kdbx::test_support::{
 use chaveiro_ssh::key::{PublicKeyInfo, private_key_from_openssh_text};
 
 use super::*;
+use crate::vault::VaultService;
+use crate::vault::tests::BlockingKdf;
 
 /// The password of every fixture database that has one.
 const FIXTURE_PASSWORD: &str = "fixture-password";
@@ -319,6 +322,132 @@ fn a_database_keepassxc_wrote_unlocks_and_lists_its_entries() {
 }
 
 use chaveiro_core::vault_item::FieldKind;
+
+/// A database account whose derivation waits for the test before it opens the file, as a
+/// slow key derivation would. Everything else is the account's own.
+struct WaitingDatabase {
+    account: KeePassAccount,
+    derivations: Arc<BlockingKdf>,
+}
+
+impl VaultAccount for WaitingDatabase {
+    fn state(&self) -> VaultState {
+        self.account.state()
+    }
+
+    fn ssh_keys(&self) -> Vec<VaultSshKey> {
+        self.account.ssh_keys()
+    }
+
+    fn start_unlock(&mut self) -> Result<PasswordDerive, VaultError> {
+        let derive = self.account.start_unlock()?;
+        let derivations = Arc::clone(&self.derivations);
+        Ok(Box::new(move |password| {
+            drop(derivations.derive());
+            derive(password)
+        }))
+    }
+
+    fn finish_unlock(
+        &mut self,
+        derived: DerivedPassword,
+    ) -> Result<Vec<VaultWarning>, PasswordFinishError> {
+        self.account.finish_unlock(derived)
+    }
+
+    fn verify_password(&self, password: &str) -> Result<(), VaultError> {
+        self.account.verify_password(password)
+    }
+
+    fn lock(&mut self) {
+        self.account.lock();
+    }
+
+    fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
+        self.account.ssh_private_key(item_id)
+    }
+
+    fn items(&self) -> Result<Vec<VaultItem>, VaultError> {
+        self.account.items()
+    }
+
+    fn trashed_items(&self) -> Result<Vec<VaultItem>, VaultError> {
+        self.account.trashed_items()
+    }
+
+    fn trashed_ssh_key(&self, item_id: &str) -> Result<Option<VaultSshKey>, VaultError> {
+        self.account.trashed_ssh_key(item_id)
+    }
+
+    fn reveal(
+        &self,
+        item_id: &str,
+        field: SecretField,
+        unix_seconds: u64,
+    ) -> Result<Option<RevealedSecret>, VaultError> {
+        self.account.reveal(item_id, field, unix_seconds)
+    }
+}
+
+#[test]
+fn a_lock_during_the_derivation_of_a_database_unlock_wins() {
+    let scratch = Scratch::new("lock-while-deriving");
+    scratch.hold_fixture("kdbx4-argon2d-aes.kdbx");
+    let derivations = Arc::new(BlockingKdf::default());
+    let account =
+        WaitingDatabase { account: scratch.account(), derivations: Arc::clone(&derivations) };
+    let (changed, _changes) = std::sync::mpsc::channel();
+    let service = VaultService::new(Box::new(account), changed);
+
+    let proved = std::thread::scope(|scope| {
+        let proving = scope.spawn(|| service.prove_password(FIXTURE_PASSWORD));
+        derivations.wait_for_start(1);
+        assert!(!service.lock("test"), "(lock): expected the database still locked");
+        derivations.let_all_finish();
+        proving.join().unwrap()
+    });
+
+    assert!(
+        matches!(&proved, Err(VaultError::Unavailable(reason))
+            if reason.contains("a lock request")),
+        "(unlock across a lock): expected it refused | received: {proved:?}"
+    );
+    assert!(!service.state().is_unlocked());
+    assert!(!service.password_proved_since_start());
+    // Asked again with nobody locking, the same database opens.
+    service.prove_password(FIXTURE_PASSWORD).unwrap();
+    assert!(service.state().is_unlocked());
+}
+
+#[test]
+fn a_database_derived_before_another_unlock_is_not_taken() {
+    let scratch = Scratch::new("derived-stale");
+    scratch.hold_fixture("kdbx4-argon2d-aes.kdbx");
+    let mut account = scratch.account();
+    let stale = |result: Result<Vec<VaultWarning>, PasswordFinishError>| {
+        assert!(
+            matches!(&result, Err(PasswordFinishError::Superseded(_))),
+            "(stale derivation): expected it superseded | received: {result:?}"
+        );
+    };
+
+    let derive = account.start_unlock().unwrap();
+    let derived = derive(FIXTURE_PASSWORD);
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    stale(account.finish_unlock(derived));
+
+    // Unlocked and locked again since the start: the database is as locked, and refused.
+    account.lock();
+    let derived = account.start_unlock().unwrap()(FIXTURE_PASSWORD);
+    account.unlock(FIXTURE_PASSWORD).unwrap();
+    account.lock();
+    stale(account.finish_unlock(derived));
+    assert!(account.items().is_err(), "(refused): expected the vault locked");
+
+    let derived = account.start_unlock().unwrap()(FIXTURE_PASSWORD);
+    account.finish_unlock(derived).unwrap();
+    assert!(account.items().is_ok());
+}
 
 #[test]
 fn one_secret_at_a_time_is_revealed_and_the_private_key_and_the_totp_seed_never() {

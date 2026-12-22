@@ -10,11 +10,11 @@ use chaveiro_core::policy::KeyPolicy;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
-    Account, AccountError, AccountStatus, AccountWarning, ApiKeyLogin, EnabledQuickUnlock,
-    FetchedSync, FetchedWrite, KdfChange, LoginMethod, QuickUnlockAttempt, QuickUnlockError,
-    QuickUnlockForget, QuickUnlockKeyProvider, QuickUnlockLimits, QuickUnlockStatus, Report,
-    SystemClock, SystemRng, TokenStore, TokenStoreError, VaultWrite, check_editable,
-    check_restorable, check_trashable, system_rng,
+    Account, AccountError, AccountStatus, AccountWarning, ApiKeyLogin, DerivedPasswordCheck,
+    DerivedUnlock, EnabledQuickUnlock, FetchedSync, FetchedWrite, KdfChange, LoginMethod,
+    QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget, QuickUnlockKeyProvider,
+    QuickUnlockLimits, QuickUnlockStatus, Report, SystemClock, SystemRng, TokenStore,
+    TokenStoreError, VaultWrite, check_editable, check_restorable, check_trashable, system_rng,
 };
 use chaveiro_vault::api::{
     ApiError, ApiKey, SecondFactor, ServerUrl, TwoFactorProvider, UreqTransport,
@@ -27,11 +27,12 @@ use chaveiro_vault::model::{
 use zeroize::Zeroizing;
 
 use super::{
-    ApiKeyUnlock, ChosenFolder, CodeRequest, EditableItem, FetchedLogin, FetchedVault, ItemExtras,
-    LoginCode, LoginError, LoginStep, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
+    ApiKeyUnlock, ChosenFolder, CodeRequest, DerivedPassword, EditableItem, FetchedLogin,
+    FetchedVault, ItemExtras, LoginCode, LoginError, LoginStep, PasswordDerive,
+    PasswordFinishError, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
     QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount,
     VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState,
-    VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend,
+    VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend, foreign_derivation,
 };
 
 /// Most parts one token is stored in: 40 KiB, several times the largest session a server
@@ -222,6 +223,16 @@ fn vault_error(error: &AccountError) -> VaultError {
     match error {
         AccountError::Crypto(CryptoError::WrongPassword) => VaultError::WrongPassword,
         other => VaultError::Unavailable(other.to_string()),
+    }
+}
+
+/// Why the finish of a password derivation applied nothing, in the daemon's terms.
+fn password_finish_error(error: &AccountError) -> PasswordFinishError {
+    match error {
+        AccountError::PasswordSuperseded { received } => {
+            PasswordFinishError::Superseded(received.clone())
+        }
+        other => PasswordFinishError::Refused(vault_error(other)),
     }
 }
 
@@ -465,12 +476,35 @@ impl VaultAccount for ClientAccount {
             .collect()
     }
 
-    fn unlock(&mut self, password: &str) -> Result<Vec<VaultWarning>, VaultError> {
-        self.account.unlock(password).map(vault_warnings).map_err(|error| vault_error(&error))
+    fn start_unlock(&mut self) -> Result<PasswordDerive, VaultError> {
+        let ticket = self.account.start_unlock().map_err(|error| vault_error(&error))?;
+        Ok(Box::new(move |password| DerivedPassword::new(ticket.derive(password))))
+    }
+
+    fn finish_unlock(
+        &mut self,
+        derived: DerivedPassword,
+    ) -> Result<Vec<VaultWarning>, PasswordFinishError> {
+        let derived: DerivedUnlock = derived.into_inner().ok_or_else(foreign_derivation)?;
+        let finished = self.account.finish_unlock(derived).map(vault_warnings);
+        finished.map_err(|error| password_finish_error(&error))
     }
 
     fn verify_password(&self, password: &str) -> Result<(), VaultError> {
         self.account.check_password(password).map_err(|error| vault_error(&error))
+    }
+
+    fn start_password_check(&self) -> Option<Result<PasswordDerive, VaultError>> {
+        let started = self.account.start_password_check().map_err(|error| vault_error(&error));
+        Some(started.map(|ticket| -> PasswordDerive {
+            Box::new(move |password| DerivedPassword::new(ticket.derive(password)))
+        }))
+    }
+
+    fn finish_password_check(&self, derived: DerivedPassword) -> Result<(), PasswordFinishError> {
+        let derived: DerivedPasswordCheck = derived.into_inner().ok_or_else(foreign_derivation)?;
+        let finished = self.account.finish_password_check(derived);
+        finished.map_err(|error| password_finish_error(&error))
     }
 
     fn lock(&mut self) {
@@ -1631,6 +1665,20 @@ mod tests {
     }
 
     #[test]
+    fn a_superseded_derivation_is_told_apart_from_a_wrong_password_by_type() {
+        let superseded = AccountError::PasswordSuperseded { received: "what happened".into() };
+        let error = password_finish_error(&superseded);
+        assert_eq!(error, PasswordFinishError::Superseded("what happened".into()));
+        // The daemon's words for it are the account's own.
+        assert_eq!(VaultError::from(error).to_string(), superseded.to_string());
+        let wrong = AccountError::Crypto(CryptoError::WrongPassword);
+        assert_eq!(
+            password_finish_error(&wrong),
+            PasswordFinishError::Refused(VaultError::WrongPassword)
+        );
+    }
+
+    #[test]
     fn an_account_that_never_logged_in_opens_logged_out_and_serves_nothing() {
         let scratch = Scratch::new("client-logged-out");
         let mut account = ClientAccount::open(
@@ -1655,6 +1703,18 @@ mod tests {
                     .into()
             ))
         );
+        // The split halves refuse as the whole calls do, and take no other account's work.
+        assert_eq!(
+            account.start_password_check().map(|started| started.map(drop)),
+            Some(Err(VaultError::Unavailable(
+                "(check password): expected the account locked or unlocked | received: logged out"
+                    .into()
+            )))
+        );
+        let foreign = account.finish_password_check(DerivedPassword::new(()));
+        assert_eq!(foreign, Err(foreign_derivation().into()));
+        let foreign = account.finish_unlock(DerivedPassword::new(()));
+        assert_eq!(foreign, Err(foreign_derivation().into()));
         let no_key = account.ssh_private_key("item-1").map(|_| ());
         assert_eq!(
             no_key,
