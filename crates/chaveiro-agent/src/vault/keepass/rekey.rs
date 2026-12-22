@@ -159,6 +159,7 @@ impl VaultKeyChanging for KeePassAccount {
             key_file: self.location.key_file.clone(),
             key_file_changed: self.location.key_file != self.configured_key_file,
             locked,
+            old_copies: self.backups.as_ref().map(|backups| backups.directory().to_path_buf()),
         })
     }
 }

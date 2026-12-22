@@ -3732,6 +3732,7 @@ mod tests {
             key_file_created: false,
             quick_unlock_turned_off: false,
             vault_locked: false,
+            old_copies: None,
         });
         let change = Command::VaultKeepassChangeKey {
             key_file: None,

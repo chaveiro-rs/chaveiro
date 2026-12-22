@@ -279,7 +279,7 @@ fn a_new_password_opens_the_database_and_the_old_one_no_longer_does() {
 
     assert_eq!(
         changed,
-        KeyChanged { key_file: None, key_file_changed: false, locked: false },
+        KeyChanged { key_file: None, key_file_changed: false, locked: false, old_copies: None },
         "(password change): what it left"
     );
     assert!(opens_with(&scratch.database(), None, "brand new"), "(new password)");
@@ -301,7 +301,7 @@ fn a_new_password_leaves_a_copy_that_opens_with_the_old_one() {
     // This unlock has its copy already: the key change makes one all the same.
     write::run_ok(&mut account, VaultWrite::CreateLogin(&write::a_login("gamma")));
 
-    change_key(
+    let changed = change_key(
         &mut account,
         &MasterKeyChange {
             current_password: WRITTEN_PASSWORD,
@@ -311,6 +311,7 @@ fn a_new_password_leaves_a_copy_that_opens_with_the_old_one() {
     )
     .unwrap();
 
+    assert_eq!(changed.old_copies.as_deref(), Some(directory.as_path()), "(copies named)");
     let copies = write::backup_copies(&directory);
     assert_eq!(copies.len(), 2, "(copies): expected one of the save and one of the key change");
     let restored = scratch.directory.join("restored.kdbx");
@@ -338,7 +339,12 @@ fn a_key_file_is_added_and_removed_with_the_password_kept() {
 
     assert_eq!(
         added,
-        KeyChanged { key_file: Some(key_file.clone()), key_file_changed: true, locked: false },
+        KeyChanged {
+            key_file: Some(key_file.clone()),
+            key_file_changed: true,
+            locked: false,
+            old_copies: None
+        },
         "(key file added): what it left"
     );
     assert!(opens_with(&scratch.database(), Some(&key_file), WRITTEN_PASSWORD), "(both)");
@@ -357,7 +363,7 @@ fn a_key_file_is_added_and_removed_with_the_password_kept() {
     // The configuration named no key file, and needs none again.
     assert_eq!(
         removed,
-        KeyChanged { key_file: None, key_file_changed: false, locked: false },
+        KeyChanged { key_file: None, key_file_changed: false, locked: false, old_copies: None },
         "(key file removed): what it left"
     );
     assert!(opens_with(&scratch.database(), None, WRITTEN_PASSWORD), "(password alone again)");
@@ -399,7 +405,7 @@ fn a_database_opened_by_a_key_file_moves_to_a_password_alone() {
 
     assert_eq!(
         changed,
-        KeyChanged { key_file: None, key_file_changed: true, locked: false },
+        KeyChanged { key_file: None, key_file_changed: true, locked: false, old_copies: None },
         "(key file dropped against the configuration's): what it left"
     );
     assert!(opens_with(&scratch.database(), None, "alone"), "(new password alone)");

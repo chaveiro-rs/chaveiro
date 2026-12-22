@@ -342,6 +342,7 @@ pub(crate) fn change_key(
         key_file_created,
         quick_unlock_turned_off: quick_unlock_was_on,
         vault_locked: changed.locked,
+        old_copies: changed.old_copies.map(|directory| directory.display().to_string()),
     })
 }
 

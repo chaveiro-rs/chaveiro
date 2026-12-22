@@ -833,6 +833,9 @@ msgstr "Desbloqueio rápido desativado: ele guardava a chave antiga. `chaveiro v
 msgid "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
 msgstr "O cofre está bloqueado: `chaveiro vault unlock` o abre com a nova chave.\n"
 
+msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
+msgstr "As cópias do banco de dados de antes ainda abrem com a chave antiga. Apague-as se outra pessoa puder ter essa chave: {directory}\n"
+
 msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
 msgstr "Arquivo de chave {key_file} criado. Guarde uma cópia em lugar seguro: sem ele o banco de dados não abre.\n"
 

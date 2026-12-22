@@ -3252,6 +3252,10 @@ pub struct KeepassKeyChanged {
     /// or another program saved right after. The file holds the new key all the same.
     #[serde(default, skip_serializing_if = "is_false")]
     pub vault_locked: bool,
+    /// The directory of the copies the daemon made of the database before, which still open
+    /// with the old key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_copies: Option<String>,
 }
 
 /// A secret value on its way between the daemon and a client: a password, a code, a card
@@ -6047,6 +6051,7 @@ mod tests {
             key_file_created: false,
             quick_unlock_turned_off: true,
             vault_locked: false,
+            old_copies: None,
         });
         let mut line = Vec::new();
         write_response(&mut line, &changed).unwrap();
@@ -7072,6 +7077,7 @@ mod tests {
                 key_file_created: true,
                 quick_unlock_turned_off: false,
                 vault_locked: true,
+                old_copies: Some("/home/ana/.local/state/chaveiro/keepass-backups/vault".into()),
             }),
             Response::VaultSourceApproved(VaultSourceApproved {
                 approved: vec![ApprovedVaultSource {
