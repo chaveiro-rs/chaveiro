@@ -92,12 +92,6 @@ impl AutostartState {
             }
         }
     }
-
-    /// [`Self::missing_program`] against the file system.
-    #[must_use]
-    pub fn program_missing_on_disk(&self) -> Option<&Path> {
-        self.missing_program(Path::is_file)
-    }
 }
 
 impl fmt::Display for AutostartState {
@@ -279,6 +273,26 @@ fn running_executable() -> PathBuf {
     std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_default()
 }
 
+fn invalid_input(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// Writes `text` to `file`, a file in `directory`, with mode 0644 through a temporary file
+/// beside it, so a service manager never reads half of it. The directory is made if it is
+/// missing.
+fn write_through_temporary(directory: &Path, file: &Path, text: &str) -> io::Result<()> {
+    std::fs::create_dir_all(directory)?;
+    let file_name = file.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = directory.join(format!(".{file_name}.tmp"));
+    std::fs::write(&temporary, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o644))?;
+    }
+    std::fs::rename(&temporary, file)
+}
+
 #[cfg(any(not(any(target_os = "linux", target_os = "macos", windows)), test))]
 fn unsupported() -> io::Error {
     io::Error::new(
@@ -343,21 +357,6 @@ mod tests {
                 "(missing program of {state:?}): expected {expected:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_file_system_decides_a_missing_program_by_a_file_on_disk() {
-        let missing = AutostartState::Registered {
-            program: std::env::temp_dir().join("chaveiro-no-such-agent-for-the-test"),
-        };
-        assert!(missing.program_missing_on_disk().is_some());
-        // A directory is not a program.
-        let directory = AutostartState::Registered { program: std::env::temp_dir() };
-        assert!(directory.program_missing_on_disk().is_some());
-        let this_test = AutostartState::Registered {
-            program: std::env::current_exe().expect("(current exe): expected a path"),
-        };
-        assert_eq!(this_test.program_missing_on_disk(), None);
     }
 
     #[test]

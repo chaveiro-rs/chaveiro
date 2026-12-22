@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::{AutostartState, Enabled};
+use super::{AutostartState, Enabled, invalid_input, write_through_temporary};
 
 /// The launchd label of the agent, which also names its property list.
 pub(crate) const AGENT_LABEL: &str = "io.github.chaveiro-rs.chaveiro.agent";
@@ -55,10 +55,6 @@ pub(crate) fn agent_launch_agent(program: &Path) -> LaunchAgent {
         program: program.to_path_buf(),
         arguments: Vec::new(),
     }
-}
-
-fn invalid_input(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 /// Refuses a label that would leave the LaunchAgents directory or that launchd would not
@@ -557,7 +553,7 @@ impl<L: Launchctl> LaunchAgents<L> {
     /// directory, so launchd never reads half of it. The file belongs to the user who
     /// runs this, the only one besides root who can change it.
     fn write_plist(&self, plist_file: &Path, text: &str) -> io::Result<()> {
-        let describe = |error: io::Error| {
+        write_through_temporary(&self.directory, plist_file, text).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!(
@@ -565,17 +561,7 @@ impl<L: Launchctl> LaunchAgents<L> {
                     plist_file.display()
                 ),
             )
-        };
-        fs::create_dir_all(&self.directory).map_err(describe)?;
-        let file_name = plist_file.file_name().unwrap_or_default().to_string_lossy();
-        let temporary = self.directory.join(format!(".{file_name}.tmp"));
-        fs::write(&temporary, text).map_err(describe)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644)).map_err(describe)?;
-        }
-        fs::rename(&temporary, plist_file).map_err(describe)
+        })
     }
 }
 

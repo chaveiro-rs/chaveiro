@@ -203,8 +203,8 @@ fn is_wow64(process: HANDLE) -> io::Result<bool> {
     Ok(peb32 != 0)
 }
 
-/// Address of the `RTL_USER_PROCESS_PARAMETERS` of `process`, from its PEB.
-fn process_parameters_address(process: HANDLE) -> io::Result<usize> {
+/// The PEB address and parent of `process`, as the system keeps them.
+fn basic_information(process: HANDLE) -> io::Result<PROCESS_BASIC_INFORMATION> {
     let mut information = PROCESS_BASIC_INFORMATION::default();
     let size = u32::try_from(size_of::<PROCESS_BASIC_INFORMATION>()).unwrap_or(u32::MAX);
     let mut written = 0u32;
@@ -222,7 +222,12 @@ fn process_parameters_address(process: HANDLE) -> io::Result<usize> {
     if status < 0 {
         return Err(nt_error(status, "ProcessBasicInformation"));
     }
-    let peb = information.PebBaseAddress.addr();
+    Ok(information)
+}
+
+/// Address of the `RTL_USER_PROCESS_PARAMETERS` of `process`, from its PEB.
+fn process_parameters_address(process: HANDLE) -> io::Result<usize> {
+    let peb = basic_information(process)?.PebBaseAddress.addr();
     if peb == 0 {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -356,23 +361,7 @@ fn session_id(process_id: u32) -> io::Result<u32> {
 }
 
 fn parent_process_id(process: HANDLE) -> io::Result<Option<u32>> {
-    let mut information = PROCESS_BASIC_INFORMATION::default();
-    let size = u32::try_from(size_of::<PROCESS_BASIC_INFORMATION>()).unwrap_or(u32::MAX);
-    let mut written = 0u32;
-    // SAFETY: `information` is a writable PROCESS_BASIC_INFORMATION of `size` bytes and
-    // the handle is open.
-    let status = unsafe {
-        NtQueryInformationProcess(
-            process,
-            ProcessBasicInformation,
-            (&raw mut information).cast(),
-            size,
-            &mut written,
-        )
-    };
-    if status < 0 {
-        return Err(nt_error(status, "ProcessBasicInformation"));
-    }
+    let information = basic_information(process)?;
     Ok(u32::try_from(information.InheritedFromUniqueProcessId).ok().filter(|&id| id != 0))
 }
 

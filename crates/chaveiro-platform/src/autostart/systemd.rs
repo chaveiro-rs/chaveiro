@@ -46,6 +46,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::{invalid_input, write_through_temporary};
+
 /// Where the project documents itself, for the `Documentation=` line of every unit.
 const DOCUMENTATION: &str = "https://github.com/chaveiro-rs/chaveiro";
 
@@ -215,10 +217,6 @@ WantedBy=default.target
 "
         ))
     }
-}
-
-fn invalid_input(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 /// Refuses a service name `systemctl` would not take, or one that would leave the unit
@@ -555,7 +553,7 @@ impl<M: ServiceManager> UserUnits<M> {
     /// Writes the unit file with mode 0644 through a temporary file, so a reader never
     /// sees half of it.
     fn write_unit(&self, unit_file: &Path, text: &str) -> io::Result<()> {
-        let describe = |error: io::Error| {
+        write_through_temporary(&self.directory, unit_file, text).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!(
@@ -563,17 +561,7 @@ impl<M: ServiceManager> UserUnits<M> {
                     unit_file.display()
                 ),
             )
-        };
-        fs::create_dir_all(&self.directory).map_err(describe)?;
-        let file_name = unit_file.file_name().unwrap_or_default().to_string_lossy();
-        let temporary = self.directory.join(format!(".{file_name}.tmp"));
-        fs::write(&temporary, text).map_err(describe)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644)).map_err(describe)?;
-        }
-        fs::rename(&temporary, unit_file).map_err(describe)
+        })
     }
 }
 

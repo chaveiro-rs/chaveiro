@@ -21,14 +21,11 @@ use windows_sys::Win32::Networking::WindowsWebServices::{
     WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED,
 };
 use windows_sys::Win32::System::Console::GetConsoleWindow;
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetForegroundWindow};
 use windows_sys::core::{GUID, HRESULT, PCWSTR};
 
 use super::{AssertionCall, CancellationId, RawAssertion, WebAuthnApi, WebAuthnFailure};
-use crate::win32::{from_wide_nul, wide};
+use crate::win32::{export, from_wide_nul, load_system_library, wide};
 
 type GetAssertionFn = unsafe extern "system" fn(
     HWND,
@@ -42,25 +39,6 @@ type FreeAssertionFn = unsafe extern "system" fn(*const WEBAUTHN_ASSERTION);
 type NewCancellationIdFn = unsafe extern "system" fn(*mut GUID) -> HRESULT;
 type ErrorNameFn = unsafe extern "system" fn(HRESULT) -> PCWSTR;
 type ApiVersionFn = unsafe extern "system" fn() -> u32;
-
-/// Looks up the export `$name` of `$module` as a function of type `$type`.
-macro_rules! export {
-    ($module:expr, $name:literal, $type:ty) => {{
-        // SAFETY: `$module` is a loaded library and the name is a NUL-terminated ANSI
-        // string.
-        let found = unsafe { GetProcAddress($module, concat!($name, "\0").as_ptr()) };
-        let Some(found) = found else {
-            return Err(format!(
-                "(webauthn.dll): expected an export named {} | received: none; this Windows is \
-                 older than version 1903",
-                $name
-            ));
-        };
-        // SAFETY: `webauthn.h` declares this export with the signature of `$type`; both are
-        // `extern "system"` function pointers of the same size.
-        unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $type>(found) }
-    }};
-}
 
 /// The WebAuthn service of this Windows.
 pub struct SystemWebAuthn {
@@ -80,25 +58,27 @@ impl SystemWebAuthn {
     /// The reason, as `(webauthn.dll): expected … | received: …`, when the library or one of
     /// its exports is missing.
     pub fn load() -> Result<Self, String> {
-        let name = wide("webauthn.dll");
-        // SAFETY: `name` is NUL-terminated and outlives the call; the search is limited to
-        // System32, so no copy beside the program or in the working directory loads.
-        let module = unsafe {
-            LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+        let module = load_system_library("webauthn.dll").map_err(|error| {
+            format!("(webauthn.dll): expected the library in System32 | received: {error}")
+        })?;
+        let missing = |name: &str| {
+            format!(
+                "(webauthn.dll): expected an export named {name} | received: none; this Windows \
+                 is older than version 1903"
+            )
         };
-        if module.is_null() {
-            return Err(format!(
-                "(webauthn.dll): expected the library in System32 | received: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
+        // Each type restates the signature `webauthn.h` declares.
         Ok(Self {
-            get_assertion: export!(module, "WebAuthNAuthenticatorGetAssertion", GetAssertionFn),
-            cancel: export!(module, "WebAuthNCancelCurrentOperation", CancelFn),
-            free_assertion: export!(module, "WebAuthNFreeAssertion", FreeAssertionFn),
-            new_cancellation_id: export!(module, "WebAuthNGetCancellationId", NewCancellationIdFn),
-            error_name: export!(module, "WebAuthNGetErrorName", ErrorNameFn),
-            api_version: export!(module, "WebAuthNGetApiVersionNumber", ApiVersionFn),
+            get_assertion: export!(module, "WebAuthNAuthenticatorGetAssertion", GetAssertionFn)
+                .map_err(missing)?,
+            cancel: export!(module, "WebAuthNCancelCurrentOperation", CancelFn).map_err(missing)?,
+            free_assertion: export!(module, "WebAuthNFreeAssertion", FreeAssertionFn)
+                .map_err(missing)?,
+            new_cancellation_id: export!(module, "WebAuthNGetCancellationId", NewCancellationIdFn)
+                .map_err(missing)?,
+            error_name: export!(module, "WebAuthNGetErrorName", ErrorNameFn).map_err(missing)?,
+            api_version: export!(module, "WebAuthNGetApiVersionNumber", ApiVersionFn)
+                .map_err(missing)?,
         })
     }
 

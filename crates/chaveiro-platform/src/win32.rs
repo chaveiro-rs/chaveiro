@@ -9,7 +9,7 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{HANDLE, HMODULE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -17,6 +17,7 @@ use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
     PSECURITY_DESCRIPTOR, PSID, SetKernelObjectSecurity, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
+use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// `text` as a NUL-terminated UTF-16 string.
@@ -62,6 +63,47 @@ pub(crate) unsafe fn from_wide_nul(text: *const u16) -> String {
     let units = unsafe { std::slice::from_raw_parts(text, length) };
     String::from_utf16_lossy(units)
 }
+
+/// Loads the library `name` from System32 and nowhere else, so that no copy beside the
+/// program or in the working directory loads. It stays loaded for the life of the process.
+///
+/// `name` is a bare file or API set name: a path would be loaded as written.
+pub(crate) fn load_system_library(name: &'static str) -> io::Result<HMODULE> {
+    let name = wide(name);
+    // SAFETY: `name` is NUL-terminated and outlives the call; the search is limited to
+    // System32 (API set names resolve before any search).
+    let module =
+        unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(module)
+}
+
+/// The export `$name` of the loaded library `$module` as a function of type `$type`, or the
+/// name as the error when the library has no such export. The caller takes `$type` from the
+/// header that declares the export.
+macro_rules! export {
+    ($module:expr, $name:literal, $type:ty) => {{
+        // SAFETY: `$module` is a loaded library and the name is a NUL-terminated ANSI
+        // string.
+        let found = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                $module,
+                concat!($name, "\0").as_ptr(),
+            )
+        };
+        match found {
+            // SAFETY: the header declares this export with the signature of `$type`; both
+            // are `extern "system"` function pointers of the same size.
+            Some(found) => Ok(unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, $type>(found)
+            }),
+            None => Err($name),
+        }
+    }};
+}
+pub(crate) use export;
 
 /// The user this process runs as: the `TOKEN_USER` structure with the SID it points into.
 pub(crate) struct CurrentUser {
@@ -245,6 +287,23 @@ mod tests {
             "(SID pointer): expected it inside the buffer {buffer:?} | received: {sid:?}"
         );
         assert_eq!(held[0].sid_string().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_system_library_gives_its_exports_and_names_a_missing_one() {
+        type ProcessId = unsafe extern "system" fn() -> u32;
+        let module = load_system_library("kernel32.dll").unwrap();
+        let process_id = export!(module, "GetCurrentProcessId", ProcessId).unwrap();
+        // SAFETY: the function takes no argument and returns a number.
+        assert_eq!(unsafe { process_id() }, std::process::id());
+        let missing = export!(module, "ChaveiroNoSuchExport", ProcessId);
+        assert_eq!(missing.err(), Some("ChaveiroNoSuchExport"));
+    }
+
+    #[test]
+    fn a_library_that_is_not_in_system32_is_not_loaded() {
+        let loaded = load_system_library("chaveiro-no-such-library.dll");
+        assert!(loaded.is_err(), "(load): expected a refusal | received: {loaded:?}");
     }
 
     #[test]

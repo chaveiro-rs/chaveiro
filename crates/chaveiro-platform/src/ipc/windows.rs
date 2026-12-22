@@ -25,10 +25,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
     ERROR_PIPE_NOT_CONNECTED, ERROR_SUCCESS, INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
-};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
     EqualSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
 };
@@ -44,7 +41,7 @@ use windows_sys::Win32::System::Pipes::{
 
 use super::{connect_timed_out, interrupted_error, unsupported_endpoint};
 use crate::paths::Endpoint;
-use crate::win32::{CurrentUser, LocalAllocation, last_error, wide};
+use crate::win32::{CurrentUser, LocalAllocation, SecurityDescriptor, last_error, wide};
 
 /// Threads waiting for a client, each on its own pipe instance. A client that arrives
 /// while one instance is being handed over finds another, instead of "pipe busy".
@@ -64,29 +61,16 @@ fn pipe_path(endpoint: &Endpoint) -> io::Result<String> {
 struct Shared {
     path: Vec<u16>,
     /// Owner and access list of every instance: the current user, and nobody else.
-    security: Vec<u16>,
+    security: String,
     closing: AtomicBool,
 }
 
 impl Shared {
     fn create_instance(&self, first: bool) -> io::Result<OwnedHandle> {
-        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-        // SAFETY: `security` is NUL-terminated and `descriptor` is a writable slot.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                self.security.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(last_error("ConvertStringSecurityDescriptorToSecurityDescriptorW"));
-        }
-        let _free = LocalAllocation(descriptor);
+        let security = SecurityDescriptor::from_sddl(&self.security)?;
         let attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
+            lpSecurityDescriptor: security.as_raw(),
             bInheritHandle: 0,
         };
         // The first instance must be the one that creates the pipe: if the name exists
@@ -192,7 +176,7 @@ impl Listener {
             // Owner: the user, even when the process is elevated and would default to the
             // Administrators group. Protected access list with one entry: all access for
             // the user.
-            security: wide(&format!("O:{sid}D:P(A;;GA;;;{sid})")),
+            security: format!("O:{sid}D:P(A;;GA;;;{sid})"),
             closing: AtomicBool::new(false),
         });
         let mut first = Some(shared.create_instance(true)?);
@@ -299,34 +283,10 @@ impl Stream {
     /// instance stays taken while a hung listener does not disconnect its clients, even
     /// those that gave up; nothing this side can free one.
     pub(super) fn connect(endpoint: &Endpoint, wait: Duration) -> io::Result<Self> {
-        let path = pipe_path(endpoint)?;
-        let wide_path = wide(&path);
-        let deadline = Instant::now() + wait;
-        let pipe = loop {
-            // SECURITY_IDENTIFICATION: the server may learn who connected, and may not act
-            // as that user.
-            let opened = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(&path);
-            match opened {
-                Ok(pipe) => break pipe,
-                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Err(connect_timed_out(endpoint, wait, "every pipe instance busy"));
-                    }
-                    // At least 1 ms: 0 asks for the pipe's default wait instead.
-                    let left_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
-                    // SAFETY: the name is NUL-terminated. The result does not matter: the
-                    // next attempt reports what happened.
-                    unsafe { WaitNamedPipeW(wide_path.as_ptr(), left_ms) };
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        ensure_owned_by_current_user(&pipe)?;
+        let pipe = open_pipe(&pipe_path(endpoint)?, wait).map_err(|error| match error {
+            OpenPipeError::Busy => connect_timed_out(endpoint, wait, "every pipe instance busy"),
+            OpenPipeError::Open(error) | OpenPipeError::Owner(error) => error,
+        })?;
         Ok(Self::new(pipe))
     }
 
@@ -384,8 +344,52 @@ impl Stream {
     }
 }
 
+/// Why [`open_pipe`] returned no pipe, for the caller to word.
+#[derive(Debug)]
+pub(crate) enum OpenPipeError {
+    /// Every instance stayed taken for the whole wait.
+    Busy,
+    /// The pipe could not be opened.
+    Open(io::Error),
+    /// The pipe opened, and the owner check refused it or failed.
+    Owner(io::Error),
+}
+
+/// Opens the pipe at `path` as a client, waiting up to `wait` while every instance is
+/// taken. The pipe returned is one the current user owns.
+pub(crate) fn open_pipe(path: &str, wait: Duration) -> Result<File, OpenPipeError> {
+    let wide_path = wide(path);
+    let deadline = Instant::now() + wait;
+    let pipe = loop {
+        // SECURITY_IDENTIFICATION: the server may learn who connected, and may not act as
+        // that user.
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(path);
+        match opened {
+            Ok(pipe) => break pipe,
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(OpenPipeError::Busy);
+                }
+                // At least 1 ms: 0 asks for the pipe's default wait instead.
+                let left_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
+                // SAFETY: the name is NUL-terminated. The result does not matter: the next
+                // attempt reports what happened.
+                unsafe { WaitNamedPipeW(wide_path.as_ptr(), left_ms) };
+            }
+            Err(error) => return Err(OpenPipeError::Open(error)),
+        }
+    };
+    ensure_owned_by_current_user(&pipe).map_err(OpenPipeError::Owner)?;
+    Ok(pipe)
+}
+
 /// Refuses a pipe created by anyone but the current user.
-pub(crate) fn ensure_owned_by_current_user(pipe: &File) -> io::Result<()> {
+fn ensure_owned_by_current_user(pipe: &File) -> io::Result<()> {
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: the handle is open with READ_CONTROL (part of generic read); `owner` and
@@ -511,7 +515,7 @@ mod tests {
         let sid = CurrentUser::query().unwrap().sid_string().unwrap();
         let hung = Shared {
             path: wide(&pipe_path(&endpoint).unwrap()),
-            security: wide(&format!("O:{sid}D:P(A;;GA;;;{sid})")),
+            security: format!("O:{sid}D:P(A;;GA;;;{sid})"),
             closing: AtomicBool::new(false),
         };
         let _instance = hung.create_instance(true).unwrap();
@@ -544,7 +548,7 @@ mod tests {
         let sid = CurrentUser::query().unwrap().sid_string().unwrap();
         let squatter = Shared {
             path: wide(&path),
-            security: wide(&format!("D:P(A;;GA;;;{sid})")),
+            security: format!("D:P(A;;GA;;;{sid})"),
             closing: AtomicBool::new(false),
         };
         let _instance = squatter.create_instance(true).unwrap();

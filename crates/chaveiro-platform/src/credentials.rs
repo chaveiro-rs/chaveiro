@@ -288,8 +288,9 @@ fn normalized_directory(system: System, directory: &OsStr) -> String {
     }
 }
 
-/// `text` without a `\\?\` prefix. `\\?\UNC\server\share` is `\\server\share`.
-fn without_verbatim_prefix(text: &str) -> std::borrow::Cow<'_, str> {
+/// `text` without the `\\?\` prefix `std::fs::canonicalize` gives a path on Windows.
+/// `\\?\UNC\server\share` is `\\server\share`.
+pub(crate) fn without_verbatim_prefix(text: &str) -> std::borrow::Cow<'_, str> {
     let Some(rest) = text.strip_prefix(r"\\?\") else { return text.into() };
     match (rest.get(..4), rest.get(4..)) {
         (Some(unc), Some(share)) if unc.eq_ignore_ascii_case(r"UNC\") => {

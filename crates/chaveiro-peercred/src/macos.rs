@@ -450,9 +450,15 @@ fn read_bsd_info(process_id: u32) -> io::Result<libc::proc_bsdinfo> {
     if written == size {
         return Ok(info);
     }
+    Err(pid_info_error("PROC_PIDTBSDINFO", process_id, size, written))
+}
+
+/// The failure of a `proc_pidinfo` of `flavor` that wrote `written` bytes where `size` were
+/// expected. Call it before any other system call: a failed one is described by errno.
+fn pid_info_error(flavor: &str, process_id: u32, size: c_int, written: c_int) -> io::Error {
     // 0 is the failure value; the call sets errno only then.
-    let error = io::Error::last_os_error();
     let (kind, received) = if written <= 0 {
+        let error = io::Error::last_os_error();
         let kind = if error.raw_os_error() == Some(libc::ESRCH) {
             io::ErrorKind::NotFound
         } else {
@@ -462,13 +468,13 @@ fn read_bsd_info(process_id: u32) -> io::Result<libc::proc_bsdinfo> {
     } else {
         (io::ErrorKind::InvalidData, format!("{written} bytes"))
     };
-    Err(io::Error::new(
+    io::Error::new(
         kind,
         format!(
-            "(proc_pidinfo PROC_PIDTBSDINFO of PID {process_id}): expected {size} bytes | \
-             received: {received}"
+            "(proc_pidinfo {flavor} of PID {process_id}): expected {size} bytes | received: \
+             {received}"
         ),
-    ))
+    )
 }
 
 /// The current directory of `process_id`, if the PID still belongs to the process that started
@@ -511,25 +517,7 @@ fn read_current_directory(process_id: u32) -> io::Result<PathBuf> {
         libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size)
     };
     if written != size {
-        // 0 is the failure value; the call sets errno only then.
-        let error = io::Error::last_os_error();
-        let (kind, received) = if written <= 0 {
-            let kind = if error.raw_os_error() == Some(libc::ESRCH) {
-                io::ErrorKind::NotFound
-            } else {
-                error.kind()
-            };
-            (kind, error.to_string())
-        } else {
-            (io::ErrorKind::InvalidData, format!("{written} bytes"))
-        };
-        return Err(io::Error::new(
-            kind,
-            format!(
-                "(proc_pidinfo PROC_PIDVNODEPATHINFO of PID {process_id}): expected {size} \
-                 bytes | received: {received}"
-            ),
-        ));
+        return Err(pid_info_error("PROC_PIDVNODEPATHINFO", process_id, size, written));
     }
     let path: Vec<u8> = info
         .pvi_cdir
@@ -713,19 +701,7 @@ impl TokenReader for KernelTokens {
             libc::proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 0, buffer.as_mut_ptr().cast(), size)
         };
         if written <= 0 {
-            let error = io::Error::last_os_error();
-            let kind = if error.raw_os_error() == Some(libc::ESRCH) {
-                io::ErrorKind::NotFound
-            } else {
-                error.kind()
-            };
-            return Err(io::Error::new(
-                kind,
-                format!(
-                    "(proc_pidinfo PROC_PIDUNIQIDENTIFIERINFO of PID {process_id}): expected \
-                     {size} bytes | received: {error}"
-                ),
-            ));
+            return Err(pid_info_error("PROC_PIDUNIQIDENTIFIERINFO", process_id, size, written));
         }
         let written = usize::try_from(written).ok().and_then(|written| buffer.get(..written));
         UniqueIdentity::from_bytes(written.unwrap_or_default())
@@ -1026,6 +1002,16 @@ mod tests {
         let pin = pin_by_start_time(2_000_000_000, "no peer token: why".to_owned());
         assert!(pin.start_time.is_none());
         assert_eq!(pin.version, VersionPin::Unavailable("no peer token: why".to_owned()));
+    }
+
+    #[test]
+    fn a_short_proc_pidinfo_answer_is_invalid_data_and_says_how_short() {
+        let error = pid_info_error("PROC_PIDTBSDINFO", 7, 136, 8);
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert_eq!(
+            error.to_string(),
+            "(proc_pidinfo PROC_PIDTBSDINFO of PID 7): expected 136 bytes | received: 8 bytes"
+        );
     }
 
     /// A connected pair in this process, and the PID and user the kernel reports for it.

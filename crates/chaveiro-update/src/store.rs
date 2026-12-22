@@ -34,6 +34,9 @@ use crate::version::Version;
 /// The largest `update-state.json` read. It holds two channels and a time.
 const LONGEST_STATE: usize = 16 * 1024;
 
+/// What the store says of something else where one of its files should be.
+const NOT_A_STORE_FILE: &str = "a link, a directory or a device where a plain file is expected";
+
 /// The newest manifest of a channel the updater has verified.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
@@ -179,8 +182,8 @@ impl UpdateStore {
             what: "read the update state; delete the file to forget it",
             detail,
         };
-        let Some(bytes) =
-            read_plain_file(&path, LONGEST_STATE).map_err(|error| fail(error.to_string()))?
+        let Some(bytes) = read_plain_file(&path, LONGEST_STATE, NOT_A_STORE_FILE)
+            .map_err(|error| fail(error.to_string()))?
         else {
             return Ok(UpdateState::default());
         };
@@ -222,10 +225,7 @@ impl UpdateStore {
         // A link or a directory at the path is refused, as for every file of the store.
         match fs::symlink_metadata(&path) {
             Ok(metadata) if !metadata.is_file() => {
-                return Err(fail(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "a link, a directory or a device where a plain file is expected",
-                )));
+                return Err(fail(io::Error::new(io::ErrorKind::InvalidData, NOT_A_STORE_FILE)));
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -340,12 +340,12 @@ fn read_signed_manifest(directory: &Path) -> Result<Option<SignedManifest>, Stor
     };
     let manifest_path = directory.join(MANIFEST_FILE);
     let signature_path = directory.join(SIGNATURE_FILE);
-    let Some(bytes) = read_plain_file(&manifest_path, LONGEST_MANIFEST)
+    let Some(bytes) = read_plain_file(&manifest_path, LONGEST_MANIFEST, NOT_A_STORE_FILE)
         .map_err(|error| fail(&manifest_path, error))?
     else {
         return Ok(None);
     };
-    let Some(signature) = read_plain_file(&signature_path, LONGEST_SIGNATURE)
+    let Some(signature) = read_plain_file(&signature_path, LONGEST_SIGNATURE, NOT_A_STORE_FILE)
         .map_err(|error| fail(&signature_path, error))?
     else {
         return Ok(None);
@@ -363,17 +363,16 @@ fn write_signed_manifest(directory: &Path, signed: &SignedManifest) -> Result<()
 }
 
 /// Reads at most `limit` bytes of the plain file at `path`. `None` when it is not there. A
-/// link, a directory or a device is refused, and so is a file longer than `limit`: its
-/// length is never trusted, only what was read.
-fn read_plain_file(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+/// link, a directory or a device is refused with the message `refusal`, and so is a file
+/// longer than `limit`: its length is never trusted, only what was read.
+pub(crate) fn read_plain_file(
+    path: &Path,
+    limit: usize,
+    refusal: &'static str,
+) -> io::Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a link, a directory or a device where a plain file is expected",
-            ));
-        }
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, refusal)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }

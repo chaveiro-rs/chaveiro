@@ -9,13 +9,12 @@
 //! source, a copy somebody made) is not ours to modify: the updater says so and stops, and
 //! the package manager or the user who built it does the update.
 
-use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::manifest::AssetKind;
+use crate::store::read_plain_file;
 use crate::version::Version;
 
 /// The file's name.
@@ -88,19 +87,11 @@ pub fn receipt_path(executable: &Path) -> PathBuf {
 /// treat it as ours" or for "not ours, so say nothing".
 pub fn read_receipt(path: &Path, target: &str) -> Result<Option<InstallReceipt>, ReceiptError> {
     let fail = |detail: String| ReceiptError { path: path.to_path_buf(), detail };
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err(fail("a link, a directory or a device".to_owned())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(fail(error.to_string())),
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(LONGEST_RECEIPT as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|error| fail(error.to_string()))?;
-    if bytes.len() > LONGEST_RECEIPT {
-        return Err(fail(format!("more than {LONGEST_RECEIPT} bytes")));
-    }
+    let Some(bytes) = read_plain_file(path, LONGEST_RECEIPT, "a link, a directory or a device")
+        .map_err(|error| fail(error.to_string()))?
+    else {
+        return Ok(None);
+    };
     let raw: RawReceipt = serde_json::from_slice(&bytes)
         .map_err(|error| fail(format!("unreadable JSON: {error}")))?;
     if raw.schema != Some(1) {
@@ -122,6 +113,8 @@ pub fn read_receipt(path: &Path, target: &str) -> Result<Option<InstallReceipt>,
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::fake::TempState;
 

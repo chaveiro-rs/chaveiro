@@ -6,9 +6,7 @@
 use std::process::ExitCode;
 
 use chaveiro_wsl::arguments::{self, Invocation, Options, Role, ServiceCommand};
-
-/// Exit status for a command line that was not understood.
-const EXIT_USAGE: u8 = 2;
+use chaveiro_wsl::service::EXIT_USAGE;
 
 fn main() -> ExitCode {
     // First thing: a library loaded from here on comes from System32, never from the
@@ -202,9 +200,6 @@ fn run(options: Options) -> ExitCode {
     use chaveiro_wsl::listener::{Bridge, serve_clients};
     use chaveiro_wsl::service;
 
-    /// Exit status when something already listens on the socket.
-    const EXIT_ALREADY_RUNNING: u8 = 3;
-
     let relay = match arguments::relay_program(
         options.relay,
         std::env::var_os("CHAVEIRO_WSL_RELAY"),
@@ -236,7 +231,7 @@ fn run(options: Options) -> ExitCode {
                 "(socket {endpoint}): expected it free | received: something listens there, \
                  another chaveiro-wsl or a chaveiro-agent of this distribution"
             ));
-            return ExitCode::from(EXIT_ALREADY_RUNNING);
+            return ExitCode::from(service::EXIT_ALREADY_RUNNING);
         }
         Err(error) => {
             diagnostics::error(format_args!(

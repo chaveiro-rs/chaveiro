@@ -5,12 +5,37 @@
 // Without a backend nothing delivers; the code still has to compile there.
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
 
+#[cfg(any(test, windows, target_os = "macos"))]
+use std::cell::RefCell;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::SessionEvent;
 
 type Callback = Box<dyn Fn(SessionEvent) + Send>;
+
+#[cfg(any(test, windows, target_os = "macos"))]
+thread_local! {
+    /// The delivery of the monitor running on this thread, for the callbacks the system
+    /// makes there: the Windows window procedure and the sources of the macOS run loop.
+    static DELIVERY: RefCell<Option<Arc<Delivery>>> = const { RefCell::new(None) };
+}
+
+/// Installs, or with `None` removes, the delivery of this thread's monitor.
+#[cfg(any(test, windows, target_os = "macos"))]
+pub(crate) fn set_current_delivery(delivery: Option<Arc<Delivery>>) {
+    DELIVERY.set(delivery);
+}
+
+/// The delivery for this thread's monitor, if one runs here. `None` too while the thread
+/// is ending, rather than a panic in a system callback.
+#[cfg(any(test, windows, target_os = "macos"))]
+pub(crate) fn current_delivery() -> Option<Arc<Delivery>> {
+    DELIVERY
+        .try_with(|slot| slot.try_borrow().ok().and_then(|delivery| delivery.clone()))
+        .ok()
+        .flatten()
+}
 
 /// Hands events to the user's callback one at a time, in arrival order, without repeats.
 pub(crate) struct Delivery {
@@ -99,6 +124,18 @@ mod tests {
     fn admitted(events: &[SessionEvent]) -> Vec<SessionEvent> {
         let mut filter = TransitionFilter::default();
         events.iter().copied().filter(|&event| filter.admit(event)).collect()
+    }
+
+    #[test]
+    fn the_current_delivery_is_the_one_installed_on_this_thread() {
+        assert!(current_delivery().is_none());
+        let delivery = Delivery::new(|_| {});
+        set_current_delivery(Some(Arc::clone(&delivery)));
+        assert!(current_delivery().is_some_and(|current| Arc::ptr_eq(&current, &delivery)));
+        let elsewhere = std::thread::spawn(|| current_delivery().is_none()).join().unwrap();
+        assert!(elsewhere, "(other thread): expected no delivery | received: one");
+        set_current_delivery(None);
+        assert!(current_delivery().is_none());
     }
 
     #[test]

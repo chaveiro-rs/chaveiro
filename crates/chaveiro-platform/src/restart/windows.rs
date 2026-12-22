@@ -10,26 +10,24 @@
 #![allow(unsafe_code)]
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    DuplicateHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
-    SECURITY_IDENTIFICATION, WriteFile,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, DETACHED_PROCESS, GetCurrentProcess, GetExitCodeProcess, INFINITE,
@@ -38,7 +36,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{Restart, STARTED_SIGNAL_OPTION, SignalName, StartedSignal};
-use crate::ipc::windows::ensure_owned_by_current_user;
+use crate::ipc::windows::{OpenPipeError, open_pipe};
 use crate::memory::{MeasureOutcome, restrict_process_and_threads, restricted_descriptor};
 use crate::mitigation::Policies;
 use crate::process::windows::{CreatedProcess, create_process};
@@ -331,7 +329,6 @@ fn client_process_id(pipe: &OwnedHandle) -> io::Result<u32> {
 /// the agent starts holds it open after the agent closed it.
 pub(super) fn connect(name: &SignalName) -> io::Result<(File, MeasureOutcome)> {
     let mut pipe = open_signal_pipe(name, CONNECT_WAIT)?;
-    ensure_owned_by_current_user(&pipe)?;
     let mut status = [0_u8; 4];
     pipe.read_exact(&mut status).map_err(|error| {
         io::Error::new(
@@ -346,47 +343,24 @@ pub(super) fn connect(name: &SignalName) -> io::Result<(File, MeasureOutcome)> {
 }
 
 /// Opens the pipe `name` as a client, waiting up to `wait` while another client holds it.
+/// The user must own the pipe.
 fn open_signal_pipe(name: &SignalName, wait: Duration) -> io::Result<File> {
-    let path = name.pipe_path();
-    let wide_path = wide(&path);
-    let deadline = Instant::now() + wait;
-    loop {
-        // SECURITY_IDENTIFICATION: the first process may learn who connected, and may not
-        // act as that user.
-        let opened = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(&path);
-        match opened {
-            Ok(pipe) => return Ok(pipe),
-            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "(started signal {name}): expected the pipe free within {wait:?} | \
-                             received: still busy"
-                        ),
-                    ));
-                }
-                // At least 1 ms: 0 asks for the pipe's default wait instead.
-                let left_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
-                // SAFETY: the name is NUL-terminated. The result does not matter: the next
-                // attempt reports what happened.
-                unsafe { WaitNamedPipeW(wide_path.as_ptr(), left_ms) };
-            }
-            Err(error) => {
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "(started signal {name}): expected the first process's pipe | received: {error}"
-                    ),
-                ));
-            }
-        }
-    }
+    open_pipe(&name.pipe_path(), wait).map_err(|error| match error {
+        OpenPipeError::Busy => io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "(started signal {name}): expected the pipe free within {wait:?} | received: \
+                 still busy"
+            ),
+        ),
+        OpenPipeError::Open(error) => io::Error::new(
+            error.kind(),
+            format!(
+                "(started signal {name}): expected the first process's pipe | received: {error}"
+            ),
+        ),
+        OpenPipeError::Owner(error) => error,
+    })
 }
 
 /// A handle to the child that can only wait for it and read its status.

@@ -18,9 +18,6 @@ use windows_sys::Win32::Security::Cryptography::{
     NCRYPT_PCP_PASSWORD_REQUIRED_PROPERTY, NCRYPT_PCP_TPM_VERSION_PROPERTY, NCRYPT_PIN_PROPERTY,
     NCRYPT_SILENT_FLAG,
 };
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
 use windows_sys::core::{HRESULT, PCWSTR};
 use zeroize::Zeroizing;
 
@@ -28,7 +25,7 @@ use super::{
     P256_SIGNATURE_LENGTH, TpmFailure, TpmKeyDescription, TpmKeyStore, failure_from_hresult,
     point_from_ecc_public_blob,
 };
-use crate::win32::wide;
+use crate::win32::{export, load_system_library, wide};
 
 type OpenStorageProviderFn = unsafe extern "system" fn(*mut usize, PCWSTR, u32) -> HRESULT;
 type CreatePersistedKeyFn =
@@ -60,24 +57,6 @@ type SignHashFn = unsafe extern "system" fn(
 ) -> HRESULT;
 type DeleteKeyFn = unsafe extern "system" fn(usize, u32) -> HRESULT;
 type FreeObjectFn = unsafe extern "system" fn(usize) -> HRESULT;
-
-/// Looks up the export `$name` of `$module` as a function of type `$type`.
-macro_rules! export {
-    ($module:expr, $name:literal, $type:ty) => {{
-        // SAFETY: `$module` is a loaded library and the name is a NUL-terminated ANSI
-        // string.
-        let found = unsafe { GetProcAddress($module, concat!($name, "\0").as_ptr()) };
-        let Some(found) = found else {
-            return Err(TpmFailure::NoTpm(format!(
-                "(ncrypt.dll): expected an export named {} | received: none",
-                $name
-            )));
-        };
-        // SAFETY: `ncrypt.h` declares this export with the signature of `$type`; both are
-        // `extern "system"` function pointers of the same size.
-        unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $type>(found) }
-    }};
-}
 
 /// The calls of `ncrypt.dll` this module makes.
 struct Api {
@@ -127,32 +106,35 @@ impl SystemTpm {
     /// library cannot load, the provider does not open, it is not hardware, or the TPM it
     /// fronts is not version 2.0.
     pub fn open() -> Result<Self, TpmFailure> {
-        let name = wide("ncrypt.dll");
-        // SAFETY: `name` is NUL-terminated and outlives the call; the search is limited to
-        // System32, so no copy beside the program or in the working directory loads.
-        let module =
-            unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        if module.is_null() {
-            return Err(TpmFailure::NoTpm(
+        let module = load_system_library("ncrypt.dll").map_err(|_| {
+            TpmFailure::NoTpm(
                 "(ncrypt.dll): expected the Windows cryptography library | received: it does not load"
                     .to_owned(),
-            ));
-        }
+            )
+        })?;
+        let missing = |name: &str| {
+            TpmFailure::NoTpm(format!(
+                "(ncrypt.dll): expected an export named {name} | received: none"
+            ))
+        };
+        // Each type restates the signature `ncrypt.h` declares.
         let api = Api {
             open_storage_provider: export!(
                 module,
                 "NCryptOpenStorageProvider",
                 OpenStorageProviderFn
-            ),
-            create_persisted_key: export!(module, "NCryptCreatePersistedKey", CreatePersistedKeyFn),
-            open_key: export!(module, "NCryptOpenKey", OpenKeyFn),
-            set_property: export!(module, "NCryptSetProperty", SetPropertyFn),
-            get_property: export!(module, "NCryptGetProperty", GetPropertyFn),
-            finalize_key: export!(module, "NCryptFinalizeKey", FinalizeKeyFn),
-            export_key: export!(module, "NCryptExportKey", ExportKeyFn),
-            sign_hash: export!(module, "NCryptSignHash", SignHashFn),
-            delete_key: export!(module, "NCryptDeleteKey", DeleteKeyFn),
-            free_object: export!(module, "NCryptFreeObject", FreeObjectFn),
+            )
+            .map_err(missing)?,
+            create_persisted_key: export!(module, "NCryptCreatePersistedKey", CreatePersistedKeyFn)
+                .map_err(missing)?,
+            open_key: export!(module, "NCryptOpenKey", OpenKeyFn).map_err(missing)?,
+            set_property: export!(module, "NCryptSetProperty", SetPropertyFn).map_err(missing)?,
+            get_property: export!(module, "NCryptGetProperty", GetPropertyFn).map_err(missing)?,
+            finalize_key: export!(module, "NCryptFinalizeKey", FinalizeKeyFn).map_err(missing)?,
+            export_key: export!(module, "NCryptExportKey", ExportKeyFn).map_err(missing)?,
+            sign_hash: export!(module, "NCryptSignHash", SignHashFn).map_err(missing)?,
+            delete_key: export!(module, "NCryptDeleteKey", DeleteKeyFn).map_err(missing)?,
+            free_object: export!(module, "NCryptFreeObject", FreeObjectFn).map_err(missing)?,
         };
         let mut provider = 0usize;
         // SAFETY: `provider` is a valid out pointer and the provider name is a constant

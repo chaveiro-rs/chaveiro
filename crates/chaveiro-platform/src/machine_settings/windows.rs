@@ -8,6 +8,8 @@
 use std::path::Path;
 
 use super::{MachineSetting, SettingReading, SettingState};
+#[cfg(any(windows, test))]
+use crate::credentials::without_verbatim_prefix;
 
 /// Reads the shell's BitLocker property of a volume.
 pub trait BitLockerProperty {
@@ -45,17 +47,6 @@ pub trait VolumeOfPath {
     /// # Errors
     /// The system could not tell.
     fn volume_root(&self, directory: &Path) -> Result<String, String>;
-}
-
-/// `path` without the `\\?\` prefix `std::fs::canonicalize` gives it: `\\?\C:\x` is
-/// `C:\x`, `\\?\UNC\server\share` is `\\server\share`.
-#[must_use]
-pub fn without_verbatim_prefix(path: &str) -> String {
-    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{share}")
-    } else {
-        path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
-    }
 }
 
 /// BitLocker on the volume that holds `directory`. The values of the property are the
@@ -157,7 +148,8 @@ impl VolumeOfPath for SystemVolumes {
                 existing.display()
             )
         })?;
-        let path = without_verbatim_prefix(&canonical.to_string_lossy());
+        let canonical = canonical.to_string_lossy();
+        let path = without_verbatim_prefix(&canonical);
         system::volume_path_name(&path).map_err(|error| {
             format!("(volume of {path}): expected the volume it is on | received: {error}")
         })
