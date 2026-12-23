@@ -267,23 +267,31 @@ impl AuditLog {
         // A client that follows the log asks again after every record, and signatures wait
         // for the lock: take every line for a record while reading, and parse afterwards.
         let mut tails: Vec<Vec<Vec<u8>>> = Vec::new();
-        self.read_tails(limit, |lines| {
+        self.read_tails(limit, |file, wanted| {
+            let lines = last_lines(file, wanted)?;
             let count = lines.len();
             tails.push(lines);
-            count
+            Ok(count)
         })?;
         let lines: usize = tails.iter().map(Vec::len).sum();
         let mut newest_first: Vec<Vec<AuditRecord>> =
             tails.iter().map(|tail| records_of(tail)).collect();
         if newest_first.iter().map(Vec::len).sum::<usize>() < lines {
-            // A line that is no record leaves room for one more from an older file, so a
-            // damaged log is read again, counting records.
+            // A line that is no record leaves room for one more, so a damaged log is read
+            // again, counting records: further back in the same file, then in older ones.
             newest_first.clear();
-            self.read_tails(limit, |lines| {
-                let records = records_of(&lines);
-                let count = records.len();
-                newest_first.push(records);
-                count
+            self.read_tails(limit, |file, wanted| {
+                let mut asked = wanted;
+                loop {
+                    let lines = last_lines(file, asked)?;
+                    let records = records_of(&lines);
+                    if records.len() >= wanted || lines.len() < asked {
+                        let count = records.len();
+                        newest_first.push(records);
+                        return Ok(count);
+                    }
+                    asked = asked.saturating_mul(2);
+                }
             })?;
         }
         let mut records: Vec<AuditRecord> = newest_first.into_iter().rev().flatten().collect();
@@ -292,12 +300,12 @@ impl AuditLog {
         Ok(records)
     }
 
-    /// Hands `keep` the last lines of the current file and then of each older one, until
-    /// the counts it returns reach `limit`.
+    /// Hands `keep` the current file and then each older one, with how many are still
+    /// wanted, until the counts it returns reach `limit`.
     fn read_tails(
         &self,
         limit: usize,
-        mut keep: impl FnMut(Vec<Vec<u8>>) -> usize,
+        mut keep: impl FnMut(&mut File, usize) -> io::Result<usize>,
     ) -> io::Result<()> {
         // Keep new records out while reading, so a rotation cannot move a file mid-read.
         let _open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -313,8 +321,7 @@ impl AuditLog {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            // Only the end of the file is read.
-            count += keep(last_lines(&mut file, limit - count)?);
+            count += keep(&mut file, limit - count)?;
         }
         Ok(())
     }
@@ -1091,6 +1098,25 @@ mod tests {
         let written = fs::read(&temporary.path).unwrap();
         let lines = [b"not json".to_vec(), written.trim_ascii_end().to_vec()];
         assert_eq!(subjects(&records_of(&lines)), ["work"]);
+    }
+
+    #[test]
+    fn a_damaged_line_does_not_hide_older_records_of_its_file() {
+        for (max_file_bytes, name) in [(1_000_000, "damaged-one-file"), (400, "damaged-rotated")] {
+            let temporary = TemporaryLog::new(name);
+            let limits = AuditLimits { max_file_bytes, rotated_files: 2, ..AuditLimits::default() };
+            let log = AuditLog::open(&temporary.path, limits).unwrap();
+            // With small files, two records fit in one: key-0 and key-1 are rotated.
+            for index in 0..4 {
+                log.append(&sign_event(&format!("key-{index}")), at(index)).unwrap();
+            }
+            let mut file = OpenOptions::new().append(true).open(&temporary.path).unwrap();
+            file.write_all(b"not json\nnot json\nnot json\n").unwrap();
+
+            let tail = log.recent(2).unwrap();
+
+            assert_eq!(subjects(&tail), ["key-2", "key-3"], "({name}): expected no gap");
+        }
     }
 
     #[test]
