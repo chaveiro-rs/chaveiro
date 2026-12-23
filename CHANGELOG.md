@@ -3,7 +3,7 @@
 All notable changes to chaveiro are listed here. The file is generated from the commit
 history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
-## [0.1.0] - 2026-12-18
+## [0.1.0-rc.1] - 2026-12-23
 
 ### Added
 
@@ -277,6 +277,42 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **vault:** Quick unlock with Touch ID on macOS (#417)
 - **agent:** Offer Touch ID in the SSH key dialog of a locked vault (#420)
 - **quick-unlock:** Let Touch ID also take the Mac's login password (#421)
+- **update:** Check the signed release feed and stage updates (#430)
+- **update:** Apply a staged update to the running install (#431)
+- **gui:** Show that an update is available (#440)
+- **wsl:** Tolerate one release between the WSL listener and the agent (#442)
+- **update:** Sign the manifest with an expiry and refuse it after (#441)
+- **update:** Say which release to install first (#443)
+- **release:** Ship the Windows MSI for a pre-release too (#516)
+- **update:** Follow the beta channel on a pre-release by default (#522)
+- **keepass:** Copy the database before changing it (#526)
+- **wsl:** Install the listener from Windows (#524)
+- **vault:** Take a YubiKey one-time password at login (#528)
+- **gui:** Show and edit [update] on the Settings page (#529)
+- **vault:** Show and release the password history of a server item (#543)
+- **agent:** Approve a signing session longer than five minutes (#537)
+- **agent:** Serve the OpenSSH agent pipe on request (#534)
+- **cli:** Point Windows users with WSL at the listener setup (#533)
+- **vault:** Quick unlock on Linux with a PIN the TPM checks (#541)
+- **gui:** Open the address of a login in the browser (#540)
+- **gui:** Set up the first vault from the window (#532)
+- **gui:** Open the window on its search with a global shortcut (#553)
+- **cli:** Add a key file without editing the configuration by hand (#527)
+- **cli:** Start a program with vault fields in its environment (#546)
+- **vault:** Allow a field to be read again for a while (#549)
+- **cli:** Add a git credential helper backed by the vault (#555)
+- **vault:** Import a Bitwarden export or a CSV file (#547)
+- **vault:** Log in with single sign-on (#556)
+- **vault:** Export a vault to a protected file or a KeePass database (#554)
+- **cli:** Write the ssh, git and environment settings with ssh setup (#530)
+- **vault:** Log in with a security key as the second step (#559)
+- **vault:** Create, rename and delete folders of a Bitwarden account (#566)
+- **vault:** List and save the attachments of an item (#564)
+- **vault:** Edit and trash items of an organization (#568)
+- **vault:** Restore items of an organization from the trash (#590)
+- **vault:** Delete trashed items of a Bitwarden account for good (#580)
+- **vault:** Carry the password history through import and export (#589)
+- **vault:** Search notes and text fields when asked (#579)
 
 ### Fixed
 
@@ -487,6 +523,44 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **agent:** Start a configured prompter this machine does not load by its path (#409)
 - **installer:** Stop a running agent before the MSI replaces the programs (#410)
 - **installer:** Log the stop command's output as written, with its accents (#412)
+- **platform:** Count a move as done once its link is made (#450)
+- **platform:** Keep the replaced file's group on Unix (#451)
+- **platform:** Flush a replaced file on Windows so a saved file survives a crash (#452)
+- **prompt:** Word every loosened setting in the reload dialog (#459)
+- **gui:** Title each write in Activity by what it did (#460)
+- **kdbx:** Refuse times outside the years the format holds (#457)
+- **cli:** Bound the wait for a started agent by time (#461)
+- **agent:** Refuse a KeePass item id that is not hexadecimal (#462)
+- **kdbx:** Wipe every buffer that held a decrypted value (#467)
+- **agent:** Refuse a delete when the vault changed during its dialog (#469)
+- **kdbx:** Keep the text around a bad XML reference out of the error (#470)
+- **release:** Let the workspace version be a pre-release (#515)
+- **update:** Name the step that updates this kind of install (#517)
+- **cli:** Say the next step in status when no key is served (#518)
+- **agent:** Let go of the standard streams once the restarted agent serves (#521)
+- **vault:** Ask for the master password for re-prompt items (#531)
+- **agent:** Name the program that holds the agent's pipe (#525)
+- **credentials:** Wait up to 30 s for the Credential Manager write mutex (#550)
+- **agent:** Keep reading a log file past damaged lines in audit tail (#536)
+- **vault:** Look for a created item when the write gets no answer (#535)
+- **status:** Word the agent's sentences in the reader's language (#539)
+- **ssh:** Require six characters of a new TPM key's PIN (#548)
+- **gui:** Offer a login when the server ended the session (#523)
+- **gui:** Show a login's addresses whole and keep the menu on screen (#557)
+- **vault:** Keep the passwords an organization hides from a member (#558)
+- **vault:** Treat a move's write of unknown outcome as unanswered (#561)
+- **vault:** Close three gaps in releases (#562)
+- **vault:** Name single sign-on when a password login is refused for it (#569)
+- **gui:** Count a search across vaults against every item searched (#571)
+- **prompt:** Ask about the first vault as a setup, not as an edited file (#572)
+- **cli:** Give a second database a table of its own (#573)
+- **agent:** Name Git and the address when git-credential asks (#585)
+- **gui:** Say on a key's card what it may sign without asking (#586)
+- **cli:** Say how git verifies the signatures ssh setup sets up (#587)
+- **platform:** Find xdg-open in the system folders (#588)
+- **agent:** Check the baseline before an unlock answers (#592)
+- **gui:** Open and read the list of problems from the keyboard (#593)
+- **gui:** Reach the sidebar, the dividers and an off toggle by keyboard (#596)
 
 ### Performance
 
@@ -502,6 +576,9 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **agent:** Look at a waiting dialog's client four times a second
 - **vault:** Parallel Argon2, shared refusal wording and fuzz targets (#120)
 - **core:** Seal a read in batches with one session-key use each (#315)
+- **agent:** Stop repeating work for status, listings and the audit log (#466)
+- **agent:** Keep the vault answering while a password is checked (#474)
+- **agent:** Derive the approve-source key with the vault account free (#538)
 
 ### Changed
 
@@ -515,6 +592,14 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **theme:** Take the shadow colors from the theme
 - **vault:** Share the quick unlock offer and its audit record
 - **breaking:** Move identifiers and links to chaveiro-rs (#185)
+- **platform:** Keep one copy of the system calls (#458)
+- **cli:** Share the parsing, write and rendering steps (#463)
+- Remove duplicates across the library crates (#465)
+- **gui:** Share the forms, panels and rows of the windows (#464)
+- **agent:** One path for vault writes and key edits (#471)
+- **agent:** Ask a prompter once what it supports (#472)
+- Define what several crates share once (#473)
+- **release:** Share the steps of the release scripts (#468)
 
 ### Documentation
 
@@ -585,6 +670,9 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - Bring the KeePass pages up to date with write support (#273)
 - Point the retain link at the keys table's anchor (#300)
 - **security:** The threat model in two levels, per system (#298)
+- **install:** Copy the receipt of the Windows zip too (#519)
+- Correct what is said about private keys, idle use and approvals (#563)
+- Say vault import does not read a KeePass export (#574)
 
-[0.1.0]: https://github.com/chaveiro-rs/chaveiro/tree/v0.1.0
+[0.1.0-rc.1]: https://github.com/chaveiro-rs/chaveiro/tree/v0.1.0-rc.1
 
