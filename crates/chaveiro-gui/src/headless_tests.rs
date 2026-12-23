@@ -3821,3 +3821,85 @@ fn the_shortcut_leaves_the_keyboard_in_the_search() {
     window.type_text("fastmail");
     window.settle("the search", |app| app.get_visible_count() == 1).or_panic();
 }
+
+/// The `vault` fixture, its Cloudflare login holding `.1` as addresses.
+struct AddressesDaemon(Arc<FixtureDaemon>, Vec<String>);
+
+impl Daemon for AddressesDaemon {
+    fn call(&self, request: &Request) -> Result<Response, DaemonError> {
+        let mut response = self.0.call(request)?;
+        if let Response::VaultItems { items } = &mut response {
+            for item in items.iter_mut().filter(|item| item.name == "Cloudflare") {
+                item.uris.clone_from(&self.1);
+            }
+        }
+        Ok(response)
+    }
+
+    fn watch(&self) -> Result<Box<dyn EventFeed>, DaemonError> {
+        self.0.watch()
+    }
+}
+
+/// The narrowest and lowest window, showing a login with `addresses`.
+fn smallest_window_on_addresses(
+    display: &HeadlessDisplay,
+    addresses: Vec<String>,
+) -> FixtureWindow<'_> {
+    let count = addresses.len();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+    let daemon = AddressesDaemon(Arc::new(FixtureDaemon::open(&directory).or_panic()), addresses);
+    let window = FixtureWindow::open_over(display, "vault".into(), Arc::new(daemon)).or_panic();
+    window.settle("vault list", |app| app.get_item_count() > 0).or_panic();
+    display.render(800, 480).map(drop).or_panic();
+    window.shell.update(|model, _| {
+        model.set_query("cloudflare");
+        Vec::new()
+    });
+    window.pump(Duration::from_millis(200));
+    assert_eq!(window.window.global::<App>().get_addresses().row_count(), count);
+    window
+}
+
+/// A name of a host is at its end, so an address cut short there says nothing of where Open
+/// goes: two that differ only there have to be drawn differently.
+#[test]
+fn a_long_address_is_shown_to_its_end() {
+    let display = HeadlessDisplay::install().or_panic();
+    let drawn = |end: &str| {
+        let address = format!("https://accounts.example-bank.com.security-check.{end}/login");
+        let window = smallest_window_on_addresses(&display, vec![address]);
+        window.pump(Duration::from_millis(300));
+        display.render(800, 480).or_panic().fingerprint
+    };
+    assert_ne!(
+        drawn("example.org"),
+        drawn("attacker.net"),
+        "(addresses that differ near the end): expected them drawn differently"
+    );
+}
+
+/// The menu of more addresses than the window holds scrolls with the keyboard: what Enter
+/// would open is on the screen.
+#[test]
+fn the_menu_of_many_addresses_follows_the_choice() {
+    use slint::platform::Key;
+    let display = HeadlessDisplay::install().or_panic();
+    let addresses = (10..50).map(|n| format!("https://example.com/session/{n}")).collect();
+    let window = smallest_window_on_addresses(&display, addresses);
+    let control: SharedString = Key::Control.into();
+    let surface = window.window.window();
+    surface.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: control.clone() });
+    surface.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "o".into() });
+    surface.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: "o".into() });
+    surface.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: control });
+    window.pump(Duration::from_millis(200));
+    let mut before = display.render(800, 480).or_panic().fingerprint;
+    for choice in 1..40 {
+        window.press(Key::DownArrow);
+        window.pump(Duration::from_millis(50));
+        let after = display.render(800, 480).or_panic().fingerprint;
+        assert_ne!(after, before, "(choice {choice}): expected it highlighted on the screen");
+        before = after;
+    }
+}
