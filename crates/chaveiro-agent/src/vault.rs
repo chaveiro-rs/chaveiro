@@ -490,6 +490,10 @@ impl fmt::Debug for DerivedPassword {
     }
 }
 
+/// The half of [`VaultAccount::start_derived_key`] that derives from the master
+/// password. Runs without the account.
+pub type KeyDerive = Box<dyn FnOnce(&str) -> Result<Zeroizing<[u8; 32]>, VaultError> + Send>;
+
 /// A half of a password derivation handed to another account than the one that started it.
 /// The service pairs them, so this does not happen; it is refused rather than guessed at.
 fn foreign_derivation() -> VaultError {
@@ -1413,19 +1417,25 @@ pub trait VaultAccount: Send {
         None
     }
 
-    /// The key [`VaultAccount::derived_key`] gives for `label`, as `password` works it out
-    /// from what the account keeps on this device: the same bytes when the password is the
-    /// one that opens the vault this account holds, and different ones for a password that
-    /// opens another vault of the same shape. Never taken from the source's say-so, so a
-    /// server that accepts any password gives no key for it. It works locked or unlocked
-    /// and changes nothing. A source that derives no key (see
-    /// [`VaultAccount::derived_key`]) says so.
+    /// [`VaultAccount::start_derived_key`] and its step in a row, for the tests.
+    #[cfg(test)]
     fn derived_key_for_password(
         &self,
         password: &str,
         label: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        let _ = (password, label);
+        self.start_derived_key(label)?(password)
+    }
+
+    /// Starts working out from `password` the key [`VaultAccount::derived_key`] gives for
+    /// `label`, from what the account keeps on this device: the step gives the same bytes
+    /// when the password is the one that opens the vault this account holds, and different
+    /// ones for a password that opens another vault of the same shape. Never taken from the
+    /// source's say-so, so a server that accepts any password gives no key for it. It works
+    /// locked or unlocked and changes nothing. A source that derives no key (see
+    /// [`VaultAccount::derived_key`]) says so. The step runs without the account.
+    fn start_derived_key(&self, label: &[u8]) -> Result<KeyDerive, VaultError> {
+        let _ = label;
         Err(VaultError::Unavailable(
             "(derived key): expected a source whose master password makes a key | received: a \
              source that makes none"
@@ -2041,7 +2051,7 @@ impl Drop for HeldAccount<'_> {
 /// result is thrown away when the account changed or the vault was closed meanwhile
 /// (`Closings`). A password proof whose account merely changed then starts again, see
 /// [`VaultService::prove_password`].
-/// [`VaultService::derived_key_for_password`] still derives under the account.
+/// [`VaultService::derived_key_for_password`] does the same, with nothing to apply.
 ///
 /// A write takes `sync_turn`, as a sync does, because a write ends with a sync. Two of
 /// them on the network at once would each start from the same account; the first to
@@ -2646,18 +2656,31 @@ impl VaultService {
         key
     }
 
-    /// The key of [`VaultAccount::derived_key_for_password`] for `label`: what `password`
-    /// derives from the account on this device, locked or unlocked. A wrong password is
+    /// The key [`VaultAccount::derived_key`] gives for `label`, as `password` derives it
+    /// from the account on this device, locked or unlocked, see
+    /// [`VaultAccount::start_derived_key`]. A wrong password is
     /// [`VaultError::WrongPassword`]; the password and the key stay in this call.
+    ///
+    /// The account is held only to start and to finish, as for
+    /// [`VaultService::prove_password`]. A lock, a logout or a login during the derivation
+    /// throws the key away.
     pub fn derived_key_for_password(
         &self,
         password: &str,
         label: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        // This derivation still holds the account; the turn keeps it from running beside
-        // one that does not.
+        let closings = self.closings().count;
         let _turn = self.password_turn();
-        self.account().derived_key_for_password(password, label)
+        let derive = {
+            let account = self.account();
+            self.check_open_since(closings)?;
+            account.start_derived_key(label)?
+        };
+        let key = derive(password);
+        let _account = self.account();
+        // Before the result is looked at: the key is then dropped, wiped, unused.
+        self.check_open_since(closings)?;
+        key
     }
 
     fn password_turn(&self) -> MutexGuard<'_, ()> {
@@ -5118,11 +5141,7 @@ pub(crate) mod tests {
         /// The key of `derived_key` for the master password, and another one for any other
         /// password an account that accepts any password takes: it opens a user key of its
         /// own then, which a real account does not share with the genuine one.
-        fn derived_key_for_password(
-            &self,
-            password: &str,
-            label: &[u8],
-        ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        fn start_derived_key(&self, label: &[u8]) -> Result<KeyDerive, VaultError> {
             if !self.logged_in {
                 return Err(VaultError::Unavailable(
                     "(derive a key): expected the account locked or unlocked | received: logged \
@@ -5130,25 +5149,32 @@ pub(crate) mod tests {
                     .into(),
                 ));
             }
-            drop(self.kdf.as_ref().map(BlockingKdf::derive));
-            let wrapping_password = self.rewrapped_under.as_deref().unwrap_or(MASTER_PASSWORD);
-            if password != wrapping_password && !self.accepts_any_password {
-                return Err(VaultError::WrongPassword);
-            }
-            let mut key = Zeroizing::new([0x5a_u8; 32]);
-            for (slot, byte) in key.iter_mut().zip(label) {
-                *slot ^= byte;
-            }
-            // A rotated user key makes every derived key another one.
-            for slot in key.iter_mut() {
-                *slot = slot.wrapping_add(self.user_key_rotations);
-            }
-            if password != wrapping_password {
-                for (slot, byte) in key.iter_mut().zip(password.bytes()) {
-                    *slot = slot.wrapping_add(byte | 1);
+            let (kdf, accepts_any) = (self.kdf.clone(), self.accepts_any_password);
+            // Wiped as the real account's secrets are: the tests count what is freed.
+            let wrapping_password = Zeroizing::new(
+                self.rewrapped_under.clone().unwrap_or_else(|| MASTER_PASSWORD.to_owned()),
+            );
+            let (label, rotations) = (label.to_vec(), self.user_key_rotations);
+            Ok(Box::new(move |password| {
+                drop(kdf.as_ref().map(BlockingKdf::derive));
+                if password != wrapping_password.as_str() && !accepts_any {
+                    return Err(VaultError::WrongPassword);
                 }
-            }
-            Ok(key)
+                let mut key = Zeroizing::new([0x5a_u8; 32]);
+                for (slot, byte) in key.iter_mut().zip(label) {
+                    *slot ^= byte;
+                }
+                // A rotated user key makes every derived key another one.
+                for slot in key.iter_mut() {
+                    *slot = slot.wrapping_add(rotations);
+                }
+                if password != wrapping_password.as_str() {
+                    for (slot, byte) in key.iter_mut().zip(password.bytes()) {
+                        *slot = slot.wrapping_add(byte | 1);
+                    }
+                }
+                Ok(key)
+            }))
         }
 
         fn state(&self) -> VaultState {
@@ -6895,10 +6921,8 @@ pub(crate) mod tests {
         assert_eq!(kdf.most_at_once(), 1, "(derivations at once)");
     }
 
-    /// The baseline's derivation still holds the account, and takes the turn so it does not
-    /// run beside one that does not.
     #[test]
-    fn a_key_derived_from_the_password_takes_the_password_turn() {
+    fn a_key_is_derived_from_the_password_with_the_account_free() {
         let deriving = Deriving::with_a_key(true);
         let (service, kdf) = (&deriving.service, &deriving.kdf);
         std::thread::scope(|scope| {
@@ -6908,8 +6932,30 @@ pub(crate) mod tests {
                 service.password_turn.try_lock().is_err(),
                 "(derived key): expected the turn held during its KDF"
             );
+            assert!(
+                service.account.try_lock().is_ok(),
+                "(derived key): expected the account free during its KDF"
+            );
             kdf.let_one_finish();
             assert!(derived.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn a_lock_during_the_derivation_of_a_key_throws_the_key_away() {
+        let deriving = Deriving::with_a_key(true);
+        let (service, kdf) = (&deriving.service, &deriving.kdf);
+        std::thread::scope(|scope| {
+            let derived = scope.spawn(|| service.derived_key_for_password(MASTER_PASSWORD, b"l"));
+            kdf.wait_for_start(1);
+            assert!(service.lock("test"));
+            kdf.let_one_finish();
+            let received = derived.join().unwrap().map(|_| "a key");
+            assert!(
+                matches!(&received, Err(VaultError::Unavailable(reason))
+                    if reason.contains("try again")),
+                "(lock during the KDF): expected the key thrown away | received: {received:?}"
+            );
         });
     }
 

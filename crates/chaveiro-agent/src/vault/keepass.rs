@@ -53,7 +53,7 @@ use self::remembered::Remembered;
 use crate::diagnostics;
 use crate::unix_now;
 use crate::vault::{
-    DerivedPassword, FetchedVault, NewerCopyWatch, PasswordDerive, PasswordFinishError,
+    DerivedPassword, FetchedVault, KeyDerive, NewerCopyWatch, PasswordDerive, PasswordFinishError,
     RevealedSecret, SyncError, VaultAccount, VaultDatabaseWriting, VaultError, VaultFetch,
     VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
     VaultWarning, VaultWriting, foreign_derivation,
@@ -522,6 +522,31 @@ fn candidate_keys(
     Ok(keys)
 }
 
+/// The key of [`VaultAccount::start_derived_key`] for the database at `location`.
+fn derived_key_of(
+    location: &KeePassLocation,
+    password: &str,
+    label: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    // An empty password is no secret, as it is for `derived_key`: it derives nothing.
+    if password.is_empty() {
+        return Err(VaultError::WrongPassword);
+    }
+    // The key a password makes with the key file as it reads now: the file is part of
+    // what the password stands for, and a file swapped for another makes another key.
+    // With a password, the last candidate is the one that has it.
+    let candidates = candidate_keys(location, password)?;
+    let Some(composite) = candidates.last() else {
+        return Err(VaultError::WrongPassword);
+    };
+    let mut key = Zeroizing::new([0u8; 32]);
+    // A 32-byte output is far below the HKDF limit, so this cannot fail.
+    hkdf::Hkdf::<Sha256>::new(None, composite.expose_digest())
+        .expand(label, key.as_mut_slice())
+        .map_err(|error| VaultError::Unavailable(error.to_string()))?;
+    Ok(key)
+}
+
 /// Whether `key`, which opened the database at `location`, was made with a password
 /// somebody has to know. The key of a database with no password, or of one opened by its key
 /// file alone, is a digest anyone who can read the file works out, and derives no secret.
@@ -704,28 +729,9 @@ impl VaultAccount for KeePassAccount {
         Some(key)
     }
 
-    fn derived_key_for_password(
-        &self,
-        password: &str,
-        label: &[u8],
-    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        // An empty password is no secret, as it is for `derived_key`: it derives nothing.
-        if password.is_empty() {
-            return Err(VaultError::WrongPassword);
-        }
-        // The key a password makes with the key file as it reads now: the file is part of
-        // what the password stands for, and a file swapped for another makes another key.
-        // With a password, the last candidate is the one that has it.
-        let candidates = candidate_keys(&self.location, password)?;
-        let Some(composite) = candidates.last() else {
-            return Err(VaultError::WrongPassword);
-        };
-        let mut key = Zeroizing::new([0u8; 32]);
-        // A 32-byte output is far below the HKDF limit, so this cannot fail.
-        hkdf::Hkdf::<Sha256>::new(None, composite.expose_digest())
-            .expand(label, key.as_mut_slice())
-            .map_err(|error| VaultError::Unavailable(error.to_string()))?;
-        Ok(key)
+    fn start_derived_key(&self, label: &[u8]) -> Result<KeyDerive, VaultError> {
+        let (location, label) = (self.location.clone(), label.to_vec());
+        Ok(Box::new(move |password| derived_key_of(&location, password, &label)))
     }
 
     fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
