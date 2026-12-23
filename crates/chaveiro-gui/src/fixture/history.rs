@@ -223,6 +223,49 @@ impl FixtureDaemon {
         }))
     }
 
+    /// Answers `vault-delete`: the checks, the dialog, then the item gone from memory.
+    pub(super) fn delete_trashed(
+        &self,
+        asked: &str,
+        withdrawal: Option<&Withdrawal>,
+    ) -> Result<Response, DaemonError> {
+        let operation = "vault trash delete";
+        let purpose = &WritePurpose::Delete.to_string();
+        let vault = self.vault_status()?;
+        if vault.kind == VaultKind::Keepass {
+            return Err(failed(
+                "not-a-server-account",
+                format!(
+                    "({operation}): expected a Bitwarden account | received: vault {:?}, a \
+                     KeePass database",
+                    vault.server
+                ),
+            ));
+        }
+        self.require_state(VaultState::Unlocked, "write to it")?;
+        let item = self.find_written(asked, operation, true)?;
+        self.ask_in_dialog(operation, purpose, &item.name, withdrawal)?;
+        {
+            let mut state = self.state();
+            state.trash.retain(|kept| kept.id != item.id);
+            state.secrets.remove(&item.id);
+        }
+        self.publish_vault(chaveiro_proto::VaultChange::Replaced);
+        self.record_audit(AuditEvent {
+            subject: Some(item.name.clone()),
+            subject_id: Some(item.id.clone()),
+            purpose: Some(purpose.to_owned()),
+            approval: Some("confirm".to_owned()),
+            ..AuditEvent::new(AuditAction::Write, AuditOutcome::Allowed)
+        });
+        Ok(Response::VaultWritten(chaveiro_proto::VaultWritten {
+            item: item.name,
+            item_id: item.id,
+            sync_problem: self.scenario.sync_problem.clone(),
+            deleted_for_good: true,
+        }))
+    }
+
     /// Answers `vault-trash-empty`: the checks, the dialog, then the bin emptied in memory.
     pub(super) fn empty_trash(
         &self,
@@ -230,7 +273,7 @@ impl FixtureDaemon {
     ) -> Result<Response, DaemonError> {
         let operation = "vault trash empty";
         let purpose = &WritePurpose::EmptyTrash.to_string();
-        let vault = self.require_keepass_for(operation, "its recycle bin is a group's")?;
+        let vault = self.vault_status()?;
         self.require_state(VaultState::Unlocked, "write to it")?;
         let (items, folders) = {
             let state = self.state();
@@ -283,6 +326,7 @@ impl FixtureDaemon {
             items: u32::try_from(items).unwrap_or(u32::MAX),
             folders: u32::try_from(folders).unwrap_or(u32::MAX),
             sync_problem: self.scenario.sync_problem.clone(),
+            left: 0,
         }))
     }
 }
@@ -359,19 +403,16 @@ mod tests {
     }
 
     #[test]
-    fn a_bitwarden_vault_refuses_the_history_and_the_emptying_with_the_agents_reason() {
+    fn a_bitwarden_vault_refuses_the_history_with_the_agents_reason() {
         let daemon = FixtureDaemon::open(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vault"),
         )
         .unwrap_or_else(|message| panic!("(fixture vault): expected it to open | {message}"));
-        for request in [restore("GitHub", 1), Request::VaultTrashEmpty] {
-            assert_eq!(
-                refused_with(&daemon, &request),
-                "not-a-keepass-database",
-                "({}): expected the agent's reason for a Bitwarden account",
-                request.name()
-            );
-        }
+        assert_eq!(
+            refused_with(&daemon, &restore("GitHub", 1)),
+            "not-a-keepass-database",
+            "(restore): expected the agent's reason for a Bitwarden account"
+        );
     }
 
     #[test]

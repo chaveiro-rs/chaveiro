@@ -492,6 +492,18 @@ pub enum Request {
         /// The trashed item, named as [`Request::VaultGet`] names one.
         item: String,
     },
+    /// Deletes a trashed item of a server account for good, then syncs; nothing restores
+    /// it. `item` is looked up among the trashed items only. The dialog says so and starts
+    /// on the answer that keeps it. Answered with [`Response::VaultWritten`], with
+    /// [`VaultWritten::deleted_for_good`] set. An item of an organization and a KeePass
+    /// database are refused.
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], so a client
+    /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list `vault-delete`.
+    VaultDelete {
+        /// The trashed item, named as [`Request::VaultGet`] names one.
+        item: String,
+    },
     /// The items in the trash, as [`Request::VaultItems`] lists the others, and answered
     /// with [`Response::VaultItems`].
     VaultTrashed {
@@ -728,12 +740,14 @@ pub enum Request {
     ///
     /// A daemon older than this request answers [`ErrorCode::UnknownRequest`].
     VaultApproveSource,
-    /// Deletes everything in the recycle bin of the KeePass database for good, recording a
-    /// deleted object for each item and folder so that a client syncing the file does not
-    /// bring them back. The vault has to be unlocked. The dialog says how many items and
+    /// Deletes what is in the trash for good. A KeePass database loses everything in its
+    /// recycle bin, and records a deleted object for each item and folder so that a client
+    /// syncing the file does not bring them back. A server account that lists
+    /// `vault-delete` loses its own trashed items; those of an organization stay, and
+    /// [`VaultTrashEmptied::left`] counts them. The vault has to be unlocked. The dialog says how many items and
     /// folders go, and starts on the answer that keeps them; the answer is
-    /// [`Response::VaultTrashEmptied`]. An empty bin is refused before the dialog, and so
-    /// is an account on a server: its client has no way to delete for good.
+    /// [`Response::VaultTrashEmptied`]. An empty bin is refused before the dialog. A daemon
+    /// without `vault-delete` refuses an account on a server.
     ///
     /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], so a client
     /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list
@@ -958,6 +972,7 @@ requests! {
     VaultHistoryRemove => "vault-history-remove", Vault;
     VaultKeepassSettings => "vault-keepass-settings", Vault;
     VaultKeepassSettingsSet => "vault-keepass-settings-set", Vault;
+    VaultDelete => "vault-delete", Vault;
     Stop => "stop", Agent;
     Watch => "watch", Agent;
     OpenWindow => "open-window", Agent;
@@ -1041,6 +1056,7 @@ impl Request {
             | Self::VaultCreateIdentity { .. }
             | Self::VaultEditIdentity { .. }
             | Self::VaultRestore { .. }
+            | Self::VaultDelete { .. }
             | Self::VaultMove { .. }
             | Self::VaultImport { .. }
             | Self::VaultExport { .. }
@@ -3228,6 +3244,10 @@ pub struct VaultTrashEmptied {
     pub items: u32,
     /// How many folders were deleted, those in the folders of the bin included.
     pub folders: u32,
+    /// How many items stay in the trash of a server account because they cannot be deleted
+    /// from here: those of an organization.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left: u32,
     /// Why the vault on this device does not show the write yet, as for
     /// [`VaultWritten::sync_problem`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4492,6 +4512,11 @@ fn decode_request(line: &[u8]) -> Result<IncomingRequest, ControlError> {
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
+const fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
 const fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -5086,6 +5111,7 @@ mod tests {
             Request::VaultFolderRestore { folder: "Bank".into() },
             Request::VaultApproveSource,
             Request::VaultTrashEmpty,
+            Request::VaultDelete { item: "GitHub".into() },
             Request::VaultHistory { item: "GitHub".into(), prompt: true },
             Request::VaultHistory { item: "GitHub".into(), prompt: false },
             Request::VaultHistoryPassword { item: "GitHub".into(), number: 2, prompt: true },
@@ -5318,6 +5344,7 @@ mod tests {
                 items: 4,
                 folders: 1,
                 sync_problem: None,
+                left: 0,
             }),
         )
         .unwrap();
@@ -7682,11 +7709,13 @@ mod tests {
                 items: 4,
                 folders: 1,
                 sync_problem: None,
+                left: 0,
             }),
             Response::VaultTrashEmptied(VaultTrashEmptied {
                 items: 0,
                 folders: 2,
                 sync_problem: Some("the file changed on disk".into()),
+                left: 0,
             }),
             Response::VaultHistory(VaultHistory {
                 id: "0a0a".into(),
@@ -7937,6 +7966,7 @@ mod tests {
             ("vault-history-remove", Vault),
             ("vault-keepass-settings", Vault),
             ("vault-keepass-settings-set", Vault),
+            ("vault-delete", Vault),
             ("stop", Agent),
             ("watch", Agent),
             ("open-window", Agent),
@@ -8282,7 +8312,8 @@ mod tests {
                 | "vault-keepass-create"
                 | "vault-setup"
                 | "vault-keepass-change-key"
-                | "vault-keepass-settings-set" => AnswerWait::OnPerson,
+                | "vault-keepass-settings-set"
+                | "vault-delete" => AnswerWait::OnPerson,
                 "vault-export" => AnswerWait::OnPerson,
                 "vault-import" => match request {
                     Request::VaultImport { dry_run: true, prompt: false, .. } => {

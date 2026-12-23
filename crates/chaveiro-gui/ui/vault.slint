@@ -694,6 +694,10 @@ component DetailPane inherits Rectangle {
             }
             // In the trash, the item has no fields: Enter brings it back, and the dialog
             // asks first.
+            if (event.text == Key.Delete && App.can-delete) {
+                Actions.delete-item();
+                return accept;
+            }
             if (event.text == Key.Return && App.can-restore) {
                 Actions.restore-item();
                 return accept;
@@ -751,6 +755,21 @@ component DetailPane inherits Rectangle {
                             spoken: @tr("Restore {} from the trash", App.detail-name);
                             clicked => {
                                 Actions.restore-item();
+                            }
+                        }
+                    }
+
+                    // The agent's dialog says there is no way back and starts on Deny.
+                    if App.trash-shown && App.delete-offered: VerticalLayout {
+                        alignment: center;
+                        FlatButton {
+                            icon: Icons.trash;
+                            label: @tr("Delete for good");
+                            show-label: true;
+                            enabled: App.can-delete;
+                            spoken: @tr("Delete {} for good", App.detail-name);
+                            clicked => {
+                                Actions.delete-item();
                             }
                         }
                     }
@@ -1367,7 +1386,7 @@ component UnlockedVault inherits VerticalLayout {
             }
         }
 
-        // In the trash of a database: delete everything in it for good. The agent's dialog
+        // In the trash: delete everything in it for good. The agent's dialog
         // says how much goes and confirms; while it is up, the button gives way to Withdraw.
         if App.trash-empty-offered && !App.trash-emptying: VerticalLayout {
             alignment: center;

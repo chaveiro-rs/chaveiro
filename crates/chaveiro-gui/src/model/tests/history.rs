@@ -420,12 +420,28 @@ fn the_trash_of_a_database_offers_to_be_emptied_and_the_vault_does_not() {
         writes.empty_trash_offered && writes.can_empty_trash && !writes.emptying,
         "(trash shown): expected the action offered and enabled | received: {writes:?}"
     );
-    let (mut model, _, now) = unlocked_model();
-    model.show_trash(true);
+}
+
+#[test]
+fn a_trashed_server_item_is_deleted_for_good_through_the_agents_dialog() {
+    let daemon = fixture("vault");
+    let (mut model, now) = trash_of(&daemon);
+    select_named(&mut model, "Gym locker code");
     let writes = model.view(now).vault.writes;
     assert!(
-        !writes.empty_trash_offered && model.empty_trash().is_empty(),
-        "(Bitwarden trash): expected no Empty the recycle bin | received: {writes:?}"
+        writes.delete_offered && writes.can_delete && writes.empty_trash_offered,
+        "(server trash): expected both offered | received: {writes:?}"
+    );
+    let effects = model.delete_selected();
+    let [Effect::Run(job)] = effects.as_slice() else {
+        panic!("(delete): expected one write | received: {effects:?}");
+    };
+    assert!(model.delete_selected().is_empty(), "(dialog up): expected no second request");
+    let effects = answer(&mut model, &daemon, job, now);
+    settle_reads(&mut model, &daemon, effects, now);
+    assert_eq!(
+        notice_of(&model, now),
+        Some((Tone::Good, "Deleted Gym locker code for good; it cannot be restored.".to_owned()))
     );
 }
 

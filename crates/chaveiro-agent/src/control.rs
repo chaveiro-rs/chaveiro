@@ -465,6 +465,7 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             written(vault_write::edit_item(state, caller, item, Changes::SshKey(changes)))
         }
         Request::VaultRestore { item } => written(vault_write::restore(state, caller, item)),
+        Request::VaultDelete { item } => written(vault_write::delete(state, caller, item)),
         Request::VaultTrashed { search, prompt } => {
             answer(items::list_trashed(state, caller, search.as_deref(), *prompt), |items| {
                 Response::VaultItems { items }

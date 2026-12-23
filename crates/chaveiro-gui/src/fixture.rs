@@ -183,7 +183,7 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
 
 /// The requests an agent older than the folders, the history and the emptied recycle bin of
 /// a KeePass database does not know.
-const DATABASE_REQUESTS: [&str; 13] = [
+const DATABASE_REQUESTS: [&str; 14] = [
     "vault-folders",
     "vault-folder-create",
     "vault-folder-rename",
@@ -195,6 +195,7 @@ const DATABASE_REQUESTS: [&str; 13] = [
     "vault-history-restore",
     "vault-history-remove",
     "vault-trash-empty",
+    "vault-delete",
     "vault-keepass-settings",
     "vault-keepass-settings-set",
 ];
@@ -2933,6 +2934,7 @@ impl FixtureDaemon {
             | Request::VaultHistoryRestore { .. }
             | Request::VaultHistoryRemove { .. }
             | Request::VaultTrashEmpty
+            | Request::VaultDelete { .. }
             | Request::VaultKeepassSettingsSet { .. }
                 if !vault.supports.write =>
             {
@@ -3154,6 +3156,7 @@ impl FixtureDaemon {
             | Request::VaultHistoryPassword { .. }
             | Request::VaultHistoryRestore { .. }
             | Request::VaultTrashEmpty
+            | Request::VaultDelete { .. }
                 if self.scenario.without_events || self.scenario.without_item_types =>
             {
                 Err(unknown_request(request.name()))
@@ -3183,6 +3186,7 @@ impl FixtureDaemon {
                 self.restore_history(item, *number, withdrawal)
             }
             Request::VaultTrashEmpty => self.empty_trash(withdrawal),
+            Request::VaultDelete { item } => self.delete_trashed(item, withdrawal),
             Request::VaultKeepassCreate { path, key_file } => {
                 Ok(Response::KeepassCreated(chaveiro_proto::KeepassCreated {
                     path: path.clone(),

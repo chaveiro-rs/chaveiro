@@ -217,8 +217,13 @@ pub fn usage() -> String {
         ),
         (
             "  vault trash empty",
-            tr!("Delete everything in a KeePass database's recycle bin for good; the\n\
-                 agent asks first, saying how many items and folders go"),
+            tr!("Delete everything in the trash for good; the agent asks first, saying\n\
+                 how much goes. An organization's items stay"),
+        ),
+        (
+            "  vault trash delete <item>",
+            tr!("Delete a trashed item of a Bitwarden account for good; the agent\n\
+                 asks first"),
         ),
         (
             "  vault history <item>",
@@ -950,6 +955,11 @@ pub enum Command {
     },
     /// `chaveiro vault trash empty`.
     VaultTrashEmpty,
+    /// `chaveiro vault trash delete <item>`.
+    VaultTrashDelete {
+        /// The trashed item, named as `vault get` names one.
+        item: String,
+    },
     /// `chaveiro vault history <item>`.
     VaultHistory {
         /// The id or name of the item.
@@ -1497,7 +1507,7 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
                         add <name> | edit <item> | rm <item> | restore <item> | \
                         folder [list | rename <folder> <name> | move <folder> | remove <folder> | \
-                        restore <folder>] | trash empty | \
+                        restore <folder>] | trash [empty | delete <item>] | \
                         history [<item> | restore <item> <number> | remove <item> [<number>]] | \
                         generate | \
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
@@ -1584,7 +1594,7 @@ fn command_words(words: &[String]) -> (String, usize) {
         // The groups of three words.
         (Some("keepass"), Some("create" | "change-key" | "settings"))
         | (Some("folder"), Some("list" | "create" | "rename" | "move" | "remove" | "restore"))
-        | (Some("trash"), Some("empty"))
+        | (Some("trash"), Some("empty" | "delete"))
         | (Some("history"), Some("show" | "restore" | "remove"))
             if words.first().is_some_and(|word| word == "vault") =>
         {
@@ -1619,7 +1629,8 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
                  restore <folder>",
         ),
         "vault folder create" => Some("one folder name"),
-        "vault trash" => Some("empty"),
+        "vault trash" => Some("empty or delete <item>"),
+        "vault trash delete" => Some("one item"),
         "vault history" => Some("one item"),
         "vault history show" | "vault history restore" => Some("one item and a version number"),
         "vault history remove" => Some("one item and at most one version number"),
@@ -2826,6 +2837,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
             | Command::VaultTrashEmpty
+            | Command::VaultTrashDelete { .. }
             | Command::VaultHistory { .. }
             | Command::VaultHistoryRestore { .. }
             | Command::VaultHistoryRemove { .. }
@@ -2837,7 +2849,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "run, vault, vault status, unlock, lock, login, logout, sync, \
-     approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, \
+     approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, trash delete, \
      history, keepass change-key, keepass settings, ssh new \
      or ssh import";
 
@@ -3331,6 +3343,9 @@ pub fn parse_invocation(
             })?,
             force,
         },
+        ["vault", "trash", "delete", item] => {
+            Command::VaultTrashDelete { item: (*item).to_owned() }
+        }
         ["vault", "history", "restore", item, number] => Command::VaultHistoryRestore {
             item: (*item).to_owned(),
             number: version_number("vault history restore", number)?,
@@ -3411,6 +3426,7 @@ pub fn parse_invocation(
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
             | Command::VaultTrashEmpty
+            | Command::VaultTrashDelete { .. }
             | Command::VaultHistory { .. }
             | Command::VaultHistoryRestore { .. }
             | Command::VaultHistoryRemove { .. }
@@ -4348,6 +4364,7 @@ mod tests {
             "vault rm <item>",
             "vault move <item> --to <vault>",
             "vault restore <item>",
+            "vault trash delete <item>",
             "vault folder list",
             "vault folder create <name>",
             "vault folder rename <folder> <name>",
@@ -4921,6 +4938,10 @@ mod tests {
     #[test]
     fn emptying_the_trash_is_recognized_and_refuses_what_it_cannot_take() {
         assert_eq!(parse_line("vault trash empty"), Ok(Command::VaultTrashEmpty));
+        assert_eq!(
+            parse_line("vault trash delete GitHub"),
+            Ok(Command::VaultTrashDelete { item: "GitHub".into() })
+        );
         assert_eq!(parse_line("vault trash empty --json"), Ok(Command::VaultTrashEmpty));
         // It writes to a vault, so `--vault` names it.
         let invocation =
@@ -4928,7 +4949,7 @@ mod tests {
                 .unwrap();
         assert_eq!(invocation.vault.as_deref(), Some("home"));
         for (words, error) in [
-            ("vault trash", "(vault trash): expected empty | received: none"),
+            ("vault trash", "(vault trash): expected empty or delete <item> | received: none"),
             (
                 "vault trash empty Old",
                 "(vault trash empty): expected nothing after it | received: 1 more argument; \

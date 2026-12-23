@@ -26,6 +26,8 @@
 //! gets past those checks is one audit record, allowed, denied or failed, naming the item
 //! and what the write touched. Never a value.
 
+use std::collections::HashSet;
+
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, WritePurpose};
 use chaveiro_core::config::{Config, KeySource as ConfiguredSource, VaultKeySelector};
 use chaveiro_core::engine::Prompter;
@@ -369,12 +371,14 @@ pub(crate) enum Wanted<'a> {
     Edit { item: &'a str, changes: Changes<'a> },
     Trash { item: &'a str },
     Restore { item: &'a str },
+    Delete { item: &'a str },
 }
 
 impl Wanted<'_> {
     const EDIT_OPERATION: &'static str = "vault edit";
     const TRASH_OPERATION: &'static str = "vault rm";
     const RESTORE_OPERATION: &'static str = "vault restore";
+    const DELETE_OPERATION: &'static str = "vault trash delete";
 
     /// The command line's name for it, which error messages start with.
     const fn operation(&self) -> &'static str {
@@ -383,6 +387,7 @@ impl Wanted<'_> {
             Self::Edit { .. } => Self::EDIT_OPERATION,
             Self::Trash { .. } => Self::TRASH_OPERATION,
             Self::Restore { .. } => Self::RESTORE_OPERATION,
+            Self::Delete { .. } => Self::DELETE_OPERATION,
         }
     }
 
@@ -404,6 +409,7 @@ impl Wanted<'_> {
             Self::Trash { .. } if deletes_for_good => WritePurpose::Delete,
             Self::Trash { .. } => WritePurpose::Trash,
             Self::Restore { .. } => WritePurpose::Restore,
+            Self::Delete { .. } => WritePurpose::Delete,
         };
         purpose.to_string()
     }
@@ -412,7 +418,11 @@ impl Wanted<'_> {
     /// trash in a vault that has none to move it to. Asked of the vault before the dialog,
     /// so the user is told what the write does.
     fn deletes_for_good(&self, vault: &OpenVault) -> bool {
-        matches!(self, Self::Trash { .. }) && vault.service.trash_deletes_for_good()
+        match self {
+            Self::Delete { .. } => true,
+            Self::Trash { .. } => vault.service.trash_deletes_for_good(),
+            _ => false,
+        }
     }
 
     /// What the dialog asks to do. `found` is the item an edit changes, as listed, and
@@ -429,6 +439,7 @@ impl Wanted<'_> {
             Self::Trash { .. } if deletes_for_good => prompt::Action::DeleteItem,
             Self::Trash { .. } => prompt::Action::TrashItem,
             Self::Restore { .. } => prompt::Action::RestoreItem,
+            Self::Delete { .. } => prompt::Action::DeleteItem,
         }
     }
 
@@ -443,7 +454,7 @@ impl Wanted<'_> {
                 ItemType::SshKey => &[ItemType::SshKey],
                 _ => &[ItemType::Login],
             },
-            Self::Trash { .. } | Self::Restore { .. } => WRITTEN_TYPES,
+            Self::Trash { .. } | Self::Restore { .. } | Self::Delete { .. } => WRITTEN_TYPES,
         }
     }
 }
@@ -1154,8 +1165,16 @@ pub(crate) fn trash(
     carry_out(state, caller, &Wanted::Trash { item })
 }
 
-/// Answers `vault-restore`: brings `item`, looked up among the trashed items, back. The
-/// key list is rebuilt after, so a restored SSH key item is served again.
+/// Answers `vault-delete`.
+pub(crate) fn delete(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    item: &str,
+) -> Result<VaultWritten, ControlError> {
+    carry_out(state, caller, &Wanted::Delete { item })
+}
+
+/// Answers `vault-restore`.
 pub(crate) fn restore(
     state: &DaemonState,
     caller: &Caller<'_>,
@@ -1836,9 +1855,10 @@ fn carry_out(
     let asked = Target {
         name: match wanted {
             Wanted::Create(new) => new.name().to_owned(),
-            Wanted::Edit { item, .. } | Wanted::Trash { item } | Wanted::Restore { item } => {
-                (*item).to_owned()
-            }
+            Wanted::Edit { item, .. }
+            | Wanted::Trash { item }
+            | Wanted::Restore { item }
+            | Wanted::Delete { item } => (*item).to_owned(),
         },
         id: None,
         purpose: wanted.purpose(deletes_for_good),
@@ -1851,11 +1871,20 @@ fn carry_out(
             check_new_item(new).map_err(|refusal| refuse(&asked, refusal))?;
             (asked, wanted.action(None, None, false), None, None)
         }
-        Wanted::Edit { item, .. } | Wanted::Trash { item } | Wanted::Restore { item } => {
-            // A restore looks among the trashed items only, every other write outside them.
+        Wanted::Edit { item, .. }
+        | Wanted::Trash { item }
+        | Wanted::Restore { item }
+        | Wanted::Delete { item } => {
+            if matches!(wanted, Wanted::Delete { .. }) {
+                check_server_delete(vault, wanted.operation())
+                    .map_err(|refusal| refuse(&asked, refusal))?;
+            }
+            // A restore and a permanent delete look among the trashed items only, every
+            // other write outside them.
+            let trashed = matches!(wanted, Wanted::Restore { .. } | Wanted::Delete { .. });
             let items = vault
                 .service
-                .items_matching(matches!(wanted, Wanted::Restore { .. }), &may_be_named(item))
+                .items_matching(trashed, &may_be_named(item))
                 .map_err(|error| refuse(&asked, Refusal::new("unavailable", error.to_string())))?;
             let found = find_item(&items, item).map_err(|refusal| refuse(&asked, refusal))?;
             let target = Target {
@@ -1865,6 +1894,10 @@ fn carry_out(
                 reprompt: found.reprompt,
             };
             check_type(found, wanted).map_err(|refusal| refuse(&target, refusal))?;
+            if matches!(wanted, Wanted::Delete { .. }) {
+                check_personal(found, wanted.operation())
+                    .map_err(|refusal| refuse(&target, refusal))?;
+            }
             let mut current = None;
             if let Wanted::Edit { changes, .. } = wanted {
                 check_changes(found, *changes).map_err(|refusal| refuse(&target, refusal))?;
@@ -1999,6 +2032,17 @@ fn carry_out(
         Wanted::Restore { .. } => {
             write_approved(vault, &PlannedWrite::Restore { id }, Recheck::Skipped)
         }
+        // Nothing takes it back: the vault is synced first, and an item that another
+        // client has restored meanwhile is left alone.
+        Wanted::Delete { .. } => {
+            let ids = [id.to_owned()];
+            let unchanged = || check_still_trashed(vault, wanted.operation(), &ids);
+            write_approved(
+                vault,
+                &PlannedWrite::Delete { ids: &ids },
+                Recheck::Unchanged(&unchanged),
+            )
+        }
     };
     let written = records.settled(vault, wanted.operation(), &target, approval, written)?;
     // The answer and the key list show what the sync after the write brought: a restored
@@ -2006,7 +2050,10 @@ fn carry_out(
     state.rebuild_keys();
     let name = match wanted {
         Wanted::Edit { changes, .. } => changes.name().cloned().unwrap_or(target.name),
-        Wanted::Create(_) | Wanted::Trash { .. } | Wanted::Restore { .. } => target.name,
+        Wanted::Create(_)
+        | Wanted::Trash { .. }
+        | Wanted::Restore { .. }
+        | Wanted::Delete { .. } => target.name,
     };
     let done = Target {
         name,
@@ -2021,6 +2068,60 @@ fn carry_out(
         sync_problem: written.sync_problem,
         deleted_for_good: deletes_for_good,
     })
+}
+
+/// Refuses a permanent delete in a KeePass database, where only emptying the whole
+/// recycle bin deletes what is in it.
+pub(super) fn check_server_delete(vault: &OpenVault, operation: &str) -> Result<(), Refusal> {
+    if vault.kind != chaveiro_proto::VaultKind::Keepass {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "not-a-server-account",
+        format!(
+            "({operation}): expected a Bitwarden account | received: vault {:?}, a KeePass \
+             database; `chaveiro vault trash empty` empties its recycle bin",
+            vault.source
+        ),
+    ))
+}
+
+/// Refuses to delete an organization's item for good, also for a member who may restore it:
+/// it would be gone for every other member too.
+fn check_personal(item: &VaultItem, operation: &str) -> Result<(), Refusal> {
+    let Some(organization) = &item.organization else { return Ok(()) };
+    Err(Refusal::new(
+        "refused",
+        format!(
+            "({operation} {:?}): expected a personal item | received: an item of organization \
+             {organization}; delete it in the web vault",
+            shown_name(item)
+        ),
+    ))
+}
+
+/// Refuses a permanent delete of `ids` unless each is still in the trash.
+pub(super) fn check_still_trashed(
+    vault: &OpenVault,
+    operation: &str,
+    ids: &[String],
+) -> Result<(), String> {
+    let trashed: HashSet<String> = vault
+        .service
+        .trashed_items()
+        .map_err(|error| format!("({operation}): {error}"))?
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    let gone = ids.iter().filter(|id| !trashed.contains(*id)).count();
+    if gone == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "({operation}): expected the {} item(s) still in the trash | received: {gone} restored \
+         or removed since the dialog asked; nothing was deleted, run the command again",
+        ids.len()
+    ))
 }
 
 /// Refuses a vault that is not unlocked. A write is something the user sets out to do, so
@@ -2178,7 +2279,7 @@ fn chosen_folder(
     let asked = match wanted {
         Wanted::Create(new) => new.folder(),
         Wanted::Edit { changes, .. } => changes.folder(),
-        Wanted::Trash { .. } | Wanted::Restore { .. } => None,
+        Wanted::Trash { .. } | Wanted::Restore { .. } | Wanted::Delete { .. } => None,
     };
     match asked {
         None => Ok(None),
@@ -2238,7 +2339,8 @@ fn check_type(item: &VaultItem, wanted: &Wanted<'_>) -> Result<(), Refusal> {
         Wanted::Create(_) => &None,
         Wanted::Edit { .. } => &item.edit_refusal,
         Wanted::Trash { .. } => &item.trash_refusal,
-        Wanted::Restore { .. } => &item.restore_refusal,
+        // Deleted for good on the same terms as restored; `check_personal` asks for more.
+        Wanted::Restore { .. } | Wanted::Delete { .. } => &item.restore_refusal,
     };
     refusal_of(item, wanted.operation(), wanted.types(), refusal.as_deref())
 }
@@ -4807,32 +4909,119 @@ mod tests {
         }
 
         #[test]
-        fn a_bitwarden_vault_refuses_to_empty_its_trash_and_says_where_that_is_done() {
-            let running = Running::start("trash-empty-bitwarden", "", unlocked_account(), &[]);
+        fn a_server_trash_is_emptied_of_personal_items_and_keeps_an_organizations() {
+            let account = unlocked_account()
+                .with_item_of(login_item("login-3", "Acme"), &[])
+                .with_organization("login-3")
+                .with_trashed("login-1")
+                .with_trashed("login-2")
+                .with_trashed("login-3");
+            let running =
+                Running::start("trash-empty-server", "", account, &[DialogAnswer::Approve]);
 
-            let Response::Error(error) = running.call(&Request::VaultTrashEmpty) else {
-                panic!("(vault-trash-empty): expected a refusal");
+            let Response::VaultTrashEmptied(emptied) = running.call(&Request::VaultTrashEmpty)
+            else {
+                panic!("(vault-trash-empty): expected it to go through");
             };
 
+            assert_eq!((emptied.items, emptied.folders, emptied.left), (2, 0, 1));
+            assert_eq!(
+                running.dialog.shown()[0].action,
+                prompt::Action::EmptyTrash { items: 2, folders: 0 }
+            );
+            assert_eq!(running.server.writes(), ["delete login-1 login-2"]);
+            let audit = running.writes_audited();
             assert!(
-                error.message.contains(
-                    "expected a KeePass database, whose recycle bin is emptied from here | \
-                     received: vault"
-                ) && error
-                    .message
-                    .contains("a Bitwarden account; its trash is emptied in the web vault"),
-                "(message): received: {}",
-                error.message
+                audit.len() == 1 && audit[0].contains("empty trash"),
+                "(audit): received: {audit:?}"
+            );
+        }
+
+        #[test]
+        fn a_server_trash_with_nothing_to_delete_is_refused_before_the_dialog() {
+            let running = Running::start("trash-empty-nothing", "", unlocked_account(), &[]);
+
+            let refused = running.call(&Request::VaultTrashEmpty);
+
+            assert!(
+                matches!(&refused, Response::Error(error)
+                    if error.reason.as_deref() == Some("nothing-to-empty")),
+                "(empty trash): expected nothing-to-empty | received: {refused:?}"
+            );
+            assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+        }
+
+        #[test]
+        fn a_trashed_server_item_is_deleted_for_good_once_approved() {
+            let account = unlocked_account().with_trashed("login-1");
+            let running = Running::start(
+                "trash-delete",
+                "",
+                account,
+                &[DialogAnswer::Deny, DialogAnswer::Approve],
+            );
+            let delete = Request::VaultDelete { item: "login-1".into() };
+
+            let denied = running.call(&delete);
+            assert!(matches!(denied, Response::Error(_)), "(denied): received: {denied:?}");
+            assert_eq!(running.server.writes(), Vec::<String>::new());
+
+            let deleted = written(running.call(&delete));
+            assert!(deleted.deleted_for_good, "(deleted_for_good): received: {deleted:?}");
+            assert_eq!(running.dialog.shown()[1].action, prompt::Action::DeleteItem);
+            assert_eq!(running.server.writes(), ["delete login-1"]);
+            let audit = running.writes_audited();
+            assert!(audit[1].contains(r#""purpose":"delete""#), "(audit): received: {audit:?}");
+        }
+
+        #[test]
+        fn an_item_outside_the_trash_is_not_deleted_for_good() {
+            let running = Running::start("trash-delete-live", "", unlocked_account(), &[]);
+
+            let refused = running.call(&Request::VaultDelete { item: "login-1".into() });
+
+            assert!(
+                matches!(&refused, Response::Error(error)
+                    if error.reason.as_deref() == Some("unknown-item")),
+                "(live item): expected unknown-item | received: {refused:?}"
+            );
+            assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+        }
+
+        #[test]
+        fn a_trashed_organization_item_is_not_deleted_for_good() {
+            let account = unlocked_account()
+                .with_item_of(login_item("login-3", "Acme"), &[])
+                .with_organization("login-3")
+                .with_trashed("login-3");
+            let running = Running::start("trash-delete-shared", "", account, &[]);
+
+            let refused = running.call(&Request::VaultDelete { item: "login-3".into() });
+
+            assert!(
+                matches!(&refused, Response::Error(error)
+                    if error.message.contains("received: an item of organization Acme")),
+                "(shared item): expected a refusal naming Acme | received: {refused:?}"
             );
             assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
             assert_eq!(running.server.writes(), Vec::<String>::new());
-            let audit = running.writes_audited();
+        }
+
+        #[test]
+        fn an_item_that_left_the_trash_while_the_dialog_was_open_stays() {
+            let account = unlocked_account().with_trashed("login-1");
+            let running =
+                Running::start("trash-delete-gone", "", account, &[DialogAnswer::Approve]);
+            running.server.remove_at_fetch(running.server.fetches() + 1, "login-1");
+
+            let refused = running.call(&Request::VaultDelete { item: "login-1".into() });
+
             assert!(
-                audit.len() == 1
-                    && audit[0].contains(r#""outcome":"refused""#)
-                    && audit[0].contains(r#""reason":"not-a-keepass-database""#),
-                "(audit): received: {audit:?}"
+                matches!(&refused, Response::Error(error)
+                    if error.reason.as_deref() == Some("conflict")),
+                "(gone meanwhile): expected conflict | received: {refused:?}"
             );
+            assert_eq!(running.server.writes(), Vec::<String>::new());
         }
 
         #[test]

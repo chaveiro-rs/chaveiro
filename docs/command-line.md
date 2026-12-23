@@ -213,7 +213,9 @@ chaveiro vault folder remove <folder>
                              Remove a folder: a Bitwarden account keeps its items
 chaveiro vault folder restore <folder>
                              Bring a folder back from the recycle bin
-chaveiro vault trash empty   Delete everything in a KeePass database's recycle bin for good
+chaveiro vault trash empty   Delete everything in the trash for good
+chaveiro vault trash delete <item>
+                             Delete a trashed item of a Bitwarden account for good
 chaveiro vault history <item>
                              List the earlier versions of an item
 chaveiro vault history show <item> <number>
@@ -975,35 +977,43 @@ before it opens a dialog; restarting it fixes that. `status --json` lists
 `vault-folders`, `vault-folder-rename`, `vault-folder-move`, `vault-folder-remove` and
 `vault-folder-restore` under `capabilities`.
 
-#### Emptying the recycle bin
-`vault trash empty` deletes everything in the recycle bin of a KeePass database for good:
-the entries and groups in it, and what they hold. The group that is the bin stays, empty.
-The agent's dialog opens first and says how many items and how many folders go, for good,
-with no way to bring them back. It starts on Deny, and the master password is asked as for
-any write where the vault's CLI gate says so. The file records each deletion, as KeePassXC
-does when it empties its bin, so a program that syncs the file deletes them too instead of
-bringing them back. The answer names the same two counts.
+#### Emptying the trash
+`vault trash empty` deletes everything in the trash for good. `vault trash delete <item>`
+deletes one trashed item of a Bitwarden account. The agent's dialog opens first and says
+what goes, with no way to bring it back. It starts on Deny, and the master password is
+asked as for any write where the vault's CLI gate says so.
 
 ```
 $ chaveiro vault trash empty
 Emptied the recycle bin: deleted 3 items and 1 folder for good; nothing can restore them.
 ```
 
-- A bin with nothing in it, or a database without a recycle bin, is refused before any
-  dialog: `nothing-to-empty`.
-- The write meets another program's save as [every write does](security.md#saving-a-keepass-database),
-  and stops, writing nothing, when entries or groups were moved to the bin or changed in
-  it after the file was read: look at the bin again, then empty it.
-- It deletes what the dialog counted and nothing else. The agent reads the bin again once
-  you answer, and a bin that holds other items or folders than the ones counted, because
-  another client moved one in or the file was reloaded meanwhile, is refused with the reason
+In a KeePass database the entries and groups in the recycle bin go, and what they hold. The
+group that is the bin stays, empty. The file records each deletion, as KeePassXC does when
+it empties its bin, so a program that syncs the file deletes them too instead of bringing
+them back.
+
+In a Bitwarden account the personal items in the trash go. An organization's items stay,
+and the answer counts them. An item with the master password re-prompt makes the dialog ask
+for the password. The vault syncs once you answer, and if an item was restored or removed
+meanwhile nothing is sent. Above 500 items the delete goes in several requests; an error
+says how many were deleted before it.
+
+- A trash with nothing to delete, or a database without a recycle bin, is refused before
+  any dialog: `nothing-to-empty`.
+- On a KeePass database the write meets another program's save as
+  [every write does](security.md#saving-a-keepass-database), and stops, writing nothing,
+  when entries or groups were moved to the bin or changed in it after the file was read:
+  look at the bin again, then empty it.
+- It deletes what the dialog counted and nothing else. A bin that holds other items or
+  folders than the ones counted, or an item that left the trash, is refused with the reason
   `conflict` and nothing is deleted.
-- It is recorded in the audit log as a write with the purpose `empty trash`, naming the
-  database and no item.
-- A Bitwarden account has no such command: the client has no delete for good, and its
-  trash is emptied in the web vault. The agent refuses with `not-a-keepass-database`.
-  An agent older than the command answers that it does not know the request; `status --json`
-  lists `vault-trash-empty` under `capabilities`.
+- It is recorded in the audit log as a write with the purpose `empty trash` and the vault,
+  or `delete` and the item for `trash delete`.
+- `trash delete` is refused for a KeePass database with `not-a-server-account`.
+  An agent older than a command answers that it does not know the request; `status --json`
+  lists `vault-trash-empty` and `vault-delete` under `capabilities`, and a Bitwarden account
+  needs both.
 
 #### Earlier versions of an entry
 An entry of a KeePass database keeps the versions it had before each edit, as its history.

@@ -1176,13 +1176,26 @@ pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
         u64::from(answer.folders),
         count = answer.folders
     );
-    let mut text = tr!(
-        "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore \
-         them.",
-        items = items,
-        folders = folders
-    );
+    let mut text = if answer.folders == 0 {
+        tr!("Deleted {items} from the trash for good; nothing can restore them.", items = items)
+    } else {
+        tr!(
+            "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can \
+             restore them.",
+            items = items,
+            folders = folders
+        )
+    };
     text.push('\n');
+    if answer.left > 0 {
+        text.push_str(&trn!(
+            "{count} item that cannot be deleted from here stays in the trash.",
+            "{count} items that cannot be deleted from here stay in the trash.",
+            u64::from(answer.left),
+            count = answer.left
+        ));
+        text.push('\n');
+    }
     push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
 }
@@ -4156,8 +4169,24 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_server_trash_counts_what_stays() {
+        let text = vault_trash_emptied(&VaultTrashEmptied {
+            items: 2,
+            folders: 0,
+            left: 1,
+            sync_problem: None,
+        });
+        assert_eq!(
+            text,
+            "Deleted 2 items from the trash for good; nothing can restore them.\n\
+             1 item that cannot be deleted from here stays in the trash.\n"
+        );
+    }
+
+    #[test]
     fn a_trash_emptied_answer_counts_what_went_in_each_language() {
-        let answer = |items, folders| VaultTrashEmptied { items, folders, sync_problem: None };
+        let answer =
+            |items, folders| VaultTrashEmptied { items, folders, left: 0, sync_problem: None };
         assert_eq!(
             vault_trash_emptied(&answer(1, 1)),
             "Emptied the recycle bin: deleted 1 item and 1 folder for good; nothing can \
@@ -4165,11 +4194,14 @@ mod tests {
         );
         assert_eq!(
             vault_trash_emptied(&answer(4, 0)),
-            "Emptied the recycle bin: deleted 4 items and 0 folders for good; nothing can \
-             restore them.\n"
+            "Deleted 4 items from the trash for good; nothing can restore them.\n"
         );
-        let offline =
-            VaultTrashEmptied { items: 2, folders: 0, sync_problem: Some("offline".into()) };
+        let offline = VaultTrashEmptied {
+            items: 2,
+            folders: 0,
+            left: 0,
+            sync_problem: Some("offline".into()),
+        };
         assert!(
             vault_trash_emptied(&offline).ends_with(
                 "The server has it, but this device does not show it yet: offline. \

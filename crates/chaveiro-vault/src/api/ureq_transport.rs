@@ -130,6 +130,15 @@ impl HttpTransport for UreqTransport {
         }
         let agent = if bypasses_proxy(&request.url) { &self.direct } else { &self.agent };
         let response = match request.method {
+            Method::Delete if !request.body.is_empty() => {
+                // HTTP gives a DELETE body no meaning, so `ureq` has to be told to send the
+                // one the bulk delete of the Bitwarden API takes.
+                let mut forced = agent.delete(&request.url);
+                for (name, value) in &request.headers {
+                    forced = forced.header(*name, value.as_str());
+                }
+                Ok(forced.force_send_body().send(request.body.as_slice()))
+            }
             Method::Get | Method::Delete => builder.body(()).map(|built| agent.run(built)),
             Method::Post | Method::Put => {
                 builder.body(request.body.as_slice()).map(|built| agent.run(built))
@@ -282,6 +291,23 @@ mod tests {
         let head = server.request_head();
         assert!(head.starts_with("GET /alive HTTP/1.1\r\n"), "{head}");
         assert!(head.contains("chaveiro/test"), "{head}");
+    }
+
+    #[test]
+    fn a_delete_sends_the_body_it_is_given() {
+        let server = OneShotHttpServer::start(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let mut request = get(&format!("{}/api/ciphers", server.url), 5);
+        request.method = Method::Delete;
+        request.body = Zeroizing::new(b"{\"ids\":[]}".to_vec());
+
+        let response = UreqTransport::new().send(request).unwrap();
+
+        assert_eq!(response.status, 200);
+        let head = server.request_head().to_ascii_lowercase();
+        assert!(head.starts_with("delete /api/ciphers http/1.1\r\n"), "{head}");
+        assert!(head.contains("content-length: 10\r\n"), "(body): expected 10 bytes | {head}");
     }
 
     #[test]
