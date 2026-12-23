@@ -171,8 +171,8 @@ pub enum VaultWrite<'a> {
         id: &'a str,
     },
     /// Bring item `id` back from the trash: `PUT /api/ciphers/{id}/restore`, the route
-    /// both servers and the SDK's `put_restore` use. Only a personal item of a type this
-    /// client writes, and only one in the trash: see [`check_restorable`].
+    /// both servers and the SDK's `put_restore` use. Only an item of a type this client
+    /// writes, and only one in the trash: see [`check_restorable`].
     Restore {
         /// The item.
         id: &'a str,
@@ -674,7 +674,7 @@ fn prepare(
             })
         }
         VaultWrite::Restore { id } => {
-            personal_item(vault, id, TRASHABLE, Trashed::Yes)?;
+            writable_item(vault, id, TRASHABLE, Trashed::Yes, SharedChange::Restore)?;
             // Both servers take PUT with no body, and answer with the item.
             Ok(PreparedWrite {
                 method: Method::Put,
@@ -1037,13 +1037,14 @@ pub fn check_trashable(vault: &Vault, id: &str) -> Result<(), AccountError> {
 }
 
 /// As [`check_trashable`], for bringing item `id` back from the trash: refused unless it
-/// is a personal item of a type this client writes, and in the trash.
+/// is an item of a type this client writes, in the trash, and, for an organization's, one
+/// the account may restore.
 ///
 /// # Errors
 /// As [`check_trashable`].
 pub fn check_restorable(vault: &Vault, id: &str) -> Result<(), AccountError> {
     check_format(vault)?;
-    personal_item(vault, id, TRASHABLE, Trashed::Yes).map(drop)
+    writable_item(vault, id, TRASHABLE, Trashed::Yes, SharedChange::Restore).map(drop)
 }
 
 /// The item types this client moves to the trash: the ones it writes. An SSH key item
@@ -1089,11 +1090,13 @@ enum SharedChange {
     Edit,
     /// Moving it to the trash.
     Trash,
+    /// Bringing it back from there.
+    Restore,
 }
 
 /// Refuses `change` of an organization item unless what the server sent with it allows it,
-/// as the official clients decide: `edit` for the content and `permissions.delete` for the
-/// trash. An edit also wants `viewPassword`: a member who may not see the password must not
+/// as the official clients decide: `edit` for the content, `permissions.delete` for the trash
+/// and `permissions.restore` for the way back. An edit also wants `viewPassword`: a member who may not see the password must not
 /// replace or erase it. A permission the server did not send counts as not given.
 fn check_shared(raw: &Value, organization: &str, change: SharedChange) -> Result<(), AccountError> {
     let allows = |pointer: &str| raw.pointer(pointer) == Some(&Value::Bool(true));
@@ -1101,7 +1104,8 @@ fn check_shared(raw: &Value, organization: &str, change: SharedChange) -> Result
         SharedChange::Edit if !allows("/edit") => Some("the right to edit it"),
         SharedChange::Edit if !allows("/viewPassword") => Some("the right to see its password"),
         SharedChange::Trash if !allows("/permissions/delete") => Some("the right to delete it"),
-        SharedChange::Edit | SharedChange::Trash => None,
+        SharedChange::Restore if !allows("/permissions/restore") => Some("the right to restore it"),
+        SharedChange::Edit | SharedChange::Trash | SharedChange::Restore => None,
     };
     match missing {
         Some(right) => Err(refused(
@@ -1112,35 +1116,15 @@ fn check_shared(raw: &Value, organization: &str, change: SharedChange) -> Result
     }
 }
 
-/// Item `id`, refused unless it is a readable personal item of one of `types`, in the
-/// trash or outside it as `trashed` says.
-fn personal_item<'a>(
-    vault: &'a Vault,
-    id: &str,
-    types: &[ItemType],
-    trashed: Trashed,
-) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
-    item_for(vault, id, types, trashed, None)
-}
-
-/// As [`personal_item`], also taking an organization's item when the account may make
-/// `change` to it.
+/// Item `id`, refused unless it is a readable item of one of `types`, in the trash or outside
+/// it as `trashed` says: a personal one, or one of an organization that this account may make
+/// `change` to.
 fn writable_item<'a>(
     vault: &'a Vault,
     id: &str,
     types: &[ItemType],
     trashed: Trashed,
     change: SharedChange,
-) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
-    item_for(vault, id, types, trashed, Some(change))
-}
-
-fn item_for<'a>(
-    vault: &'a Vault,
-    id: &str,
-    types: &[ItemType],
-    trashed: Trashed,
-    change: Option<SharedChange>,
 ) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
     check_id(id)?;
     let stored =
@@ -1149,15 +1133,7 @@ fn item_for<'a>(
         refused("an item this client can read", "an item whose JSON did not parse")
     })?;
     if let Some(organization) = &wire.organization_id {
-        match change {
-            Some(change) => check_shared(stored.raw, organization, change)?,
-            None => {
-                return Err(refused(
-                    "a personal item",
-                    format!("an item of organization {organization}"),
-                ));
-            }
-        }
+        check_shared(stored.raw, organization, change)?;
     }
     // An edit would bring a trashed item back to life without the user restoring it, and
     // trashing it again changes nothing; restoring an item outside the trash, nothing

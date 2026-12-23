@@ -2799,6 +2799,10 @@ msgid "Master password, to move {item} of {organization} to the trash for all it
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to restore {item} of {organization} for all its members: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, to save {item} of {organization} for all its members: "
 msgstr ""
 

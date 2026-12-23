@@ -2579,13 +2579,14 @@ What it does not cover:
   open them. One-time codes are still given, never their seed. Such an item cannot be edited
   or moved. It can go to the trash when the server says this member may delete it, as in the
   official clients.
-- An item of an **organization** is edited or trashed only when the data the server sent with
+- An item of an **organization** is edited, trashed or restored only when the data the server sent with
   it says so: `edit` and `viewPassword` for an edit, so a member who may not see a password
-  cannot replace or erase it, and `permissions.delete` for the trash. A permission that was
+  cannot replace or erase it, `permissions.delete` for the trash and `permissions.restore` to
+  bring it back. A permission that was
   not sent counts as not given. The dialog names the organization and says the change reaches
   its other members. The edit is encrypted with the item's own key, or the organization's,
-  and the item stays in its collections. Creating an item in a collection, restoring one from
-  the trash and moving one out are not done here. The server enforces its own rules as well.
+  and the item stays in its collections. Creating an item in a collection and moving one out
+  are not done here. The server enforces its own rules as well.
 - An **attachment** is released behind the gate of a password, re-prompt included, asked for
   each time (no approval of it is remembered), and only
   to `vault attachment get`, which writes it to the file you name with `--output`. Its name

@@ -941,7 +941,7 @@ fn restore_is_a_put_without_a_body_and_brings_the_item_back() {
 }
 
 #[test]
-fn restore_wants_a_personal_item_in_the_trash() {
+fn restore_wants_an_item_in_the_trash_that_the_account_may_bring_back() {
     let harness = Harness::new("write-restore-refused");
     let (active, _) = stored_login(&mut harness.remote.borrow_mut(), None);
     let (mut organization, _) = stored_login(&mut harness.remote.borrow_mut(), Some("org-1"));
@@ -950,7 +950,7 @@ fn restore_wants_a_personal_item_in_the_trash() {
     let mut account = logged_in_with(&harness, &[active, organization]);
     let cases = [
         (LOGIN_ID, "expected an item in the trash | received: an item outside it"),
-        ("org-item-1", "expected a personal item | received: an item of organization org-1"),
+        ("org-item-1", "received: an item of organization org-1 without the right to restore it"),
         ("ssh-1", "expected an item in the trash | received: an item outside it"),
     ];
     for (id, expected) in cases {
@@ -1371,45 +1371,47 @@ fn an_organization_login_is_edited_as_the_organizations() {
 
 #[test]
 fn what_an_organization_item_allows_is_what_the_server_sent_with_it() {
+    let may = |edit: bool, view: bool, delete: bool, restore: bool| {
+        json!({
+            "edit": edit,
+            "viewPassword": view,
+            "permissions": {"delete": delete, "restore": restore},
+        })
+    };
     let cases = [
-        // (what the server sent, may edit, may trash)
-        (json!({"edit": true, "viewPassword": true, "permissions": {"delete": true}}), true, true),
-        (
-            json!({"edit": false, "viewPassword": true, "permissions": {"delete": false}}),
-            false,
-            false,
-        ),
+        // (what the server sent, may edit, may trash, may restore)
+        (may(true, true, true, true), true, true, true),
+        (may(false, true, false, false), false, false, false),
         // "Edit, except passwords": the official clients let such a member delete.
-        (
-            json!({"edit": true, "viewPassword": false, "permissions": {"delete": true}}),
-            false,
-            true,
-        ),
+        (may(true, false, true, true), false, true, true),
         // Deletion limited to managers.
-        (
-            json!({"edit": true, "viewPassword": true, "permissions": {"delete": false}}),
-            true,
-            false,
-        ),
+        (may(true, true, false, false), true, false, false),
+        // The two rights are read one by one.
+        (may(true, true, false, true), true, false, true),
         // A server that says nothing gives nothing.
-        (json!({}), false, false),
+        (json!({}), false, false, false),
     ];
-    for (may, edits, trashes) in cases {
-        let harness = Harness::new("write-shared-permissions");
-        let (sync, _) = shared_login(&mut harness.remote.borrow_mut(), &may);
-        let account = logged_in_to(&harness, &sync);
-        let vault = account.vault().unwrap();
-        assert_eq!(
-            check_editable(vault, LOGIN_ID).is_ok(),
-            edits,
-            "(edit with {may}): expected allowed = {edits}"
-        );
-        assert_eq!(
-            check_trashable(vault, LOGIN_ID).is_ok(),
-            trashes,
-            "(trash with {may}): expected allowed = {trashes}"
-        );
-        let restore = check_restorable(vault, LOGIN_ID).unwrap_err().to_string();
-        assert!(restore.contains("an item of organization org-1"), "{restore}");
+    for (may, edits, trashes, restores) in cases {
+        for in_the_trash in [false, true] {
+            let harness = Harness::new("write-shared-permissions");
+            let mut item = may.clone();
+            if in_the_trash {
+                item["deletedDate"] = json!(REVISION);
+            }
+            let (sync, _) = shared_login(&mut harness.remote.borrow_mut(), &item);
+            let account = logged_in_to(&harness, &sync);
+            let vault = account.vault().unwrap();
+            let allowed = [
+                ("edit", check_editable(vault, LOGIN_ID).is_ok(), edits && !in_the_trash),
+                ("trash", check_trashable(vault, LOGIN_ID).is_ok(), trashes && !in_the_trash),
+                ("restore", check_restorable(vault, LOGIN_ID).is_ok(), restores && in_the_trash),
+            ];
+            for (change, allowed, expected) in allowed {
+                assert_eq!(
+                    allowed, expected,
+                    "({change} with {item}): expected allowed = {expected}"
+                );
+            }
+        }
     }
 }
