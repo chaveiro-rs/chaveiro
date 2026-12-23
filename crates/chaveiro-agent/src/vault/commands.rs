@@ -393,6 +393,7 @@ pub(crate) fn unlock(
         None => (None, None),
     };
     let question = Question {
+        burst_seconds: None,
         ask: prompt::Ask::MasterPassword,
         subject: vault.dialog_subject(&account),
         action: prompt::Action::Unlock,
@@ -564,6 +565,7 @@ fn pin_question(
 ) -> Question {
     Question {
         ask: prompt::Ask::Pin,
+        burst_seconds: None,
         subject: vault.dialog_subject(account),
         action,
         origin: prompt::Origin::Local,
@@ -895,6 +897,7 @@ pub(crate) fn enable_quick_unlock(
         .start_enable_quick_unlock()
         .map_err(|failure| refused(&failure.to_string()))?;
     let question = Question {
+        burst_seconds: None,
         ask: prompt::Ask::MasterPassword,
         subject: vault.dialog_subject(&account),
         action: prompt::Action::EnableQuickUnlock {

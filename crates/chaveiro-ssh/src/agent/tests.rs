@@ -2452,6 +2452,7 @@ fn an_approval_is_limited_to_what_a_policy_allows() {
 
 fn vault_unlock_question() -> Question {
     Question {
+        burst_seconds: None,
         ask: proto::Ask::MasterPassword,
         subject: proto::Subject::Vault {
             account: "ana@example.com".to_owned(),
@@ -2592,6 +2593,7 @@ fn a_quick_unlock_answer_needs_no_password_and_a_failed_one_is_not_a_wrong_attem
         Answer { quick_unlock: Some(signed()), ..Answer::approve() },
     ]));
     let question = Question {
+        burst_seconds: None,
         quick_unlock: Some(quick_unlock_check(proto::QuickUnlockMode::Unlock)),
         quick_unlock_notice: Some("A notice.".to_owned()),
         ..vault_unlock_question()
@@ -2657,6 +2659,7 @@ fn a_prompter_that_does_not_run_the_check_never_sees_it() {
         Answer::secret("open sesame"),
     ]));
     let question = Question {
+        burst_seconds: None,
         quick_unlock: Some(quick_unlock_check(proto::QuickUnlockMode::Unlock)),
         quick_unlock_notice: Some("Quick unlock turned off after 14 days.".to_owned()),
         ..vault_unlock_question()
@@ -2719,6 +2722,7 @@ fn a_prompter_that_reads_no_optional_part_gets_the_request_without_any() {
     let harness = Harness::new();
     harness.approver.answer(Answer::secret("open sesame"));
     let question = Question {
+        burst_seconds: None,
         quick_unlock: Some(quick_unlock_check(proto::QuickUnlockMode::Unlock)),
         quick_unlock_notice: Some("A notice.".to_owned()),
         vault: Some("work".to_owned()),
@@ -2782,6 +2786,7 @@ fn turning_quick_unlock_on_still_needs_the_password() {
         Answer { quick_unlock: Some(signed()), ..Answer::secret("open sesame") },
     ]));
     let question = Question {
+        burst_seconds: None,
         quick_unlock: Some(quick_unlock_check(proto::QuickUnlockMode::Enrol)),
         ..vault_unlock_question()
     };

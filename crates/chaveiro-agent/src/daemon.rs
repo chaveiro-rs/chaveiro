@@ -12,13 +12,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::burst::{BurstGrants, Lineage};
 use chaveiro_core::config::{
     Config, ConfigErrors, UpdateConfig, VaultConfig, VaultSource, WindowConfig, database_key,
     expand_home,
 };
 use chaveiro_core::engine::Protection;
 use chaveiro_core::explanation::Explanation;
-use chaveiro_core::policy::{Gate, RelockEvent};
+use chaveiro_core::policy::{Gate, Origin, RelockEvent};
 use chaveiro_core::source_words::Fit;
 use chaveiro_i18n::{Language, LanguageCell};
 use chaveiro_platform::credentials;
@@ -220,6 +221,20 @@ impl fmt::Display for StopReason {
     }
 }
 
+/// What one remembered approval covers: one field of one item of one vault, until that
+/// vault closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RevealedField {
+    /// The vault's name.
+    pub(crate) vault: String,
+    /// [`crate::vault::VaultService::times_closed`] when the approval was asked for.
+    pub(crate) times_closed: u64,
+    /// The item's id.
+    pub(crate) item_id: String,
+    /// The field's name, as the audit log gives it.
+    pub(crate) field: String,
+}
+
 /// A vault the daemon opened at start.
 pub(crate) struct OpenVault {
     /// Its name: `default` for a `[vault]` table, `<name>` for `[vaults.<name>]`.
@@ -362,6 +377,9 @@ pub(crate) struct DaemonState {
     /// A policy edit is written only into this text: a file that differs from it holds an
     /// edit the agent has not loaded, and is not overwritten.
     config_text: Mutex<Option<String>>,
+    /// The fields a program may read again without a click, from the approvals that said
+    /// so. See [`RevealedField`].
+    reveal_grants: Mutex<BurstGrants<RevealedField>>,
     /// Held for the whole of a policy edit, its dialog included: one edit at a time.
     pub(crate) policy_edit: Mutex<()>,
     /// The TPM a test gave instead of the machine's Platform Crypto Provider.
@@ -508,6 +526,28 @@ impl DaemonState {
         self.vault_setting(vault, |configured| {
             configured.and_then(|configured| configured.source.email().map(str::to_owned))
         })
+    }
+
+    /// Whether an earlier approval lets `lineage` read `field` again without a click.
+    pub(crate) fn may_read_again(&self, field: &RevealedField, lineage: &Lineage) -> bool {
+        self.reveal_grants.lock().unwrap_or_else(PoisonError::into_inner).covers(
+            field,
+            &Origin::Local,
+            lineage,
+            Instant::now(),
+        )
+    }
+
+    /// Lets the family of `lineage` read `field` again for `[agent] burst`.
+    pub(crate) fn remember_reveal(&self, field: RevealedField, lineage: Lineage) {
+        let burst = self.agent.settings().burst;
+        self.reveal_grants.lock().unwrap_or_else(PoisonError::into_inner).grant(
+            field,
+            Origin::Local,
+            lineage,
+            Instant::now(),
+            burst,
+        );
     }
 
     /// What a secret field read over the control channel requires from the vault called
@@ -2231,6 +2271,7 @@ impl Daemon {
             idle_clock: idle_clock.unwrap_or_else(|| Arc::new(SystemClock)),
             config: Mutex::new(Config::default()),
             config_text: Mutex::new(None),
+            reveal_grants: Mutex::new(BurstGrants::default()),
             policy_edit: Mutex::new(()),
             tpm_replacement: tpm,
             authenticator_replacement: authenticator,

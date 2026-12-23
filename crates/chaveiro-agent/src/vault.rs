@@ -2295,6 +2295,12 @@ impl VaultService {
         self.closings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How many times the vault was closed or its account replaced so far. An approval
+    /// remembered at one count is over at the next.
+    pub(crate) fn times_closed(&self) -> u64 {
+        self.closings().count
+    }
+
     /// Refuses to go on with a password proof once the vault was closed since it had seen
     /// `seen` closings. Asked under the account.
     fn check_open_since(&self, seen: u64) -> Result<(), VaultError> {
