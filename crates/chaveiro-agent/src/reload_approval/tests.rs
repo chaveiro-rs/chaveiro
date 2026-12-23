@@ -79,7 +79,7 @@ fn reload_action(
     request: &prompt::PromptRequest,
 ) -> (Vec<(String, bool)>, Vec<String>, Option<String>) {
     match &request.action {
-        prompt::Action::ReloadConfiguration { keys, settings, passphrase_of } => (
+        prompt::Action::ReloadConfiguration { keys, settings, passphrase_of, .. } => (
             keys.iter().map(|key| (key.name.clone(), key.added)).collect(),
             settings.iter().map(|change| change.setting.clone()).collect(),
             passphrase_of.clone(),

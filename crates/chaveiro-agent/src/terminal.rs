@@ -1829,6 +1829,7 @@ mod tests {
                 keys: Vec::new(),
                 settings: Vec::new(),
                 passphrase_of: None,
+                first_vault: false,
             },
             subject: prompt::Subject::Configuration { path: "config.toml".to_owned() },
             ..passphrase_request(10_000)

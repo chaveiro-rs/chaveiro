@@ -70,6 +70,14 @@ fn an_approved_first_vault_is_written_and_unlocks_without_a_restart() {
     );
     assert_eq!(vaults_of(&daemon), 1, "(vaults of the running agent)");
     assert_eq!(dialog.shown().len(), 1, "(dialogs): expected the approval alone");
+    assert!(
+        matches!(
+            dialog.shown()[0].action,
+            prompt::Action::ReloadConfiguration { first_vault: true, .. }
+        ),
+        "(approval): expected it worded as the first vault's setup | received: {:?}",
+        dialog.shown()[0].action
+    );
     let records = policy_audit_lines(&sandbox);
     assert!(
         records.iter().any(|record| record.contains("vault none")),

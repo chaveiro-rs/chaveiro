@@ -3,8 +3,8 @@
 //! Answers `vault-setup`: the first vault of a configuration that names none, from the
 //! window's form or `chaveiro vault keepass create --save`.
 //!
-//! The daemon adds `[vault]` to the file it loaded ([`add_first_vault`]), asks about it in
-//! the dialog a reload that adds a vault opens, writes it, and opens the vault without a
+//! The daemon adds `[vault]` to the file it loaded ([`add_first_vault`]), asks about it as a
+//! reload that adds a vault does, in words of its own, writes it, and opens the vault without a
 //! restart. Only a first vault is taken this way: the vaults of a running daemon are
 //! otherwise fixed at start.
 
@@ -20,7 +20,7 @@ use chaveiro_proto::{ControlError, ErrorCode, NewVaultSource, Response};
 use crate::control::Caller;
 use crate::daemon::DaemonState;
 use crate::policy_edit::LoadedFile;
-use crate::reload_approval::{LooseningVerdict, PrompterCounts, approve_loosening};
+use crate::reload_approval::{LooseningVerdict, approve_first_vault};
 use crate::settings_edit::{config_file, record_settings, refused};
 use crate::vault::commands::{audit_outcome_of, not_answered};
 
@@ -69,7 +69,7 @@ pub(crate) fn set_up(
         return refused(ErrorCode::Failed, "no-such-file", problem);
     }
     let change = vec![format!("vault none → {}", vault.source.label())];
-    let approval = match approve_loosening(state, caller, &rewrite.config, PrompterCounts::No) {
+    let approval = match approve_first_vault(state, caller, &rewrite.config) {
         LooseningVerdict::Asked(asked) if asked.accepted() => Some(asked.approval),
         LooseningVerdict::Asked(asked) => {
             if asked.outcome.is_worth_recording() {

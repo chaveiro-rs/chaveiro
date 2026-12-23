@@ -582,6 +582,14 @@ pub enum Action {
         /// asked for: one of `keys`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         passphrase_of: Option<String>,
+        /// The daemon wrote no file yet: it asks whether to add the first vault, on the
+        /// request of the window or `vault keepass create --save`, to a configuration that
+        /// names none. `settings` holds that vault alone.
+        ///
+        /// Added in version 1 of the contract without a change of number: a prompter older
+        /// than this field fails to read a request that sets it, which counts as a denial.
+        #[serde(default, skip_serializing_if = "is_false")]
+        first_vault: bool,
     },
     /// Save the login item in the subject to the vault: a new item, or changes to one.
     ///
@@ -3026,6 +3034,7 @@ mod tests {
                     loosens: true,
                 }],
                 passphrase_of: Some("work".into()),
+                first_vault: false,
             },
             origin: Origin::Local,
             process: None,
