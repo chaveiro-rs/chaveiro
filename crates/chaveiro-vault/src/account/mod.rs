@@ -302,6 +302,12 @@ pub enum AccountError {
         /// The item.
         id: String,
     },
+    /// A write went out, no answer says whether the server took it, and the sync after it
+    /// failed too. Sync and look before trying again.
+    WriteOutcomeUnknown {
+        /// Why the write got no answer.
+        cause: String,
+    },
     /// A quick unlock did not happen; see [`QuickUnlockError`] for what it means for the
     /// stored envelope.
     QuickUnlock(QuickUnlockError),
@@ -387,6 +393,11 @@ impl fmt::Display for AccountError {
                 f,
                 "(vault write): expected item {id} on the server | received: none; it was \
                  deleted elsewhere, sync and try again"
+            ),
+            Self::WriteOutcomeUnknown { cause } => write!(
+                f,
+                "(vault write): expected an answer to the write | received: {cause}, and the \
+                 sync after it failed, so the change may have been saved"
             ),
             Self::QuickUnlock(error) => error.fmt(f),
         }

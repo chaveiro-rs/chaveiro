@@ -13,10 +13,20 @@ use super::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 /// Base URL the fake answers on.
 pub(crate) const BASE: &str = "https://vault.test";
 
+/// What makes the body of an [`Answer::Echo`] from the requests received so far.
+type EchoBody = Box<dyn Fn(&[RecordedRequest]) -> String + Send>;
+
 /// One scripted answer.
 enum Answer {
-    Response { status: u16, headers: Vec<(String, String)>, body: Vec<u8> },
+    Response {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
     Failure(TransportError),
+    /// A 200 whose body is made from the requests received so far, for a sync that echoes
+    /// what a write sent.
+    Echo(EchoBody),
 }
 
 struct Exchange {
@@ -123,6 +133,22 @@ impl ScriptedServer {
         self
     }
 
+    /// Expects `method path` next and answers 200 with what `body` makes of the requests
+    /// received so far.
+    pub(crate) fn expect_echo(
+        &self,
+        method: Method,
+        path: &str,
+        body: impl Fn(&[RecordedRequest]) -> String + Send + 'static,
+    ) -> &Self {
+        self.script.lock().unwrap().push_back(Exchange {
+            method,
+            path: path.to_owned(),
+            answer: Answer::Echo(Box::new(body)),
+        });
+        self
+    }
+
     /// Every request received so far.
     pub(crate) fn requests(&self) -> Vec<RecordedRequest> {
         self.log.lock().unwrap().clone()
@@ -178,6 +204,14 @@ impl HttpTransport for ScriptedServer {
         }
         match exchange.answer {
             Answer::Failure(error) => Err(error),
+            Answer::Echo(body) => {
+                let body = body(&self.log.lock().unwrap());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Zeroizing::new(body.into_bytes()),
+                })
+            }
             Answer::Response { status, headers, body } => {
                 if body.len() > request.response_limit {
                     return Err(TransportError::BodyTooLarge { limit: request.response_limit });

@@ -190,6 +190,18 @@ struct PreparedWrite {
     item_id: Option<String>,
 }
 
+impl PreparedWrite {
+    /// A create's name as it goes out: an EncString with a random IV, which the server
+    /// stores as sent, so no other item ever holds it.
+    fn created_name(&self) -> Option<String> {
+        if self.item_id.is_some() || self.method != Method::Post {
+            return None;
+        }
+        let body: Value = serde_json::from_slice(&self.body).ok()?;
+        body.get("name")?.as_str().map(str::to_owned)
+    }
+}
+
 /// A write ready to send, from [`Account::start_write`]. [`WriteTicket::send`] runs it
 /// without the account.
 ///
@@ -214,6 +226,10 @@ impl<T> fmt::Debug for WriteTicket<T> {
 pub struct FetchedWrite {
     /// The item id, or why the write failed.
     written: Result<String, AccountError>,
+    /// The request went out and no answer says whether the server took it.
+    unknown: bool,
+    /// For a create: how to find the item in the sync, see [`PreparedWrite::created_name`].
+    created_name: Option<String>,
     /// The sync after the write; when the write failed, its error and any renewed session.
     sync: FetchedSync,
 }
@@ -235,6 +251,8 @@ impl<T: HttpTransport> WriteTicket<T> {
     pub fn send(self) -> FetchedWrite {
         let Self { sync: SyncTicket { client, mut session, api_key, now, origin }, request } = self;
         let mut renewed = false;
+        let created_name = request.created_name();
+        let mut unknown = false;
         let sent = send_write(&client, &mut session, api_key.as_ref(), now, &mut renewed, request);
         let (written, outcome) = match sent {
             Ok(item_id) => {
@@ -242,18 +260,27 @@ impl<T: HttpTransport> WriteTicket<T> {
                     fetch_sync(&client, &mut session, api_key.as_ref(), now, &mut renewed);
                 (Ok(item_id), outcome)
             }
+            // The write may have landed: the sync that says so is fetched all the same.
+            Err(WriteFailure::Unknown(error)) => {
+                unknown = true;
+                let outcome =
+                    fetch_sync(&client, &mut session, api_key.as_ref(), now, &mut renewed);
+                (Err(error), outcome)
+            }
             Err(failure) => {
                 let error = match &failure {
                     WriteFailure::SessionEnded(reason) => {
                         AccountError::LoginRequired { reason: (*reason).to_owned() }
                     }
-                    WriteFailure::Failed(error) => error.clone(),
+                    WriteFailure::Failed(error) | WriteFailure::Unknown(error) => error.clone(),
                 };
                 (Err(error), failure.into_outcome())
             }
         };
         FetchedWrite {
             written,
+            unknown,
+            created_name,
             sync: FetchedSync { origin, renewed: renewed.then_some(session), outcome },
         }
     }
@@ -264,6 +291,8 @@ enum WriteFailure {
     /// The server refused the session or its renewal.
     SessionEnded(&'static str),
     Failed(AccountError),
+    /// The write went out and nothing says whether the server took it.
+    Unknown(AccountError),
 }
 
 impl WriteFailure {
@@ -271,7 +300,7 @@ impl WriteFailure {
     fn into_outcome(self) -> SyncFetchOutcome {
         match self {
             Self::SessionEnded(reason) => SyncFetchOutcome::SessionEnded { reason },
-            Self::Failed(error) => SyncFetchOutcome::Failed(Box::new(error)),
+            Self::Failed(error) | Self::Unknown(error) => SyncFetchOutcome::Failed(Box::new(error)),
         }
     }
 }
@@ -327,7 +356,7 @@ fn send_write<T: HttpTransport>(
         // Updates and trash name their item, so any 2xx is done; only a create needs the
         // id from the answer.
         Ok(answered) => request.item_id.or(answered).ok_or_else(|| {
-            WriteFailure::Failed(AccountError::Inconsistent {
+            WriteFailure::Unknown(AccountError::Inconsistent {
                 what: "item write response",
                 expected: "the id of the created item".into(),
                 received: "none".into(),
@@ -343,7 +372,19 @@ fn send_write<T: HttpTransport>(
                 id: request.item_id.unwrap_or_default(),
             }))
         }
+        Err(error) if leaves_outcome_unknown(&error) => Err(WriteFailure::Unknown(error.into())),
         Err(error) => Err(WriteFailure::Failed(error.into())),
+    }
+}
+
+/// Whether `error`, met while a write was out, leaves open that the server took it: a lost
+/// or late answer, one that cannot be read, or a server error, which a proxy also gives
+/// for a request it passed on. A refusal (4xx) says nothing was written.
+fn leaves_outcome_unknown(error: &ApiError) -> bool {
+    match error {
+        ApiError::Timeout | ApiError::Unreachable { .. } | ApiError::Incompatible { .. } => true,
+        ApiError::Rejected { status, .. } => *status >= 500,
+        _ => false,
     }
 }
 
@@ -404,13 +445,28 @@ where
     /// there, [`AccountError::LoginRequired`] when the session ended, server errors. A
     /// renewed session is kept as a sync keeps it.
     ///
-    /// A transport error (timeout, lost connection) after the request went out does not
-    /// prove the write failed: the server may have taken it. Sync before trying again; a
-    /// create sent twice makes two items.
+    /// A transport or server error after the request went out does not prove the write
+    /// failed. The sync that follows it is applied, and a create whose item is in it is a
+    /// success; a create that is not there, and any other write, fails with the error. When
+    /// that sync fails too, or is stale, the error is
+    /// [`AccountError::WriteOutcomeUnknown`]: sync before trying again, a create sent
+    /// twice makes two items.
     pub fn finish_write(&mut self, fetched: FetchedWrite) -> Result<WriteOutcome, AccountError> {
-        let FetchedWrite { written, sync } = fetched;
+        let FetchedWrite { written, unknown, created_name, sync } = fetched;
         match written {
             Ok(item_id) => Ok(WriteOutcome { item_id, synced: self.finish_sync(sync) }),
+            Err(error) if unknown => match self.finish_sync(sync) {
+                Ok(report) => {
+                    let created = created_name.and_then(|name| {
+                        self.vault()?.item_named_as_sent(&name).map(str::to_owned)
+                    });
+                    match created {
+                        Some(item_id) => Ok(WriteOutcome { item_id, synced: Ok(report) }),
+                        None => Err(error),
+                    }
+                }
+                Err(_) => Err(AccountError::WriteOutcomeUnknown { cause: error.to_string() }),
+            },
             // The sync outcome carries the same failure; finishing it keeps or ends the
             // session. When it is stale, the write's own error is still the one to report.
             Err(error) => match self.finish_sync(sync) {
