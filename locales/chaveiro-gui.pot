@@ -3537,6 +3537,10 @@ msgid "Activity records"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/activity.slint
+msgid "Width of the record's detail"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/activity.slint
 msgid "↑ ↓ move between records · Esc closes the detail · Ctrl+F searches"
 msgstr ""
 
@@ -3588,6 +3592,10 @@ msgstr[1] ""
 
 #: crates/chaveiro-gui/ui/app.slint
 msgid "What the agent reports as not working"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/app.slint
+msgid "Width of the sidebar"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
@@ -4480,11 +4488,19 @@ msgid "Vault items"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
+msgid "Width of the item list"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
 msgid "Reading the vault…"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Looking for the agent…"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/widgets.slint
+msgid "Left and Right resize the column, Enter puts its own width back"
 msgstr ""
 
 #: shared/window-and-cli/duration.rs

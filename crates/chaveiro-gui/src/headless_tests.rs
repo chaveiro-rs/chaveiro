@@ -1215,6 +1215,155 @@ fn vault_entries(app: &App<'_>) -> Vec<String> {
         .collect()
 }
 
+/// Presses Tab until `reached` holds of the window, as long as the window has stops to try.
+fn tab_until(window: &FixtureWindow<'_>, wanted: &str, mut reached: impl FnMut() -> bool) {
+    let stops = 60;
+    for _ in 0..stops {
+        window.press(slint::platform::Key::Tab);
+        if reached() {
+            return;
+        }
+    }
+    panic!("(Tab): expected {wanted} within {stops} stops | received: none of them");
+}
+
+/// Ten vaults, one more than the shortcuts choose: Tab reaches every entry of the sidebar,
+/// and Enter or Space choose it.
+#[test]
+fn a_tenth_vault_and_the_sections_are_chosen_from_the_keyboard() {
+    use chaveiro_gui::fixture::several_vaults::SeveralVaultsDaemon;
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let locked = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/locked");
+    let vaults = (1..=10)
+        .map(|number| (format!("vault-{number}"), FixtureDaemon::open(&locked).or_panic()))
+        .collect();
+    let daemon = SeveralVaultsDaemon::new(vaults).or_panic();
+    let window =
+        FixtureWindow::open_over(&display, "several-vaults".into(), Arc::new(daemon)).or_panic();
+    window.settle("ten vaults", |app| app.get_vaults().row_count() == 10).or_panic();
+    let app = window.window.global::<App>();
+    let state = window.window.global::<ui::UiState>();
+
+    tab_until(&window, "the tenth vault", || state.get_entry_focused() == "vault-10");
+    window.press(Key::Return);
+    window
+        .settle("tenth vault", |app| app.get_vaults().row_data(9).is_some_and(|vault| vault.chosen))
+        .or_panic();
+
+    tab_until(&window, "the SSH keys entry", || state.get_entry_focused() == "SSH keys");
+    window.press(Key::Space);
+    let section = app.get_section();
+    assert_eq!(section, ui::Section::Keys, "(Space on SSH keys): expected its section");
+}
+
+/// A divider under the keyboard: Right and Left move it by a step, within its bounds, and
+/// Enter gives the column its own width back.
+#[test]
+fn the_dividers_are_moved_and_reset_from_the_keyboard() {
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    let app = window.window.global::<App>();
+    display.render(1040, HEIGHT).or_panic();
+
+    // The sidebar's: Right widens it.
+    let own = window.window.get_sidebar_width();
+    tab_until(&window, "the sidebar's divider", || {
+        window.press(Key::RightArrow);
+        app.get_sidebar_size() > 0.0
+    });
+    let received = app.get_sidebar_size();
+    assert_eq!(received, own + 16.0, "(Right): expected the sidebar a step wider");
+    window.press(Key::LeftArrow);
+    assert_eq!(app.get_sidebar_size(), own, "(Left): expected the step undone");
+    for _ in 0..5 {
+        window.press(Key::LeftArrow);
+    }
+    assert_eq!(app.get_sidebar_size(), 176.0, "(Left, at the bound): expected it to stop there");
+    window.press(Key::Return);
+    assert_eq!(app.get_sidebar_size(), 0.0, "(Enter): expected the sidebar's own width");
+
+    // The list's.
+    let own = window.window.get_vault_width();
+    tab_until(&window, "the list's divider", || {
+        window.press(Key::RightArrow);
+        app.get_vault_list_size() > 0.0
+    });
+    let received = app.get_vault_list_size();
+    assert_eq!(received, own + 16.0, "(Right): expected the list a step wider");
+    window.press(Key::Space);
+    assert_eq!(app.get_vault_list_size(), 0.0, "(Space): expected the list's own width");
+
+    // The record's detail is on the divider's right: Right narrows it.
+    app.set_section(ui::Section::Activity);
+    app.set_activity_screen(ui::ActivityScreen::List);
+    app.set_activity_detail_open(true);
+    display.render(1040, HEIGHT).or_panic();
+    let own = window.window.get_activity_width();
+    tab_until(&window, "the detail's divider", || {
+        window.press(Key::LeftArrow);
+        app.get_activity_detail_size() > 0.0
+    });
+    let received = app.get_activity_detail_size();
+    assert!(received > own, "(Left): expected the detail over {own} px | received: {received}");
+    window.press(Key::RightArrow);
+    assert_eq!(app.get_activity_detail_size(), own, "(Right): expected the step undone");
+}
+
+/// Quick unlock off and not to be turned on: Tab still reaches the toggle, its reason is
+/// written under it, above what follows the toolbar, and neither Enter nor Space switch it.
+#[test]
+fn a_toggle_that_is_off_says_why_when_the_keyboard_is_on_it() {
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    let app = window.window.global::<App>();
+    let switched = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&switched);
+    window
+        .window
+        .global::<Actions>()
+        .on_switch_quick_unlock(move || counted.set(counted.get() + 1));
+    app.set_quick_unlock_can_switch(false);
+    // Held, so that two pictures differ by what changed and not by what still moves.
+    let _clock = display.hold_clock();
+    let picture = |reason: &str| {
+        app.set_quick_unlock_tip(reason.into());
+        display.render(1040, HEIGHT).or_panic();
+        let snapshot = window.window.window().take_snapshot();
+        snapshot.unwrap_or_else(|error| panic!("(snapshot): {error}")).as_slice().to_vec()
+    };
+    // The same words in another order, too long for one line: both cards have one size, so
+    // the pixels that differ are all inside the card.
+    let reasons = [
+        "Windows Hello is not set up on this device, so quick unlock cannot be turned on.",
+        "Quick unlock cannot be turned on, so set up Windows Hello is not on this device.",
+    ];
+    let mut written = Vec::new();
+    tab_until(&window, "the reason written", || {
+        let (one, other) = (picture(reasons[0]), picture(reasons[1]));
+        written = (0..one.len()).filter(|&at| one[at] != other[at]).collect();
+        !written.is_empty()
+    });
+
+    // What stands under the toolbar does not show through the card: its words stay as they
+    // are when the line of counts below says something long.
+    let over_nothing = picture(reasons[0]);
+    app.set_notice("Copied the password of the item. ".repeat(6).into());
+    let over_a_notice = picture(reasons[0]);
+    assert!(over_a_notice != over_nothing, "(a long notice): expected it drawn");
+    let through = written.iter().filter(|&&at| over_a_notice[at] != over_nothing[at]).count();
+    assert_eq!(through, 0, "(card over a notice): expected none of the notice in its words");
+
+    window.press(Key::Return);
+    window.press(Key::Space);
+    assert_eq!(switched.get(), 0, "(Enter, Space on an off toggle): expected nothing switched");
+}
+
 #[test]
 fn two_vaults_render_in_the_sidebar_and_in_the_search() {
     in_each_language(two_vaults_render_in_the_sidebar_and_in_the_search_in_one_language);
