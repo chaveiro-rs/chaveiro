@@ -15,6 +15,7 @@
 use std::str::FromStr;
 
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, Retention};
+use chaveiro_core::policy::{format_sign_session, parse_sign_session};
 use chaveiro_core::policy_change::{PolicyChange, PolicySetting, PolicyText, policy_changes};
 use chaveiro_i18n::tr;
 use chaveiro_proto::{SshKey, SshKeyPolicy, SshKeySource, VaultSshKeyPolicy};
@@ -25,6 +26,9 @@ pub const RETENTION_PRESETS: [&str; 5] = ["never", "15m", "1h", "8h", "session"]
 
 /// The session events a key can lock on.
 pub const RELOCK_EVENTS: [&str; 3] = ["screen-lock", "suspend", "logout"];
+
+/// The signing sessions the editor offers; another value comes from the file.
+const SIGN_SESSION_PRESETS: [&str; 4] = ["off", "1h", "4h", "8h"];
 
 /// What the user changes in the editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +55,8 @@ pub enum PolicyEdit {
     GuiOnly(bool),
     /// The dialog offers "allow this process".
     Burst(bool),
+    /// The signing session at this index of the view's choices.
+    SignSession(usize),
 }
 
 impl PolicyEdit {
@@ -64,6 +70,7 @@ impl PolicyEdit {
             Self::RemoveOrigin(_) | Self::OriginText(_) | Self::AddOrigin => PolicySetting::Origins,
             Self::GuiOnly(_) => PolicySetting::Prompt,
             Self::Burst(_) => PolicySetting::Burst,
+            Self::SignSession(_) => PolicySetting::SignSession,
         }
     }
 }
@@ -166,6 +173,8 @@ pub struct PolicyEditorView {
     pub gui_only: ChoiceView,
     /// "Allow this process" is offered, and whether it may be turned on.
     pub burst: ChoiceView,
+    /// The signing sessions to choose from.
+    pub sign_session: Vec<ChoiceView>,
     /// What Save would change.
     pub summary: Vec<SummaryLine>,
     /// Some change loosens the key: the agent will ask for its secret.
@@ -210,6 +219,7 @@ pub struct PolicyEditor {
     origin_text: String,
     gui_only: bool,
     burst: bool,
+    sign_session: String,
     phase: EditorPhase,
     /// The policy of a key not made yet: it starts from the vault default, and keeping
     /// that default is a choice like any other.
@@ -226,6 +236,7 @@ fn wire_policy(policy: &KeyPolicy) -> SshKeyPolicy {
         origins: policy.origins.iter().map(ToString::to_string).collect(),
         gui_only: gui_only(policy),
         burst: policy.burst,
+        sign_session: format_sign_session(policy.sign_session),
     }
 }
 
@@ -249,6 +260,7 @@ impl PolicyEditor {
             origin_text: String::new(),
             gui_only: policy.gui_only,
             burst: policy.burst,
+            sign_session: policy.sign_session,
             phase: EditorPhase::Editing,
             new_key: true,
         }
@@ -274,6 +286,7 @@ impl PolicyEditor {
             prompt: (draft.gui_only != default.gui_only)
                 .then(|| if draft.gui_only { "gui-only" } else { "any" }.to_owned()),
             burst: (draft.burst != default.burst).then_some(draft.burst),
+            sign_session: differs(&draft.sign_session, &default.sign_session),
         })
     }
 
@@ -307,6 +320,7 @@ impl PolicyEditor {
             origin_text: String::new(),
             gui_only: policy.gui_only,
             burst: policy.burst,
+            sign_session: policy.sign_session.clone(),
             phase: EditorPhase::Editing,
             new_key: false,
         })
@@ -364,6 +378,7 @@ impl PolicyEditor {
                     self.retain = Duration::of("never");
                     self.max_retain = Duration::of("never");
                     self.burst = false;
+                    self.sign_session = "off".to_owned();
                 }
             }
             PolicyEdit::Retain(index) => {
@@ -409,6 +424,13 @@ impl PolicyEditor {
             PolicyEdit::Burst(on) => {
                 if !on || self.burst_allowed() {
                     self.burst = on;
+                }
+            }
+            PolicyEdit::SignSession(index) => {
+                if let Some(chosen) = self.session_choices().into_iter().nth(index)
+                    && self.session_allowed(&chosen)
+                {
+                    self.sign_session = chosen;
                 }
             }
         }
@@ -459,6 +481,28 @@ impl PolicyEditor {
                 .is_none_or(|ceiling| ceiling.burst || ceiling.gate == Gate::None)
     }
 
+    /// The signing sessions the editor offers: the presets, and the key's own value when
+    /// the configuration wrote another.
+    fn session_choices(&self) -> Vec<String> {
+        let mut choices = SIGN_SESSION_PRESETS.map(str::to_owned).to_vec();
+        let written = format_sign_session(self.original.sign_session);
+        if !choices.contains(&written) {
+            choices.push(written);
+        }
+        choices
+    }
+
+    /// Whether `text` may be chosen: a session is a click's, so only under "confirm", and
+    /// no longer than the item's ceiling where that asks for anything.
+    fn session_allowed(&self, text: &str) -> bool {
+        let Ok(session) = parse_sign_session(text) else { return false };
+        session.is_zero()
+            || self.gate == "confirm"
+                && self.ceiling.as_ref().is_none_or(|ceiling| {
+                    session <= ceiling.sign_session || ceiling.gate == Gate::None
+                })
+    }
+
     /// Why the typed origin cannot be added, or `None` when it can (or nothing is typed).
     fn origin_problem(&self) -> Option<String> {
         let text = self.origin_text.trim();
@@ -497,6 +541,7 @@ impl PolicyEditor {
             origins: self.origins.clone(),
             gui_only: self.gui_only,
             burst: self.burst,
+            sign_session: self.sign_session.clone(),
         }
     }
 
@@ -608,6 +653,16 @@ impl PolicyEditor {
                 selected: self.burst,
                 enabled: self.burst_allowed() || self.burst,
             },
+            sign_session: self
+                .session_choices()
+                .into_iter()
+                .map(|choice| ChoiceView {
+                    label: session_label(&choice),
+                    explanation: String::new(),
+                    selected: self.sign_session == choice,
+                    enabled: self.session_allowed(&choice),
+                })
+                .collect(),
             loosens: summary.iter().any(|line| line.loosens),
             summary,
             problems,
@@ -653,6 +708,7 @@ fn parse(key: &str, policy: &SshKeyPolicy) -> Result<KeyPolicy, Vec<String>> {
         origins: &policy.origins,
         gui_only: policy.gui_only,
         burst: policy.burst,
+        sign_session: &policy.sign_session,
     }
     .parse(key)
     .map_err(|errors| errors.iter().map(ToString::to_string).collect())
@@ -712,6 +768,14 @@ pub fn retention_label(text: &str) -> String {
     }
 }
 
+fn session_label(text: &str) -> String {
+    match text {
+        "off" => tr!("signing session" => "Off").to_owned(),
+        "4h" => tr!("4 hours").to_owned(),
+        other => retention_label(other),
+    }
+}
+
 fn relock_label(event: &str) -> &str {
     match event {
         "screen-lock" => tr!("Screen lock"),
@@ -738,6 +802,11 @@ fn summary_line(change: &PolicyChange) -> SummaryLine {
         PolicySetting::Origins => tr!("Answers: {from} → {to}", from = from, to = to),
         PolicySetting::Prompt => tr!("Dialog: {from} → {to}", from = from, to = to),
         PolicySetting::Burst => tr!("Burst: {from} → {to}", from = from, to = to),
+        PolicySetting::SignSession => tr!(
+            "Signing session: {from} → {to}",
+            from = session_label(from),
+            to = session_label(to)
+        ),
     };
     SummaryLine { text, loosens: change.loosens }
 }

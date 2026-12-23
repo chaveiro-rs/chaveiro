@@ -1382,6 +1382,7 @@ fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_nam
         unapproved_source: None,
         pin_tries_left: None,
         timeout_ms: 1000,
+        sign_session: None,
     };
 
     dialog.ask(&request, &|| false, &mut |_| proto::Verdict::Accepted);
@@ -2482,6 +2483,7 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
         unapproved_source: warning.clone().filter(|_| warned),
         pin_tries_left: None,
         timeout_ms: 1000,
+        sign_session: None,
     };
     let ask = |answer: DialogAnswer, warned: bool, verdict: proto::Verdict| {
         let dialog = ScriptedDialog::answering(&[answer]);

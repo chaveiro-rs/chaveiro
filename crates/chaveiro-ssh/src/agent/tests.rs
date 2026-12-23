@@ -31,6 +31,8 @@ struct Answer {
     secret: Option<&'static str>,
     retention: Option<&'static str>,
     burst: bool,
+    /// Takes the signing session, offered or not.
+    session: bool,
     /// Answers with an id other than the request's, as a confused prompter would.
     wrong_id: bool,
     /// How the system check of a quick unlock ended, for a request that carried one.
@@ -83,6 +85,8 @@ struct ScriptedApproverState {
     runs_quick_unlock: bool,
     offers_daemon_quick_unlock: bool,
     names_vaults: bool,
+    /// A prompter built before signing sessions.
+    reads_no_sessions: bool,
 }
 
 /// A prompter that follows a script and records what it was asked.
@@ -102,6 +106,7 @@ impl ScriptedApprover {
             runs_quick_unlock: false,
             offers_daemon_quick_unlock: false,
             names_vaults: false,
+            reads_no_sessions: false,
         })))
     }
 
@@ -174,6 +179,7 @@ impl Approver for ScriptedApprover {
             quick_unlock_notice: state.runs_quick_unlock || state.offers_daemon_quick_unlock,
             daemon_quick_unlock: state.offers_daemon_quick_unlock,
             vault_names: state.names_vaults,
+            sign_session: !state.reads_no_sessions,
         }
     }
 
@@ -216,6 +222,7 @@ impl Approver for ScriptedApprover {
                 retention: answer.retention.map(str::to_owned),
                 burst: answer.burst,
                 quick_unlock: answer.quick_unlock,
+                sign_session: answer.session,
             });
             let after_accepted = {
                 let mut state = self.0.lock().unwrap();
@@ -239,6 +246,7 @@ impl Approver for ScriptedApprover {
                     retention: None,
                     burst: false,
                     quick_unlock: None,
+                    sign_session: false,
                 });
             }
             match verdict {
@@ -457,6 +465,7 @@ fn policy(gate: Gate, retain: Retention) -> KeyPolicy {
         origins: vec![OriginRule::Local],
         prompt: PromptMode::Any,
         burst: true,
+        sign_session: std::time::Duration::ZERO,
     }
 }
 
@@ -2418,6 +2427,7 @@ fn an_unlocked_vault_key_is_decided_by_the_policy_it_carries_not_the_listed_one(
 #[test]
 fn an_approval_is_limited_to_what_a_policy_allows() {
     let granted = || Approved {
+        session: None,
         key: KeyAtHand::Material(SecretBytes::new(vec![0; 4])),
         retain: Some(Retention::Session),
         burst: Some(Duration::from_secs(30)),
@@ -2738,6 +2748,7 @@ fn a_prompter_that_reads_no_optional_part_gets_the_request_without_any() {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms: 90_000,
+            sign_session: None
         }]
     );
 }
@@ -5350,4 +5361,118 @@ fn the_pin_dialog_carries_the_tries_the_key_has_left() {
         Some(8),
         "(request): expected the tries the device reported, in the PIN request"
     );
+}
+
+/// A `ssh-keygen` started by a `git` of its own under the shell `shell`.
+fn committing(keygen: u32, shell: u32) -> Requester {
+    let identity = |pid: u32| ProcessIdentity { pid, start_time: Some(u64::from(pid)) };
+    let mut requester = requester(keygen, "ssh-keygen", false);
+    requester.lineage = Some(Lineage {
+        process: identity(keygen),
+        process_group: Some(keygen),
+        ancestors: vec![identity(keygen - 1), identity(shell)],
+    });
+    requester
+}
+
+fn session_harness() -> Harness {
+    let key_policy = KeyPolicy {
+        sign_session: Duration::from_secs(3600),
+        ..policy(Gate::Confirm, Retention::Session)
+    };
+    Harness::with_key("id_ed25519", key_policy)
+}
+
+fn sign_from(harness: &Harness, requester: Requester, data: &[u8]) -> Vec<u8> {
+    let mut connection = harness.agent.connect(Transport::Local, requester);
+    call(&mut connection, sign_request(&ed25519(), data, 0))
+}
+
+#[test]
+fn a_signing_session_covers_later_commits_of_the_shell_and_nothing_else() {
+    let harness = session_harness();
+    let commit = sshsig_data("git");
+    harness.approver.answer(Answer { session: true, ..Answer::secret(PASSPHRASE) });
+    assert_signed(&sign_from(&harness, committing(201, 50), &commit), &ed25519(), &commit);
+    let offer = harness.approver.requests()[0].sign_session.clone();
+    assert_eq!(offer, Some(proto::SignSessionOffer { seconds: 3600, program: "bash".into() }));
+
+    // The next commit, past any burst: another git, the same shell.
+    harness.clock.advance(Duration::from_secs(1800));
+    assert_signed(&sign_from(&harness, committing(301, 50), &commit), &ed25519(), &commit);
+    assert_eq!(harness.approver.requests().len(), 1);
+    assert_eq!(harness.audit.last().approval.as_deref(), Some("sign-session"));
+    let listed = harness.agent.sign_sessions();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].scope.key.as_str(), listed[0].remaining.as_secs()), ("work", 1800));
+
+    let fingerprint = harness.agent.statuses()[0].public.blob.clone();
+    let login = login_data_with(b"session-1", "deploy", "ssh-ed25519", &fingerprint);
+    let asked = [
+        ("another shell", committing(401, 60), commit.clone()),
+        ("another namespace", committing(501, 50), sshsig_data("file")),
+    ];
+    for (case, requester, data) in asked {
+        let before = harness.approver.requests().len();
+        harness.approver.answer(Answer::deny());
+        assert_failure(&sign_from(&harness, requester, &data));
+        assert_eq!(harness.approver.requests().len(), before + 1, "({case}): expected a dialog");
+    }
+
+    // A login over a session bound from the same shell, which the agent knows is one.
+    let mut connection = harness.agent.connect(Transport::Local, committing(701, 50));
+    let bind = extension_request(
+        "session-bind@openssh.com",
+        &bind_contents("host_ed25519", b"session-1", false),
+    );
+    assert_eq!(call(&mut connection, bind), [SUCCESS]);
+    let before = harness.approver.requests().len();
+    harness.clock.advance(Duration::from_secs(600));
+    harness.approver.answer(Answer::deny());
+    assert_failure(&call(&mut connection, sign_request(&ed25519(), &login, 0)));
+    assert_eq!(harness.approver.requests().len(), before + 1, "(a login): expected a dialog");
+    let request = &harness.approver.requests()[before];
+    assert!(matches!(request.action, proto::Action::SshLogin { .. }), "{:?}", request.action);
+    assert_eq!(request.sign_session, None, "(a login): expected no session offered");
+}
+
+#[test]
+fn a_signing_session_ends_on_lock_policy_change_and_time() {
+    let commit = sshsig_data("git");
+    type End = (&'static str, fn(&mut Harness));
+    let ends: [End; 3] = [
+        ("ssh lock", |harness| {
+            harness.agent.lock(None);
+        }),
+        ("policy change", |harness| {
+            let changed = KeyPolicy {
+                sign_session: Duration::from_secs(7200),
+                ..policy(Gate::Confirm, Retention::Session)
+            };
+            let entry = harness.entry("work", "id_ed25519", changed);
+            harness.agent.replace_keys(vec![entry]);
+        }),
+        ("time", |harness| harness.clock.advance(Duration::from_secs(3600))),
+    ];
+    for (case, end) in ends {
+        let mut harness = session_harness();
+        harness.approver.answer(Answer { session: true, ..Answer::secret(PASSPHRASE) });
+        assert_signed(&sign_from(&harness, committing(201, 50), &commit), &ed25519(), &commit);
+        end(&mut harness);
+        assert!(harness.agent.sign_sessions().is_empty(), "({case}): expected no session");
+        harness.approver.answer(Answer::deny());
+        assert_failure(&sign_from(&harness, committing(301, 50), &commit));
+        assert_eq!(harness.approver.requests().len(), 2, "({case}): expected a dialog");
+    }
+}
+
+#[test]
+fn a_prompter_that_reads_no_sessions_is_offered_none_and_grants_none() {
+    let harness = session_harness();
+    harness.approver.0.lock().unwrap().reads_no_sessions = true;
+    let commit = sshsig_data("git");
+    harness.approver.answer(Answer { session: true, ..Answer::secret(PASSPHRASE) });
+    assert_signed(&sign_from(&harness, committing(201, 50), &commit), &ed25519(), &commit);
+    assert_eq!(harness.approver.requests()[0].sign_session, None);
+    assert!(harness.agent.sign_sessions().is_empty());
 }

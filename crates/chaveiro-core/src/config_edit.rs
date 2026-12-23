@@ -19,7 +19,7 @@ use std::str::FromStr;
 use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
 
 use crate::config::{Config, ConfigErrors, KeySource, VaultKeySelector};
-use crate::policy::KeyPolicy;
+use crate::policy::{KeyPolicy, format_sign_session};
 use crate::policy_change::{PolicyChange, PolicySetting, policy_changes};
 
 /// The key an edit is for.
@@ -457,6 +457,7 @@ fn write_setting(entry: &mut EntryTable<'_>, setting: PolicySetting, policy: &Ke
         PolicySetting::Origins => strings(policy.origins.iter().map(ToString::to_string).collect()),
         PolicySetting::Prompt => Value::from(policy.prompt.to_string()),
         PolicySetting::Burst => Value::from(policy.burst),
+        PolicySetting::SignSession => Value::from(format_sign_session(policy.sign_session)),
     };
     match table.get_mut(setting.as_str()).and_then(Item::as_value_mut) {
         Some(old) => {
@@ -740,6 +741,7 @@ gate = "passphrase"
             origins: vec![OriginRule::Local, OriginRule::Wsl],
             prompt: PromptMode::Any,
             burst: true,
+            sign_session: Duration::ZERO,
         }
     }
 

@@ -53,6 +53,8 @@ pub struct Session<W> {
     /// The user refused while the daemon was checking an answer (Touch ID's sheet): the
     /// refusal is with the daemon, and whatever it answers ends the session.
     refused_while_checking: bool,
+    /// Whether the next approval takes the signing session the request offers.
+    sign_session: bool,
 }
 
 impl<W: Write> Session<W> {
@@ -71,7 +73,13 @@ impl<W: Write> Session<W> {
             answers,
             phase: Phase::Asking,
             refused_while_checking: false,
+            sign_session: false,
         }
+    }
+
+    /// Whether the next approval takes the signing session the request offers.
+    pub fn choose_sign_session(&mut self, chosen: bool) {
+        self.sign_session = chosen;
     }
 
     /// The user approved.
@@ -147,6 +155,7 @@ impl<W: Write> Session<W> {
             secret,
             retention: self.retention_values.get(retention_index).cloned(),
             burst,
+            sign_session: self.sign_session,
             quick_unlock,
         };
         write_message(&mut self.answers, &response)?;
@@ -170,6 +179,7 @@ impl<W: Write> Session<W> {
                 retention: None,
                 burst: false,
                 quick_unlock: None,
+                sign_session: false,
             };
             write_message(&mut self.answers, &response)?;
         }
@@ -198,6 +208,7 @@ impl<W: Write> Session<W> {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         write_message(&mut self.answers, &response)?;
         self.refused_while_checking = true;
@@ -262,6 +273,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms: 60_000,
+            sign_session: None,
         }
     }
 
@@ -291,6 +303,7 @@ mod tests {
                 retention: Some("15m".into()),
                 burst: false,
                 quick_unlock: None,
+                sign_session: false
             }]
         );
     }
@@ -382,6 +395,7 @@ mod tests {
                 retention: None,
                 burst: false,
                 quick_unlock: None,
+                sign_session: false
             }]
         );
     }

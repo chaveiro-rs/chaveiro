@@ -76,6 +76,7 @@ use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::explanation::Explanation;
+use chaveiro_core::policy::format_sign_session;
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent};
 use chaveiro_core::policy_change::{PolicyText, stricter_policy};
 use chaveiro_core::secret::SecretBytes;
@@ -345,6 +346,18 @@ struct ApprovedPolicy {
     origins: Vec<String>,
     gui_only: bool,
     burst: bool,
+    /// A record written before the setting existed has none, and approved no session.
+    /// Left out while `off`, so such a record serializes as it did and its MAC holds.
+    #[serde(default = "no_session", skip_serializing_if = "is_no_session")]
+    sign_session: String,
+}
+
+fn no_session() -> String {
+    "off".to_owned()
+}
+
+fn is_no_session(value: &str) -> bool {
+    value == "off"
 }
 
 impl ApprovedPolicy {
@@ -357,6 +370,7 @@ impl ApprovedPolicy {
             origins: policy.origins.iter().map(ToString::to_string).collect(),
             gui_only: policy.prompt == PromptMode::GuiOnly,
             burst: policy.burst,
+            sign_session: format_sign_session(policy.sign_session),
         }
     }
 
@@ -369,6 +383,7 @@ impl ApprovedPolicy {
             origins: &self.origins,
             gui_only: self.gui_only,
             burst: self.burst,
+            sign_session: &self.sign_session,
         }
         .parse(key)
         .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))

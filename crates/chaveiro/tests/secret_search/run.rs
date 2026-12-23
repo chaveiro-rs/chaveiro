@@ -123,6 +123,7 @@ impl Approver for FileScriptedApprover {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         // Told the secret was wrong, this user types the same one again, until the agent has
         // had enough.

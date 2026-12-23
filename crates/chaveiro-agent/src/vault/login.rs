@@ -430,6 +430,7 @@ mod tests {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         }
     }
 

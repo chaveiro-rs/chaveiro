@@ -44,6 +44,7 @@ fn secrets_with_escapes_leave_no_unwiped_copy() {
             quick_unlock: Some(QuickUnlockAnswer::Signed {
                 signature: Secret::new(SECRET.to_owned()),
             }),
+            sign_session: false,
         };
         let mut stream = Zeroizing::new(Vec::with_capacity(4096));
         write_message(&mut *stream, &response).unwrap();
@@ -63,6 +64,7 @@ fn secrets_with_escapes_leave_no_unwiped_copy() {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         write_message(&mut *sink, &response).unwrap();
     });

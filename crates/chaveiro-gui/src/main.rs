@@ -579,6 +579,7 @@ fn connect_actions(window: &AppWindow) {
         edit(match setting.as_str() {
             "gate" => PolicyEdit::Gate(index),
             "retain" => PolicyEdit::Retain(index),
+            "sign-session" => PolicyEdit::SignSession(index),
             _ => PolicyEdit::MaxRetain(index),
         });
     });
@@ -1479,6 +1480,7 @@ struct EditorRows {
     gates: Rc<VecModel<ui::Choice>>,
     retain: Rc<VecModel<ui::Choice>>,
     max_retain: Rc<VecModel<ui::Choice>>,
+    sign_session: Rc<VecModel<ui::Choice>>,
     relock: Rc<VecModel<ui::Choice>>,
     origins: Rc<VecModel<SharedString>>,
     summary: Rc<VecModel<ui::ChangeLine>>,
@@ -1492,6 +1494,7 @@ impl EditorRows {
         app.set_editor_gates(rows(&self.gates));
         app.set_editor_retain(rows(&self.retain));
         app.set_editor_max_retain(rows(&self.max_retain));
+        app.set_editor_sign_session(rows(&self.sign_session));
         app.set_editor_relock(rows(&self.relock));
         app.set_editor_origins(ModelRc::from(
             Rc::clone(&self.origins) as Rc<dyn Model<Data = SharedString>>
@@ -1524,6 +1527,7 @@ impl EditorRows {
         );
         sync_rows(&self.retain, choices(&view.retain));
         sync_rows(&self.max_retain, choices(&view.max_retain));
+        sync_rows(&self.sign_session, choices(&view.sign_session));
         sync_rows(&self.relock, choices(&view.relock));
         sync_rows(
             &self.origins,
@@ -1560,6 +1564,7 @@ impl EditorRows {
         app.set_editor_retain_shown(view.offers(PolicySetting::Retain));
         app.set_editor_max_retain_shown(view.offers(PolicySetting::MaxRetain));
         app.set_editor_relock_shown(view.offers(PolicySetting::RelockOn));
+        app.set_editor_sign_session_shown(view.offers(PolicySetting::SignSession));
         app.set_editor_device_note(view.device_note.as_str().into());
         app.set_editor_can_save(view.can_save);
         app.set_editor_waiting(view.waiting);
