@@ -1273,12 +1273,69 @@ fn a_key_of_another_account_does_not_replace_the_one_on_the_device() {
 
     assert_eq!(
         error.to_string(),
-        "(API key account): expected alice@example.com, the account on this device; log out \
+        "(downloaded account): expected alice@example.com, the account on this device; log out \
          first | received: bob@example.com"
     );
     let index = CacheDir::open(&harness.dir.0).unwrap().load().unwrap().0;
     assert_eq!(index.user_id, "user-1", "the cache keeps the account it had");
     assert_eq!(account.login_method(), Some(LoginMethod::Password));
+}
+
+#[test]
+fn a_single_sign_on_is_unlocked_with_the_master_password_and_renews_with_its_refresh_token() {
+    let harness = Harness::new("sso");
+    harness
+        .server
+        .expect(Method::Get, "/identity/sso/prevalidate", 200, r#"{"token":"t"}"#)
+        .expect(Method::Post, TOKEN, 200, &tokens("access-1", Some("refresh-1")))
+        .expect(Method::Get, SYNC, 200, &harness.remote().sync());
+    let mut account = harness.open();
+    let sign_in = account
+        .start_login()
+        .unwrap()
+        .start_sso_login(None, "http://localhost:8065".to_owned())
+        .unwrap();
+    assert!(sign_in.authorize_url().contains("code_challenge="));
+    assert!(!sign_in.state().is_empty());
+
+    let login = sign_in.redeem("the-code", None).unwrap();
+    assert_eq!(login.email(), EMAIL);
+    account.finish_api_key_login(&login, PASSWORD, KdfChange::RefuseWeaker).unwrap();
+
+    assert_eq!(account.status(), unlocked(false));
+    assert_eq!(account.login_method(), Some(LoginMethod::Password));
+    assert!(harness.stored_api_key().is_none(), "(single sign-on): expected no key stored");
+    harness.server.assert_done();
+}
+
+#[test]
+fn an_account_without_a_master_password_is_refused_before_one_is_asked() {
+    for key in [Value::Null, Value::from("")] {
+        let harness = Harness::new("sso-no-password");
+        let mut sync: Value = serde_json::from_str(&harness.remote().sync()).unwrap();
+        sync.as_object_mut().unwrap().remove("userDecryption");
+        sync["profile"]["key"] = key.clone();
+        harness
+            .server
+            .expect(Method::Get, "/identity/sso/prevalidate", 200, r#"{"token":"t"}"#)
+            .expect(Method::Post, TOKEN, 200, &tokens("access-1", None))
+            .expect(Method::Get, SYNC, 200, &sync.to_string());
+        let sign_in = harness
+            .open()
+            .start_login()
+            .unwrap()
+            .start_sso_login(None, "http://localhost:8065".to_owned())
+            .unwrap();
+
+        let error = sign_in.redeem("the-code", None).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "(downloaded account): expected an account with a master password | received: \
+             one without, as with trusted devices or Key Connector, which chaveiro cannot open",
+            "(profile key {key})"
+        );
+    }
 }
 
 #[test]
@@ -1742,7 +1799,7 @@ fn login_tickets_and_their_results_are_send() {
     assert_send::<LoginTicket<Arc<ScriptedServer>>>();
     assert_send::<LoginTicket<crate::api::UreqTransport>>();
     assert_send::<FetchedLogin>();
-    assert_send::<ApiKeyLogin>();
+    assert_send::<DownloadedLogin>();
 }
 
 /// The cached index as it is on disk.
@@ -1834,7 +1891,7 @@ fn an_api_key_login_that_finishes_after_another_account_logged_in_is_refused() {
     harness.script_password_login("access-2");
     account.login_with_password(EMAIL, PASSWORD, None, FIRST_LOGIN).unwrap();
 
-    let expected = "(API key account): expected bob@example.com, the account on this device; \
+    let expected = "(downloaded account): expected bob@example.com, the account on this device; \
                     log out first | received: alice@example.com";
     assert_eq!(account.finish_login(unlocked_early).unwrap_err().to_string(), expected);
     // So is a later try: the device holds bob now.
@@ -1972,11 +2029,13 @@ fn a_known_account_gives_its_kdf_only_to_a_login_of_the_same_account() {
     assert_eq!(known_kdf(Some(&known), |known| known.user_id == "user-2"), None);
     assert_eq!(known_kdf(None, same_user), None);
 
-    check_api_key_account(None, "user-2", "bob@example.com").unwrap();
-    check_api_key_account(Some(&known), "user-1", EMAIL).unwrap();
+    check_downloaded_account(None, "user-2", "bob@example.com").unwrap();
+    check_downloaded_account(Some(&known), "user-1", EMAIL).unwrap();
     assert_eq!(
-        check_api_key_account(Some(&known), "user-2", "bob@example.com").unwrap_err().to_string(),
-        "(API key account): expected alice@example.com, the account on this device; log out \
+        check_downloaded_account(Some(&known), "user-2", "bob@example.com")
+            .unwrap_err()
+            .to_string(),
+        "(downloaded account): expected alice@example.com, the account on this device; log out \
          first | received: bob@example.com"
     );
 }

@@ -35,6 +35,8 @@ hmac = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+# Reads the request the browser comes back with after single sign-on.
+url = { workspace = true }
 zeroize = { workspace = true }
 
 # For the seeding of the tests against a real Vaultwarden, shared with chaveiro-vault.

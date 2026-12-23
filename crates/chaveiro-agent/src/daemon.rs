@@ -63,6 +63,7 @@ use crate::update_check::{self, ScheduleSource, UpdateCheckPlan};
 use crate::vault::client::{ClientAccount, CredentialTokenStore};
 use crate::vault::keepass::{Backups, KeePassAccount, KeePassLocation};
 use crate::vault::quick_unlock::QuickUnlockSettings;
+use crate::vault::sso_callback::SsoBrowser;
 use crate::vault::{
     QuickUnlockSystem, VaultAccount, VaultChange, VaultKeyQuickUnlock, VaultScope, VaultService,
     claimed_fingerprints, commands, load_scoped_vault_keys,
@@ -392,6 +393,8 @@ pub(crate) struct DaemonState {
     /// vault holds the account and the login that takes it are one step, so two logins to
     /// one account in two vaults cannot both pass the check.
     pub(crate) vault_login: Mutex<()>,
+    /// The browser and the loopback ports of single sign-on.
+    pub(crate) sso_browser: SsoBrowser,
     /// Held across [`DaemonState::follow_source_approvals`]: two threads that each work
     /// out a vault's warning and then set it would otherwise leave the older answer set.
     source_approvals: Mutex<()>,
@@ -1387,6 +1390,9 @@ pub struct Replacements {
     /// The Secure Enclave the Secure Enclave keys are served from and made in, instead of
     /// the Mac's.
     pub enclave: Option<Arc<dyn EnclaveKeys>>,
+    /// The browser single sign-on opens and the ports it listens on, instead of the
+    /// system's.
+    pub sso_browser: Option<SsoBrowser>,
     /// When the daemon looks at the update feed and what runs the check. `None`, the default,
     /// starts no daily check: a test that does not care must not be able to start the real
     /// `chaveiro` ten minutes in. The agent program asks for [`UpdateCheckPlan::system`].
@@ -1404,6 +1410,7 @@ impl fmt::Debug for Replacements {
             .field("tpm", &self.tpm.is_some())
             .field("authenticator", &self.authenticator.is_some())
             .field("enclave", &self.enclave.is_some())
+            .field("sso_browser", &self.sso_browser)
             .field("executable", &self.executable.is_some())
             .field("idle_clock", &self.idle_clock.is_some())
             .field("display_finder", &self.display_finder.is_some())
@@ -2082,6 +2089,7 @@ impl Daemon {
             tpm,
             authenticator,
             enclave,
+            sso_browser,
             update_check,
             version,
         } = replacements;
@@ -2277,6 +2285,7 @@ impl Daemon {
             authenticator_replacement: authenticator,
             enclave_replacement: enclave,
             vault_login: Mutex::new(()),
+            sso_browser: sso_browser.unwrap_or_default(),
             source_approvals: Mutex::new(()),
             used_before_start,
             problems: Mutex::new(Vec::new()),

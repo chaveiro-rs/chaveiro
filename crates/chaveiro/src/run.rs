@@ -147,6 +147,20 @@ pub fn login_notice() -> &'static str {
          needs one.")
 }
 
+/// What `chaveiro vault login --sso` says while the browser and the agent's dialogs are
+/// open.
+#[must_use]
+pub fn sso_login_notice() -> &'static str {
+    tr!("Sign in in the web browser the agent opens, then type the master password in the \
+         chaveiro dialog.")
+}
+
+/// [`sso_login_notice`] for a master password typed at the terminal.
+#[must_use]
+pub fn sso_terminal_login_notice() -> &'static str {
+    tr!("Sign in in the web browser the agent opens.")
+}
+
 /// What `chaveiro reload` says before it asks: the agent opens its dialog only when the
 /// edit loosens something, and the command cannot know beforehand whether it does.
 #[must_use]
@@ -293,6 +307,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultUnlock
             | Command::VaultLogin { .. }
             | Command::VaultLoginApiKey { .. }
+            | Command::VaultLoginSso { .. }
             | Command::VaultList { .. }
             | Command::VaultGet { .. }
             | Command::Run { .. }
@@ -1810,6 +1825,27 @@ pub fn execute<S: Read + Write + Sync>(
             }
             Request::VaultLogin { email: email.clone(), accept_kdf_change: *accept_kdf_change }
         }
+        Command::VaultLoginSso { organization, accept_kdf_change } => {
+            let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
+                return Err(Failure::UnexpectedAnswer { request: "vault-status" });
+            };
+            if let Some(refusal) = VaultOffers::of(&vault).login_refusal() {
+                return Err(Failure::NotForThisVault(refusal));
+            }
+            if vault.state != VaultState::LoggedOut && !vault.login_required {
+                return Ok(Zeroizing::new(render::vault_logged_in(&vault, false)));
+            }
+            // The browser opens whoever asks for the master password afterwards.
+            notice(if the_dialog_asks(client, offers_terminal)? {
+                sso_login_notice()
+            } else {
+                sso_terminal_login_notice()
+            });
+            Request::VaultLoginSso {
+                organization: organization.clone(),
+                accept_kdf_change: *accept_kdf_change,
+            }
+        }
         Command::VaultLogout => Request::VaultLogout,
         Command::VaultSync => Request::VaultSync,
         Command::VaultApproveSource => Request::VaultApproveSource,
@@ -1981,7 +2017,7 @@ pub fn execute<S: Read + Write + Sync>(
         }
         (Command::VaultUnlock, Response::Vault(vault)) => render::vault_unlocked(&vault, true),
         (Command::VaultLock, Response::Vault(vault)) => render::vault_locked(&vault),
-        (Command::VaultLogin { .. }, Response::Vault(vault)) => {
+        (Command::VaultLogin { .. } | Command::VaultLoginSso { .. }, Response::Vault(vault)) => {
             render::vault_logged_in(&vault, true)
         }
         (Command::VaultLogout, Response::Vault(_)) => render::vault_logged_out(),

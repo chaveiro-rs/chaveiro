@@ -228,6 +228,12 @@ pub fn usage() -> String {
                  as two lines on standard input; no second step is asked, the\n\
                  master password still is"),
         ),
+        (
+            "  vault login --sso [<identifier>]",
+            tr!("Log in with single sign-on: the agent opens your web browser,\n\
+                 then asks for the master password. The official server\n\
+                 needs the organization's identifier"),
+        ),
         ("  vault logout", tr!("Remove the account, its session and API key from this device")),
         ("  vault quick-unlock", quick_unlock_status.as_str()),
         ("  vault quick-unlock enable", quick_unlock_enable.as_str()),
@@ -588,6 +594,7 @@ pub fn usage() -> String {
             "      --api-key",
             tr!("Log in with a personal API key instead of the email (vault login)"),
         ),
+        ("      --sso", tr!("Log in with single sign-on in the web browser (vault login)")),
         ("      --force", tr!("End the agent's process if it does not stop when asked (stop)")),
         (
             "      --ansi-code-page",
@@ -698,6 +705,13 @@ pub enum Command {
     /// `chaveiro vault login --api-key`. The key is read when the command runs, never
     /// from the arguments.
     VaultLoginApiKey {
+        /// Go on past changed key derivation settings.
+        accept_kdf_change: bool,
+    },
+    /// `chaveiro vault login --sso [<identifier>]`.
+    VaultLoginSso {
+        /// The organization's SSO identifier.
+        organization: Option<String>,
         /// Go on past changed key derivation settings.
         accept_kdf_change: bool,
     },
@@ -2645,6 +2659,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultLock
             | Command::VaultLogin { .. }
             | Command::VaultLoginApiKey { .. }
+            | Command::VaultLoginSso { .. }
             | Command::VaultLogout
             | Command::VaultSync
             | Command::VaultApproveSource
@@ -2704,6 +2719,7 @@ pub fn parse_invocation(
     let mut parser = lexopt::Parser::from_args(arguments);
     let mut words: Vec<String> = Vec::new();
     let (mut json, mut public, mut accept_kdf_change, mut api_key) = (false, false, false, false);
+    let mut sso = false;
     let (mut force, mut ansi_code_page) = (false, false);
     let mut lines: Option<u32> = None;
     let mut keep_for: Option<String> = None;
@@ -2787,6 +2803,7 @@ pub fn parse_invocation(
             Long("public") => public = true,
             Long("accept-kdf-change") => accept_kdf_change = true,
             Long("api-key") => api_key = true,
+            Long("sso") => sso = true,
             Long("force") => force = true,
             Long("ansi-code-page") => ansi_code_page = true,
             Long("trash") => trash = true,
@@ -2900,7 +2917,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2964,6 +2981,18 @@ pub fn parse_invocation(
         ["vault"] | ["vault", "status"] => Command::VaultStatus,
         ["vault", "unlock"] => Command::VaultUnlock,
         ["vault", "lock"] => Command::VaultLock,
+        ["vault", "login", ..] if api_key && sso => {
+            return Err(
+                "(vault login): expected one of --api-key | --sso | received: both".to_owned()
+            );
+        }
+        ["vault", "login"] if sso => {
+            Command::VaultLoginSso { organization: None, accept_kdf_change }
+        }
+        ["vault", "login", organization] if sso => Command::VaultLoginSso {
+            organization: Some((*organization).to_owned()),
+            accept_kdf_change,
+        },
         ["vault", "login"] if api_key => Command::VaultLoginApiKey { accept_kdf_change },
         ["vault", "login"] => Command::VaultLogin { email: None, accept_kdf_change },
         // The key names the account; an email beside it could only disagree.
@@ -3238,7 +3267,7 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 32] = [
+    let misplaced: [Option<(&str, &str)>; 33] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
@@ -3281,10 +3310,17 @@ pub fn parse_invocation(
         (public && !matches!(command, Command::SshKeys { .. })).then_some(("--public", "ssh keys")),
         (lines.is_some() && !matches!(command, Command::Log { .. })).then_some(("--lines", "log")),
         (accept_kdf_change
-            && !matches!(command, Command::VaultLogin { .. } | Command::VaultLoginApiKey { .. }))
+            && !matches!(
+                command,
+                Command::VaultLogin { .. }
+                    | Command::VaultLoginApiKey { .. }
+                    | Command::VaultLoginSso { .. }
+            ))
         .then_some(("--accept-kdf-change", "vault login")),
         (api_key && !matches!(command, Command::VaultLoginApiKey { .. }))
             .then_some(("--api-key", "vault login")),
+        (sso && !matches!(command, Command::VaultLoginSso { .. }))
+            .then_some(("--sso", "vault login")),
         update_channel.is_some().then_some(("--channel", "update check")),
         (keep_for.is_some() && !matches!(command, Command::SshUnlock { .. }))
             .then_some(("--for", "ssh unlock")),
@@ -3665,6 +3701,29 @@ mod tests {
             Ok(list(Some("git hub"), false, None))
         );
         assert_eq!(parse_all(&["vault", "get", "Bank", "PIN code"]), Ok(get("Bank", "PIN code")));
+    }
+
+    #[test]
+    fn a_single_sign_on_takes_an_organization_identifier_and_no_other_way_in() {
+        assert_eq!(
+            parse_line("vault login --sso"),
+            Ok(Command::VaultLoginSso { organization: None, accept_kdf_change: false })
+        );
+        assert_eq!(
+            parse_line("vault login --sso acme --accept-kdf-change"),
+            Ok(Command::VaultLoginSso {
+                organization: Some("acme".to_owned()),
+                accept_kdf_change: true
+            })
+        );
+        assert_eq!(
+            parse_line("vault login --sso --api-key").unwrap_err(),
+            "(vault login): expected one of --api-key | --sso | received: both"
+        );
+        assert_eq!(
+            parse_line("vault unlock --sso").unwrap_err(),
+            "(--sso): expected it with vault login | received: it with vault unlock"
+        );
     }
 
     #[test]

@@ -317,6 +317,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_false")]
         accept_kdf_change: bool,
     },
+    /// Log in with single sign-on: the agent opens the server's sign-in page in the
+    /// browser, waits for it to come back to loopback, then asks for the master password
+    /// in its dialog.
+    VaultLoginSso {
+        /// The organization's SSO identifier. The official server requires it;
+        /// Vaultwarden ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        organization: Option<String>,
+        /// As for [`Request::VaultLogin`].
+        #[serde(default, skip_serializing_if = "is_false")]
+        accept_kdf_change: bool,
+    },
     /// Removes the account from this device: its offline copy, its session and the API
     /// key it logged in with.
     VaultLogout,
@@ -861,6 +873,7 @@ requests! {
     VaultLock => "vault-lock", Vault;
     VaultLogin => "vault-login", Vault;
     VaultLoginApiKey => "vault-login-api-key", Vault;
+    VaultLoginSso => "vault-login-sso", Vault;
     VaultLogout => "vault-logout", Vault;
     VaultSync => "vault-sync", Vault;
     VaultQuickUnlockStatus => "vault-quick-unlock-status", Vault;
@@ -961,6 +974,7 @@ impl Request {
             | Self::VaultQuickUnlockEnable
             | Self::VaultLogin { .. }
             | Self::VaultLoginApiKey { .. }
+            | Self::VaultLoginSso { .. }
             | Self::VaultItems { prompt: true, .. }
             | Self::VaultTrashed { prompt: true, .. }
             | Self::VaultFolders { prompt: true }
@@ -1860,7 +1874,7 @@ impl fmt::Display for VaultKind {
 /// anything, says the same words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceOperation {
-    /// `vault-login` and `vault-login-api-key`.
+    /// `vault-login`, `vault-login-api-key` and `vault-login-sso`.
     LogIn,
     /// `vault-logout`.
     LogOut,
@@ -4754,6 +4768,7 @@ mod tests {
 
     fn every_request() -> Vec<Request> {
         vec![
+            Request::VaultLoginSso { organization: None, accept_kdf_change: false },
             Request::Status,
             Request::SshKeys,
             Request::SshLock { key: None },
@@ -5660,6 +5675,26 @@ mod tests {
             client_id: SecretText::new("user.6f2b1c0e-3d4a-4b5c-8d9e-0a1b2c3d4e5f".into()),
             client_secret: SecretText::new("s3cretKey".into()),
             accept_kdf_change,
+        }
+    }
+
+    #[test]
+    fn a_single_sign_on_has_a_stable_wire_form_and_leaves_out_what_is_not_given() {
+        for (organization, accept_kdf_change, wire) in [
+            (None, false, "{\"version\":1,\"request\":\"vault-login-sso\"}\n"),
+            (
+                Some("acme".to_owned()),
+                true,
+                "{\"version\":1,\"request\":\"vault-login-sso\",\"organization\":\"acme\",\
+                 \"accept_kdf_change\":true}\n",
+            ),
+        ] {
+            let request = Request::VaultLoginSso { organization, accept_kdf_change };
+            let mut line = Vec::new();
+            write_request(&mut line, &request).unwrap();
+            assert_eq!(String::from_utf8_lossy(&line), wire);
+            let read = read_request(&mut line.as_slice()).unwrap().unwrap().unwrap();
+            assert_eq!(read.request, request);
         }
     }
 
@@ -7691,6 +7726,7 @@ mod tests {
             ("vault-lock", Vault),
             ("vault-login", Vault),
             ("vault-login-api-key", Vault),
+            ("vault-login-sso", Vault),
             ("vault-logout", Vault),
             ("vault-sync", Vault),
             ("vault-quick-unlock-status", Vault),
@@ -8052,6 +8088,7 @@ mod tests {
                 | "vault-run"
                 | "vault-credential"
                 | "vault-login-api-key"
+                | "vault-login-sso"
                 | "vault-create-login"
                 | "vault-edit-login"
                 | "vault-trash"

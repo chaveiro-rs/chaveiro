@@ -2504,6 +2504,19 @@ What it does not cover:
     unlocked: that program can ask the service for the items as the agent does.
   - Test runs never reach the session bus. Linux has no quick unlock (it needs Windows
     Hello or a Mac's Touch ID), so nothing is stored for a KeePass database there.
+- [Single sign-on](command-line.md#logging-in-with-single-sign-on) replaces what proves to
+  the server who you are. The master password still opens the vault, so the tokens alone
+  decrypt nothing.
+  - The browser comes back to `http://localhost:<port>`, which any program on the machine
+    can also call. The agent takes only the answer that carries the `state` it made for
+    this sign-in, listens on loopback alone, and closes after that one answer or five
+    minutes.
+  - The code in that answer is useless without the PKCE verifier, which stays in the
+    agent. Vaultwarden 1.37.5 leaves the first check of the verifier to the identity
+    provider, so a provider that ignores PKCE weakens this.
+  - A program running as you can run the same sign-in and use the session your browser
+    holds at the provider. It gets tokens, not the master password.
+  - The code and the tokens reach no log and no audit record.
 - A [personal API key](command-line.md#logging-in-with-a-personal-api-key) is kept in the
   same place as the tokens, so the agent can open a new session when the old one ends.
   It is typed into `chaveiro` or piped to it, never a command argument, and crosses the
