@@ -12,7 +12,8 @@ One TOML file, read at start and again on `chaveiro reload`.
 nothing is an error, so a typo cannot start an agent with no keys. Without `--config`, a
 missing file is an empty configuration: the agent runs and serves no key from files.
 
-Nothing creates the folder or the file, so on a first run make them, then start from the
+On a first run, [`chaveiro ssh add <file>`](command-line.md#chaveiro) creates both with an
+entry for a key file. To write them yourself, make them and start from the
 [example](#example) below:
 
 ```sh

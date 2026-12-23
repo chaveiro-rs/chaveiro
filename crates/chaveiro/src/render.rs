@@ -1288,6 +1288,36 @@ pub fn enclave_key_created(key: &SshKey, access: SshEnclaveAccess) -> String {
     text
 }
 
+/// `chaveiro ssh add`: what was written, and the key as it is served.
+#[must_use]
+pub fn file_key_added(config_file: &str, entry: &str, key: &SshKey) -> String {
+    let added = tr!("Added to {file}:\n\n{entry}", file = config_file, entry = entry);
+    let served = tr!(
+        "The agent serves {name}, {fingerprint}.",
+        name = key.name,
+        fingerprint = key.fingerprint
+    );
+    format!("{added}\n{served}\n")
+}
+
+/// `chaveiro ssh add` with no agent running: what was written. The caller says how to
+/// start the agent.
+#[must_use]
+pub fn file_key_written(config_file: &str, entry: &str) -> String {
+    let added = tr!("Added to {file}:\n\n{entry}", file = config_file, entry = entry);
+    format!("{added}\n{}\n", tr!("The agent serves it once it starts."))
+}
+
+/// `chaveiro ssh rm` for a key file.
+#[must_use]
+pub fn file_key_removed(name: &str, path: &str) -> String {
+    tr!(
+        "Removed the entry {name} from the configuration. The key file {path} stays.\n",
+        name = name,
+        path = path
+    )
+}
+
 /// `chaveiro ssh rm` for a Secure Enclave key: the entry, and with it the key, is gone.
 #[must_use]
 pub fn enclave_key_deleted(name: &str, fingerprint: &str) -> String {
@@ -1624,8 +1654,7 @@ impl NoKeys {
 
 /// The next step when nothing is configured, said by `ssh keys` and by `status`.
 fn add_a_key_words() -> &'static str {
-    tr!("No SSH keys are served. Add one to the configuration file as [keys.<name>] with a \
-         path, then run `chaveiro reload`.")
+    tr!("No SSH keys are served. Add a key file with `chaveiro ssh add <file>`.")
 }
 
 /// `chaveiro ssh keys` when no key is served.
@@ -3015,7 +3044,7 @@ mod tests {
         };
         let text = status(Style::PLAIN, &failed);
         assert!(
-            !text.contains("Add one"),
+            !text.contains("Add a key file"),
             "(status with a key that failed): expected only the problem | received: {text}"
         );
     }
@@ -3220,10 +3249,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_added_without_an_agent_shows_the_entry_and_says_when_it_is_served() {
+        assert_eq!(
+            file_key_written("/c/config.toml", "[keys.a]\npath = \"~/a\"\n"),
+            "Added to /c/config.toml:\n\n[keys.a]\npath = \"~/a\"\n\n\
+             The agent serves it once it starts.\n"
+        );
+    }
+
+    #[test]
     fn no_keys_says_how_to_add_one() {
         let text = keys_table(Style::PLAIN, &[]);
         assert!(text.starts_with("No SSH keys are served."), "received: {text}");
-        assert!(text.contains("[keys.<name>]") && text.contains("chaveiro reload"));
+        assert!(text.contains("`chaveiro ssh add <file>`"), "received: {text}");
     }
 
     #[test]
@@ -3235,7 +3273,7 @@ mod tests {
         );
         let several = no_keys_served(&NoKeys::Failed(3));
         assert!(several.contains("reported 3 problems") && several.contains("shows them"));
-        assert!(!several.contains("Add one"), "received: {several}");
+        assert!(!several.contains("Add a key file"), "received: {several}");
     }
 
     #[test]
@@ -3245,7 +3283,7 @@ mod tests {
         let logged_out = no_keys_served(&NoKeys::VaultLoggedOut);
         assert!(logged_out.contains("`chaveiro vault login`"), "received: {logged_out}");
         for text in [locked, logged_out] {
-            assert!(!text.contains("Add one"), "received: {text}");
+            assert!(!text.contains("Add a key file"), "received: {text}");
         }
     }
 
@@ -4440,7 +4478,7 @@ mod tests {
             &["IdentityAgent //./pipe/chaveiro-ana-agent", "git config --global gpg.format ssh"],
             || ssh_setup(Style::PLAIN, &pipe),
         );
-        assert_translated_around("no keys", &["chaveiro reload"], || {
+        assert_translated_around("no keys", &["chaveiro ssh add"], || {
             no_keys_served(&NoKeys::NothingConfigured)
         });
         for (what, why) in [

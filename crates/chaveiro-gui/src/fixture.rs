@@ -3052,8 +3052,9 @@ impl FixtureDaemon {
                 Err(unknown_request("ssh-set-policy"))
             }
             Request::SshSetPolicy { key, policy } => self.set_policy(key, policy),
-            // The window does not make or delete TPM or Secure Enclave keys; the command line does.
-            Request::SshTpmCreate { .. }
+            // The window does not add, make or delete keys; the command line does.
+            Request::SshAdd { .. }
+            | Request::SshTpmCreate { .. }
             | Request::SshTpmDelete { .. }
             | Request::SshEnclaveCreate { .. } => Err(refusal(
                 ErrorCode::UnknownRequest,

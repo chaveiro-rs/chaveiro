@@ -102,9 +102,15 @@ pub fn usage() -> String {
                  with --access biometry for Touch ID alone"),
         ),
         (
+            "  ssh add <file>",
+            tr!("Serve a key file by writing its entry into the configuration,\n\
+                 with --name, --gate, --retain and --origins. A file without a\n\
+                 passphrase needs --allow-unencrypted"),
+        ),
+        (
             "  ssh rm <name>",
-            tr!("Delete a TPM key from the TPM, or remove a Secure Enclave key's\n\
-                 entry, and its configuration, approved in the agent's dialog"),
+            tr!("Delete a TPM key from the TPM, approved in the agent's dialog, or\n\
+                 remove the entry of a Secure Enclave key or a key file"),
         ),
         ("  ssh setup", tr!("How to point ssh at the agent")),
         ("  vault", tr!("How the vault is doing: account, state, keys")),
@@ -292,7 +298,7 @@ pub fn usage() -> String {
         (
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
-                 ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
+                 ssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
                  vault add, vault edit, vault rm, vault move, vault restore,\n\
                  vault folder, vault trash empty, vault history, vault keepass,\n\
                  log)"),
@@ -634,8 +640,11 @@ pub enum Command {
         /// What each signature asks of the person.
         access: SshEnclaveAccess,
     },
+    /// `chaveiro ssh add <file>`: serves a key file by writing its entry into the
+    /// configuration.
+    SshAdd(KeyFileToAdd),
     /// `chaveiro ssh rm <name>`: deletes a TPM key from the TPM, or removes a Secure Enclave
-    /// key's entry, and the configuration's entry.
+    /// key's or a key file's entry, and the configuration's entry.
     SshTpmRemove {
         /// The configuration name of the key.
         name: String,
@@ -1321,9 +1330,26 @@ pub enum KeysFormat {
     Public,
 }
 
+/// What `ssh add` adds, as typed.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct KeyFileToAdd {
+    /// The key file.
+    pub file: String,
+    /// `--name`; from the file's name without it.
+    pub name: Option<String>,
+    /// `--gate`.
+    pub gate: Option<String>,
+    /// `--retain`.
+    pub retain: Option<String>,
+    /// `--origins`.
+    pub origins: Vec<String>,
+    /// `--allow-unencrypted`: serve a file without a passphrase.
+    pub allow_unencrypted: bool,
+}
+
 /// Every command, for the error that answers an unknown one.
 const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh unlock <key> | \
-                        ssh new <name> | ssh import <file> | ssh rm <name> | ssh setup | \
+                        ssh new <name> | ssh import <file> | ssh add <file> | ssh rm <name> | ssh setup | \
                         vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
                         add <name> | edit <item> | rm <item> | restore <item> | \
                         folder [list | rename <folder> <name> | move <folder> | remove <folder> | \
@@ -1360,7 +1386,7 @@ fn option_misplaced(option: &str, belongs_to: &str, words: &[String]) -> String 
 /// a secret given where an option's value was meant to go.
 fn command_words(words: &[String]) -> (String, usize) {
     let subcommands: &[&str] = match words.first().map(String::as_str) {
-        Some("ssh") => &["keys", "status", "lock", "unlock", "new", "import", "rm", "setup"],
+        Some("ssh") => &["keys", "status", "lock", "unlock", "new", "import", "add", "rm", "setup"],
         Some("vault") => &[
             "status",
             "unlock",
@@ -1412,7 +1438,8 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "ssh unlock" => Some("one key"),
         "ssh new" => Some("one name"),
         "ssh import" => Some("one key file"),
-        "ssh rm" => Some("one TPM or Secure Enclave key"),
+        "ssh add" => Some("one key file"),
+        "ssh rm" => Some("one key"),
         "vault list" => Some("at most one search"),
         "vault get" => Some("one item and at most one field"),
         "vault add" => Some("one name"),
@@ -2383,6 +2410,30 @@ fn ssh_key_edit_command(
     })
 }
 
+/// `ssh add <file>` with its options: the name, and the gate, retention and origins.
+fn add_command(
+    file: String,
+    write: WriteOptions,
+    key: SshKeyOptions,
+    all_words: &[String],
+) -> Result<Command, String> {
+    write.refuse_others(&["--name"], all_words)?;
+    let others =
+        key.given.iter().find(|option| !["--gate", "--retain", "--origins"].contains(option));
+    if let Some(option) = others {
+        return Err(option_misplaced(option, "ssh new, ssh import or vault edit", all_words));
+    }
+    Ok(Command::SshAdd(KeyFileToAdd {
+        file,
+        name: write.name,
+        gate: key.policy.gate,
+        retain: key.policy.retain,
+        origins: key.policy.origins.unwrap_or_default(),
+        // Set by the caller, which holds the flag.
+        allow_unencrypted: false,
+    }))
+}
+
 /// `ssh new` or `ssh import`, from `words`, the write options and the key options.
 /// `all_words` are the words as typed, for errors.
 fn ssh_key_command(
@@ -2547,6 +2598,7 @@ pub fn parse_invocation(
     // `--source` of `ssh new`, `--pin` for a TPM key and `--access` for a Secure Enclave key.
     let mut source: Option<String> = None;
     let mut pin = false;
+    let mut allow_unencrypted = false;
     let mut access: Option<SshEnclaveAccess> = None;
     while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
         if let Some(secret) = &after_bare_secret
@@ -2633,6 +2685,7 @@ pub fn parse_invocation(
                 source = Some(value);
             }
             Long("pin") => pin = true,
+            Long("allow-unencrypted") => allow_unencrypted = true,
             Long("access") => {
                 let value = option_value(&mut parser, "--access", "presence or biometry")?;
                 access = Some(match value.as_str() {
@@ -2683,7 +2736,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2733,6 +2786,10 @@ pub fn parse_invocation(
             }
         }
         ["ssh", "rm", name] => Command::SshTpmRemove { name: (*name).to_owned() },
+        ["ssh", "add", file] => {
+            let file = (*file).to_owned();
+            add_command(file, std::mem::take(&mut write), std::mem::take(&mut ssh_key), &words)?
+        }
         ["ssh", "new" | "import", _] => ssh_key_command(
             std::mem::take(&mut write),
             std::mem::take(&mut ssh_key),
@@ -2935,6 +2992,11 @@ pub fn parse_invocation(
         }
     };
 
+    let command = match command {
+        Command::SshAdd(add) => Command::SshAdd(KeyFileToAdd { allow_unencrypted, ..add }),
+        other => other,
+    };
+
     // An option that the command ignores is a mistake worth saying, not swallowing.
     let takes_json = matches!(
         command,
@@ -2945,6 +3007,7 @@ pub fn parse_invocation(
             | Command::SshTpmNew { .. }
             | Command::SshEnclaveNew { .. }
             | Command::SshTpmRemove { .. }
+            | Command::SshAdd(_)
             | Command::VaultStatus
             | Command::VaultQuickUnlock(QuickUnlockAction::Status)
             | Command::VaultList { .. }
@@ -2987,10 +3050,10 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 28] = [
+    let misplaced: [Option<(&str, &str)>; 29] = [
         (json && !takes_json).then_some((
             "--json",
-            "status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, \
+            "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
              vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, \
              vault folder, vault trash empty, vault history, vault keepass, log, update check, \
              update stage or update apply",
@@ -3020,6 +3083,8 @@ pub fn parse_invocation(
         (source.is_some() && !makes_a_key).then_some(("--source", "ssh new")),
         (access.is_some() && !matches!(command, Command::SshEnclaveNew { .. }))
             .then_some(("--access", "ssh new --source secure-enclave")),
+        (allow_unencrypted && !matches!(command, Command::SshAdd(_)))
+            .then_some(("--allow-unencrypted", "ssh add")),
         (pin && !matches!(command, Command::SshTpmNew { .. }))
             .then_some(("--pin", "ssh new --source tpm")),
         (trash && !matches!(command, Command::VaultList { .. } | Command::VaultFolderList { .. }))
@@ -3242,7 +3307,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&str, Command); 57] = [
+        let cases: [(&str, Command); 59] = [
             ("stop --force", Command::ForceStop { ansi_code_page: false }),
             ("--force stop", Command::ForceStop { ansi_code_page: false }),
             ("stop --force --ansi-code-page", Command::ForceStop { ansi_code_page: true }),
@@ -3329,6 +3394,21 @@ mod tests {
             ("ssh lock", Command::SshLock { key: None }),
             ("ssh lock work", Command::SshLock { key: Some("work".into()) }),
             ("ssh setup", Command::SshSetup),
+            (
+                "ssh add key",
+                Command::SshAdd(KeyFileToAdd { file: "key".into(), ..KeyFileToAdd::default() }),
+            ),
+            (
+                "ssh add key --name work --gate none --retain session --origins local,wsl --allow-unencrypted",
+                Command::SshAdd(KeyFileToAdd {
+                    file: "key".into(),
+                    name: Some("work".into()),
+                    gate: Some("none".into()),
+                    retain: Some("session".into()),
+                    origins: vec!["local".into(), "wsl".into()],
+                    allow_unencrypted: true,
+                }),
+            ),
             ("log", Command::Log { lines: DEFAULT_LOG_LINES }),
             ("reload", Command::Reload),
             ("stop", Command::Stop),
@@ -3686,7 +3766,7 @@ mod tests {
                 "ssh new laptop --source enclave",
                 "(--source): expected vault | tpm | secure-enclave | received: \"enclave\"",
             ),
-            ("ssh rm", "(ssh rm): expected one TPM or Secure Enclave key | received: none"),
+            ("ssh rm", "(ssh rm): expected one key | received: none"),
         ] {
             let error = parse_line(arguments).unwrap_err();
             assert!(
@@ -3700,11 +3780,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_line("stop --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with stop"
         );
         assert_eq!(
             parse_line("vault unlock --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with vault unlock"
         );
         assert_eq!(
             parse_line("status --public").unwrap_err(),

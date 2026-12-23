@@ -1917,6 +1917,31 @@ does not count for it. The agent:
 An approved edit is loaded as the text the agent wrote, not by reading the file again, so
 it asks once and loads only what you approved.
 
+## Adding a key file
+
+`chaveiro ssh add` writes a `[keys.<name>]` table. With the agent running, the command
+sends `ssh-add` on the control channel and the agent writes the file, so that the record of
+what you approved stays right:
+
+- it refuses a configuration that changed since it loaded it, or that loosens what you
+  approved and has not been asked about, as for a policy edit;
+- it loads the key before anything is written, and refuses a file it could not serve;
+- it compares the new configuration with the one in force, as a
+  [reload](#reloading-the-configuration) does. A new key with the defaults or stricter is
+  written without a dialog. Anything looser, such as `gate = "none"`, a longer `retain` or
+  more origins, opens the dialog, and a refusal writes nothing;
+- it records the addition in the audit log as `policy`.
+
+With no agent running there is nobody to ask, and the command writes the file itself. That
+gives a program running as you nothing it lacked, since it could write the file by hand,
+and the entry is judged as any hand edit is: at its next start the agent serves the
+stricter of the file and what you last approved, and asks about what the file loosens. It
+judges by [the baseline](#restarting), so on a device that has none yet, the first start
+takes the file as it is. The command never writes the file itself while an agent answers,
+or when the control endpoint fails in any other way than nobody listening.
+
+`ssh rm` of a key file's entry asks nothing, as a reload that removes a key asks nothing.
+
 ## Reloading the configuration
 
 A program running as you can write `config.toml`, as it always could, and send `reload`.

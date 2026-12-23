@@ -289,7 +289,7 @@ pub fn add_tpm_entry(
         format!("key_name = {}", Value::from(key_name)),
         format!("public_key = {}", Value::from(public_key)),
     ];
-    add_device_entry(text, name, &lines, |source| {
+    add_new_entry(text, name, &lines, |source| {
         matches!(source, KeySource::Tpm { key_name: k, public_key: p, .. }
             if k == key_name && p == public_key)
     })
@@ -313,15 +313,65 @@ pub fn add_enclave_entry(
         format!("blob = {}", Value::from(blob)),
         format!("public_key = {}", Value::from(public_key)),
     ];
-    add_device_entry(text, name, &lines, |source| {
+    add_new_entry(text, name, &lines, |source| {
         matches!(source, KeySource::SecureEnclave { blob: b, public_key: p, .. }
             if b == blob && p == public_key)
     })
 }
 
-/// `text` with the entry `name` of a key its device signs with appended, loaded again to
-/// check that `is_written` holds for what the agent would read.
-fn add_device_entry(
+/// What a new entry of a key file sets besides its path. A setting left `None` or empty is
+/// not written, so the key takes the default of its gate.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewFileEntry<'a> {
+    /// The key file as the configuration names it: absolute or starting with `~/`.
+    pub path: &'a str,
+    /// The file has no passphrase, which the entry has to allow.
+    pub allow_unencrypted: bool,
+    /// `gate`, as the file writes it.
+    pub gate: Option<&'a str>,
+    /// `retain`, as the file writes it.
+    pub retain: Option<&'a str>,
+    /// `origins`.
+    pub origins: &'a [String],
+}
+
+/// `text` with a `[keys.<name>]` table for a key file appended. The rest of the file stays
+/// as it is.
+///
+/// # Errors
+///
+/// The same as [`add_tpm_entry`]; a gate, retention or origin the configuration refuses is
+/// [`PolicyEditError::InvalidAfter`].
+pub fn add_file_entry(
+    text: &str,
+    name: &str,
+    entry: &NewFileEntry<'_>,
+) -> Result<String, PolicyEditError> {
+    let mut lines = vec![format!("path = {}", Value::from(entry.path))];
+    if entry.allow_unencrypted {
+        lines.push("allow_unencrypted = true".to_owned());
+    }
+    if let Some(gate) = entry.gate {
+        lines.push(format!("gate = {}", Value::from(gate)));
+    }
+    if let Some(retain) = entry.retain {
+        lines.push(format!("retain = {}", Value::from(retain)));
+    }
+    if !entry.origins.is_empty() {
+        let origins: Array = entry.origins.iter().map(String::as_str).collect();
+        lines.push(format!("origins = {}", Value::from(origins)));
+    }
+    add_new_entry(
+        text,
+        name,
+        &lines,
+        |source| matches!(source, KeySource::File { path, .. } if path == entry.path),
+    )
+}
+
+/// `text` with the entry `name` of `lines` appended, loaded again to check that
+/// `is_written` holds for what the agent would read.
+fn add_new_entry(
     text: &str,
     name: &str,
     lines: &[String],
@@ -922,6 +972,46 @@ gate = "passphrase"
     const TPM_PUBLIC_KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNh";
 
     #[test]
+    fn a_file_entry_is_appended_with_only_the_settings_given() {
+        let text = "# keys\r\n[agent]\r\nburst = \"30s\"\r\n";
+        let bare = NewFileEntry { path: "~/.ssh/id_ed25519", ..NewFileEntry::default() };
+        assert_text(
+            "bare entry",
+            &add_file_entry(text, "work", &bare).unwrap(),
+            "# keys\r\n[agent]\r\nburst = \"30s\"\r\n\r\n[keys.work]\r\npath = \"~/.ssh/id_ed25519\"\r\n",
+        );
+        let origins = ["local".to_owned(), "forwarded:*.example.com".to_owned()];
+        let set = NewFileEntry {
+            path: "~/.ssh/id_ci",
+            allow_unencrypted: true,
+            gate: Some("none"),
+            retain: Some("session"),
+            origins: &origins,
+        };
+        let written = add_file_entry("", "ci", &set).unwrap();
+        assert_text(
+            "entry with every setting",
+            &written,
+            "[keys.ci]\npath = \"~/.ssh/id_ci\"\nallow_unencrypted = true\ngate = \"none\"\n\
+             retain = \"session\"\norigins = [\"local\", \"forwarded:*.example.com\"]\n",
+        );
+        assert!(written.parse::<Config>().is_ok());
+    }
+
+    #[test]
+    fn a_file_entry_refuses_a_taken_name_and_a_setting_the_configuration_refuses() {
+        let entry = NewFileEntry { path: "~/.ssh/a", ..NewFileEntry::default() };
+        let taken = add_file_entry("[keys.a]\npath = \"x\"\n", "a", &entry);
+        assert_eq!(taken, Err(PolicyEditError::EntryExists("a".into())));
+        let wrong = NewFileEntry { gate: Some("sometimes"), ..entry };
+        let refused = add_file_entry("", "a", &wrong);
+        assert!(
+            matches!(refused, Err(PolicyEditError::InvalidAfter(_))),
+            "(gate sometimes): expected InvalidAfter | received: {refused:?}"
+        );
+    }
+
+    #[test]
     fn a_tpm_entry_is_appended_and_the_rest_of_the_file_stays_byte_identical() {
         let received =
             add_tpm_entry(COMMENTED, "laptop", "chaveiro-ssh-user-laptop", TPM_PUBLIC_KEY).unwrap();
@@ -1019,7 +1109,7 @@ gate = "passphrase"
             "key_name = \"chaveiro-ssh-user-laptop\"".to_owned(),
             format!("public_key = \"{TPM_PUBLIC_KEY}\""),
         ];
-        let refused = add_device_entry(COMMENTED, "laptop", &lines, |_| false);
+        let refused = add_new_entry(COMMENTED, "laptop", &lines, |_| false);
         assert_eq!(
             refused,
             Err(not_loaded_as_written("laptop")),

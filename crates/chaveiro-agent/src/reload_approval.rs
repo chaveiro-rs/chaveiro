@@ -324,7 +324,7 @@ impl LooseningAsked {
 
     /// Records the dialog as a reload does: the loosened changes after `purpose_prefix`,
     /// the approval when accepted, and why not otherwise.
-    fn record(&self, state: &DaemonState, caller: &Caller<'_>, purpose_prefix: &str) {
+    pub(crate) fn record(&self, state: &DaemonState, caller: &Caller<'_>, purpose_prefix: &str) {
         if !self.outcome.is_worth_recording() {
             return;
         }

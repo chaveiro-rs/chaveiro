@@ -405,10 +405,9 @@ fn only_a_tpm_entry_can_be_deleted() {
     let daemon = start(&sandbox, &dialog, &tpm);
     let before = config_text(&sandbox);
 
-    for name in ["work", "nobody"] {
-        let response = ask(&daemon, &Request::SshTpmDelete { name: name.into() });
-        expect_error(&response, ErrorCode::UnknownKey, "unknown-key");
-    }
+    // A key file's entry is removed without the TPM; see `file_keys`.
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "nobody".into() });
+    expect_error(&response, ErrorCode::UnknownKey, "unknown-key");
     assert!(dialog.shown().is_empty());
     assert_eq!(config_text(&sandbox), before);
 }
