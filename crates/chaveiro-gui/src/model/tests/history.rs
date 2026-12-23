@@ -98,11 +98,23 @@ fn an_entry_without_history_says_so() {
 }
 
 #[test]
-fn a_bitwarden_vault_and_an_agent_without_the_request_offer_no_history() {
-    let (mut model, _, now) = unlocked_model();
+fn an_agent_without_the_request_offers_no_history() {
+    // A server vault needs the release of an entry too, not only the list.
+    let daemon = fixture("vault");
+    let (mut model, _, now) = new_model();
+    let Event::Polled { mut status, keys, .. } = poll_once(&daemon) else {
+        panic!("(poll): expected the fixture to answer");
+    };
+    if let Some(listed) = &mut status.capabilities {
+        listed.retain(|name| name != "vault-history-password");
+    }
+    let effects =
+        beside_quick_unlock(model.apply(Event::Polled { status, keys, items: None }, now));
+    settle_reads(&mut model, &daemon, effects, now);
+    select_named(&mut model, "GitHub");
     assert!(
         !history_of(&model, now).offered && model.open_history().is_empty(),
-        "(Bitwarden vault): expected no History button and nothing to open"
+        "(server vault, agent without the release): expected nothing to open"
     );
     let daemon = keepass_daemon(|_| {});
     let (mut model, _, now) = new_model();
@@ -534,4 +546,25 @@ fn a_read_only_agent_and_a_missing_request_offer_no_emptying() {
         !model.view(now).vault.writes.empty_trash_offered && model.empty_trash().is_empty(),
         "(agent without vault-trash-empty): expected no action"
     );
+}
+
+#[test]
+fn a_server_item_lists_its_earlier_passwords_and_copies_the_selected_one() {
+    let daemon = fixture("vault");
+    let (mut model, now) = database_of(&daemon);
+    select_named(&mut model, "GitHub");
+    let effects = model.open_history();
+    settle_reads(&mut model, &daemon, effects, now);
+    let view = history_of(&model, now);
+    assert!(view.server && !view.restore_offered && !view.can_copy, "received: {view:?}");
+    assert_eq!(view.rows.len(), 2, "received: {view:?}");
+
+    model.select_history_version(1);
+    let effects = model.copy_history_password();
+    let [Effect::Run(job @ Job::CopyHistoryPassword { number: 2, .. })] = effects.as_slice() else {
+        panic!("(copy): expected entry 2 asked for | received: {effects:?}");
+    };
+    assert!(!history_of(&model, now).can_copy, "(waiting): expected no second copy");
+    answer(&mut model, &daemon, job, now);
+    assert!(history_of(&model, now).can_copy);
 }

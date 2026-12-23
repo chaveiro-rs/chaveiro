@@ -167,7 +167,7 @@ to databases yet, the window offers none of the writes. The folders of the file,
 and those in the recycle bin included, can be renamed, moved, removed and restored; see
 [The folders of a KeePass database](#the-folders-of-a-keepass-database). An entry's earlier
 versions can be listed and brought back, and the recycle bin emptied for good; see [The
-history of a KeePass entry](#the-history-of-a-keepass-entry) and [The trash](#the-trash).
+earlier versions of an item](#earlier-versions-of-an-item) and [The trash](#the-trash).
 
 **SSH keys.** Every key the agent serves: its name, type and fingerprint, whether it lives in
 a key file or the vault, whether it is unlocked and for how long, what each use requires,
@@ -455,7 +455,7 @@ the window says to save or cancel the form first. Opening a form closes the pane
 change, **New login** and **Edit** wait until the items have been read again, a moment, so
 a form never starts from the old path.
 
-## The history of a KeePass entry
+## Earlier versions of an item
 
 The **History** button in the toolbar of an unlocked [KeePass database](#what-it-shows),
 beside the selected entry, opens its earlier versions in the detail's place (`Esc` closes
@@ -463,7 +463,7 @@ it), as `chaveiro vault history` lists them. Each row is a version, oldest first
 it was saved in local time and the fields it differs from the entry now: title, user name,
 password, URL, notes, a custom field or attachment by name, tags, or other settings. The
 list never shows what a field held, so an old password stays in the database. An entry that
-was never changed says so. A Bitwarden account has no such button, nor does an agent that
+was never changed says so. Nor does an agent that
 does not list `vault-history`, and selecting another entry or opening the folders or a form
 closes the panel.
 
@@ -476,6 +476,13 @@ came back, or the agent's reason, for instance when another program changed the 
 and nothing was written. A database an older agent only reads still lists the versions, with
 no Restore. Deleting versions is a command-line job (`chaveiro vault history remove`): the
 window does not offer it.
+
+On a Bitwarden account the **History** button is beside the item's name instead, and lists
+the passwords the selected item had before, oldest
+first, with when each was replaced. Select one and **Copy password** puts it on the
+clipboard, cleared as a password is, once the agent asked what it asks for a password. The
+window does not show the value, and there is no Restore. An agent that does not list
+`vault-history-password` gets no button.
 
 ## New SSH keys
 

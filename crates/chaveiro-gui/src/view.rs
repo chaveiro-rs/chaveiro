@@ -351,6 +351,10 @@ pub struct HistoryView {
     pub can_restore: bool,
     /// What Restore does to the selected version, before the dialog asks.
     pub restore_note: String,
+    /// The vault is an account on a server, and the panel offers Copy instead of Restore.
+    pub server: bool,
+    /// An entry is selected and no copy waits.
+    pub can_copy: bool,
 }
 
 /// One folder in the folders panel.

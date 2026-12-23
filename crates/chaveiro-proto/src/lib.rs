@@ -628,11 +628,13 @@ pub enum Request {
     /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list
     /// `vault-trash-empty`.
     VaultTrashEmpty,
-    /// The earlier versions of an item of the KeePass database, oldest first, answered with
+    /// The earlier versions of an item, oldest first, answered with
     /// [`Response::VaultHistory`]: when each was saved and which fields it differs from the
     /// item in, never what those fields held. A locked vault is unlocked first, unless
-    /// `prompt` is false, as for [`Request::VaultItems`]. An account on a server answers an
-    /// error: its history is not read from here.
+    /// `prompt` is false, as for [`Request::VaultItems`]. For an account on a server the
+    /// versions are the entries of the item's password history, each dated when it was
+    /// replaced and differing in the password; [`Request::VaultHistoryPassword`] releases
+    /// one.
     ///
     /// A daemon older than the history requests answers [`ErrorCode::UnknownRequest`], so a
     /// client offers them only to a daemon whose [`DaemonStatus::capabilities`] list
@@ -640,6 +642,23 @@ pub enum Request {
     VaultHistory {
         /// The item, by id, a prefix of it or its name, as for [`Request::VaultGet`].
         item: String,
+        /// As for [`Request::VaultItems`].
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
+    },
+    /// Releases one entry of the password history of an item of an account on a server,
+    /// answered with [`Response::VaultField`], behind the gate of a password as
+    /// [`Request::VaultGet`] is. The entry may be an earlier value of a hidden field,
+    /// which clients write as `name: value`.
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], so a client
+    /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-history-password`.
+    VaultHistoryPassword {
+        /// The item, as for [`Request::VaultHistory`].
+        item: String,
+        /// The entry, as [`VaultHistoryVersion::number`] gives it.
+        number: u32,
         /// As for [`Request::VaultItems`].
         #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
         prompt: bool,
@@ -797,6 +816,7 @@ requests! {
     VaultApproveSource => "vault-approve-source", Vault;
     VaultTrashEmpty => "vault-trash-empty", Vault;
     VaultHistory => "vault-history", Vault;
+    VaultHistoryPassword => "vault-history-password", Vault;
     VaultHistoryRestore => "vault-history-restore", Vault;
     VaultHistoryRemove => "vault-history-remove", Vault;
     VaultKeepassSettings => "vault-keepass-settings", Vault;
@@ -830,6 +850,7 @@ impl Request {
             | Self::VaultTrashed { prompt: false, .. }
             | Self::VaultFolders { prompt: false }
             | Self::VaultHistory { prompt: false, .. }
+            | Self::VaultHistoryPassword { prompt: false, .. }
             | Self::VaultKeepassSettings { prompt: false }
             | Self::VaultGet { prompt: false, .. }
             | Self::VaultGeneratePassword { .. }
@@ -857,6 +878,7 @@ impl Request {
             | Self::VaultTrashed { prompt: true, .. }
             | Self::VaultFolders { prompt: true }
             | Self::VaultHistory { prompt: true, .. }
+            | Self::VaultHistoryPassword { prompt: true, .. }
             | Self::VaultKeepassSettings { prompt: true }
             | Self::VaultGet { prompt: true, .. }
             // A dialog, then a write and a sync that each wait on the server.
@@ -4532,6 +4554,8 @@ mod tests {
             Request::VaultTrashEmpty,
             Request::VaultHistory { item: "GitHub".into(), prompt: true },
             Request::VaultHistory { item: "GitHub".into(), prompt: false },
+            Request::VaultHistoryPassword { item: "GitHub".into(), number: 2, prompt: true },
+            Request::VaultHistoryPassword { item: "GitHub".into(), number: 1, prompt: false },
             Request::VaultHistoryRestore { item: "GitHub".into(), number: 2 },
             Request::VaultHistoryRemove { item: "GitHub".into(), number: Some(1) },
             Request::VaultHistoryRemove { item: "GitHub".into(), number: None },
@@ -7304,6 +7328,7 @@ mod tests {
             ("vault-approve-source", Vault),
             ("vault-trash-empty", Vault),
             ("vault-history", Vault),
+            ("vault-history-password", Vault),
             ("vault-history-restore", Vault),
             ("vault-history-remove", Vault),
             ("vault-keepass-settings", Vault),
@@ -7654,12 +7679,14 @@ mod tests {
                 | "vault-get"
                 | "vault-folders"
                 | "vault-history"
+                | "vault-history-password"
                 | "vault-keepass-settings" => {
                     let asks = matches!(
                         request,
                         Request::VaultItems { prompt: true, .. }
                             | Request::VaultFolders { prompt: true }
                             | Request::VaultHistory { prompt: true, .. }
+                            | Request::VaultHistoryPassword { prompt: true, .. }
                             | Request::VaultKeepassSettings { prompt: true }
                             | Request::VaultTrashed { prompt: true, .. }
                             | Request::VaultGet { prompt: true, .. }

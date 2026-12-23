@@ -1330,6 +1330,14 @@ msgid "list the trash"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "earlier password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "copy the earlier password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "list the earlier versions"
 msgstr ""
 
@@ -3558,7 +3566,15 @@ msgid "Add a field"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/history.slint
+msgid "Copy password"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/history.slint
 msgid "History of {}"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/history.slint
+msgid "The passwords this item had before, oldest first, with when each was replaced. A value of a hidden field that was replaced is listed too."
 msgstr ""
 
 #: crates/chaveiro-gui/ui/history.slint
@@ -4053,6 +4069,14 @@ msgid "Restore {} from the trash"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
+msgid "History"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "The passwords this item had before"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
 msgid "Edit"
 msgstr ""
 
@@ -4116,10 +4140,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Rename, move, remove and restore the database's folders"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/vault.slint
-msgid "History"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

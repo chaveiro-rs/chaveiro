@@ -373,7 +373,43 @@ pub(crate) fn get(
     asked_field: &str,
     prompt: bool,
 ) -> Result<VaultFieldValue, ControlError> {
+    release(state, caller, asked_item, &Released::Field(asked_field), prompt)
+}
+
+/// Answers `vault-history-password`: entry `number` of the password history of the item
+/// `asked_item` names, behind the gate its password is behind.
+pub(crate) fn get_previous(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    asked_item: &str,
+    number: u32,
+    prompt: bool,
+) -> Result<VaultFieldValue, ControlError> {
+    release(state, caller, asked_item, &Released::Previous(number), prompt)
+}
+
+/// What a release takes out of an item.
+enum Released<'a> {
+    /// A field, by the name the request gives it.
+    Field(&'a str),
+    /// An entry of the password history, 1 for the oldest.
+    Previous(u32),
+}
+
+/// [`get`] and [`get_previous`].
+fn release(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    asked_item: &str,
+    wanted: &Released<'_>,
+    prompt: bool,
+) -> Result<VaultFieldValue, ControlError> {
     let vault = open_vault(state, caller)?;
+    let asked_field = match wanted {
+        Released::Field(field) => (*field).to_owned(),
+        Released::Previous(number) => format!("previous password {number}"),
+    };
+    let asked_field = asked_field.as_str();
     let refuse = |item: &str, item_id: Option<&str>, field: &str, refusal: Refusal| {
         state.audit.record(AuditEvent {
             reason: Some(refusal.reason.to_owned()),
@@ -384,6 +420,16 @@ pub(crate) fn get(
     if asked_field.eq_ignore_ascii_case(PRIVATE_KEY_FIELD) {
         let refusal = Refusal::new("ssh-private-key", PRIVATE_KEY_REFUSAL.to_owned());
         return Err(refuse(asked_item, None, PRIVATE_KEY_FIELD, refusal));
+    }
+
+    if matches!(wanted, Released::Previous(_)) && vault.kind == chaveiro_proto::VaultKind::Keepass {
+        let refusal = Refusal::new(
+            "unsupported-source",
+            "(vault history show): expected a vault on a server | received: a KeePass \
+             database, whose history holds whole versions: restore one to read it"
+                .to_owned(),
+        );
+        return Err(refuse(asked_item, None, asked_field, refusal));
     }
 
     // Set when the master password was typed already: it is the approval.
@@ -417,7 +463,10 @@ pub(crate) fn get(
                 vault,
                 caller,
                 asked_item,
-                &label_of_asked_field(asked_field),
+                &match wanted {
+                    Released::Field(field) => label_of_asked_field(field),
+                    Released::Previous(_) => asked_field.to_owned(),
+                },
                 prompt::Ask::MasterPassword,
             );
             if outcome != QuestionOutcome::Accepted {
@@ -449,13 +498,44 @@ pub(crate) fn get(
     let item = find_item(&items, asked_item)
         .map_err(|refusal| refuse(asked_item, None, asked_field, refusal))?;
     let name = shown_name(item);
-    let field = find_field(item, asked_field)
-        .map_err(|refusal| refuse(name, Some(&item.id), asked_field, refusal))?;
-    // A field that holds nothing is refused before the gate asks: a dialog that leads
-    // to "none stored" asks the user for nothing. The list says as much already.
-    if !is_filled(item, field.field) {
-        return Err(refuse(name, Some(&item.id), &field.name, absent_field(name, &field.name)));
-    }
+    let field = match wanted {
+        Released::Field(_) => {
+            let field = find_field(item, asked_field)
+                .map_err(|refusal| refuse(name, Some(&item.id), asked_field, refusal))?;
+            // A field that holds nothing is refused before the gate asks: a dialog that
+            // leads to "none stored" asks the user for nothing. The list says as much
+            // already.
+            if !is_filled(item, field.field) {
+                let refusal = absent_field(name, &field.name);
+                return Err(refuse(name, Some(&item.id), &field.name, refusal));
+            }
+            field
+        }
+        Released::Previous(number) => {
+            let kept = vault.service.password_history(&item.id).map_err(|error| {
+                let refusal = Refusal::new("unavailable", error.to_string());
+                refuse(name, Some(&item.id), asked_field, refusal)
+            })?;
+            let entry = usize::try_from(*number).unwrap_or(usize::MAX);
+            if *number == 0 || entry > kept.len() {
+                let refusal = Refusal::new(
+                    "unknown-version",
+                    format!(
+                        "(vault item {name:?}): expected a history entry from 1 to {} | \
+                         received: {number}",
+                        kept.len()
+                    ),
+                );
+                return Err(refuse(name, Some(&item.id), asked_field, refusal));
+            }
+            // Gated and recorded as the password is.
+            FoundField {
+                field: ItemField::Secret(SecretField::Password),
+                name: asked_field.to_owned(),
+                label: asked_field.to_owned(),
+            }
+        }
+    };
     let event = |outcome| reveal_event(caller, outcome, name, Some(&item.id), &field.name);
 
     let approval = match approved_with {
@@ -526,7 +606,12 @@ pub(crate) fn get(
         ItemField::Uris => Ok(plain_value(Some(item.uris.join("\n")))),
         ItemField::PublicKey => Ok(plain_value(item.public_key.clone())),
         ItemField::Fingerprint => Ok(plain_value(item.fingerprint.clone())),
-        ItemField::Secret(secret) => vault.service.reveal(&item.id, secret, unix_now()),
+        ItemField::Secret(secret) => match wanted {
+            Released::Previous(number) => {
+                vault.service.previous_password(&item.id, *number).map(Some)
+            }
+            Released::Field(_) => vault.service.reveal(&item.id, secret, unix_now()),
+        },
     };
     let revealed = match revealed {
         Ok(Some(revealed)) => revealed,

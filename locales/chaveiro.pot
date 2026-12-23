@@ -164,6 +164,10 @@ msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffe
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Release a password an item of a server vault had before, as vault get\nreleases one; takes --copy and --show"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Bring an earlier version back; the item as it is now goes into its\nhistory, and the agent asks first"
 msgstr ""
 

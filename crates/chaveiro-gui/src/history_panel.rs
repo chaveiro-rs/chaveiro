@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The history panel of a KeePass entry: the earlier versions the agent lists, with when
-//! each was saved and which fields it differs in, and the one change the window makes to
-//! them (bringing a version back). Field names only: a version's values never reach the
-//! window, so a password that was changed away stays out of it.
+//! The history panel of an item: the earlier versions the agent lists, with when each was
+//! saved and which fields it differs in. For a KeePass entry the window makes one change
+//! to them (bringing a version back); for an item of a server vault, whose versions are
+//! its earlier passwords, it copies one. The list holds field names only, so a password
+//! that was changed away stays out of the window.
 
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -38,6 +39,8 @@ pub struct HistoryGates {
     /// A restore may start now: the source takes writes, the agent knows the request, and
     /// no form is open and nothing waits for a dialog.
     pub can_restore: bool,
+    /// The vault is an account on a server, whose entries are earlier passwords.
+    pub server: bool,
 }
 
 /// The panel's state. See the [module documentation](self).
@@ -54,6 +57,8 @@ pub struct HistoryPanel {
     /// The version selected, as an index of `versions`.
     selected: Option<usize>,
     writing: Option<HistoryWriting>,
+    /// A copy waits for the agent, and maybe for its dialog.
+    copying: bool,
     utc_offsets: Arc<dyn UtcOffsets>,
 }
 
@@ -89,6 +94,7 @@ impl HistoryPanel {
             versions: Vec::new(),
             selected: None,
             writing: None,
+            copying: false,
             utc_offsets,
         }
     }
@@ -125,6 +131,7 @@ impl HistoryPanel {
         self.selected = None;
         self.problem = None;
         self.loading = true;
+        self.copying = false;
     }
 
     /// Closes the panel. A restore that waits for its dialog keeps the panel's record of it
@@ -142,6 +149,22 @@ impl HistoryPanel {
     pub fn forget(&mut self) {
         self.close();
         self.writing = None;
+        self.copying = false;
+    }
+
+    /// The entry to copy and its item's id, unless a copy waits already.
+    pub fn start_copy(&mut self) -> Option<(String, u32)> {
+        if self.copying {
+            return None;
+        }
+        let wanted = (self.item_id()?.to_owned(), self.selected_number()?);
+        self.copying = true;
+        Some(wanted)
+    }
+
+    /// The copy was answered.
+    pub fn copy_ended(&mut self) {
+        self.copying = false;
     }
 
     /// Notes that the list is being read again.
@@ -206,7 +229,8 @@ impl HistoryPanel {
     pub fn view(&self, gates: HistoryGates) -> HistoryView {
         let offered = gates.can_open;
         if !self.open {
-            return HistoryView { offered, ..HistoryView::default() };
+            // Where the button goes depends on the kind of vault.
+            return HistoryView { offered, server: gates.server, ..HistoryView::default() };
         }
         let item_name = self.item.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
         let can_restore = gates.can_restore && self.restorable().is_some();
@@ -238,6 +262,8 @@ impl HistoryPanel {
             restore_offered: gates.restore_offered,
             can_restore,
             restore_note,
+            server: gates.server,
+            can_copy: gates.server && self.selected.is_some() && !self.copying,
         }
     }
 
@@ -302,7 +328,7 @@ mod tests {
     }
 
     const ALLOWED: HistoryGates =
-        HistoryGates { can_open: true, restore_offered: true, can_restore: true };
+        HistoryGates { can_open: true, restore_offered: true, can_restore: true, server: false };
 
     #[test]
     fn a_closed_panel_shows_only_whether_it_is_offered() {
@@ -337,6 +363,28 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_panel_of_a_server_item_says_so_for_the_button() {
+        let gates = HistoryGates { can_open: true, server: true, ..HistoryGates::default() };
+        let view = HistoryPanel::default().view(gates);
+        assert!(view.offered && view.server, "(closed, server): received: {view:?}");
+    }
+
+    #[test]
+    fn a_server_item_copies_the_selected_entry_one_at_a_time() {
+        let gates = HistoryGates { can_open: true, server: true, ..HistoryGates::default() };
+        let mut panel = open_with(vec![version(1, None, vec![VaultHistoryField::Password])]);
+        assert!(!panel.view(gates).can_copy, "(nothing selected): expected no copy");
+        assert_eq!(panel.start_copy(), None);
+        panel.select(0);
+        assert!(panel.view(gates).can_copy && panel.view(gates).server);
+        assert_eq!(panel.start_copy(), Some(("id-1".to_owned(), 1)));
+        assert!(!panel.view(gates).can_copy, "(copy waiting): expected no second copy");
+        assert_eq!(panel.start_copy(), None);
+        panel.copy_ended();
+        assert!(panel.view(gates).can_copy);
+    }
+
+    #[test]
     fn an_empty_list_says_the_item_has_no_versions() {
         let panel = open_with(Vec::new());
         assert_eq!(panel.view(ALLOWED).empty_text, "Intranet has no earlier versions.");
@@ -364,11 +412,7 @@ mod tests {
         assert!(view.restore_note.contains("nothing to restore"), "{view:?}");
         panel.select(0);
         assert!(panel.view(ALLOWED).can_restore);
-        assert!(
-            !panel
-                .view(HistoryGates { can_open: true, restore_offered: true, can_restore: false })
-                .can_restore
-        );
+        assert!(!panel.view(HistoryGates { can_restore: false, ..ALLOWED }).can_restore);
         panel.write_started(HistoryWriting { write: 3, number: 1, item: "Intranet".into() });
         assert!(!panel.view(ALLOWED).can_restore, "(dialog up): expected no second restore");
     }

@@ -620,7 +620,7 @@ pub fn fetch_field_to_copy<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<FieldToCopy, Failure> {
-    let Command::VaultGet { item, field, copy: true, .. } = command else {
+    let Command::VaultGet { item, field, copy: true, previous, .. } = command else {
         return Err(Failure::NotForTheDaemon);
     };
     let offers_terminal = terminal.is_some();
@@ -630,7 +630,7 @@ pub fn fetch_field_to_copy<S: Read + Write + Sync>(
     if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
         notice(unlock_notice());
     }
-    let request = Request::VaultGet { item: item.clone(), field: field.clone(), prompt: true };
+    let request = release_request(item, field, *previous);
     match send(client, &request, terminal)? {
         Response::VaultField(released) => {
             let released = ReleasedField::pin(released);
@@ -1365,6 +1365,16 @@ fn history_request(command: &Command) -> Option<(Request, render::HistoryChange)
     })
 }
 
+/// The request that releases `field` of `item`, or entry `previous` of its password
+/// history.
+fn release_request(item: &str, field: &str, previous: Option<u32>) -> Request {
+    let (item, field) = (item.to_owned(), field.to_owned());
+    match previous {
+        Some(number) => Request::VaultHistoryPassword { item, number, prompt: true },
+        None => Request::VaultGet { item, field, prompt: true },
+    }
+}
+
 /// The request a folder write command sends, and what its answer is about; `None` for any
 /// other command.
 fn folder_request(command: &Command) -> Option<(Request, render::FolderChange)> {
@@ -1597,9 +1607,9 @@ pub fn execute<S: Read + Write + Sync>(
         // The field goes to the clipboard, not to the text this returns: see
         // `fetch_field_to_copy`.
         Command::VaultGet { copy: true, .. } => return Err(Failure::NotForTheDaemon),
-        Command::VaultGet { item, field, .. } => {
+        Command::VaultGet { item, field, previous, .. } => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
-            Request::VaultGet { item: item.clone(), field: field.clone(), prompt: true }
+            release_request(item, field, *previous)
         }
         // The agent lists every folder; `--trash` picks among them here.
         Command::VaultFolderList { .. } => {
@@ -2469,6 +2479,7 @@ mod tests {
             field: field.into(),
             copy: false,
             show: false,
+            previous: None,
         };
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
 
@@ -2616,7 +2627,7 @@ mod tests {
     }
 
     fn vault_get_of(field: &str, copy: bool, show: bool) -> Command {
-        Command::VaultGet { item: "GitHub".into(), field: field.into(), copy, show }
+        Command::VaultGet { item: "GitHub".into(), field: field.into(), copy, show, previous: None }
     }
 
     #[test]
@@ -5483,6 +5494,7 @@ mod tests {
             field: "totp".into(),
             copy: false,
             show: false,
+            previous: None,
         };
         let counts = [(1, "mais 1 segundo."), (2, "mais 2 segundos."), (30, "mais 30 segundos.")];
         for (seconds, expected) in counts {
@@ -5505,6 +5517,7 @@ mod tests {
             field: "totp".into(),
             copy: false,
             show: false,
+            previous: None,
         };
         let printed = |language| {
             let code = sample_field("totp", "492039", Some(17));

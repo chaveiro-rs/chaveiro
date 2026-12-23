@@ -18,8 +18,10 @@
 //! A version is named by its number, 1 for the oldest, which [`index_of`] turns into the
 //! editor's own index in this one place.
 //!
-//! Only a KeePass database keeps history this way. A Bitwarden item's revisions are not
-//! readable from here, so these requests say so rather than do nothing.
+//! Only a KeePass database keeps whole versions. An account on a server keeps the
+//! passwords that were replaced, which the listing gives as versions that differ in the
+//! password; a value is released by `vault-history-password` alone, and restoring or
+//! removing one is refused.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -103,7 +105,6 @@ pub(crate) fn list(
     prompt: bool,
 ) -> Result<VaultHistory, ControlError> {
     let vault = open_vault(state, caller)?;
-    check_keepass(vault, "vault history", &ITEM_HISTORY).map_err(Refusal::into_error)?;
     match vault.service.state() {
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list the history")),
         VaultState::Locked { .. } if !prompt => {
@@ -127,20 +128,30 @@ pub(crate) fn list(
         .items_matching(false, &may_be_named(item))
         .map_err(|error| ControlError::new(ErrorCode::Failed, error.to_string()))?;
     let found = find_item(&items, item).map_err(Refusal::into_error)?;
-    let versions = vault
-        .service
-        .history(&found.id)
-        .map_err(|error| ControlError::new(ErrorCode::Failed, error.to_string()))?;
+    let failed = |error: String| ControlError::new(ErrorCode::Failed, error);
+    let versions = if vault.kind == chaveiro_proto::VaultKind::Keepass {
+        let versions =
+            vault.service.history(&found.id).map_err(|error| failed(error.to_string()))?;
+        versions
+            .into_iter()
+            .map(|version| (version.saved.and_then(rfc3339_of), version.differs))
+            .collect::<Vec<_>>()
+    } else {
+        // A server keeps the secrets that were replaced, not versions.
+        let dates =
+            vault.service.password_history(&found.id).map_err(|error| failed(error.to_string()))?;
+        dates.into_iter().map(|date| (date, vec![VaultHistoryField::Password])).collect()
+    };
     Ok(VaultHistory {
         id: found.id.clone(),
         item: shown_name(found).to_owned(),
         versions: versions
-            .iter()
+            .into_iter()
             .enumerate()
-            .map(|(index, version)| VaultHistoryVersion {
+            .map(|(index, (saved, differs))| VaultHistoryVersion {
                 number: number_of(index),
-                saved: version.saved.and_then(rfc3339_of),
-                differs: version.differs.clone(),
+                saved,
+                differs,
             })
             .collect(),
     })

@@ -609,6 +609,21 @@ impl VaultAccount for ClientAccount {
         }
     }
 
+    fn password_history(&self, item_id: &str) -> Result<Vec<Option<String>>, VaultError> {
+        let vault = self.account.vault().ok_or_else(|| locked("password history"))?;
+        vault
+            .password_history_dates(item_id)
+            .map_err(|error| VaultError::Unavailable(error.to_string()))
+    }
+
+    fn previous_password(&self, item_id: &str, number: u32) -> Result<RevealedSecret, VaultError> {
+        let vault = self.account.vault().ok_or_else(|| locked("password history"))?;
+        vault
+            .previous_password(item_id, number)
+            .map(|value| RevealedSecret { value, seconds_remaining: None })
+            .map_err(|error| VaultError::Unavailable(error.to_string()))
+    }
+
     fn login_capability(&mut self) -> Option<&mut dyn VaultLogin> {
         Some(self)
     }

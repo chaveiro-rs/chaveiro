@@ -193,7 +193,9 @@ chaveiro vault folder restore <folder>
                              Bring a folder back from the recycle bin
 chaveiro vault trash empty   Delete everything in a KeePass database's recycle bin for good
 chaveiro vault history <item>
-                             List the earlier versions of a KeePass entry
+                             List the earlier versions of an item
+chaveiro vault history show <item> <number>
+                             Release a password a server item had before
 chaveiro vault history restore <item> <number>
                              Bring an earlier version back
 chaveiro vault history remove <item> [<number>]
@@ -1537,6 +1539,19 @@ name is shared by two folders of the other vault), `move-in-progress`,
 `changed-while-asked`, `target-unanswered` (the other vault may hold a copy),
 `read-back-mismatch`, `source-changed`, `source-gone` and `source-not-removed`. A merge
 adds `not-mergeable`, `invalid-pick` and `conflict`.
+
+#### Earlier passwords of a server item
+
+On a Bitwarden account, `vault history <item>` lists the item's password history: the
+passwords an edit replaced, oldest first, with when each was replaced. The servers and
+clients keep the five newest. A value of a hidden custom field that was replaced is in the
+same history, as `name: value`.
+
+`vault history show <item> <number>` releases one, behind the same gate as
+`vault get <item> password`, with the same `--copy` and `--show`, and the audit log records
+it as `previous password <number>`. An item with the master password re-prompt asks for the
+password. `restore` and `remove` are for KeePass databases only, and `show` is for a server
+vault only: a KeePass version is a whole entry, and restoring it is the way to read it.
 
 The password is never an option's value. `vault add` asks for it twice without echo,
 `--secrets-stdin` reads it from standard input with the other secrets (see below),
