@@ -363,12 +363,39 @@ pub(crate) fn approve_loosening(
     config: &Config,
     prompter: PrompterCounts,
 ) -> LooseningVerdict {
+    ask_loosening(state, caller, config, prompter, Asking::Reload)
+}
+
+/// [`approve_loosening`] for the first vault of a configuration that names none: the same
+/// question and proof, worded as the setup the user asked for and not as an edit of theirs.
+pub(crate) fn approve_first_vault(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    config: &Config,
+) -> LooseningVerdict {
+    ask_loosening(state, caller, config, PrompterCounts::No, Asking::FirstVault)
+}
+
+/// What the dialog of a loosening configuration is about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    Reload,
+    FirstVault,
+}
+
+fn ask_loosening(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    config: &Config,
+    prompter: PrompterCounts,
+    asking: Asking,
+) -> LooseningVerdict {
     let loosening = Loosening::of(state, config, prompter);
     if loosening.is_empty() {
         return LooseningVerdict::Nothing;
     }
     let proof = Proof::for_reload(state, &loosening);
-    let outcome = ask_about_reload(state, caller, &loosening, &proof);
+    let outcome = ask_about_reload(state, caller, &loosening, &proof, asking);
     LooseningVerdict::Asked(LooseningAsked {
         outcome,
         approval: proof.approval(),
@@ -398,6 +425,7 @@ fn ask_about_reload(
     caller: &Caller<'_>,
     loosening: &Loosening,
     proof: &Proof<'_>,
+    asking: Asking,
 ) -> QuestionOutcome {
     let wire = |change: &PolicyChange| prompt::PolicyChange {
         setting: change.setting.as_str().to_owned(),
@@ -437,6 +465,7 @@ fn ask_about_reload(
                 Proof::Passphrase(_, key) => Some(key.entry.name.clone()),
                 Proof::MasterPassword(_) | Proof::Click => None,
             },
+            first_vault: asking == Asking::FirstVault,
         },
         origin: prompt::Origin::Local,
         process: caller.requester.process.clone(),

@@ -2053,8 +2053,8 @@ approve the source with `chaveiro reload`, which shows the whole file.
 The window's setup form and `chaveiro vault keepass create --save` ask the agent to add the
 first vault. The agent does it only when the configuration it loaded names none and it
 holds none. It adds `[vault]` at the end of the file it loaded, refusing a file edited
-since, and opens the dialog of a reload that adds a vault, which names the server or the
-database. Nothing is written unless you approve. With no vault to log in to there is no
+since, and asks as a reload that adds a vault does, in a dialog titled "Set up this vault?"
+that names the server or the database. Nothing is written unless you approve. With no vault to log in to there is no
 master password to prove it with, so the dialog takes a click, as `chaveiro reload` does
 for the same change. Approving it approves the source: the login that follows does not warn
 about it. A server or path you did not type is therefore one to deny. The agent then opens
