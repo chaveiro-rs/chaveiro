@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "base64",
  "chaveiro-agent",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-agent"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "base64",
  "chaveiro-core",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-clipboard"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "arboard",
  "objc2-app-kit 0.3.2",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-core"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "aes-gcm",
  "chaveiro-i18n",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-gui"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chaveiro-clipboard",
  "chaveiro-core",
@@ -935,14 +935,14 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-i18n"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "sys-locale",
 ]
 
 [[package]]
 name = "chaveiro-kdbx"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "aes",
  "argon2",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-passgen"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "rand_core",
  "zeroize",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-peercred"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-platform"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chaveiro-core",
  "chaveiro-peercred",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-prompt"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "base64",
  "chaveiro-core",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-prompt-proto"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chaveiro-test-alloc",
  "serde",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-proto"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chaveiro-core",
  "chaveiro-prompt-proto",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-session"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-ssh"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "aes",
  "base64",
@@ -1066,18 +1066,18 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-ssh-parse"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 
 [[package]]
 name = "chaveiro-test-alloc"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "chaveiro-totp"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "hmac",
  "sha1",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-update"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chaveiro-core",
  "chaveiro-platform",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-vault"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "chaveiro-wsl"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chaveiro-core",
  "chaveiro-peercred",
