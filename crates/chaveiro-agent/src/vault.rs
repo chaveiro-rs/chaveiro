@@ -2099,8 +2099,9 @@ pub trait VaultQuickUnlocking {
     fn start_enable_quick_unlock(&mut self) -> Result<QuickUnlockEnrolment, QuickUnlockFailure>;
 
     /// Stores what the enrolment of [`VaultQuickUnlocking::start_enable_quick_unlock`] made. An
-    /// account that changed since the start is [`QuickUnlockFailure::Superseded`], with
-    /// nothing stored.
+    /// account that was locked, unlocked or logged in or out since the start is
+    /// [`QuickUnlockFailure::Superseded`], with nothing stored. A sync in between is not
+    /// such a change: one ends while the dialogs are open.
     fn finish_enable_quick_unlock(
         &mut self,
         enrolled: QuickUnlockHandoff,
@@ -4625,6 +4626,8 @@ pub(crate) mod tests {
         /// Counts what happened to the vault on the device: a sync started before the
         /// latest of them comes too late.
         generation: u32,
+        /// The syncs among those: an enrolment outlives a sync, as on the real account.
+        syncs_applied: u32,
         /// Counts logouts: a login started before the latest one is refused.
         logouts: u32,
         /// What a typed password is derived with; without one the derivation ends at once.
@@ -5263,6 +5266,7 @@ pub(crate) mod tests {
                 api_key_account: None,
                 token_store_problem: None,
                 generation: 0,
+                syncs_applied: 0,
                 logouts: 0,
                 kdf: None,
                 quick_unlock_enrolled: false,
@@ -6066,6 +6070,7 @@ pub(crate) mod tests {
                         self.items = items;
                     }
                     self.generation += 1;
+                    self.syncs_applied += 1;
                     Ok(self.warnings(fetched.kdf_changed))
                 }
                 Err(failure) => {
@@ -6613,7 +6618,7 @@ pub(crate) mod tests {
                         .into(),
                 ));
             }
-            let generation = self.generation;
+            let generation = self.generation - self.syncs_applied;
             Ok(QuickUnlockEnrolment {
                 challenge: FAKE_CHALLENGE,
                 enrol: Box::new(move |password, provider, context| {
@@ -6634,7 +6639,7 @@ pub(crate) mod tests {
         ) -> Result<(), QuickUnlockFailure> {
             let FakeEnrolment { generation } =
                 enrolled.into_inner().expect("the fake's own enrolment");
-            if generation != self.generation {
+            if generation != self.generation - self.syncs_applied {
                 return Err(QuickUnlockFailure::Superseded(
                     "(enable quick unlock result): expected the account unchanged since the \
                      prompt | received: changed; nothing stored"
@@ -6844,6 +6849,17 @@ pub(crate) mod tests {
             service.start_quick_unlock(&limits).unwrap().is_none(),
             "(unlocked): expected nothing to start"
         );
+    }
+
+    #[test]
+    fn a_sync_while_an_enrolment_is_pending_leaves_it_to_be_stored() {
+        let provider = chaveiro_vault::account::FakeQuickUnlockProvider::new();
+        let (service, _changes) = service(FakeVaultAccount::locked().already_unlocked());
+        let mut pending = service.start_enable_quick_unlock().unwrap();
+        // The daemon's sync after an unlock ends while the dialogs are open.
+        service.sync().unwrap();
+        let finished = pending.finish(MASTER_PASSWORD, &provider, &quick_context());
+        assert_eq!(finished, Ok(()), "(after a sync): expected the enrolment stored");
     }
 
     #[test]

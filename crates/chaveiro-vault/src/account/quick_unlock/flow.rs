@@ -95,7 +95,7 @@ impl QuickUnlockTicket {
 
 /// Turning quick unlock on, started: for [`EnableQuickUnlockTicket::enrol`].
 pub struct EnableQuickUnlockTicket {
-    generation: u64,
+    enrolment_generation: u64,
     index: CacheIndex,
     challenge: [u8; CHALLENGE_LEN],
 }
@@ -109,7 +109,7 @@ impl std::fmt::Debug for EnableQuickUnlockTicket {
 /// A new system credential and the user key it will seal, for
 /// [`Account::finish_enable_quick_unlock`]. Wiped when dropped.
 pub struct EnabledQuickUnlock {
-    generation: u64,
+    enrolment_generation: u64,
     binding: [u8; 32],
     enrolment: QuickUnlockEnrolment,
 }
@@ -150,7 +150,7 @@ impl EnableQuickUnlockTicket {
         let enrolment = QuickUnlockEnrolment::enrol(provider, self.challenge, context, user_key)
             .map_err(|error| provider_failure(&error))?;
         Ok(EnabledQuickUnlock {
-            generation: self.generation,
+            enrolment_generation: self.enrolment_generation,
             binding: account_binding(&self.index),
             enrolment,
         })
@@ -191,21 +191,28 @@ where
             .ok_or_else(|| self.wrong_state("enable quick unlock", "locked or unlocked"))?
             .clone();
         let challenge = QuickUnlockEnrolment::new_challenge(&mut self.rng);
-        Ok(EnableQuickUnlockTicket { generation: self.generation, index, challenge })
+        let enrolment_generation = self.enrolment_generation;
+        Ok(EnableQuickUnlockTicket { enrolment_generation, index, challenge })
     }
 
     /// Stores the envelope and the password record of an enrolment, dated now. Works on a
     /// locked or an unlocked account; replaces any earlier envelope.
     ///
     /// # Errors
-    /// [`QuickUnlockError::Superseded`] when the account changed since the start, with
-    /// nothing stored; token store failures.
+    /// [`QuickUnlockError::Superseded`], with nothing stored, when since the start the
+    /// account was locked, unlocked, logged in or out, lost its session, had quick unlock
+    /// turned off, or a sync brought other key settings; token store failures.
     pub fn finish_enable_quick_unlock(
         &mut self,
         enabled: EnabledQuickUnlock,
     ) -> Result<(), AccountError> {
-        let EnabledQuickUnlock { generation, binding, enrolment } = enabled;
-        self.require_generation(generation)?;
+        let EnabledQuickUnlock { enrolment_generation, binding, enrolment } = enabled;
+        // A sync can change the key settings, and the password was proved against the ones
+        // at the start: the envelope would never open.
+        let current = self.cached_index().map(account_binding);
+        if self.enrolment_generation != enrolment_generation || current != Some(binding) {
+            return Err(self.superseded());
+        }
         let now = self.clock.now_unix();
         QuickUnlockEntries::new(&self.tokens).store_enrolment(
             &enrolment,
@@ -382,6 +389,7 @@ where
         provider: &dyn QuickUnlockKeyProvider,
     ) -> Result<(), AccountError> {
         self.generation = next_generation();
+        self.enrolment_generation = next_generation();
         let deleted = QuickUnlockEntries::new(&self.tokens).delete_entries();
         provider.forget();
         Ok(deleted?)
@@ -424,10 +432,15 @@ where
         if self.generation == generation {
             return Ok(());
         }
-        Err(QuickUnlockError::Superseded {
+        Err(self.superseded())
+    }
+
+    /// The refusal of a result whose start saw another account than this one.
+    fn superseded(&self) -> AccountError {
+        QuickUnlockError::Superseded {
             received: format!("the account {}, changed since", self.state.name()),
         }
-        .into())
+        .into()
     }
 
     /// The account's error for what the entries refused, deleting the envelope and its

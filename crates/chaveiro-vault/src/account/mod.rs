@@ -667,6 +667,10 @@ pub struct Account<T, S, C, R> {
     /// Changes, to a value unique in the process, whenever the state or the stored session
     /// does. A sync result fetched under another generation is stale.
     generation: u64,
+    /// Changes where `generation` does, except at a sync and a token renewal, which can
+    /// end while the dialogs of a quick unlock enrolment are open: an enrolment started
+    /// before a change is refused.
+    enrolment_generation: u64,
     /// Changes whenever the stored session is written or deleted. A stale sync result
     /// whose session is still the stored one may keep the tokens it renewed.
     session_generation: u64,
@@ -774,6 +778,7 @@ where
             token_store_problem,
             logout_generation: next_generation(),
             generation: next_generation(),
+            enrolment_generation: next_generation(),
             session_generation: next_generation(),
             quick_unlock_forget: None,
         })
@@ -1160,6 +1165,7 @@ where
         self.state = match state {
             State::Unlocked { index, login_required, .. } => {
                 self.generation = next_generation();
+                self.enrolment_generation = next_generation();
                 State::Locked { index, login_required }
             }
             other => other,
@@ -1371,7 +1377,9 @@ where
         check_security_state(known_security_state, account.security_state())?;
         let (index, vault) =
             self.replace_cache(sync, bytes, account, kdf_record, salt, wrapped_user_key)?;
-        self.set_state(State::Unlocked { index, vault: Box::new(vault), login_required: false });
+        // Not `set_state`: the same unlock of the same account, so an enrolment stays good.
+        self.state = State::Unlocked { index, vault: Box::new(vault), login_required: false };
+        self.generation = next_generation();
         Ok(Report { warnings: kdf_warnings(kdf, kdf_changed) })
     }
 
@@ -1473,10 +1481,12 @@ where
         Ok((index, vault))
     }
 
-    /// Replaces the state; any sync fetched before is stale from now on.
+    /// Replaces the state; any sync fetched or enrolment started before is stale from now
+    /// on.
     fn set_state(&mut self, state: State) {
         self.state = state;
         self.generation = next_generation();
+        self.enrolment_generation = next_generation();
     }
 
     fn save_session(&mut self, session: &Session) -> Result<(), AccountError> {
@@ -1489,6 +1499,7 @@ where
     /// Deletes the session and marks the account as needing a login.
     fn end_session(&mut self, reason: &str) -> AccountError {
         self.generation = next_generation();
+        self.enrolment_generation = next_generation();
         self.session_generation = next_generation();
         // The session is unusable anyway; a store that fails to delete it changes nothing.
         let _ = self.tokens.delete(SESSION);
@@ -1512,6 +1523,7 @@ where
         {
             *login_required = true;
             self.generation = next_generation();
+            self.enrolment_generation = next_generation();
         }
     }
 
