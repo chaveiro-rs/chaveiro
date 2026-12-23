@@ -3732,7 +3732,8 @@ impl AppModel {
                     Job::Sync => Some(Notice::passing(Tone::Good, tr!("Synced."), now)),
                     _ => None,
                 };
-                if *job == Job::Sync && self.unlocked() {
+                // A login over an open vault replaces the offline copy too.
+                if matches!(job, Job::Sync | Job::Login { .. }) && self.unlocked() {
                     // Fresh items, whatever the poll noticed.
                     self.items_loading = true;
                     self.items_synced_seconds_ago = vault.synced_seconds_ago;
@@ -4393,7 +4394,9 @@ impl AppModel {
             return Vec::new();
         }
         let email = Some(email.trim().to_owned()).filter(|email| !email.is_empty());
-        if self.ask_email && email.is_none() {
+        // Only the logged out screen has a field for it: a locked or unlocked vault holds an
+        // account, which the agent logs in to again.
+        if self.ask_email && email.is_none() && self.vault_state() == Some(VaultState::LoggedOut) {
             self.vault_notice =
                 Some(Notice::lasting(Tone::Caution, tr!("Type the account's email first.")));
             return Vec::new();
@@ -4768,6 +4771,7 @@ impl AppModel {
             _ => FooterLine::default(),
         };
         let mut problems: Vec<(String, String)> = Vec::new();
+        let mut relogin = None;
         if let (Connection::Up, Some(status)) = (&self.connection, &self.status) {
             if !status.prompter_available {
                 problems.push((
@@ -4789,6 +4793,10 @@ impl AppModel {
                         tr!("The server wants a new login before it syncs again.")
                     };
                     problems.push(("vault".to_owned(), words.to_owned()));
+                    // A logged out vault has its own screen with a login form.
+                    if vault.state != VaultState::LoggedOut && self.offers().login() {
+                        relogin = Some(words.to_owned());
+                    }
                 } else if let Some(problem) = &vault.sync_problem {
                     // For a file: why its latest change was not read.
                     problems.push(("sync".to_owned(), problem.clone()));
@@ -4802,7 +4810,7 @@ impl AppModel {
                 (problem.subject.clone(), message)
             }));
         }
-        FooterView { agent, vault, problems }
+        FooterView { agent, vault, problems, relogin }
     }
 
     fn vault_view(&self, now: Instant) -> VaultView {

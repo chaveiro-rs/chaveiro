@@ -264,6 +264,8 @@ export global App {
     in property <string> vault-detail;
     in property <Tone> vault-tone;
     in property <[Problem]> problems;
+    // Why the server wants a new login, while the window offers one; empty otherwise.
+    in property <string> relogin;
 
     in property <Screen> screen;
     in property <string> heading;

@@ -2910,7 +2910,7 @@ msgstr ""
 msgid "Log in as {account}"
 msgstr ""
 
-#: crates/chaveiro-gui/src/words.rs crates/chaveiro-gui/ui/vault.slint
+#: crates/chaveiro-gui/src/words.rs crates/chaveiro-gui/ui/app.slint crates/chaveiro-gui/ui/vault.slint
 msgid "Log in"
 msgstr ""
 

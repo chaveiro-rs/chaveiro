@@ -462,6 +462,26 @@ mod tests {
     }
 
     #[test]
+    fn a_login_withdrawn_over_an_open_vault_leaves_it_open() {
+        let sandbox = Sandbox::new("login-over-open", VAULT_SECTION);
+        let account = FakeVaultAccount::locked().already_unlocked().with_login_required();
+        let daemon = start_with_vault(&sandbox, "deny", account);
+        let state = daemon.state();
+        let requester = Requester::default();
+        let caller = client_caller(&requester);
+
+        let error = login(state, &caller, None, false).unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::NotApproved, "received: {error}");
+        let after = state.vault_for(None).unwrap().service.state();
+        assert_eq!(
+            after,
+            VaultState::Unlocked { email: "ana@example.com".into(), login_required: true },
+            "(vault after a cancelled login): expected it as it was | received: {after:?}"
+        );
+    }
+
+    #[test]
     fn a_code_loses_its_blanks_and_a_password_keeps_them() {
         assert_eq!(typed(&response(Some(" 246 813\t")), true).as_str(), "246813");
         assert_eq!(typed(&response(Some(" open sesame ")), false).as_str(), " open sesame ");

@@ -75,6 +75,8 @@ pub struct FooterView {
     pub vault: FooterLine,
     /// What the daemon reports as not working: subject and message.
     pub problems: Vec<(String, String)>,
+    /// Why the server wants a new login, when the window offers one over the offline copy.
+    pub relogin: Option<String>,
 }
 
 /// Which vault screen is up.

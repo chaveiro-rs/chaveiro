@@ -68,6 +68,11 @@ agent reports something not working (a sync that failed, a key file it cannot re
 to show its dialog). Clicking that line lists them. The list also carries the vault's key
 derivation warnings, under `kdf`, as `chaveiro vault` shows them.
 
+When the server ended the session of a vault that is locked or unlocked, the problem says it
+wants a new login before it syncs again, and a **Log in** button stands under the problems
+line. It asks for the master password in the agent's dialog, as the logged-out screen does,
+and keeps the offline copy. Cancelling the dialog leaves the vault as it was.
+
 When an update replaced the agent's program while it ran, the agent's line in that footer
 says "Update installed, restart needed". It is not in the problems list: the agent works,
 and a restart (`chaveiro stop`, then start `chaveiro-agent`) loads the new version.

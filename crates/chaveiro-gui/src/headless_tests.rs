@@ -484,7 +484,7 @@ fn walk_for(name: &str) -> Option<Vec<Step>> {
         "vault" => Some(typed_walk()),
         // The forms of the other kinds are not offered; the login ones are.
         "large" | "policy-denied" | "sync-problem" | "write-denied" | "old-item-types"
-        | "certificates" | "update-available" => Some(UNLOCKED_WALK.to_vec()),
+        | "certificates" | "update-available" | "login-required" => Some(UNLOCKED_WALK.to_vec()),
         "old-agent" => Some(old_agent_walk()),
         "locked" => Some(closed_walk("locked", |app| app.get_screen() == ui::Screen::Locked)),
         "logged-out" => {
@@ -1843,6 +1843,7 @@ every_screen_renders_on! {
     every_screen_renders_on_large, every_screen_renders_on_large_in_portuguese => "large",
     every_screen_renders_on_locked, every_screen_renders_on_locked_in_portuguese => "locked",
     every_screen_renders_on_logged_out, every_screen_renders_on_logged_out_in_portuguese => "logged-out",
+    every_screen_renders_on_login_required, every_screen_renders_on_login_required_in_portuguese => "login-required",
     every_screen_renders_on_no_vault, every_screen_renders_on_no_vault_in_portuguese => "no-vault",
     every_screen_renders_on_old_agent, every_screen_renders_on_old_agent_in_portuguese => "old-agent",
     every_screen_renders_on_old_item_types, every_screen_renders_on_old_item_types_in_portuguese => "old-item-types",
@@ -3654,4 +3655,43 @@ fn a_window_asks_for_a_new_process_only_after_its_requests_are_answered() {
         fields[0],
         asked[0]
     );
+}
+
+/// A vault whose session the server ended offers a login beside the problem, locked or
+/// unlocked: the keyboard reaches it, and the login it starts ends the problem.
+#[test]
+fn an_ended_session_is_logged_in_to_again_by_keyboard() {
+    use chaveiro_proto::VaultState;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/login-required");
+    for state in [VaultState::Unlocked, VaultState::Locked] {
+        let daemon = FixtureDaemon::with_scenario(&directory, |scenario| {
+            scenario.vault_state = Some(state);
+            scenario.dialog_ms = 0;
+        })
+        .or_panic();
+        let window =
+            FixtureWindow::open_over(&display, "login-required".to_owned(), Arc::new(daemon))
+                .or_panic();
+        window.settle("log in offered", |app| !app.get_relogin().is_empty()).or_panic();
+        display.render(800, HEIGHT).or_panic();
+        let ui_state = window.window.global::<ui::UiState>();
+        for _ in 0..40 {
+            if ui_state.get_relogin_focused() {
+                break;
+            }
+            window.press(slint::platform::Key::Tab);
+        }
+        assert!(
+            ui_state.get_relogin_focused(),
+            "({state:?}, Tab): expected the keyboard on Log in | received: never there"
+        );
+        window.press(slint::platform::Key::Return);
+        window
+            .settle("logged in again", |app| {
+                app.get_relogin().is_empty() && app.get_screen() == ui::Screen::Unlocked
+            })
+            .or_panic();
+    }
 }
