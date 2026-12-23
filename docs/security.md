@@ -390,6 +390,25 @@ shortcuts, see nothing. It does not stop a program with
 accessibility access from reading the window's contents. Windows and Linux have no such
 switch.
 
+### Signing sessions
+
+A key with [`sign_session`](configuration.md#signing-sessions) lets one approval stand for
+hours of file signatures. The setting is off by default, bounded at 8 h so an approval does
+not carry into the next day, and turning it on or making it longer is a loosening that
+`chaveiro reload` and the policy editor ask about.
+
+While a session is in force, any program running as you that can run under the approved
+program can sign files of that namespace with that key, without a dialog: a command typed
+in that shell, a script or build it runs, a Git hook, and for an editor every extension and
+terminal of it. Malware running as you can also get code under that program, for instance
+by changing a shell's startup files or a hook before the next command runs. So a session
+means: for that long, commits and tags can be signed in your name by what runs there. It
+allows no login, no other namespace and no other key, and nothing from another origin. A
+session for a forwarded origin covers whatever the remote host sends over that connection.
+Use a separate key for commits, and end a session early with `chaveiro ssh lock`.
+
+The audit log records such a signature with the approval `sign-session`.
+
 ### After you say no
 
 One dialog is open at a time, and every other request waits behind it. A program that asks

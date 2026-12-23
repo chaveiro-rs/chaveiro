@@ -302,6 +302,7 @@ impl Approver for ProcessApprover {
             // The daemon runs a check itself only where Touch ID is.
             daemon_quick_unlock: self.bundled && cfg!(target_os = "macos"),
             vault_names: self.bundled,
+            sign_session: self.bundled,
         }
     }
 
@@ -577,6 +578,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms,
+            sign_session: None,
         };
         let mut seen = Vec::new();
         let outcome = approver.ask(&request, cancelled, &mut |response| {
@@ -641,6 +643,7 @@ mod tests {
                 quick_unlock_notice: cfg!(any(windows, target_os = "macos")),
                 daemon_quick_unlock: cfg!(target_os = "macos"),
                 vault_names: true,
+                sign_session: true,
             },
             "(bundled prompter): expected the check on Windows only"
         );
@@ -871,6 +874,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms: 10_000,
+            sign_session: None,
         }
     }
 
@@ -1028,6 +1032,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms: 10_000,
+            sign_session: None,
         };
         let mut secrets = Vec::new();
         let outcome = approver.ask(&request, &|| false, &mut |response| {
@@ -1357,6 +1362,7 @@ mod tests {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         let mut line = Vec::new();
         proto::write_message(&mut line, &answer).unwrap();
@@ -1436,6 +1442,7 @@ mod tests {
                 retention: None,
                 burst: false,
                 quick_unlock: None,
+                sign_session: false,
             };
             proto::write_message(&mut input, &answer).unwrap();
         }

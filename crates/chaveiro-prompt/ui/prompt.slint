@@ -339,6 +339,10 @@ export component PromptWindow inherits Window {
     // The same button's text while it would start Windows Hello: the dialog offers it and
     // the password field is empty. Empty when it never does.
     in property <string> burst-hello-label;
+    // The button of a signing session, empty when none is offered, and whether the approval
+    // being sent chose it.
+    in property <string> session-label;
+    out property <bool> session-chosen;
     // The muted line under the buttons: what Enter and Esc do, and while approving is held
     // back, why the buttons do not answer yet.
     in property <string> keys-hint;
@@ -545,6 +549,12 @@ export component PromptWindow inherits Window {
         root.approve(root.typed, burst);
         root.typed = "";
         root.confirmed = "";
+    }
+
+    public function submit-session() {
+        root.session-chosen = true;
+        root.submit(false);
+        root.session-chosen = false;
     }
 
     title: "Chaveiro";
@@ -945,18 +955,35 @@ export component PromptWindow inherits Window {
                 // for a row: there the burst button gets a row of its own, above the others.
                 // Both rows are always laid out, and the first is empty, with no gap, elsewhere.
                 VerticalLayout {
-                    spacing: root.burst-row-shown ? Theme.gap : 0px;
+                    spacing: root.burst-row-shown || root.session-label != "" ? Theme.gap : 0px;
 
-                    burst-row := HorizontalLayout {
-                        if root.burst-row-shown: Rectangle {
-                            horizontal-stretch: 1;
+                    // Empty when neither button has a row of its own, so that it takes
+                    // no room. A signing session says what and how long, too long to share
+                    // a row.
+                    burst-row := VerticalLayout {
+                        spacing: Theme.gap;
+
+                        if root.session-label != "": HorizontalLayout {
+                            alignment: end;
+
+                            Button {
+                                text: root.session-label;
+                                enabled: root.approve-enabled;
+                                clicked => {
+                                    root.submit-session();
+                                }
+                            }
                         }
 
-                        if root.burst-row-shown: Button {
-                            text: root.burst-text;
-                            enabled: root.approve-enabled;
-                            clicked => {
-                                root.submit(true);
+                        if root.burst-row-shown: HorizontalLayout {
+                            alignment: end;
+
+                            Button {
+                                text: root.burst-text;
+                                enabled: root.approve-enabled;
+                                clicked => {
+                                    root.submit(true);
+                                }
                             }
                         }
                     }

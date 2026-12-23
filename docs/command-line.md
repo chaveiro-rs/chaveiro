@@ -333,6 +333,10 @@ When the `chaveiro-wsl` inside a WSL distribution is not the agent's version, `s
 refused (two or more); `status --json` lists the listeners in `wsl_listeners`. See
 [Versions](wsl.md#versions).
 
+While a [signing session](configuration.md#signing-sessions) is in force, `status` lists it
+with its key, namespace, program and time left; `status --json` lists them in
+`sign_sessions`.
+
 ```console
 $ chaveiro status
 chaveiro-agent 0.1.0 · pid 79497 · up 2h 14m
@@ -1770,6 +1774,7 @@ Refused before the dialog, and checked again once you approve:
 | --- | --- |
 | `--gate`, `--retain`, `--max-retain`, `--origins`, `--relock-on`, `--prompt` | The key's [policy](configuration.md#vault-keys), saved in the item as `chaveiro.*` fields. A list is comma-separated: `--origins local,wsl`. |
 | `--burst`, `--no-burst` | The policy's `burst`. |
+| `--sign-session <time>` | The policy's [`sign_session`](configuration.md#signing-sessions): `off` or up to `8h`. |
 | `--notes <text>`, `--favorite` | The item's notes, and whether it is a favorite. |
 | `--name <name>` | The item's name (import). |
 | `--type <type>` | The key type (new). |
@@ -2163,7 +2168,7 @@ programs you run cannot change it, and carries the hash of the line before it: s
 | `outcome` | `allowed`, `denied` (you said no or did not answer), `refused` (a rule said no before you were asked), `failed` |
 | `reason` | Why, for anything but a plain success: `origin-not-allowed`, `user-denied`, `recently-denied` (refused without a dialog because you said no to the same request from the same process a few seconds before; a loop of retries leaves one such record per refusal), `timeout`, `wrong-secret`, `sha1-refused`, `agent-is-read-only`, `ssh-private-key`, `unknown-item`, `ambiguous-item`, `unknown-field`, `field-absent`, `gate-tightened` (a sync made the key's gate ask for the master password after Windows Hello unlocked the vault for the signature), `not-asked` (a client read a field on its own, such as the window's next TOTP code, and the gate or a locked vault would have opened a dialog), `config-changed` (a policy edit found the configuration file edited since the agent loaded it), `beyond-item` (a policy edit would loosen what the vault item allows), `invalid-policy`, `sources-unapproved` (a save of the window's Settings page refused before its dialog: it would approve a vault source no configuration you approved names, and the only proof at hand was a click), `unapproved-source` (an allowed `unlock` of a vault whose source, its server and account or its database, no configuration you approved names, recorded once per run at the first unlock; or a refused `login` with an API key to such a source, refused before the key is sent), for a key a device keeps `device-missing`, `device-refused`, `device-timeout`, `device-failed`, `key-changed`, `key-unavailable`, `not-ssh-data` and `on-device` ([what they mean](security.md#keys-a-device-keeps)), ... A `lock` always says why: `user` (`chaveiro ssh lock`, `vault lock`, the window's Lock), `expired` (the time to stay unlocked ran out), `idle` (the vault went unused), `screen-lock`, `suspend`, `logout`, `agent-stopped`. One lock is one record: it names the key when it locked one, and no key when it locked several. A lock that found nothing unlocked is not recorded. |
 | `detail` | What lies behind `reason` when the identifier alone cannot say: the message of a device that did not sign, such as `(security key): expected a touch within 30 s \| received: none`. Absent from other entries. |
-| `approval` | `none`, `confirm`, `passphrase`, `master-password`, `master-password+code` (a login with a second step), `api-key+master-password` (a login with a personal API key), `quick-unlock` (an unlock approved by Windows Hello), `burst`, `window` (a field read in the agent's own window, where the click was the confirmation) |
+| `approval` | `none`, `confirm`, `passphrase`, `master-password`, `master-password+code` (a login with a second step), `api-key+master-password` (a login with a personal API key), `quick-unlock` (an unlock approved by Windows Hello), `burst`, `sign-session` (a file signature under a [signing session](security.md#signing-sessions)), `window` (a field read in the agent's own window, where the click was the confirmation) |
 | `origin` | `local`, `wsl:<distribution>` (`wsl` from a relay that names none), `container:<runtime>-<id>` (the first 12 characters of the container id, as `container:docker-3f2a9c1d4e5b`; `container:user:[4026532456]` when the control group names no container, `container:unreadable` when the namespaces could not be read), `unknown`, `forwarded:<host>` |
 | `vault` | The vault an entry is about, by the name of its `[vaults.<name>]` table, when the file has [several vaults](configuration.md#several-vaults): entries of `chaveiro vault` commands and the window's vault actions, a vault locked on request, by a timer or by a session event, and a vault key's Windows Hello unlock. Entries about one SSH key, such as a signature or `chaveiro ssh unlock`, name the key and not its vault. Absent for the vault of a `[vault]` table, as in a log written before a file could name several. |
 

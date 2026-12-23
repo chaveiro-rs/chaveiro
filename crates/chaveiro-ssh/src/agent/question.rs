@@ -223,6 +223,7 @@ impl Agent {
             pin_tries_left: None,
             timeout_ms: u64::try_from(self.settings().prompt_timeout.as_millis())
                 .unwrap_or(u64::MAX),
+            sign_session: None,
         };
 
         let mut ended: Option<QuestionOutcome> = None;

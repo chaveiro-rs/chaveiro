@@ -3554,6 +3554,7 @@ mod tests {
                 origins: vec!["local".into()],
                 gui_only: false,
                 burst: true,
+                sign_session: "off".to_owned(),
             },
             policy_edit: None,
             certificate: None,
@@ -3662,6 +3663,7 @@ mod tests {
             machine: Vec::new(),
             problems: Vec::new(),
             capabilities: None,
+            sign_sessions: Vec::new(),
         }
     }
 

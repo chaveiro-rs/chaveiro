@@ -740,6 +740,10 @@ msgstr ""
 msgid "Burst"
 msgstr ""
 
+#: crates/chaveiro-gui/src/item_editor.rs
+msgid "Signing session"
+msgstr ""
+
 #: crates/chaveiro-gui/src/item_editor.rs crates/chaveiro-gui/ui/form.slint
 msgid "Name"
 msgstr ""
@@ -2005,6 +2009,15 @@ msgid "8 hours"
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
+msgctxt "signing session"
+msgid "Off"
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
+msgid "4 hours"
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
 msgid "Screen lock"
 msgstr ""
 
@@ -2043,6 +2056,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
 msgid "Burst: {from} → {to}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/policy_editor.rs
+msgid "Signing session: {from} → {to}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/policy_editor.rs
@@ -3934,6 +3951,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/policy.slint
 msgid "AT MOST, WHEN ASKED FOR LONGER"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/policy.slint
+msgid "SIGN FILES WITHOUT ASKING AGAIN, FROM ONE TERMINAL, FOR UP TO"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/policy.slint

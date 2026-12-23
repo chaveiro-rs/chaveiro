@@ -1284,6 +1284,10 @@ pub struct DaemonStatus {
     /// [`problems`](Self::problems): a listener a release apart works.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wsl_listeners: Vec<WslListener>,
+    /// The signing sessions in force, empty when none and from a daemon older than the
+    /// field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_sessions: Vec<SignSessionStatus>,
     /// The program that asks the user.
     pub prompter: String,
     /// Whether that program can be started and has a session to show a dialog in.
@@ -3137,13 +3141,16 @@ pub struct VaultSshKeyPolicy {
     /// Whether the dialog offers a burst.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst: Option<bool>,
+    /// `off` or the longest signing session, such as `1h`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_session: Option<String>,
 }
 
 impl VaultSshKeyPolicy {
     /// Every setting, by the name [`VaultSshKeyPolicy::settings`] gives it, in the order
     /// the configuration lists them.
-    pub const SETTINGS: [&str; 7] =
-        ["gate", "retain", "max_retain", "relock_on", "origins", "prompt", "burst"];
+    pub const SETTINGS: [&str; 8] =
+        ["gate", "retain", "max_retain", "relock_on", "origins", "prompt", "burst", "sign_session"];
 
     /// Whether no setting is given.
     #[must_use]
@@ -3164,6 +3171,7 @@ impl VaultSshKeyPolicy {
             ("origins", list(&self.origins)),
             ("prompt", self.prompt.clone()),
             ("burst", self.burst.map(|burst| burst.to_string())),
+            ("sign_session", self.sign_session.clone()),
         ]
         .into_iter()
         .filter_map(|(setting, value)| value.map(|value| (setting, value)))
@@ -3558,6 +3566,31 @@ pub struct SshKeyPolicy {
     pub gui_only: bool,
     /// Whether the dialog offers "allow this process for a short time".
     pub burst: bool,
+    /// `off`, or the longest signing session the dialog of a file signature offers. A
+    /// client that does not send it turns it off.
+    #[serde(default = "sign_session_off")]
+    pub sign_session: String,
+}
+
+fn sign_session_off() -> String {
+    "off".to_owned()
+}
+
+/// A signing session in force: see `chaveiro status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignSessionStatus {
+    /// The key's name.
+    pub key: String,
+    /// Where the requests it covers come from, as the audit log names it.
+    pub origin: String,
+    /// The SSHSIG namespace, such as `git`.
+    pub namespace: String,
+    /// The program it covers, with everything it starts.
+    pub program: String,
+    /// Its process id, as its own system numbers it.
+    pub pid: u32,
+    /// Seconds it has left.
+    pub remaining_seconds: u64,
 }
 
 /// A question the daemon asks through the client, to be answered from its terminal. See
@@ -5568,6 +5601,7 @@ mod tests {
             origins: Some(vec!["local".into()]),
             prompt: Some("any".into()),
             burst: Some(true),
+            sign_session: Some("1h".to_owned()),
         };
         let written: Vec<&str> = every.settings().into_iter().map(|(name, _)| name).collect();
         assert_eq!(written, VaultSshKeyPolicy::SETTINGS);
@@ -6499,6 +6533,7 @@ mod tests {
                 origins: vec!["local".into(), "forwarded:[bastion]:2222".into()],
                 gui_only: false,
                 burst: true,
+                sign_session: "off".to_owned(),
             },
             policy_edit: None,
             certificate: None,
@@ -6663,6 +6698,7 @@ mod tests {
                 message: "no such file".into(),
             }],
             capabilities: Some(capabilities()),
+            sign_sessions: Vec::new(),
         }
     }
 

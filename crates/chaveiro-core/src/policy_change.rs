@@ -29,9 +29,13 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use crate::config::ConfigError;
-use crate::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent, Retention};
+use crate::policy::{
+    Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent, Retention, format_sign_session,
+    parse_sign_session,
+};
 
 /// One setting of a key's policy, by the name the configuration gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,11 +54,13 @@ pub enum PolicySetting {
     Prompt,
     /// `burst`.
     Burst,
+    /// `sign_session`.
+    SignSession,
 }
 
 impl PolicySetting {
     /// Every setting, in the order the configuration documents them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Gate,
         Self::Retain,
         Self::MaxRetain,
@@ -62,6 +68,7 @@ impl PolicySetting {
         Self::Origins,
         Self::Prompt,
         Self::Burst,
+        Self::SignSession,
     ];
 
     /// Whether the setting means anything for a security key. Its device signs after each
@@ -72,7 +79,7 @@ impl PolicySetting {
     #[must_use]
     pub const fn applies_to_security_key(self) -> bool {
         match self {
-            Self::Gate | Self::Origins | Self::Prompt | Self::Burst => true,
+            Self::Gate | Self::Origins | Self::Prompt | Self::Burst | Self::SignSession => true,
             Self::Retain | Self::MaxRetain | Self::RelockOn => false,
         }
     }
@@ -88,6 +95,7 @@ impl PolicySetting {
             Self::Origins => "origins",
             Self::Prompt => "prompt",
             Self::Burst => "burst",
+            Self::SignSession => "sign_session",
         }
     }
 
@@ -104,6 +112,7 @@ impl PolicySetting {
             Self::Origins => list(policy.origins.iter().map(ToString::to_string).collect()),
             Self::Prompt => policy.prompt.to_string(),
             Self::Burst => policy.burst.to_string(),
+            Self::SignSession => format_sign_session(policy.sign_session),
         }
     }
 }
@@ -156,6 +165,12 @@ pub fn policy_changes(old: &KeyPolicy, new: &KeyPolicy) -> Vec<PolicyChange> {
                 }
                 Setting::Prompt if old.prompt != new.prompt => new.prompt == PromptMode::Any,
                 Setting::Burst if old.burst != new.burst => burst_loosens(old, new),
+                Setting::SignSession if old.sign_session != new.sign_session => {
+                    // As a burst: under a gate that asks nothing the value does nothing.
+                    new.sign_session > old.sign_session
+                        && old.gate != Gate::None
+                        && new.gate != Gate::None
+                }
                 _ => return None,
             };
             Some(PolicyChange {
@@ -223,6 +238,18 @@ pub fn stricter_policy(approved: &KeyPolicy, wanted: &KeyPolicy) -> KeyPolicy {
             PromptMode::Any
         },
         burst: stricter_burst(approved, wanted),
+        sign_session: stricter_sign_session(approved, wanted),
+    }
+}
+
+/// The signing session of [`stricter_policy`]: the shortest of the sides whose gate asks,
+/// as [`stricter_burst`] decides for a burst.
+fn stricter_sign_session(approved: &KeyPolicy, wanted: &KeyPolicy) -> Duration {
+    let asks = |policy: &KeyPolicy| policy.gate != Gate::None;
+    match (asks(approved), asks(wanted)) {
+        (true, false) => approved.sign_session,
+        (false, true) => wanted.sign_session,
+        (true, true) | (false, false) => approved.sign_session.min(wanted.sign_session),
     }
 }
 
@@ -266,6 +293,8 @@ pub struct PolicyText<'a> {
     pub gui_only: bool,
     /// The dialog offers "allow this process".
     pub burst: bool,
+    /// `off` or a duration, see [`parse_sign_session`].
+    pub sign_session: &'a str,
 }
 
 impl PolicyText<'_> {
@@ -285,6 +314,9 @@ impl PolicyText<'_> {
             Retention::from_str(self.retain).map_err(|message| at(Setting::Retain, message)).ok();
         let max_retain = Retention::from_str(self.max_retain)
             .map_err(|message| at(Setting::MaxRetain, message))
+            .ok();
+        let sign_session = parse_sign_session(self.sign_session)
+            .map_err(|message| at(Setting::SignSession, message))
             .ok();
         let mut relock_on = BTreeSet::new();
         for (index, event) in self.relock_on.iter().enumerate() {
@@ -327,6 +359,16 @@ impl PolicyText<'_> {
                     format!("expected at most max_retain ({max_retain}) | received: \"{retain}\""),
                 );
             }
+            if gate.retypes_secret() && sign_session.is_some_and(|session| !session.is_zero()) {
+                at(
+                    Setting::SignSession,
+                    format!(
+                        "expected off with gate = \"{gate}\" (the key is asked for on every \
+                         use) | received: \"{}\"",
+                        self.sign_session
+                    ),
+                );
+            }
             if gate.retypes_secret() {
                 for (setting, value) in
                     [(Setting::Retain, retain), (Setting::MaxRetain, max_retain)]
@@ -352,6 +394,7 @@ impl PolicyText<'_> {
                 origins,
                 prompt: if self.gui_only { PromptMode::GuiOnly } else { PromptMode::Any },
                 burst: self.burst,
+                sign_session: sign_session.unwrap_or_default(),
             }),
             _ => Err(problems),
         }
@@ -373,6 +416,7 @@ mod tests {
             origins: vec![OriginRule::Local, OriginRule::Wsl],
             prompt: PromptMode::GuiOnly,
             burst: false,
+            sign_session: std::time::Duration::ZERO,
         }
     }
 
@@ -680,6 +724,7 @@ mod tests {
             origins: rules(&["local", "wsl"]),
             prompt: PromptMode::GuiOnly,
             burst: false,
+            sign_session: std::time::Duration::ZERO,
         };
         let wanted = KeyPolicy {
             gate: Gate::None,
@@ -689,6 +734,7 @@ mod tests {
             origins: rules(&["wsl", "unknown"]),
             prompt: PromptMode::Any,
             burst: true,
+            sign_session: std::time::Duration::ZERO,
         };
         assert_eq!(
             stricter_policy(&approved, &wanted),
@@ -700,6 +746,7 @@ mod tests {
                 origins: rules(&["wsl"]),
                 prompt: PromptMode::GuiOnly,
                 burst: false,
+                sign_session: std::time::Duration::ZERO
             }
         );
     }
@@ -733,6 +780,7 @@ mod tests {
             origins,
             gui_only: true,
             burst: false,
+            sign_session: "off",
         }
     }
 
@@ -796,7 +844,45 @@ mod tests {
         let names: Vec<&str> = PolicySetting::ALL.iter().map(|setting| setting.as_str()).collect();
         assert_eq!(
             names,
-            ["gate", "retain", "max_retain", "relock_on", "origins", "prompt", "burst"]
+            [
+                "gate",
+                "retain",
+                "max_retain",
+                "relock_on",
+                "origins",
+                "prompt",
+                "burst",
+                "sign_session"
+            ]
         );
+    }
+}
+
+#[cfg(test)]
+mod sign_session_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_longer_signing_session_loosens_under_a_gate_that_asks() {
+        let with = |gate, hours: u64| KeyPolicy {
+            gate,
+            sign_session: Duration::from_secs(hours * 3600),
+            ..KeyPolicy::vault_default()
+        };
+        let loosens = |old: KeyPolicy, new: KeyPolicy| {
+            policy_changes(&old, &new)
+                .into_iter()
+                .find(|change| change.setting == PolicySetting::SignSession)
+                .map(|change| change.loosens)
+        };
+        assert_eq!(loosens(with(Gate::Confirm, 0), with(Gate::Confirm, 1)), Some(true));
+        assert_eq!(loosens(with(Gate::Confirm, 2), with(Gate::Confirm, 1)), Some(false));
+        assert_eq!(loosens(with(Gate::None, 0), with(Gate::Confirm, 1)), Some(false));
+        let merged = stricter_policy(&with(Gate::Confirm, 1), &with(Gate::Confirm, 8));
+        assert_eq!(merged.sign_session, Duration::from_secs(3600));
+        let merged = stricter_policy(&with(Gate::Confirm, 1), &with(Gate::None, 0));
+        assert_eq!(merged.sign_session, Duration::from_secs(3600), "(a side that asks nothing)");
     }
 }

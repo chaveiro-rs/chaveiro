@@ -447,7 +447,7 @@ pub fn usage() -> String {
         ),
         ("      --public", tr!("Print the public keys as authorized_keys lines (ssh keys)")),
         (
-            "      --gate <gate>, --retain <time>, --max-retain <time>, --origins <list>,\n      --relock-on <list>, --prompt <prompter>, --burst, --no-burst",
+            "      --gate <gate>, --retain <time>, --max-retain <time>, --origins <list>,\n      --relock-on <list>, --prompt <prompter>, --burst, --no-burst,\n      --sign-session <time>",
             tr!("The key's policy, saved in its item as chaveiro.* fields and\n\
                  read as the configuration reads them (ssh new, ssh import,\n\
                  vault edit --type ssh-key); a list is comma-separated"),
@@ -2147,7 +2147,7 @@ const SSH_KEY_ITEM_OPTIONS: [(&str, &str); 4] = [
 /// The options of a key's type and policy: `ssh new` and `ssh import` take all but
 /// `--reset-policy`, `vault edit --type ssh-key` all but `--type`, which names the item type
 /// there.
-const SSH_KEY_OPTIONS: [&str; 10] = [
+const SSH_KEY_OPTIONS: [&str; 11] = [
     "--type",
     "--gate",
     "--retain",
@@ -2157,6 +2157,7 @@ const SSH_KEY_OPTIONS: [&str; 10] = [
     "--prompt",
     "--burst",
     "--no-burst",
+    "--sign-session",
     "--reset-policy",
 ];
 
@@ -2325,6 +2326,9 @@ impl SshKeyOptions {
             "--prompt" => policy.prompt = Some(option_value(parser, name, "a prompter")?),
             "--burst" => policy.burst = Some(true),
             "--no-burst" => policy.burst = Some(false),
+            "--sign-session" => {
+                policy.sign_session = Some(option_value(parser, name, "a time or off")?);
+            }
             // Repeated or a comma list; `max-retain` and `relock-on` as the options name them.
             _ => self.reset.extend(
                 list(option_value(parser, name, "a policy setting")?)

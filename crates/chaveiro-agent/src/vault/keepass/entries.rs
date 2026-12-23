@@ -99,8 +99,8 @@ enum EntryKey {
         fingerprint: String,
         /// The name of the attachment that holds the private key.
         attachment: String,
-        /// What the entry's `chaveiro.*` strings allow.
-        policy: KeyPolicy,
+        /// What the entry's `chaveiro.*` strings allow. Boxed: it is most of the variant.
+        policy: Box<KeyPolicy>,
         /// The entry's `chaveiro.certificate` string.
         certificate: Option<String>,
         /// What a move asks of the key: see [`KeyFacts`].
@@ -799,7 +799,7 @@ fn key_of(entry: &Entry) -> Option<(EntryKey, Vec<String>)> {
             public_line,
             fingerprint: public.fingerprint,
             attachment,
-            policy,
+            policy: Box::new(policy),
             certificate,
             facts: KeyFacts { encrypted, settings: customized },
         },
@@ -854,7 +854,9 @@ fn other_key_format(text: &str) -> Option<&'static str> {
 
 fn ssh_key(entry: &Entry, key: &EntryKey) -> VaultSshKey {
     let (public_key, policy) = match key {
-        EntryKey::Usable { public_line, policy, .. } => (Some(public_line.clone()), policy.clone()),
+        EntryKey::Usable { public_line, policy, .. } => {
+            (Some(public_line.clone()), (**policy).clone())
+        }
         // Listed without a public key, so the key shows up as a problem with its reason
         // instead of silently missing.
         EntryKey::Unusable { .. } => (None, KeyPolicy::vault_default()),

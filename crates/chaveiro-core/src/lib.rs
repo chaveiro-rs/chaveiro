@@ -17,6 +17,7 @@
 //! - [`engine`]: [`engine::decide`], the single place where "sign, ask or deny" is decided.
 //! - [`kdf`]: what a key derivation costs, and which costs a vault source accepts.
 //! - [`burst`]: grants behind "allow this process for 30 s".
+//! - [`sign_session`]: longer grants for the file signatures of one terminal.
 //! - [`refusal_pause`]: the short pause after the user refuses a dialog.
 //! - [`quick_unlock`]: the warning and the names quick unlock shares between its parts.
 //! - [`audit`]: the record written for every use and refusal.
@@ -54,6 +55,7 @@ pub mod secret;
 pub mod server_host;
 pub mod server_url_shape;
 pub mod settings_edit;
+pub mod sign_session;
 pub mod source_words;
 pub mod synced_policy;
 pub mod timestamp;

@@ -805,6 +805,7 @@ impl Approver for TypingTerminal {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         });
         AskOutcome::Answered
     }
@@ -1063,6 +1064,7 @@ fn approving_a_warning_approves_its_source_and_not_one_shown_alike() {
         unapproved_source: Some(default_notice),
         pin_tries_left: None,
         timeout_ms: 1000,
+        sign_session: None,
     };
     witness.ask(&request, &|| false, &mut |_| proto::Verdict::Accepted);
 
@@ -1758,6 +1760,7 @@ impl Approver for RecordingTerminal {
                 retention: None,
                 burst: false,
                 quick_unlock: None,
+                sign_session: false,
             });
             if !matches!(verdict, proto::Verdict::Rejected { .. }) {
                 break;

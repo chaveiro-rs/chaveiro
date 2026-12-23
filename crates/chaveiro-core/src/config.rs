@@ -20,6 +20,7 @@ use toml::Spanned;
 use crate::duration::parse_duration;
 use crate::policy::{
     Gate, KeyPolicy, OriginRule, PolicyOverride, PromptMode, RelockEvent, Retention,
+    format_sign_session, parse_sign_session,
 };
 use crate::policy_change::PolicySetting;
 use crate::server_url_shape::{ServerUrlFault, split_server_url};
@@ -658,6 +659,7 @@ struct RawKey {
     prompt: Option<String>,
     allow_unencrypted: Option<bool>,
     burst: Option<bool>,
+    sign_session: Option<String>,
     certificate: Option<String>,
     key_name: Option<String>,
     public_key: Option<String>,
@@ -1243,6 +1245,8 @@ fn validate_key(
         problems.add(at("origins"), "expected at least one origin | received: []");
     }
     let prompt = problems.parse(&at("prompt"), raw.prompt.as_deref(), PromptMode::from_str);
+    let sign_session =
+        problems.parse(&at("sign_session"), raw.sign_session.as_deref(), parse_sign_session);
 
     let source = raw.source.as_deref().unwrap_or("file");
     if matches!(source, "file" | "vault") {
@@ -1289,6 +1293,7 @@ fn validate_key(
                     origins,
                     prompt,
                     burst: raw.burst,
+                    sign_session,
                 },
                 allow_unencrypted,
                 problems,
@@ -1357,6 +1362,7 @@ fn validate_key(
                     origins,
                     prompt,
                     burst: raw.burst,
+                    sign_session,
                 },
             })
         }
@@ -1391,6 +1397,7 @@ fn validate_key(
                 (PolicySetting::Origins, raw.origins.is_some()),
                 (PolicySetting::Prompt, raw.prompt.is_some()),
                 (PolicySetting::Burst, raw.burst.is_some()),
+                (PolicySetting::SignSession, raw.sign_session.is_some()),
             ] {
                 if present && !setting.applies_to_security_key() {
                     problems.add(
@@ -1412,6 +1419,7 @@ fn validate_key(
                     origins,
                     prompt,
                     burst: raw.burst,
+                    sign_session,
                 },
                 what,
                 problems,
@@ -1619,6 +1627,7 @@ fn security_key_policy(
         origins: input.origins.unwrap_or_else(|| vec![OriginRule::Local]),
         prompt: input.prompt.unwrap_or_default(),
         burst: input.burst.unwrap_or(gate == Gate::Confirm),
+        sign_session: input.sign_session.unwrap_or_default(),
     }
 }
 
@@ -1630,6 +1639,7 @@ struct FilePolicyInput {
     origins: Option<Vec<OriginRule>>,
     prompt: Option<PromptMode>,
     burst: Option<bool>,
+    sign_session: Option<Duration>,
 }
 
 /// The policy of a `[keys.<name>]` file entry that sets nothing but its path.
@@ -1643,6 +1653,7 @@ pub fn default_file_key_policy() -> KeyPolicy {
         origins: None,
         prompt: None,
         burst: None,
+        sign_session: None,
     };
     file_key_policy("keys.default", nothing_set, false, &mut Problems::default())
 }
@@ -1702,6 +1713,17 @@ fn file_key_policy(
         );
     }
 
+    if gate.retypes_secret() && input.sign_session.is_some_and(|session| !session.is_zero()) {
+        problems.add(
+            at("sign_session"),
+            format!(
+                "expected off with gate = \"{gate}\" (the key is asked for on every use) | \
+                 received: \"{}\"",
+                format_sign_session(input.sign_session.unwrap_or_default())
+            ),
+        );
+    }
+
     KeyPolicy {
         gate,
         retain,
@@ -1710,6 +1732,7 @@ fn file_key_policy(
         origins: input.origins.unwrap_or_else(|| vec![OriginRule::Local]),
         prompt: input.prompt.unwrap_or_default(),
         burst: input.burst.unwrap_or(gate == Gate::Confirm),
+        sign_session: input.sign_session.unwrap_or_default(),
     }
 }
 
@@ -2506,6 +2529,7 @@ prompt = "tty"
                 PolicySetting::Origins => "origins = [\"local\", \"wsl\"]",
                 PolicySetting::Prompt => "prompt = \"gui-only\"",
                 PolicySetting::Burst => "burst = false",
+                PolicySetting::SignSession => "sign_session = \"1h\"",
             };
             assert_eq!(
                 loads(line),
@@ -2819,6 +2843,7 @@ prompt = "tty"
                 PolicySetting::Origins => "origins = [\"local\", \"wsl\"]",
                 PolicySetting::Prompt => "prompt = \"gui-only\"",
                 PolicySetting::Burst => "burst = false",
+                PolicySetting::SignSession => "sign_session = \"1h\"",
             };
             assert_eq!(
                 loads(line),
@@ -3344,5 +3369,25 @@ relock_on = []
             .parse()
             .unwrap();
         assert!(single.keys[0].source.is_held_by_vault(VaultConfig::DEFAULT_NAME));
+    }
+}
+
+#[cfg(test)]
+mod sign_session_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_key_takes_a_signing_session_only_where_the_gate_is_a_click() {
+        let load = |lines: &str| format!("[keys.git]\npath = \"k\"\n{lines}\n").parse::<Config>();
+        let config = load("sign_session = \"1h\"").unwrap();
+        let KeySource::File { policy, .. } = &config.keys[0].source else {
+            panic!("(keys.git): expected a file key | received: {:?}", config.keys[0].source);
+        };
+        assert_eq!(policy.sign_session, Duration::from_secs(3600));
+        let errors = load("gate = \"passphrase\"\nsign_session = \"1h\"").unwrap_err().to_string();
+        assert!(
+            errors.contains("expected off with gate = \"passphrase\""),
+            "(passphrase gate): expected a refusal of sign_session | received: {errors}"
+        );
     }
 }

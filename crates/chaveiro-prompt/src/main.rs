@@ -441,6 +441,7 @@ fn show_view(window: &PromptWindow, prompt_view: &PromptView, opened_active: boo
     window.set_burst_label(prompt_view.burst_label.as_deref().unwrap_or_default().into());
     window
         .set_burst_hello_label(prompt_view.burst_hello_label.as_deref().unwrap_or_default().into());
+    window.set_session_label(prompt_view.session_label.as_deref().unwrap_or_default().into());
     window.set_must_read_to_end(prompt_view.must_read_to_end());
     window.set_read_to_end_hint(prompt_view.read_to_end_hint().into());
     // Until the window is shown nobody knows whether the list scrolls; see `ask`.
@@ -658,11 +659,14 @@ impl Dialog {
         if self.hello_pending() {
             return;
         }
+        // Which button: it goes with the answer, a Windows Hello check's too.
+        let session = window.get_session_chosen();
+        self.session().choose_sign_session(session);
         // In the dialog of a key, the burst button pressed with the password field empty
         // uses Windows Hello as "Use Windows Hello" would, and its answer carries the burst:
         // the press approves the use of the key either way.
-        if burst && secret.is_empty() && window.get_hello_offer_shown() {
-            self.start_unlock_check(true);
+        if (burst || session) && secret.is_empty() && window.get_hello_offer_shown() {
+            self.start_unlock_check(burst);
             return;
         }
         if let Some(hello) =
@@ -714,6 +718,7 @@ impl Dialog {
         if !self.grace().admits(Input::ApproveByClick, Instant::now()) {
             return;
         }
+        self.session().choose_sign_session(false);
         self.start_unlock_check(false);
     }
 

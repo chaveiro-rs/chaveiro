@@ -1393,11 +1393,17 @@ fn open_key_dialog_on_waiting_hello(
 fn the_burst_button_uses_windows_hello_and_its_answer_carries_the_burst() {
     let display = HeadlessDisplay::install().or_panic();
     let name = "git-signature-vault-quick-unlock.json";
-    let presses: [(&str, Press, bool); 2] = [
-        ("the burst button", |window| window.invoke_approve(SharedString::new(), true), true),
-        ("Use Windows Hello", |window| window.invoke_use_hello(), false),
+    let presses: [(&str, Press, bool, bool); 3] = [
+        (
+            "the burst button",
+            |window| window.invoke_approve(SharedString::new(), true),
+            true,
+            false,
+        ),
+        ("the session button", |window| window.invoke_submit_session(), false, true),
+        ("Use Windows Hello", |window| window.invoke_use_hello(), false, false),
     ];
-    for (button, press, burst) in presses {
+    for (button, press, burst, session) in presses {
         let place = format!("(request {name}, {button} with the field empty)");
         let (opened, hello) = open_key_dialog_on_waiting_hello(&display, name, press);
         hello.answer_held(Ok(()));
@@ -1408,15 +1414,15 @@ fn the_burst_button_uses_windows_hello_and_its_answer_carries_the_burst() {
             .iter()
             .map(|response| {
                 (
-                    response.burst,
+                    (response.burst, response.sign_session),
                     matches!(response.quick_unlock, Some(QuickUnlockAnswer::Signed { .. })),
                 )
             })
             .collect();
         assert_eq!(
             (ran, sent),
-            (1, vec![(burst, true)]),
-            "{place}: expected (results run, [(burst, signature sent)])"
+            (1, vec![((burst, session), true)]),
+            "{place}: expected (results run, [((burst, session), signature sent)])"
         );
     }
     let logged = display.take_log();

@@ -140,6 +140,7 @@ The name is yours: it is what the dialog, `chaveiro ssh keys` and the audit log 
 | `relock_on` | `["screen-lock", "suspend", "logout"]` | Events that lock the key again: `screen-lock`, `suspend`, `logout`. Left out, the key locks on all three (on macOS, on `screen-lock` and `suspend`); `relock_on = []` keeps it unlocked through them, and a reload that turns an event off is asked first. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
 | `origins` | `["local"]` | Where requests may come from. See below. |
 | `burst` | `true` for `confirm` | Whether the dialog offers "allow this process for 30 s". |
+| `sign_session` | `off` | The longest [signing session](#signing-sessions) the dialog of a file signature offers: `off` or a duration up to `8h`. Only with `gate = "confirm"`. |
 | `prompt` | `any` | Where the passphrase may be typed. `any`: the dialog, or the terminal of [`chaveiro ssh unlock`](command-line.md#unlocking-a-key-ahead) when no dialog can open. `gui-only`: the dialog only, and a request is refused when no graphical session can show it. |
 | `allow_unencrypted` | `false` | Load a key file that has no passphrase. Logged as a warning; cannot be combined with `gate = "passphrase"`. |
 | `certificate` | `<path>-cert.pub` | The SSH user certificate of the key: an absolute path, or one starting with `~/`. Without it the agent uses `<path>-cert.pub` beside the key file, if that exists. See [Certificates](#certificates). A vault key takes none here. |
@@ -372,6 +373,27 @@ from the request. A forwarded request names the host key of the server it came t
 agent looks that key up in `~/.ssh/known_hosts`. For hashed entries it tries the host names
 found in `~/.ssh/config` and in your exact `forwarded:<host>` rules. A host key it cannot
 name matches no host pattern, only a fingerprint rule.
+
+### Signing sessions
+
+A [burst](approval-dialog.md) lasts minutes and covers one run of a tool. It does not cover
+two `git commit` typed one after the other: they share nothing but the shell. A signing
+session does. With `sign_session = "1h"` on a key, the dialog of a file signature (SSHSIG,
+such as Git's `git` namespace) also offers to let the program that asked sign for that long.
+
+The program is the nearest ancestor of the signing process that is not `git`: the shell of a
+terminal, a script, or the editor that runs `git`. A session covers one key, one origin, one
+namespace and everything that program starts. It never covers a login. It ends at its time,
+on the key's `relock_on` events, on `chaveiro ssh lock`, when the program exits and when the
+key's policy changes. No session is offered for a program whose parents the agent cannot
+read, or one started straight from the desktop or the service manager. In WSL the shell is
+found through the listener, so two commits from one WSL shell share a session and another
+shell does not. In Git Bash each command has a short-lived copy of the shell above it,
+which the agent steps over; a commit run in a subshell or a pipeline there asks again.
+
+A local `[keys.<name>]` entry of a vault key can only shorten the item's
+`chaveiro.sign_session`, or set it `off`. Items of an organization cannot turn it on. Read
+[what a session allows](security.md#signing-sessions) before turning it on.
 
 ## `[vault]`
 
@@ -609,7 +631,7 @@ selects it, else from the first one, with that vault's lock, events and count in
 
 The policy of a vault key travels with the item, as custom fields named after the fields
 above: `chaveiro.gate`, `chaveiro.retain`, `chaveiro.max_retain`, `chaveiro.relock_on`,
-`chaveiro.origins`, `chaveiro.prompt`, `chaveiro.burst`. An item with none of them asks
+`chaveiro.origins`, `chaveiro.prompt`, `chaveiro.burst`, `chaveiro.sign_session`. An item with none of them asks
 for one click per use, signs for local requests only, and locks on the same events as a
 vault that leaves out `relock_on`. An empty `chaveiro.relock_on` turns those events off;
 a `[keys.<name>]` entry cannot, since it only tightens what the item carries. Its

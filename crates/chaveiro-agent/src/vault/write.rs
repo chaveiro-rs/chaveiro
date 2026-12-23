@@ -5654,6 +5654,7 @@ mod tests {
                     ("origins", "[local, wsl]", true),
                     ("prompt", prompt_mode.as_str(), false),
                     ("burst", burst.as_str(), false),
+                    ("sign_session", "off", false),
                 ]
             );
             assert!(created.served && created.not_served.is_none(), "received: {created:?}");

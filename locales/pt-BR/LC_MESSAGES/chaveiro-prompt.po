@@ -295,6 +295,12 @@ msgstr "Permitir {program} por {span}"
 msgid "Allow for {span}"
 msgstr "Permitir por {span}"
 
+msgid "Let {program} sign Git commits for {span}"
+msgstr "Deixar {program} assinar commits do Git por {span}"
+
+msgid "Let {program} sign “{namespace}” files for {span}"
+msgstr "Deixar {program} assinar arquivos “{namespace}” por {span}"
+
 msgid "Windows Hello · allow {program} for {span}"
 msgstr "Windows Hello · permitir {program} por {span}"
 
@@ -1098,6 +1104,9 @@ msgstr "Diálogo"
 msgid "Burst"
 msgstr "Rajada"
 
+msgid "Signing session"
+msgstr "Sessão de assinatura"
+
 msgid "Burst lasts"
 msgstr "Duração da rajada"
 
@@ -1170,6 +1179,9 @@ msgstr "até sair da sessão"
 msgid "never locks"
 msgstr "nunca bloqueia"
 
+msgid "not offered"
+msgstr "não oferecida"
+
 msgid "on"
 msgstr "ativado"
 
@@ -1213,9 +1225,6 @@ msgstr "diálogo ou terminal"
 
 msgid "offered"
 msgstr "oferecida"
-
-msgid "not offered"
-msgstr "não oferecida"
 
 msgid "allowed"
 msgstr "permitida"

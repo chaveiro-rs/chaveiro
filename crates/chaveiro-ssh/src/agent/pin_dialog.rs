@@ -58,6 +58,7 @@ impl PinDialog<'_> {
             unapproved_source: None,
             pin_tries_left: question.retries,
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
+            sign_session: None,
         }
     }
 }

@@ -94,6 +94,14 @@ pub struct PromptRequest {
     /// When present, the prompter offers "allow this process for N seconds".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst_seconds: Option<u32>,
+    /// When present, the prompter also offers to let one program sign files of the action's
+    /// namespace without asking for a longer time. Only with [`Action::SshSignature`].
+    ///
+    /// Added in version 1 of the contract without a change of number. A prompter built
+    /// before it fails to read a request that carries it, which counts as a denial, so a
+    /// daemon sends it only to a prompter it knows reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_session: Option<SignSessionOffer>,
     /// Where the code of an [`Ask::Code`] request comes from. Absent for other requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_source: Option<CodeSource>,
@@ -165,6 +173,16 @@ impl PromptRequest {
             _ => QUICK_UNLOCK_EXTRA_MS,
         }
     }
+}
+
+/// A signing session on offer: see [`PromptRequest::sign_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SignSessionOffer {
+    /// How long it lasts.
+    pub seconds: u32,
+    /// The name of the program it covers with everything it starts, such as a shell.
+    pub program: String,
 }
 
 /// What a prompter asks the system for, alongside the master password field of a request.
@@ -1593,6 +1611,12 @@ pub struct PromptResponse {
     /// True when the user chose "allow this process for N seconds".
     #[serde(default, skip_serializing_if = "is_false")]
     pub burst: bool,
+    /// True when the user chose the signing session of [`PromptRequest::sign_session`].
+    ///
+    /// Added in version 1 of the contract without a change of number; a prompter sends it
+    /// only for a request that carried the offer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sign_session: bool,
     /// How the system check of the request's [`PromptRequest::quick_unlock`] ended. Absent
     /// when the request had none, and for an unlock the user answered with the password.
     /// An unlock answered by the check carries no [`PromptResponse::secret`].
@@ -1776,6 +1800,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms: 90_000,
+            sign_session: None,
         }
     }
 
@@ -2250,6 +2275,7 @@ mod tests {
                 retention: None,
                 burst: false,
                 quick_unlock: Some(answer.clone()),
+                sign_session: false,
             };
             let json = serde_json::to_value(&response).unwrap();
             assert_eq!(json["quick-unlock"], expected, "(answer {answer:?})");
@@ -2389,6 +2415,7 @@ mod tests {
             retention: Some("8h".into()),
             burst: true,
             quick_unlock: None,
+            sign_session: false,
         };
         let mut stream = Vec::new();
         write_message(&mut stream, &login_request()).unwrap();
@@ -2420,6 +2447,7 @@ mod tests {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         assert_eq!(serde_json::to_string(&response).unwrap(), r#"{"id":"1","decision":"deny"}"#);
     }
@@ -2557,6 +2585,7 @@ mod tests {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         let line = serialize_line(&response).unwrap();
         let mut expected = serde_json::to_vec(&response).unwrap();
@@ -2583,6 +2612,7 @@ mod tests {
                 retention: None,
                 burst: false,
                 quick_unlock: None,
+                sign_session: false,
             };
             let mut stream = Vec::new();
             write_message(&mut stream, &response).unwrap();
@@ -2622,6 +2652,7 @@ mod tests {
             quick_unlock: Some(QuickUnlockAnswer::Signed {
                 signature: Secret::new("sig \"with\" \\ escapes\n".into()),
             }),
+            sign_session: false,
         };
         let mut stream = Vec::new();
         write_message(&mut stream, &response).unwrap();

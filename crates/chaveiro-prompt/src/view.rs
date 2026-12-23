@@ -88,6 +88,8 @@ pub struct PromptView {
     pub decline_label: &'static str,
     /// Text of the "allow this process for a while" button, when the request offers it.
     pub burst_label: Option<String>,
+    /// The button of a signing session; `None` when the request offers none.
+    pub session_label: Option<String>,
     /// Text of the same button while pressing it starts Windows Hello: in the dialog of a
     /// key whose vault is locked, with the password field empty. `None` when it never does.
     pub burst_hello_label: Option<String>,
@@ -743,6 +745,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             && !source_unapproved
             && unlock_check_mode(request) == Some(QuickUnlockMode::Unlock),
         source_unapproved,
+        session_label: session_label(request),
         burst_label: burst_label(request),
         burst_hello_label: burst_hello_label(request).filter(|_| burst_starts_hello(request)),
     }
@@ -764,6 +767,29 @@ fn burst_label(request: &PromptRequest) -> Option<String> {
             }
             None => tr!("Allow for {span}", span = span),
         }
+    })
+}
+
+/// The text of the signing session button, which says what is signed, for which program and
+/// for how long. `None` when the request offers none, or is no file signature.
+fn session_label(request: &PromptRequest) -> Option<String> {
+    let offer = request.sign_session.as_ref()?;
+    let Action::SshSignature { namespace } = &request.action else { return None };
+    // "1 hour" rather than "3600 s".
+    let span = retention_label(&chaveiro_core::duration::format_duration(Duration::from_secs(
+        u64::from(offer.seconds),
+    )));
+    let program = program_name(&offer.program);
+    Some(if namespace == "git" {
+        tr!("Let {program} sign Git commits for {span}", program = program, span = span)
+    } else {
+        let namespace = without_disguises(namespace);
+        tr!(
+            "Let {program} sign \u{201c}{namespace}\u{201d} files for {span}",
+            program = program,
+            namespace = namespace,
+            span = span
+        )
     })
 }
 
@@ -1810,6 +1836,7 @@ fn setting_label(setting: &str) -> Option<&'static str> {
         "origins" => tr!("Answers"),
         "prompt" => tr!("Dialog"),
         "burst" => tr!("Burst"),
+        "sign_session" => tr!("Signing session"),
         "agent.burst" => tr!("Burst lasts"),
         "vault.cli_gate" => tr!("Vault reads"),
         "vault.lock_after" => tr!("Vault idle"),
@@ -1859,10 +1886,12 @@ fn policy_value_words(setting: &str, value: &str) -> String {
         ("retain" | "max_retain", "never") => tr!("not kept unlocked").into(),
         ("retain" | "max_retain", "session") => tr!("until logout").into(),
         ("vault.lock_after", "never") => tr!("never locks").into(),
+        ("sign_session", "off") => tr!("not offered").into(),
         (
             "retain"
             | "max_retain"
             | "agent.burst"
+            | "sign_session"
             | "vault.lock_after"
             | "vault.clipboard_clear"
             | "vault.quick_unlock_max_age",
@@ -2669,6 +2698,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms: 100_000,
+            sign_session: None,
         }
     }
 
@@ -6830,5 +6860,47 @@ mod tests {
             hint.contains("Enter para") && hint.contains("Esc para negar"),
             "(pt-BR keys hint): expected the verbs of the buttons after para | received: {hint:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod sign_session_tests {
+    use chaveiro_prompt_proto::SignSessionOffer;
+
+    use super::*;
+
+    #[test]
+    fn the_session_button_names_what_is_signed_by_whom_and_for_how_long() {
+        let request = |namespace: &str| PromptRequest {
+            version: chaveiro_prompt_proto::PROTOCOL_VERSION,
+            id: "1".into(),
+            ask: Ask::Confirm,
+            subject: Subject::SshKey {
+                name: "git".into(),
+                fingerprint: "SHA256:x".into(),
+                algorithm: "ED25519".into(),
+                source: KeySource::File,
+            },
+            action: Action::SshSignature { namespace: namespace.into() },
+            origin: Origin::Local,
+            process: None,
+            retention: None,
+            burst_seconds: None,
+            sign_session: Some(SignSessionOffer { seconds: 3600, program: "bash".into() }),
+            code_source: None,
+            quick_unlock: None,
+            quick_unlock_notice: None,
+            vault: None,
+            unapproved_source: None,
+            pin_tries_left: None,
+            timeout_ms: 1000,
+        };
+        let git = session_label(&request("git")).unwrap_or_default();
+        assert!(git.contains("bash") && git.contains("Git") && git.contains('1'), "{git:?}");
+        let other = session_label(&request("file")).unwrap_or_default();
+        assert!(other.contains("file"), "received: {other:?}");
+        let mut none = request("git");
+        none.sign_session = None;
+        assert_eq!(session_label(&none), None);
     }
 }

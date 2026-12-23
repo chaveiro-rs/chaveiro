@@ -574,6 +574,9 @@ msgstr "Diálogo"
 msgid "Burst"
 msgstr "Rajada"
 
+msgid "Signing session"
+msgstr "Sessão de assinatura"
+
 msgid "Name"
 msgstr "Nome"
 
@@ -1527,6 +1530,13 @@ msgstr "1 hora"
 msgid "8 hours"
 msgstr "8 horas"
 
+msgctxt "signing session"
+msgid "Off"
+msgstr "Desligada"
+
+msgid "4 hours"
+msgstr "4 horas"
+
 msgid "Screen lock"
 msgstr "Bloqueio de tela"
 
@@ -1557,6 +1567,9 @@ msgstr "Diálogo: {from} → {to}"
 
 msgid "Burst: {from} → {to}"
 msgstr "Rajada: {from} → {to}"
+
+msgid "Signing session: {from} → {to}"
+msgstr "Sessão de assinatura: {from} → {to}"
 
 msgid "nothing kept unlocked"
 msgstr "nada mantido desbloqueado"
@@ -2977,6 +2990,9 @@ msgstr "MANTIDA DESBLOQUEADA POR"
 
 msgid "AT MOST, WHEN ASKED FOR LONGER"
 msgstr "NO MÁXIMO, SE PEDIREM MAIS"
+
+msgid "SIGN FILES WITHOUT ASKING AGAIN, FROM ONE TERMINAL, FOR UP TO"
+msgstr "ASSINAR ARQUIVOS SEM PERGUNTAR DE NOVO, A PARTIR DE UM TERMINAL, POR ATÉ"
 
 msgid "LOCKS AGAIN ON"
 msgstr "BLOQUEIA DE NOVO QUANDO"
