@@ -163,15 +163,18 @@ fn a_selected_folder_offers_its_actions_and_one_in_the_bin_only_restore() {
 }
 
 #[test]
-fn a_bitwarden_vault_offers_no_folders_and_opens_none() {
+fn a_bitwarden_vault_offers_its_folders_with_no_move_or_restore() {
     let (mut model, _, now) = unlocked_model();
-    assert!(
-        !folders_of(&model, now).offered,
-        "(Bitwarden vault): expected no Folders button | received: {:?}",
-        folders_of(&model, now)
-    );
-    assert!(model.open_folders(now).is_empty(), "(Bitwarden vault): expected nothing to read");
-    assert!(!folders_of(&model, now).open);
+    assert!(folders_of(&model, now).offered, "(Bitwarden vault): expected the Folders button");
+
+    let effects = model.open_folders(now);
+    settle_reads(&mut model, &fixture("vault"), effects, now);
+    model.select_folder(0);
+
+    let view = folders_of(&model, now);
+    assert!(view.open && view.account, "{view:?}");
+    assert!(view.can_remove && !view.can_move && !view.can_restore, "{view:?}");
+    assert!(view.targets.is_empty() && view.move_note.is_empty(), "{view:?}");
 }
 
 #[test]

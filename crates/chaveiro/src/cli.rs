@@ -182,13 +182,18 @@ pub fn usage() -> String {
         ("  vault restore <item>", tr!("Bring an item back from the trash; asks as vault add")),
         (
             "  vault folder list",
-            tr!("The folders of a KeePass database and how many items each holds;\n\
-                 with --trash, the folders in its recycle bin"),
+            tr!("The folders of the vault and how many items each holds; with\n\
+                 --trash, the folders in a KeePass database's recycle bin"),
+        ),
+        (
+            "  vault folder create <name>",
+            tr!("Make a folder, inside another of a KeePass database with\n\
+                 --into <folder>; the agent asks first"),
         ),
         (
             "  vault folder rename <folder> <name>",
-            tr!("Rename a folder of a KeePass database; the agent asks first. A\n\
-                 folder is named by its path, such as Work/Servers, or its id"),
+            tr!("Rename a folder; the agent asks first. A folder is named by\n\
+                 its path, such as Work/Servers, or its id"),
         ),
         (
             "  vault folder move <folder>",
@@ -197,8 +202,9 @@ pub fn usage() -> String {
         ),
         (
             "  vault folder remove <folder>",
-            tr!("Move a folder and what it holds to the recycle bin, or delete it\n\
-                 for good where the database has none; the agent asks first"),
+            tr!("Remove a folder; the agent asks first. A Bitwarden account keeps\n\
+                 its items; a KeePass database takes them to the recycle bin, or\n\
+                 deletes them where it has none"),
         ),
         (
             "  vault folder restore <folder>",
@@ -352,8 +358,8 @@ pub fn usage() -> String {
         ),
         (
             "      --into <folder|item>",
-            tr!("The folder a moved folder goes into (vault folder move), or the item\n\
-                 of the other vault a moved item merges into (vault move)"),
+            tr!("The folder a folder goes into (vault folder create and move), or\n\
+                 the item of the other vault a moved item merges into (vault move)"),
         ),
         (
             "      --keep <field=side>",
@@ -889,6 +895,13 @@ pub enum Command {
     VaultFolderList {
         /// `--trash`: the folders in the recycle bin instead of the others.
         trash: bool,
+    },
+    /// `chaveiro vault folder create <name> [--into <folder>]`.
+    VaultFolderCreate {
+        /// The new folder's name.
+        name: String,
+        /// The folder it goes into; `None` for the top level.
+        into: Option<String>,
     },
     /// `chaveiro vault folder rename <folder> <name>`.
     VaultFolderRename {
@@ -1549,7 +1562,7 @@ fn command_words(words: &[String]) -> (String, usize) {
     let named = match (words.get(1).map(String::as_str), words.get(2).map(String::as_str)) {
         // The groups of three words.
         (Some("keepass"), Some("create" | "change-key" | "settings"))
-        | (Some("folder"), Some("list" | "rename" | "move" | "remove" | "restore"))
+        | (Some("folder"), Some("list" | "create" | "rename" | "move" | "remove" | "restore"))
         | (Some("trash"), Some("empty"))
         | (Some("history"), Some("show" | "restore" | "remove"))
             if words.first().is_some_and(|word| word == "vault") =>
@@ -1579,9 +1592,11 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault login" => Some("at most one email"),
         "vault approve" => Some("at most one vault"),
         "vault keepass" => Some("create <file>, change-key or settings"),
-        "vault folder" => {
-            Some("list, rename <folder> <name>, move <folder>, remove <folder> or restore <folder>")
-        }
+        "vault folder" => Some(
+            "list, create <name>, rename <folder> <name>, move <folder>, remove <folder> or \
+                 restore <folder>",
+        ),
+        "vault folder create" => Some("one folder name"),
         "vault trash" => Some("empty"),
         "vault history" => Some("one item"),
         "vault history show" | "vault history restore" => Some("one item and a version number"),
@@ -2782,6 +2797,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultExport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
+            | Command::VaultFolderCreate { .. }
             | Command::VaultFolderRename { .. }
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
@@ -3250,6 +3266,9 @@ pub fn parse_invocation(
         },
         ["vault", "restore", item] => Command::VaultRestore { item: (*item).to_owned() },
         ["vault", "folder", "list"] => Command::VaultFolderList { trash },
+        ["vault", "folder", "create", name] => {
+            Command::VaultFolderCreate { name: (*name).to_owned(), into: move_into.take() }
+        }
         ["vault", "folder", "rename", folder, name] => {
             Command::VaultFolderRename { folder: (*folder).to_owned(), name: (*name).to_owned() }
         }
@@ -3353,6 +3372,7 @@ pub fn parse_invocation(
             | Command::VaultExport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
+            | Command::VaultFolderCreate { .. }
             | Command::VaultFolderRename { .. }
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
@@ -3394,7 +3414,7 @@ pub fn parse_invocation(
              vault folder, vault trash empty, vault history, vault keepass, log, update check, \
              update stage or update apply",
         )),
-        move_into.is_some().then_some(("--into", "vault folder move")),
+        move_into.is_some().then_some(("--into", "vault folder create or vault folder move")),
         top_level.then_some(("--top-level", "vault folder move")),
         transfer.given(),
         move_to.is_some().then_some(("--to", "vault move")),
@@ -4293,6 +4313,7 @@ mod tests {
             "vault move <item> --to <vault>",
             "vault restore <item>",
             "vault folder list",
+            "vault folder create <name>",
             "vault folder rename <folder> <name>",
             "vault folder move <folder>",
             "vault folder remove <folder>",
@@ -5037,18 +5058,19 @@ mod tests {
             ),
             (
                 "vault folder",
-                "(vault folder): expected list, rename <folder> <name>, move <folder>, remove \
+                "(vault folder): expected list, create <name>, rename <folder> <name>, move <folder>, remove \
                  <folder> or restore <folder> | received: none",
             ),
             (
                 "vault folder mkdir Work",
-                "(vault folder): expected list, rename <folder> <name>, move <folder>, remove \
+                "(vault folder): expected list, create <name>, rename <folder> <name>, move <folder>, remove \
                  <folder> or restore <folder> | received: 2 more arguments; options that carry \
                  a value take it as --option=value",
             ),
             (
                 "vault rm GitHub --into Home",
-                "(--into): expected it with vault folder move | received: it with vault rm",
+                "(--into): expected it with vault folder create or vault folder move | received: \
+                 it with vault rm",
             ),
             (
                 "vault folder remove Home --top-level",
@@ -6111,5 +6133,21 @@ mod tests {
         }
         let misplaced = parse_line("vault list --unencrypted").unwrap_err();
         assert!(misplaced.contains("vault export"), "{misplaced}");
+    }
+
+    #[test]
+    fn vault_folder_create_takes_a_name_and_the_folder_it_goes_into() {
+        assert_eq!(
+            parse_line("vault folder create Work/Mail"),
+            Ok(Command::VaultFolderCreate { name: "Work/Mail".into(), into: None })
+        );
+        assert_eq!(
+            parse_line("vault folder create Racks --into Work"),
+            Ok(Command::VaultFolderCreate { name: "Racks".into(), into: Some("Work".into()) })
+        );
+        assert_eq!(
+            parse_line("vault folder create"),
+            Err("(vault folder create): expected one folder name | received: none".into())
+        );
     }
 }

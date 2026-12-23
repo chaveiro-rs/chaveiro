@@ -148,6 +148,9 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
         TerminalDetail::FolderHolds { items } => {
             tr!("The folder holds {items} item(s).", items = items)
         }
+        TerminalDetail::FolderItemsStay => {
+            tr!("The folder cannot be brought back. Its items stay, in no folder.").to_owned()
+        }
         TerminalDetail::FolderDeletedForGood => {
             tr!("The database has no recycle bin turned on: the folder and everything in it are \
              deleted for good.")
@@ -580,6 +583,11 @@ mod tests {
             (TerminalDetail::IntoFolder { folder: own("Home") }, "Para dentro da pasta \"Home\"."),
             (TerminalDetail::ToTopLevel, "Para o nível principal."),
             (TerminalDetail::FolderHolds { items: 3 }, "A pasta guarda 3 item(ns)."),
+            (
+                TerminalDetail::FolderItemsStay,
+                "A pasta não pode ser trazida de volta. Os itens dela ficam, fora de qualquer \
+                 pasta.",
+            ),
             (
                 TerminalDetail::FolderDeletedForGood,
                 "O banco de dados não tem lixeira ligada: a pasta e tudo o que há nela são \

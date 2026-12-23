@@ -2272,6 +2272,7 @@ impl AppModel {
                 }
                 (FolderAction::Remove, true) => tr!("Withdrawn: no folder deleted."),
                 (FolderAction::Restore, _) => tr!("Withdrawn: no folder restored."),
+                (FolderAction::Create, _) => tr!("Withdrawn: no folder made."),
             };
             self.vault_notice = Some(Notice::lasting(Tone::Neutral, text));
             return vec![Effect::Withdraw(writing.write)];
@@ -2673,16 +2674,18 @@ impl AppModel {
         self.merge_comparison_job(into).into_iter().collect()
     }
 
-    // The folders of a KeePass database.
+    // The folders of the vault.
 
     /// Whether the folders panel may be on: an unlocked database whose agent lists folders,
     /// shown on its own items rather than the trash. Group names only: no secret passes
     /// through the panel.
     fn folders_listed(&self) -> bool {
         self.unlocked()
-            && self.offers().is_database()
             && self.trash.is_none()
             && self.capable("vault-folders") == Some(true)
+            // An older agent lists an account's folders under no request: it has no create.
+            && (self.offers().is_database()
+                || (self.offers().write() && self.capable("vault-folder-create") == Some(true)))
     }
 
     /// What the panel's actions may do now: the vault takes writes, no form is open and no
@@ -2690,6 +2693,7 @@ impl AppModel {
     /// request.
     fn folder_gates(&self) -> FolderGates {
         let takes = |request: &str| self.capable(request) == Some(true);
+        let database = self.offers().is_database();
         FolderGates {
             can_open: self.folders_listed(),
             free: self.write_block(None, false).is_none()
@@ -2698,9 +2702,10 @@ impl AppModel {
                 && !self.folder_panel.items_outdated(),
             takes: [
                 takes("vault-folder-rename"),
-                takes("vault-folder-move"),
+                database && takes("vault-folder-move"),
                 takes("vault-folder-remove"),
-                takes("vault-folder-restore"),
+                database && takes("vault-folder-restore"),
+                takes("vault-folder-create"),
             ],
             deletes_for_good: self.trash_deletes_for_good(),
         }
@@ -3055,6 +3060,7 @@ impl AppModel {
         // One panel takes the detail's place at a time.
         self.close_history();
         self.close_merge();
+        self.folder_panel.set_account(!self.offers().is_database());
         self.folder_panel.open(filtered.as_deref());
         self.vault_notice = None;
         vec![Effect::Run(Job::FetchFolders)]
@@ -3078,6 +3084,11 @@ impl AppModel {
         self.folder_panel.type_rename(text);
     }
 
+    /// Takes in what is typed in the panel's new folder input.
+    pub fn type_new_folder_name(&mut self, text: String) {
+        self.folder_panel.type_new_name(text);
+    }
+
     /// Chooses the place the selected folder moves to, as an index of the panel's targets.
     pub fn choose_folder_target(&mut self, index: usize) {
         self.folder_panel.choose_target(index);
@@ -3094,6 +3105,7 @@ impl AppModel {
             action,
             folder: what.folder().to_owned(),
             for_good: action == FolderAction::Remove && gates.deletes_for_good,
+            keeps_items: action == FolderAction::Remove && !self.offers().is_database(),
         });
         self.vault_notice = None;
         vec![Effect::Run(Job::WriteFolder { write, what })]
@@ -3145,9 +3157,12 @@ impl AppModel {
             self.folder_panel.write_ended();
         }
         let kind = match what.action() {
+            FolderAction::Create => WriteKind::FolderCreate,
             FolderAction::Rename => WriteKind::FolderRename,
             FolderAction::Move => WriteKind::FolderMove,
-            FolderAction::Remove if for_good => WriteKind::FolderDelete,
+            FolderAction::Remove if for_good || !self.offers().is_database() => {
+                WriteKind::FolderDelete
+            }
             FolderAction::Remove => WriteKind::FolderRemove,
             FolderAction::Restore => WriteKind::FolderRestore,
         };
@@ -3207,6 +3222,9 @@ impl AppModel {
             (FolderWrite::Remove { .. }, Some(_), _) => self.folder = FolderFilter::All,
             _ => {}
         }
+        if matches!(what, FolderWrite::Create { .. }) {
+            self.folder_panel.clear_new_name();
+        }
         match (what, &written.now_at) {
             (FolderWrite::Remove { .. }, _) | (_, None) => self.folder_panel.deselect(),
             (_, Some(now_at)) => self.folder_panel.select_path(now_at, false),
@@ -3233,6 +3251,14 @@ impl AppModel {
             );
         }
         let text = match what {
+            FolderWrite::Create { .. } => tr!("Made the folder {folder}.", folder = folder),
+            FolderWrite::Remove { .. } if written.items_kept => trn!(
+                "Deleted the folder {folder}; its {count} item is kept, in no folder.",
+                "Deleted the folder {folder}; its {count} items are kept, in no folder.",
+                u64::from(written.items),
+                folder = folder,
+                count = written.items
+            ),
             FolderWrite::Rename { .. } => {
                 tr!("Renamed the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
             }

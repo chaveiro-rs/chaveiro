@@ -340,6 +340,22 @@ msgid "Optional, such as Work/Servers"
 msgstr ""
 
 #: crates/chaveiro-gui/src/folder_panel.rs
+msgid "Type the master password in the chaveiro dialog to make the folder {folder}…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "Approve in the chaveiro dialog to make the folder {folder}…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "Type the master password in the chaveiro dialog to delete the folder {folder} and keep its items…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "Approve in the chaveiro dialog to delete the folder {folder} and keep its items…"
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
 msgid "Type the master password in the chaveiro dialog to rename the folder {folder}…"
 msgstr ""
 
@@ -383,6 +399,14 @@ msgstr ""
 msgid "Top level"
 msgstr ""
 
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "The name cannot start or end with a /."
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "The name cannot contain a /: it is one name, not a path."
+msgstr ""
+
 #: crates/chaveiro-gui/src/folder_panel.rs crates/chaveiro-gui/src/model.rs
 msgid "{count} item"
 msgid_plural "{count} items"
@@ -394,15 +418,15 @@ msgid "The name cannot be empty."
 msgstr ""
 
 #: crates/chaveiro-gui/src/folder_panel.rs
-msgid "The name cannot contain a /: it is one name, not a path."
-msgstr ""
-
-#: crates/chaveiro-gui/src/folder_panel.rs
 msgid "Another folder in the same place already has this name."
 msgstr ""
 
 #: crates/chaveiro-gui/src/folder_panel.rs
 msgid "There is no other folder to move it to."
+msgstr ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "This vault has no folders."
 msgstr ""
 
 #: crates/chaveiro-gui/src/folder_panel.rs
@@ -412,6 +436,12 @@ msgstr ""
 #: crates/chaveiro-gui/src/folder_panel.rs
 msgid "In the recycle bin with {count} item. Restoring puts it back in the folder it was removed from."
 msgid_plural "In the recycle bin with {count} items. Restoring puts it back in the folder it was removed from."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-gui/src/folder_panel.rs
+msgid "Deletes the folder. Its {count} item stays, in no folder."
+msgid_plural "Deletes the folder. Its {count} items stay, in no folder."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -1342,6 +1372,10 @@ msgid "Withdrawn: no folder restored."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Withdrawn: no folder made."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "list the trash"
 msgstr ""
 
@@ -1390,6 +1424,16 @@ msgstr ""
 #: crates/chaveiro-gui/src/model.rs
 msgid "Changed the folder {folder}, but this device shows the change only after the next sync: {problem}"
 msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Made the folder {folder}."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
+msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
+msgstr[0] ""
+msgstr[1] ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Renamed the folder {folder} to {now_at}."
@@ -3119,6 +3163,10 @@ msgid "Change the master key of {item}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Create the folder {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Rename the folder {item}"
 msgstr ""
 
@@ -3292,6 +3340,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "move the folder"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "make the folder"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
@@ -3515,11 +3567,23 @@ msgid "Rename"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
+msgid "Name of the new folder"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint crates/chaveiro-gui/ui/newkey.slint
+msgid "Create"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
 msgid "Folder to move it to"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
 msgid "Move"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
+msgid "Delete folder"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint crates/chaveiro-gui/ui/vault.slint
@@ -3547,6 +3611,10 @@ msgid "Folders"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
+msgid "The folders of the account, empty ones included."
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
 msgid "The folders as the database holds them, empty ones and those in the recycle bin included."
 msgstr ""
 
@@ -3555,11 +3623,27 @@ msgid "Reading the folders…"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
-msgid "Folders of the database"
+msgid "Folders of the vault"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
+msgid "NEW FOLDER"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
+msgid "A / in the name shows it under another folder."
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
+msgid "Made at the top level."
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
 msgid "RENAME"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/folders.slint
+msgid "The whole name, which may hold a /."
 msgstr ""
 
 #: crates/chaveiro-gui/ui/folders.slint
@@ -4025,10 +4109,6 @@ msgstr ""
 msgid "Enter creates · Escape cancels"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/newkey.slint
-msgid "Create"
-msgstr ""
-
 #: crates/chaveiro-gui/ui/policy.slint
 msgid "A duration such as 30m, 2h or 1h30m"
 msgstr ""
@@ -4313,6 +4393,10 @@ msgstr[1] ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Search the vault"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Create, rename and delete folders"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

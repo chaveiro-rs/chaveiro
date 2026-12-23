@@ -248,6 +248,8 @@ pub enum WritePurpose<'a> {
     ChangeMasterKey,
     /// Changed settings of a KeePass database, with their names once they are known.
     ChangeDatabaseSettings(Option<&'a str>),
+    /// A folder is made.
+    CreateFolder,
     /// A folder renamed.
     RenameFolder,
     /// A folder moved.
@@ -289,6 +291,7 @@ impl<'a> WritePurpose<'a> {
             "create database" => Self::CreateDatabase,
             "change master key" => Self::ChangeMasterKey,
             "change database settings" => Self::ChangeDatabaseSettings(None),
+            "create folder" => Self::CreateFolder,
             "rename folder" => Self::RenameFolder,
             "move folder" => Self::MoveFolder,
             "delete folder" => Self::DeleteFolder,
@@ -336,6 +339,7 @@ impl fmt::Display for WritePurpose<'_> {
             Self::ChangeDatabaseSettings(Some(names)) => {
                 return write!(f, "change database settings: {names}");
             }
+            Self::CreateFolder => "create folder",
             Self::RenameFolder => "rename folder",
             Self::MoveFolder => "move folder",
             Self::DeleteFolder => "delete folder",
@@ -463,6 +467,7 @@ mod tests {
                 WritePurpose::ChangeDatabaseSettings(Some("name, cipher")),
                 "change database settings: name, cipher",
             ),
+            (WritePurpose::CreateFolder, "create folder"),
             (WritePurpose::RenameFolder, "rename folder"),
             (WritePurpose::MoveFolder, "move folder"),
             (WritePurpose::DeleteFolder, "delete folder"),

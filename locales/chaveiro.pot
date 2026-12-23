@@ -160,11 +160,15 @@ msgid "Bring an item back from the trash; asks as vault add"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The folders of a KeePass database and how many items each holds;\nwith --trash, the folders in its recycle bin"
+msgid "The folders of the vault and how many items each holds; with\n--trash, the folders in a KeePass database's recycle bin"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Rename a folder of a KeePass database; the agent asks first. A\nfolder is named by its path, such as Work/Servers, or its id"
+msgid "Make a folder, inside another of a KeePass database with\n--into <folder>; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Rename a folder; the agent asks first. A folder is named by\nits path, such as Work/Servers, or its id"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -172,7 +176,7 @@ msgid "Move a folder into another with --into <folder>, or to the top\nlevel wit
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Move a folder and what it holds to the recycle bin, or delete it\nfor good where the database has none; the agent asks first"
+msgid "Remove a folder; the agent asks first. A Bitwarden account keeps\nits items; a KeePass database takes them to the recycle bin, or\ndeletes them where it has none"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -320,7 +324,7 @@ msgid "List the items in the trash (vault list), or the folders in the\nrecycle 
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The folder a moved folder goes into (vault folder move), or the item\nof the other vault a moved item merges into (vault move)"
+msgid "The folder a folder goes into (vault folder create and move), or\nthe item of the other vault a moved item merges into (vault move)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1257,6 +1261,16 @@ msgstr ""
 msgctxt "column title"
 msgid "ITEMS"
 msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Made the folder {folder}."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
+msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
+msgstr[0] ""
+msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
 msgid "Renamed the folder {folder} to {now_at}."
@@ -2418,6 +2432,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "The folder holds {items} item(s)."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "The folder cannot be brought back. Its items stay, in no folder."
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs

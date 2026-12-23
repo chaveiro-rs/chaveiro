@@ -11,11 +11,11 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
     Account, AccountError, AccountStatus, AccountWarning, DerivedPasswordCheck, DerivedUnlock,
-    DownloadedLogin, EnabledQuickUnlock, FetchedSync, FetchedWrite, ImportCipher, KdfChange,
-    LoginMethod, QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget, QuickUnlockKeyProvider,
-    QuickUnlockLimits, QuickUnlockStatus, Report, SsoSignIn, SystemClock, SystemRng, TokenStore,
-    TokenStoreError, VaultWrite, check_editable, check_new_item, check_restorable, check_trashable,
-    system_rng,
+    DownloadedLogin, EnabledQuickUnlock, FetchedSync, FetchedWrite, FolderChange, ImportCipher,
+    KdfChange, LoginMethod, QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget,
+    QuickUnlockKeyProvider, QuickUnlockLimits, QuickUnlockStatus, Report, SsoSignIn, SystemClock,
+    SystemRng, TokenStore, TokenStoreError, VaultWrite, check_editable, check_new_item,
+    check_restorable, check_trashable, system_rng,
 };
 use chaveiro_vault::api::{
     ApiError, ApiKey, SecondFactor, SecurityKeyChallenge, ServerUrl, TwoFactorProvider,
@@ -31,12 +31,12 @@ use zeroize::Zeroizing;
 use super::transfer::ImportedItem;
 use super::{
     BrowserSignIn, ChosenFolder, CodeRequest, DerivedPassword, DownloadUnlock, EditableItem,
-    FetchedLogin, FetchedVault, ItemExtras, KeyDerive, LoginCode, LoginError, LoginStep,
-    PasswordDerive, PasswordFinishError, PendingLogin, QuickUnlockEnrolment, QuickUnlockFailure,
-    QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SsoStart, SyncError,
-    VaultAccount, VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey,
-    VaultState, VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend,
-    foreign_derivation,
+    FetchedLogin, FetchedVault, FolderListing, FolderWrite, ItemExtras, KeyDerive, LoginCode,
+    LoginError, LoginStep, PasswordDerive, PasswordFinishError, PendingLogin, QuickUnlockEnrolment,
+    QuickUnlockFailure, QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SsoStart,
+    SyncError, VaultAccount, VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking,
+    VaultSshKey, VaultState, VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError,
+    WriteSend, foreign_derivation,
 };
 
 /// Most parts one token is stored in: 40 KiB, several times the largest session a server
@@ -786,6 +786,52 @@ fn move_extras(extras: chaveiro_vault::model::ItemExtras) -> ItemExtras {
 }
 
 impl VaultWriting for ClientAccount {
+    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+        let vault = self.account.vault().ok_or_else(|| {
+            WriteError::NotUnlocked(
+                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
+            )
+        })?;
+        let mut listings: Vec<FolderListing> = vault
+            .folders()
+            .iter()
+            // One whose name did not open can be named by neither a person nor a command.
+            .filter(|folder| !folder.name.is_empty())
+            .map(|folder| FolderListing {
+                id: folder.id.clone(),
+                parent: None,
+                name: folder.name.clone(),
+                path: vec![folder.name.clone()],
+                items: vault
+                    .items()
+                    .filter(|item| !item.deleted)
+                    .filter(|item| item.folder_id.as_deref() == Some(folder.id.as_str()))
+                    .count(),
+                trashed: false,
+            })
+            .collect();
+        listings.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(listings)
+    }
+
+    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
+        let change = match write {
+            FolderWrite::Create { name, parent: None } => FolderChange::Create { name },
+            FolderWrite::Rename { id, name } => FolderChange::Rename { id, name },
+            FolderWrite::Remove { id } => FolderChange::Delete { id },
+            FolderWrite::Create { .. } | FolderWrite::Move { .. } | FolderWrite::Restore { .. } => {
+                return Err(WriteError::Refused(
+                    "(vault folders): expected a create, rename or remove | received: a change \
+                     an account's folders, which are only names, do not take"
+                        .to_owned(),
+                ));
+            }
+        };
+        let ticket =
+            self.account.start_folder_write(change).map_err(|error| write_error(&error))?;
+        Ok(Box::new(move || SentWrite::new(ticket.send())))
+    }
+
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
         let vault = self.account.vault().ok_or_else(|| locked("vault item"))?;
         editable_content(vault, item_id).map_err(|error| VaultError::Unavailable(error.to_string()))

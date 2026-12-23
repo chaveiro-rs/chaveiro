@@ -122,17 +122,20 @@ msgstr "Move um item para outro cofre, com uma aprovação; o original vai\npara
 msgid "Bring an item back from the trash; asks as vault add"
 msgstr "Restaura um item da lixeira; pede como vault add"
 
-msgid "The folders of a KeePass database and how many items each holds;\nwith --trash, the folders in its recycle bin"
-msgstr "As pastas de um banco de dados KeePass e quantos itens cada uma guarda;\ncom --trash, as pastas da lixeira dele"
+msgid "The folders of the vault and how many items each holds; with\n--trash, the folders in a KeePass database's recycle bin"
+msgstr "As pastas do cofre e quantos itens cada uma guarda; com\n--trash, as pastas na lixeira de um banco de dados KeePass"
 
-msgid "Rename a folder of a KeePass database; the agent asks first. A\nfolder is named by its path, such as Work/Servers, or its id"
-msgstr "Renomeia uma pasta de um banco de dados KeePass; o agente pergunta antes.\nUma pasta se nomeia pelo caminho, como Work/Servers, ou pelo id"
+msgid "Make a folder, inside another of a KeePass database with\n--into <folder>; the agent asks first"
+msgstr "Cria uma pasta, dentro de outra em um banco de dados KeePass com\n--into <pasta>; o agente pergunta antes"
+
+msgid "Rename a folder; the agent asks first. A folder is named by\nits path, such as Work/Servers, or its id"
+msgstr "Renomeia uma pasta; o agente pergunta antes. A pasta é indicada\npelo caminho, como Work/Servers, ou pelo id"
 
 msgid "Move a folder into another with --into <folder>, or to the top\nlevel with --top-level; the agent asks first"
 msgstr "Move uma pasta para dentro de outra com --into <pasta>, ou para o nível\nsuperior com --top-level; o agente pergunta antes"
 
-msgid "Move a folder and what it holds to the recycle bin, or delete it\nfor good where the database has none; the agent asks first"
-msgstr "Move uma pasta e o que ela guarda para a lixeira, ou a apaga de vez\nonde o banco de dados não tem lixeira; o agente pergunta antes"
+msgid "Remove a folder; the agent asks first. A Bitwarden account keeps\nits items; a KeePass database takes them to the recycle bin, or\ndeletes them where it has none"
+msgstr "Remove uma pasta; o agente pergunta antes. Uma conta Bitwarden mantém\nos itens; um banco de dados KeePass os leva para a lixeira, ou\nos apaga onde não há lixeira"
 
 msgid "Bring a folder back from the recycle bin; the agent asks first"
 msgstr "Restaura uma pasta da lixeira; o agente pergunta antes"
@@ -242,8 +245,8 @@ msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenab
 msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
 msgstr "Lista os itens da lixeira (vault list), ou as pastas da\nlixeira (vault folder list)"
 
-msgid "The folder a moved folder goes into (vault folder move), or the item\nof the other vault a moved item merges into (vault move)"
-msgstr "A pasta para dentro da qual vai a pasta movida (vault folder move),\nou o item do outro cofre em que o item movido é mesclado (vault move)"
+msgid "The folder a folder goes into (vault folder create and move), or\nthe item of the other vault a moved item merges into (vault move)"
+msgstr "A pasta para onde uma pasta vai (vault folder create e move), ou\no item do outro cofre em que um item movido é mesclado (vault move)"
 
 msgid "What a merge keeps of a field the two items hold differently: source,\ntarget or both; repeats, one per field (vault move --into)"
 msgstr "O que a mesclagem mantém de um campo em que os dois itens diferem:\nsource (o de origem), target (o de destino) ou both (os dois); repete,\num por campo (vault move --into)"
@@ -957,6 +960,14 @@ msgstr "PASTA"
 msgctxt "column title"
 msgid "ITEMS"
 msgstr "ITENS"
+
+msgid "Made the folder {folder}."
+msgstr "Pasta {folder} criada."
+
+msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
+msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
+msgstr[0] "Pasta {folder} apagada; o {count} item dela foi mantido, fora de qualquer pasta."
+msgstr[1] "Pasta {folder} apagada; os {count} itens dela foram mantidos, fora de qualquer pasta."
 
 msgid "Renamed the folder {folder} to {now_at}."
 msgstr "Pasta {folder} renomeada para {now_at}."
@@ -1845,6 +1856,9 @@ msgstr "Para o nível principal."
 
 msgid "The folder holds {items} item(s)."
 msgstr "A pasta guarda {items} item(ns)."
+
+msgid "The folder cannot be brought back. Its items stay, in no folder."
+msgstr "A pasta não pode ser trazida de volta. Os itens dela ficam, fora de qualquer pasta."
 
 msgid "The database has no recycle bin turned on: the folder and everything in it are deleted for good."
 msgstr "O banco de dados não tem lixeira ligada: a pasta e tudo o que há nela são apagados de vez."

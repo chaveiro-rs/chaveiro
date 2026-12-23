@@ -604,6 +604,7 @@ fn write_title(purpose: Option<&str>, item: &str) -> String {
         Some(WritePurpose::ChangeMasterKey) => {
             tr!("Change the master key of {item}", item = item)
         }
+        Some(WritePurpose::CreateFolder) => tr!("Create the folder {item}", item = item),
         Some(WritePurpose::RenameFolder) => tr!("Rename the folder {item}", item = item),
         Some(WritePurpose::MoveFolder) => tr!("Move the folder {item}", item = item),
         Some(WritePurpose::DeleteFolder) => tr!("Delete the folder {item} for good", item = item),
@@ -671,6 +672,8 @@ pub enum WriteKind {
     FolderRename,
     /// A folder moved into another folder, or to the top level.
     FolderMove,
+    /// A folder made.
+    FolderCreate,
     /// A folder moved to the recycle bin.
     FolderRemove,
     /// A folder deleted for good, in a database with no recycle bin.
@@ -696,6 +699,7 @@ impl WriteKind {
             self,
             Self::FolderRename
                 | Self::FolderMove
+                | Self::FolderCreate
                 | Self::FolderRemove
                 | Self::FolderDelete
                 | Self::FolderRestore
@@ -877,7 +881,7 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
             tr!("Not restored")
         }
         WriteKind::TrashEmpty => tr!("Not emptied"),
-        WriteKind::NewKey => tr!("Not created"),
+        WriteKind::NewKey | WriteKind::FolderCreate => tr!("Not created"),
         WriteKind::Move | WriteKind::FolderMove => tr!("Not moved"),
         WriteKind::FolderRename => tr!("Not renamed"),
         WriteKind::FolderRemove => tr!("Not moved to the recycle bin"),
@@ -892,6 +896,7 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
         | WriteKind::Move
         | WriteKind::FolderRename
         | WriteKind::FolderMove
+        | WriteKind::FolderCreate
         | WriteKind::FolderRemove
         | WriteKind::FolderDelete
         | WriteKind::FolderRestore
@@ -909,6 +914,7 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
             WriteKind::Move => tr!("move it to the other vault"),
             WriteKind::FolderRename => tr!("rename the folder"),
             WriteKind::FolderMove => tr!("move the folder"),
+            WriteKind::FolderCreate => tr!("make the folder"),
             WriteKind::FolderRemove => tr!("move the folder to the recycle bin"),
             WriteKind::FolderDelete => tr!("delete the folder for good"),
             WriteKind::FolderRestore => tr!("restore the folder"),

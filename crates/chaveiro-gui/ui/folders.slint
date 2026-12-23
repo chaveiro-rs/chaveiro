@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The folders panel of a KeePass database, in the detail's place: the folders as the agent
-// lists them (empty ones and those in the recycle bin included), and rename, move, remove
-// and restore for the selected one. Every word comes from the host, which also decides what
+// The folders panel, in the detail's place: the folders as the agent lists them (empty ones
+// and those in a database's recycle bin included), a new folder, and rename, move, remove
+// and restore for the selected one. A Bitwarden account's folders take no move or restore. Every word comes from the host, which also decides what
 // is on: the panel shows group names and counts, never a secret.
 //
 // Each change goes to the agent, which asks in its own dialog; the footer says so while it
@@ -108,6 +108,36 @@ component RenameLine inherits HorizontalLayout {
     }
 }
 
+// The new folder's name and its button.
+component NewFolderLine inherits HorizontalLayout {
+    in property <bool> enabled: true;
+    spacing: Theme.gap-tight;
+
+    LineEdit {
+        horizontal-stretch: 1;
+        min-width: 80px;
+        text <=> App.folder-new-name-text;
+        enabled: root.enabled;
+        accessible-label: @tr("Name of the new folder");
+        edited(text) => {
+            Actions.folder-new-name-text(text);
+        }
+        accepted => {
+            Actions.folder-change("create");
+        }
+    }
+
+    FlatButton {
+        icon: Icons.plus;
+        label: @tr("Create");
+        emphasized: App.folder-can-create;
+        enabled: App.folder-can-create;
+        clicked => {
+            Actions.folder-change("create");
+        }
+    }
+}
+
 // The place to move to and its button.
 component MoveLine inherits HorizontalLayout {
     in property <bool> enabled: true;
@@ -141,7 +171,7 @@ component RemoveLine inherits HorizontalLayout {
 
     FlatButton {
         icon: Icons.trash;
-        label: App.trash-deletes-for-good ? @tr("Delete for good") : @tr("Move to the recycle bin");
+        label: App.folder-account ? @tr("Delete folder") : App.trash-deletes-for-good ? @tr("Delete for good") : @tr("Move to the recycle bin");
         enabled: App.folder-can-remove;
         clicked => {
             Actions.folder-change("remove");
@@ -164,12 +194,13 @@ component RestoreLine inherits HorizontalLayout {
     }
 }
 
-// The four lines of the panel's actions alone in a window, for the tests that measure how
+// The lines of the panel's actions alone in a window, for the tests that measure how
 // narrow they can be: none may ask for more than the detail pane has at the smallest window.
 export component FolderLinesProbe inherits Window {
-    out property <length> widest-minimum: max(max(rename-line.min-width, move-line.min-width), max(remove-line.min-width, restore-line.min-width));
+    out property <length> widest-minimum: max(new-line.min-width, max(max(rename-line.min-width, move-line.min-width), max(remove-line.min-width, restore-line.min-width)));
 
     VerticalLayout {
+        new-line := NewFolderLine { }
         rename-line := RenameLine { }
         move-line := MoveLine { }
         remove-line := RemoveLine { }
@@ -332,7 +363,7 @@ export component FoldersPanel inherits SidePanel {
     }
 
     Text {
-        text: @tr("The folders as the database holds them, empty ones and those in the recycle bin included.");
+        text: App.folder-account ? @tr("The folders of the account, empty ones included.") : @tr("The folders as the database holds them, empty ones and those in the recycle bin included.");
         color: Theme.muted;
         font-size: Theme.caption;
         wrap: word-wrap;
@@ -381,7 +412,7 @@ export component FoldersPanel inherits SidePanel {
             y: 2px;
             width: parent.width;
             height: parent.height - 4px;
-            accessible-label: @tr("Folders of the database");
+            accessible-label: @tr("Folders of the vault");
             for row[index] in App.folder-rows: FolderLine {
                 folder: row;
                 selected: index == App.folder-selected;
@@ -389,6 +420,22 @@ export component FoldersPanel inherits SidePanel {
                     Actions.folder-select(index);
                 }
             }
+        }
+    }
+
+    if App.writes-offered && !App.folders-loading && App.folders-problem == "": Setting {
+        title: @tr("NEW FOLDER");
+        note: App.folder-account ? @tr("A / in the name shows it under another folder.") : @tr("Made at the top level.");
+        NewFolderLine {
+            enabled: root.open-for-edits;
+        }
+
+        if App.folder-new-name-problem != "": Text {
+            text: App.folder-new-name-problem;
+            color: Theme.danger;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+            accessible-role: text;
         }
     }
 
@@ -405,7 +452,7 @@ export component FoldersPanel inherits SidePanel {
     // panel then only lists.
     if App.folder-selected >= 0 && !App.folder-selected-trashed && App.writes-offered: Setting {
         title: @tr("RENAME");
-        note: @tr("One name: not empty, and no /.");
+        note: App.folder-account ? @tr("The whole name, which may hold a /.") : @tr("One name: not empty, and no /.");
         RenameLine {
             enabled: root.open-for-edits;
         }

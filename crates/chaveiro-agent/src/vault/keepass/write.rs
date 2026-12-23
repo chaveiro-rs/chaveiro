@@ -69,6 +69,38 @@ use crate::vault::{
 };
 
 impl VaultWriting for KeePassAccount {
+    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editable =
+            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
+        Ok(folder_listings(&editable.groups))
+    }
+
+    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editable =
+            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
+        // Drawn here, so that the write made again on a newer file makes the same group.
+        let new = random_uuid()?;
+        let planned = plan_folder(&editable.groups, write, new)?;
+        let item_id = match write {
+            FolderWrite::Create { .. } => id_of_uuid(new),
+            FolderWrite::Rename { id, .. }
+            | FolderWrite::Move { id, .. }
+            | FolderWrite::Remove { id }
+            | FolderWrite::Restore { id } => id.to_owned(),
+        };
+        self.start_planned(vec![planned], item_id)
+    }
+
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(VaultError::Unavailable(
@@ -311,35 +343,6 @@ impl VaultWriting for KeePassAccount {
 }
 
 impl VaultDatabaseWriting for KeePassAccount {
-    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
-        let editable =
-            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
-        Ok(folder_listings(&editable.groups))
-    }
-
-    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
-        let editable =
-            unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
-        let planned = plan_folder(&editable.groups, write)?;
-        let item_id = match write {
-            FolderWrite::Rename { id, .. }
-            | FolderWrite::Move { id, .. }
-            | FolderWrite::Remove { id }
-            | FolderWrite::Restore { id } => id.to_owned(),
-        };
-        self.start_planned(vec![planned], item_id)
-    }
-
     fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
         if self.unlocked.is_none() {
             return Err(WriteError::NotUnlocked(
@@ -1266,7 +1269,11 @@ fn kdf_of_cost(cost: KdfCost) -> Result<Kdf, WriteError> {
 /// # Errors
 /// [`WriteError::ItemMissing`] for a folder the file does not have, and
 /// [`WriteError::Refused`] for an id that is none.
-fn plan_folder(groups: &[GroupSummary], write: FolderWrite<'_>) -> Result<Planned, WriteError> {
+fn plan_folder(
+    groups: &[GroupSummary],
+    write: FolderWrite<'_>,
+    new: Uuid,
+) -> Result<Planned, WriteError> {
     let known = |id: &str| -> Result<Uuid, WriteError> {
         let uuid = uuid_of_id(id)?;
         if groups.iter().any(|group| group.uuid == uuid) {
@@ -1278,6 +1285,13 @@ fn plan_folder(groups: &[GroupSummary], write: FolderWrite<'_>) -> Result<Planne
         )))
     };
     let change = match write {
+        FolderWrite::Create { name, parent } => Change::AddGroup(NewGroup {
+            uuid: new,
+            parent: parent.map(known).transpose()?,
+            name: name.to_owned(),
+            notes: String::new(),
+            icon: None,
+        }),
         FolderWrite::Rename { id, name } => Change::EditGroup {
             uuid: known(id)?,
             edit: GroupEdit { name: Some(name.to_owned()), ..GroupEdit::default() },

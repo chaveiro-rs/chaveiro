@@ -115,6 +115,9 @@ msgstr "Este banco de dados está com a lixeira desativada, então o item é apa
 msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
 msgstr "Este banco de dados está com a lixeira desativada, então a pasta e todos os itens e pastas dentro dela são apagados de vez e não podem ser restaurados."
 
+msgid "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
+msgstr "A pasta é apagada e não pode ser restaurada. Os itens dela não são apagados: ficam fora de qualquer pasta."
+
 msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
 msgstr "A nova derivação de chave custa menos para executar, então a senha mestra fica mais barata de adivinhar para quem obtiver o arquivo. Altere apenas se for você mesmo, agora."
 
@@ -273,6 +276,9 @@ msgstr "Aprovar"
 
 msgid "Move to trash"
 msgstr "Mover para a lixeira"
+
+msgid "Delete folder"
+msgstr "Apagar pasta"
 
 msgid "Delete for good"
 msgstr "Apagar de vez"
@@ -511,6 +517,18 @@ msgstr "Apagar de vez a pasta “{folder}” e seus itens?"
 
 msgid "Delete a folder for good?"
 msgstr "Apagar uma pasta de vez?"
+
+msgid "Create the folder “{folder}”?"
+msgstr "Criar a pasta “{folder}”?"
+
+msgid "Create a folder?"
+msgstr "Criar uma pasta?"
+
+msgid "Delete the folder “{folder}” and keep its items?"
+msgstr "Apagar a pasta “{folder}” e manter os itens dela?"
+
+msgid "Delete a folder and keep its items?"
+msgstr "Apagar uma pasta e manter os itens dela?"
 
 msgid "Restore the folder “{folder}” from the trash?"
 msgstr "Restaurar a pasta “{folder}” da lixeira?"

@@ -2668,6 +2668,10 @@ What it does not cover:
   one `write` of the file's path with the purpose `export`, and never a value. What
   protects the file afterwards is its password, and your user account: any program running
   as you can read it.
+- `chaveiro vault folder` changes the folders of a vault, asked and audited as any write.
+  In a Bitwarden account `remove` deletes the folder and no item: the server takes its
+  items out of it. That cannot be undone, so the dialog says so, is marked with caution and
+  starts on Deny. Folder names are encrypted under the account's key before they are sent.
 - `chaveiro vault move` moves an item to another vault as a new item there. The agent does
   all of it: no client holds the item's secrets on the way, and its own copies are wiped
   once written. It writes the target first and reads the new item back; only when it reads

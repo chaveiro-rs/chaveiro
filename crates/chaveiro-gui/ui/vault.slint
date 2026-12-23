@@ -22,6 +22,9 @@ export global UiState {
     in-out property <int> new-menu-requests;
     // Whether the keyboard is on the sidebar's Log in button, for the test that walks to it.
     in-out property <bool> relogin-focused;
+    // The right edge of the vault toolbar's last button, in the window: read by the test
+    // that the toolbar fits its pane.
+    in-out property <length> toolbar-right;
     // Counts the presses of the shortcut that opens a login's address.
     in-out property <int> open-requests;
 }
@@ -1158,7 +1161,17 @@ component UnlockedVault inherits VerticalLayout {
     in property <length> list-width;
     in property <length> pane-width;
     // The toolbar spans both columns. Moving their divider must not shift its buttons.
-    property <bool> expanded-toolbar: root.pane-width > 650px;
+    // What gives way as the pane narrows, so that every button stays inside it in every
+    // language: first quick unlock's words; then the key hints; then the words of New and
+    // of the trash's button; then those of Sync and Lock, at once in the trash, which has
+    // one button more, and otherwise only near the window's narrowest. A database's History
+    // button takes room of its own. The widths are the longest language's with the wider
+    // Linux fonts, and a test measures them.
+    property <bool> crowded: App.trash-empty-offered || App.trash-emptying;
+    property <length> history-room: App.history-offered && !App.history-server ? 40px : 0px;
+    property <bool> expanded-toolbar: root.pane-width >= (root.crowded ? 1020px : 800px) + root.history-room;
+    property <bool> hinted-toolbar: root.pane-width >= (root.crowded ? 1020px : 900px) + root.history-room;
+    property <bool> words-fit: root.expanded-toolbar || (!root.crowded && root.pane-width >= 680px + root.history-room);
     property <int> search-requests: UiState.search-requests;
     property <int> new-menu-requests: UiState.new-menu-requests;
     property <int> selected-row: App.selected-row;
@@ -1176,6 +1189,11 @@ component UnlockedVault inherits VerticalLayout {
         if (!root.form-open) {
             search.focus();
         }
+    }
+
+    property <length> toolbar-right: lock-button.absolute-position.x + lock-button.width;
+    changed toolbar-right => {
+        UiState.toolbar-right = self.toolbar-right;
     }
 
     // Likewise when the folders panel closes.
@@ -1290,7 +1308,7 @@ component UnlockedVault inherits VerticalLayout {
             }
         }
 
-        // The folders of a KeePass database. The icon alone, its words in the hover hint:
+        // The folders of the database or the account. The icon alone, its words in the hover hint:
         // the toolbar has little room at the window's narrowest.
         if App.folders-offered: VerticalLayout {
             alignment: center;
@@ -1298,7 +1316,7 @@ component UnlockedVault inherits VerticalLayout {
                 icon: Icons.folder;
                 label: @tr("Folders");
                 show-label: false;
-                tip: @tr("Rename, move, remove and restore the database's folders");
+                tip: App.history-server ? @tr("Create, rename and delete folders") : @tr("Rename, move, remove and restore the database's folders");
                 toggle: true;
                 on: App.folders-open;
                 clicked => {
@@ -1367,7 +1385,7 @@ component UnlockedVault inherits VerticalLayout {
         if App.quick-unlock-shown: VerticalLayout {
             alignment: center;
             QuickUnlockToggle {
-                show-label: root.pane-width >= 960px;
+                show-label: root.pane-width >= (root.crowded ? 1220px : 1040px) + root.history-room;
             }
         }
 
@@ -1377,8 +1395,8 @@ component UnlockedVault inherits VerticalLayout {
             FlatButton {
                 icon: Icons.sync;
                 label: App.syncing ? @tr("Syncing") : @tr("Sync");
-                // At the window's narrowest the New menu's arrow takes the hints' room.
-                hint: root.expanded-toolbar ? "Ctrl+R" : "";
+                show-label: root.words-fit;
+                hint: root.hinted-toolbar ? "Ctrl+R" : "";
                 enabled: !App.busy;
                 clicked => {
                     Actions.sync();
@@ -1388,10 +1406,11 @@ component UnlockedVault inherits VerticalLayout {
 
         VerticalLayout {
             alignment: center;
-            FlatButton {
+            lock-button := FlatButton {
                 icon: Icons.vault;
                 label: @tr("Lock");
-                hint: root.expanded-toolbar ? "Ctrl+L" : "";
+                show-label: root.words-fit;
+                hint: root.hinted-toolbar ? "Ctrl+L" : "";
                 enabled: !App.busy;
                 clicked => {
                     Actions.lock();

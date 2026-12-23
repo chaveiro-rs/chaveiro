@@ -319,6 +319,12 @@ fn delete_folder_for_good_warning() -> &'static str {
     )
 }
 
+fn delete_folder_keeping_items_warning() -> &'static str {
+    tr!(
+        "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
+    )
+}
+
 fn database_loosening_warning() -> &'static str {
     tr!(
         "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
@@ -484,6 +490,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         request.action,
         Action::DeleteItem
             | Action::DeleteFolder { .. }
+            // The folder does not come back, and its items lose their place.
+            | Action::DeleteFolderKeepingItems { .. }
             | Action::EmptyTrash { .. }
             | Action::RemoveHistory { .. }
             | Action::DeleteTpmKey { key_stays: false }
@@ -590,6 +598,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         | Action::MoveFolder { .. }
         | Action::TrashFolder { .. }
         | Action::DeleteFolder { .. }
+        | Action::DeleteFolderKeepingItems { .. }
+        | Action::CreateFolder
         | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
         Action::EmptyTrash { items, folders } => empty_trash_facts(*items, *folders),
         Action::ImportItems { file, counts, left_out } => import_facts(file, counts, left_out),
@@ -756,6 +766,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
                 tr!("Save")
             }
             Action::TrashItem | Action::TrashFolder { .. } => tr!("Move to trash"),
+            Action::DeleteFolderKeepingItems { .. } => tr!("Delete folder"),
             Action::DeleteItem
             | Action::DeleteFolder { .. }
             | Action::RemoveHistory { .. }
@@ -775,7 +786,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::ChooseQuickUnlockPin { confirming: false } => tr!("Continue"),
             Action::UnlockWithPin => tr!("Unlock"),
             Action::CreateTpmKey { confirming_pin: false, .. }
-            | Action::CreateEnclaveKey { .. } => tr!("Create"),
+            | Action::CreateEnclaveKey { .. }
+            | Action::CreateFolder => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
             Action::MoveItem { into: Some(_), .. } => tr!("Merge"),
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
@@ -1049,6 +1061,19 @@ fn headline(action: &Action, subject: &Subject) -> String {
             ),
             None => tr!("Delete a folder for good?").into(),
         },
+        Action::CreateFolder => match folder_name(subject) {
+            Some(folder) => tr!("Create the folder \u{201c}{folder}\u{201d}?", folder = folder),
+            None => tr!("Create a folder?").into(),
+        },
+        Action::DeleteFolderKeepingItems { .. } => match folder_name(subject) {
+            Some(folder) => {
+                tr!(
+                    "Delete the folder \u{201c}{folder}\u{201d} and keep its items?",
+                    folder = folder
+                )
+            }
+            None => tr!("Delete a folder and keep its items?").into(),
+        },
         Action::RestoreFolder { .. } => match folder_name(subject) {
             Some(folder) => {
                 tr!("Restore the folder \u{201c}{folder}\u{201d} from the trash?", folder = folder)
@@ -1282,6 +1307,8 @@ fn folder_facts(action: &Action, subject: &Subject) -> Vec<Fact> {
         }
         // What goes with it is the cost of the write: it reads as one.
         Action::DeleteFolder { items: count } => Fact { caution: true, ..items(*count) },
+        Action::DeleteFolderKeepingItems { items: count } => items(*count),
+        Action::CreateFolder => return folder.into_iter().collect(),
         _ => return Vec::new(),
     };
     folder.into_iter().chain(std::iter::once(rest)).collect()
@@ -2548,6 +2575,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         Some(unencrypted_export_warning())
     } else if matches!(action, Action::DeleteItem) {
         Some(delete_for_good_warning())
+    } else if matches!(action, Action::DeleteFolderKeepingItems { .. }) {
+        Some(delete_folder_keeping_items_warning())
     } else if matches!(action, Action::DeleteFolder { .. }) {
         Some(delete_folder_for_good_warning())
     } else if matches!(action, Action::ChangeDatabaseSettings { .. }) {
@@ -7157,6 +7186,34 @@ mod tests {
                 ("Not carried", "attachments (4)", true),
             ]
         );
+    }
+
+    #[test]
+    fn deleting_an_accounts_folder_says_its_items_stay_and_reads_as_a_caution() {
+        let view = describe(&folder_write_request(
+            Ask::Confirm,
+            Action::DeleteFolderKeepingItems { items: 2 },
+        ));
+
+        assert_eq!(
+            view.headline,
+            "Delete the folder \u{201c}Work/Bank\u{201d} and keep its items?"
+        );
+        assert_eq!((view.approve_label, view.emblem), ("Delete folder", Emblem::Caution));
+        assert!(view.warning.contains("Its items are not deleted"), "{}", view.warning);
+        assert_eq!(
+            folder_lines(&view),
+            [("Folder", "Work/Bank", false), ("Holds", "2 items", false)]
+        );
+    }
+
+    #[test]
+    fn making_a_folder_names_it_and_is_routine() {
+        let view = describe(&folder_write_request(Ask::Confirm, Action::CreateFolder));
+
+        assert_eq!(view.headline, "Create the folder \u{201c}Work/Bank\u{201d}?");
+        assert_eq!((view.approve_label, view.warning.as_str()), ("Create", ""));
+        assert_eq!(folder_lines(&view), [("Folder", "Work/Bank", false)]);
     }
 
     #[test]

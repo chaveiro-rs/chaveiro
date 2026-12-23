@@ -355,6 +355,9 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
                 folders,
             })
         }
+        Request::VaultFolderCreate { name, parent } => {
+            folder_written(folders::create(state, caller, name, parent.as_deref()))
+        }
         Request::VaultFolderRename { folder, name } => {
             folder_written(folders::rename(state, caller, folder, name))
         }
