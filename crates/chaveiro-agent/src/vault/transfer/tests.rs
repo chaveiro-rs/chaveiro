@@ -23,7 +23,7 @@ use crate::test_support::freed_memory::unwiped_copies_freed;
 use crate::test_support::{DialogAnswer, ScratchDirectory, ScriptedDialog, client_caller};
 use crate::vault::keepass::{Backups, KeePassAccount, KeePassLocation};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
-use crate::vault::{EditableItem, VaultAccount, VaultWriting};
+use crate::vault::{EditableItem, ItemExtras, VaultAccount, VaultWriting};
 
 const PASSWORD: &str = "correct horse battery staple";
 
@@ -631,4 +631,59 @@ fn an_export_reports_the_history_and_passkeys_a_file_does_not_get() {
     let left: Vec<TransferLoss> = report.left_out.iter().map(|left| left.what).collect();
     assert_eq!(left, [TransferLoss::Passkeys, TransferLoss::PasswordHistory], "{report:?}");
     assert!(!fs::read_to_string(&out).unwrap().contains("an older one"));
+}
+
+#[test]
+fn a_password_history_leaves_in_an_export_and_lands_in_a_keepass_entry() {
+    let account = FakeVaultAccount::locked()
+        .with_content(
+            "own",
+            &EditableItem::Login(chaveiro_vault::model::LoginItem {
+                name: "GitHub".into(),
+                password: Some(Zeroizing::new("current".into())),
+                uris: Vec::new(),
+                fields: Vec::new(),
+                username: None,
+                totp: None,
+                notes: None,
+                favorite: false,
+                folder_id: None,
+            }),
+        )
+        .with_password_history("own", &["first", "second"])
+        .with_extras("own", ItemExtras { history: 2, ..ItemExtras::default() });
+    let exporting = Importing::start(
+        "export-history",
+        "[vaults.main]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n\
+         cli_gate = \"none\"\n",
+        Box::new(account),
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    let out = exporting.scratch.path().join("out.json");
+
+    let report =
+        exported(exporting.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert!(report.left_out.is_empty(), "(history): expected it carried | received: {report:?}");
+    let text = fs::read_to_string(&out).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        written["items"][0]["passwordHistory"],
+        serde_json::json!([
+            {"password": "second", "lastUsedDate": "2026-12-01T10:00:00.000Z"},
+            {"password": "first", "lastUsedDate": "2026-12-01T10:00:00.000Z"}
+        ])
+    );
+
+    let (vault, path, _files) =
+        Importing::keepass("import-history", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let file = vault.file("in.json", &text);
+    let imported = vault.import(&file, VaultImportFormat::BitwardenJson);
+    assert!(imported.imported && imported.left_out.is_empty(), "{imported:?}");
+    let mut reopened = account_over(&path);
+    reopened.unlock(MASTER_PASSWORD).unwrap();
+    let id = reopened.items().unwrap()[0].id.clone();
+    let versions = reopened.database_capability().unwrap().history(&id).unwrap();
+    let saved: Vec<Option<i64>> = versions.iter().map(|version| version.saved).collect();
+    assert_eq!(saved, [Some(1_796_119_200); 2], "(history): expected two dated versions");
 }

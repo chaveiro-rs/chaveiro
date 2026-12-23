@@ -27,7 +27,7 @@ use chaveiro_vault::model::SshKeyItem;
 use zeroize::Zeroizing;
 
 use super::import::{fit_keepass, vault_subject};
-use super::{ImportedItem, ItemContent, bitwarden_json, counts_of};
+use super::{EarlierPassword, ImportedItem, ItemContent, bitwarden_json, counts_of};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 use crate::vault::commands::{not_answered, open_vault};
@@ -156,6 +156,22 @@ fn content_of(vault: &OpenVault, item: &VaultItem) -> Result<ItemContent, String
     }))
 }
 
+/// The password history of item `id`, oldest first; empty when the source keeps none or
+/// an entry of it does not read, which the report then names.
+fn history_of(vault: &OpenVault, id: &str) -> Vec<EarlierPassword> {
+    let Ok(dates) = vault.service.password_history(id) else {
+        return Vec::new();
+    };
+    (1..)
+        .zip(dates)
+        .map(|(number, used)| {
+            let password = vault.service.previous_password(id, number)?.value;
+            Ok::<_, crate::vault::VaultError>(EarlierPassword { password, used })
+        })
+        .collect::<Result<_, _>>()
+        .unwrap_or_default()
+}
+
 /// Reads what an export of `vault` to `format` would write.
 fn contents(vault: &OpenVault, format: VaultExportFormat) -> Result<Contents, String> {
     let listed = vault.service.items().map_err(|error| error.to_string())?;
@@ -191,13 +207,21 @@ fn contents(vault: &OpenVault, format: VaultExportFormat) -> Result<Contents, St
             leave(&mut contents, TransferLoss::FieldReference);
             continue;
         }
-        let mut item =
-            ImportedItem { content, folder: listed.folder.clone(), reprompt: extras.reprompt };
+        // An account's password history. A KeePass entry keeps whole versions instead,
+        // which a file of items has no place for.
+        let history = if extras.history > 0 { history_of(vault, &listed.id) } else { Vec::new() };
+        let carried = history.len();
+        let mut item = ImportedItem {
+            content,
+            folder: listed.folder.clone(),
+            reprompt: extras.reprompt,
+            history,
+        };
         let mut losses = Vec::new();
         for (held, what) in [
             (extras.attachments, TransferLoss::Attachments),
             (extras.passkeys, TransferLoss::Passkeys),
-            (extras.history, TransferLoss::PasswordHistory),
+            (extras.history.saturating_sub(carried), TransferLoss::PasswordHistory),
         ] {
             if held > 0 {
                 losses.push(what);

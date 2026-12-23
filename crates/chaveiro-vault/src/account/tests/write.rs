@@ -1316,11 +1316,13 @@ fn an_import_is_one_request_with_every_item_encrypted_and_each_folder_once() {
             write: VaultWrite::CreateLogin(&login),
             folder: Some("Imported secrets"),
             reprompt: true,
+            history: &[],
         },
         ImportCipher {
             write: VaultWrite::CreateNote(&note),
             folder: Some("Imported secrets"),
             reprompt: false,
+            history: &[],
         },
     ];
 
@@ -1344,6 +1346,45 @@ fn an_import_is_one_request_with_every_item_encrypted_and_each_folder_once() {
     let item_key =
         crate::crypto::cipher::item_key(&user_key, body["ciphers"][1]["key"].as_str()).unwrap();
     assert_eq!(text(&item_key, &body["ciphers"][1]["notes"]), "network passphrase lives here");
+}
+
+#[test]
+fn an_import_sends_the_newest_earlier_passwords_under_the_item_key() {
+    let harness = Harness::new("write-import-history");
+    let mut account = logged_in_with(&harness, &[]);
+    harness.server.expect(Method::Post, "/api/ciphers/import", 200, "").expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync_with(&harness.remote(), &[]),
+    );
+    let login = sample_login();
+    let passwords: Vec<String> = (1..=7).map(|number| format!("old-{number}")).collect();
+    let history: Vec<PastPassword<'_>> = passwords
+        .iter()
+        .map(|password| PastPassword { password, used: Some("2026-01-01T00:00:00.000Z") })
+        .collect();
+    let items = [ImportCipher {
+        write: VaultWrite::CreateLogin(&login),
+        folder: None,
+        reprompt: false,
+        history: &history,
+    }];
+
+    account.write(VaultWrite::Import { items: &items }).unwrap();
+
+    let request = harness.server.requests()[3].clone();
+    assert_no_plaintext(&request.body, &["old-"]);
+    let cipher = request.json()["ciphers"][0].clone();
+    let user_key = harness.remote().user_key.duplicate();
+    let key = crate::crypto::cipher::item_key(&user_key, cipher["key"].as_str()).unwrap();
+    let sent: Vec<String> = cipher["passwordHistory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| text(&key, &entry["password"]))
+        .collect();
+    assert_eq!(sent, ["old-7", "old-6", "old-5", "old-4", "old-3"]);
 }
 
 #[test]

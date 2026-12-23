@@ -12,10 +12,10 @@ use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
     Account, AccountError, AccountStatus, AccountWarning, DerivedPasswordCheck, DerivedUnlock,
     DownloadedLogin, EnabledQuickUnlock, FetchedAttachment, FetchedSync, FetchedWrite,
-    FolderChange, ImportCipher, KdfChange, LoginMethod, QuickUnlockAttempt, QuickUnlockError,
-    QuickUnlockForget, QuickUnlockKeyProvider, QuickUnlockLimits, QuickUnlockStatus, Report,
-    SsoSignIn, SystemClock, SystemRng, TokenStore, TokenStoreError, VaultWrite, check_editable,
-    check_new_item, check_restorable, check_trashable, system_rng,
+    FolderChange, ImportCipher, KdfChange, LoginMethod, PastPassword, QuickUnlockAttempt,
+    QuickUnlockError, QuickUnlockForget, QuickUnlockKeyProvider, QuickUnlockLimits,
+    QuickUnlockStatus, Report, SsoSignIn, SystemClock, SystemRng, TokenStore, TokenStoreError,
+    VaultWrite, check_editable, check_new_item, check_restorable, check_trashable, system_rng,
 };
 use chaveiro_vault::api::{
     ApiError, ApiKey, SecondFactor, SecurityKeyChallenge, ServerUrl, TwoFactorProvider,
@@ -907,12 +907,26 @@ impl VaultWriting for ClientAccount {
     }
 
     fn start_import(&mut self, items: &[ImportedItem]) -> Result<WriteSend, WriteError> {
+        let histories: Vec<Vec<PastPassword<'_>>> = items
+            .iter()
+            .map(|item| {
+                item.history
+                    .iter()
+                    .map(|past| PastPassword {
+                        password: &past.password,
+                        used: past.used.as_deref(),
+                    })
+                    .collect()
+            })
+            .collect();
         let ciphers: Vec<ImportCipher<'_>> = items
             .iter()
-            .map(|item| ImportCipher {
+            .zip(&histories)
+            .map(|(item, history)| ImportCipher {
                 write: item.content.create(),
                 folder: item.folder.as_deref(),
                 reprompt: item.reprompt,
+                history,
             })
             .collect();
         self.start_write(VaultWrite::Import { items: &ciphers })
