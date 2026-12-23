@@ -42,8 +42,8 @@ use chaveiro_gui::settings_page::{
 };
 use chaveiro_gui::tray::{self, TrayPresence};
 use chaveiro_gui::view::{
-    self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, FoldersView, HistoryView,
-    MergeView, Tone, VaultScreen, View,
+    self, ActivityKind, ActivityRowView, ActivityScreen, ConnectionView, ContentSearchView,
+    FoldersView, HistoryView, MergeView, Tone, VaultScreen, View,
 };
 use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Job, Poller, Watcher};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
@@ -522,6 +522,7 @@ fn connect_new_key_actions(actions: &Actions<'_>) {
 fn connect_actions(window: &AppWindow) {
     let actions = window.global::<Actions>();
     actions.on_search(|text| with_shell(|shell| shell.search(&text)));
+    actions.on_search_content(|| act(|model| model.search_content()));
     actions.on_choose_folder(|index| {
         act(|model| {
             usize::try_from(index).map(|index| model.choose_folder(index)).unwrap_or_default()
@@ -1290,6 +1291,8 @@ impl Shell {
         }
         app.set_marks_vaults(vault.marks_vaults);
         app.set_search_elsewhere(vault.search_elsewhere);
+        app.set_content_search_offered(vault.content_search == ContentSearchView::Offered);
+        app.set_content_search_waiting(vault.content_search == ContentSearchView::Waiting);
         app.set_visible_count(count(vault.visible_count));
         // The box writes the same text through its two-way binding as the user types; a
         // write of the model's own text is not a change.

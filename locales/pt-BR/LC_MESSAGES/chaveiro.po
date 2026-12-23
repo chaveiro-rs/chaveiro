@@ -92,8 +92,8 @@ msgstr "Sincroniza o cofre com o servidor agora"
 msgid "Approve a changed vault source at this terminal, on a device\nwith no dialog; asks for the master password of the vault that\nchecked the configuration baseline"
 msgstr "Aprova neste terminal a fonte alterada de um cofre, em um dispositivo\nsem diálogo; pede a senha mestra do cofre que conferiu a\nreferência da configuração"
 
-msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash"
-msgstr "Os itens do cofre, sem os segredos; com --trash, os itens da\nlixeira"
+msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash. With --in-notes, the search reads notes\nand text fields too, and asks as vault get does"
+msgstr "Os itens do cofre, sem seus segredos; com --trash,\nos itens da lixeira. Com --in-notes, a pesquisa lê também\nas notas e os campos de texto, e pergunta como o vault get"
 
 msgid "Print one field of an item: password unless named. A secret\nfield is printed to a pipe or a file, and to a terminal only\nwith --show; --copy puts it on the clipboard instead"
 msgstr "Imprime um campo de um item: a senha, a menos que se nomeie outro. Um\ncampo secreto é impresso em um pipe ou arquivo, e em um terminal só\ncom --show; --copy o põe na área de transferência"
@@ -250,6 +250,9 @@ msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenab
 
 msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
 msgstr "Lista os itens da lixeira (vault list), ou as pastas da\nlixeira (vault folder list)"
+
+msgid "Search the notes and the custom fields shown as text too (vault\nlist <search>)"
+msgstr "Pesquisa também as notas e os campos personalizados\nde texto (vault list <search>)"
 
 msgid "The folder a folder goes into (vault folder create and move), or\nthe item of the other vault a moved item merges into (vault move)"
 msgstr "A pasta para onde uma pasta vai (vault folder create e move), ou\no item do outro cofre em que um item movido é mesclado (vault move)"
@@ -1805,6 +1808,9 @@ msgstr "Derivação de chave: {key_derivation}"
 msgid "File: {file}"
 msgstr "Arquivo: {file}"
 
+msgid "Searching for: {words}"
+msgstr "Procurando por: {words}"
+
 msgid "new folders: {count}"
 msgstr "pastas novas: {count}"
 
@@ -2126,6 +2132,9 @@ msgstr "Frase secreta: "
 msgid "Master password for {account} on {server}, to export: "
 msgstr "Senha mestra de {account} em {server}, para exportar: "
 
+msgid "Master password for {account} on {server}, to search notes and fields: "
+msgstr "Senha mestra de {account} em {server}, para pesquisar notas e campos: "
+
 msgid "Master password for {account} on {server}, to import: "
 msgstr "Senha mestra de {account} em {server}, para importar: "
 
@@ -2203,6 +2212,9 @@ msgstr "Senha mestra, para importar em {path}: "
 
 msgid "Master password, to export {path}: "
 msgstr "Senha mestra, para exportar {path}: "
+
+msgid "Master password, to search notes and fields of {path}: "
+msgstr "Senha mestra, para pesquisar notas e campos de {path}: "
 
 msgid "Master password, to empty the recycle bin of {path} for good: "
 msgstr "Senha mestra, para esvaziar de vez a lixeira de {path}: "

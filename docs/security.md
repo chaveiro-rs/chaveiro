@@ -2563,6 +2563,18 @@ What it does not cover:
 - A field of an item leaves the agent through `chaveiro vault get` only, one at a time, as
   `cli_gate` allows: one click by default, the master password if you ask for it. A list
   of the items carries no secret. Each read is in the audit log, without its value.
+- Notes and custom fields are secrets, so a list and a plain search read none. A search
+  inside them (`vault list --in-notes`, the window's **Search notes and fields too**) runs
+  in the agent and answers only which items match, never the text that matched. Each value
+  is decrypted alone and wiped before the next, and nothing decrypted is kept. Which items
+  match still tells something about a secret, and a program that could ask freely would
+  spell a note out, so each search is asked as a secret read is: one click by default, in a
+  dialog that shows the words; the master password with `cli_gate = "master"`; nothing with
+  `none`; and the window's button press is its click. No answer is remembered. The words
+  may be in the name, user name and addresses too, in any order. Never searched: hidden
+  fields, passwords and every other secret, everything an organization hides from you, and
+  the notes and fields of an item with the master password re-prompt. The audit log records
+  the search, not the words.
 - The dialog of a `cli_gate = "confirm"` read offers to allow it again for `[agent] burst`.
   The grant is for one field of one item of one vault and for the same process family a
   key's burst covers: the process itself, its process group, or what runs under its parent.

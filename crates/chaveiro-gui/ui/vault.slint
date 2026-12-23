@@ -1462,6 +1462,22 @@ component UnlockedVault inherits VerticalLayout {
         }
     }
 
+    // The list matches names, user names and addresses as it is typed. Notes and text
+    // fields are secrets: the agent searches them when asked to, and may ask back.
+    if App.content-search-offered || App.content-search-waiting: HorizontalLayout {
+        padding-left: Theme.gap-wide;
+        padding-right: Theme.gap-wide;
+        padding-bottom: Theme.gap;
+        alignment: start;
+        Button {
+            text: App.content-search-waiting ? @tr("Searching notes and fields") : @tr("Search notes and fields too");
+            enabled: App.content-search-offered;
+            clicked => {
+                Actions.search-content();
+            }
+        }
+    }
+
     // One quiet line: how many items, how fresh, and what the last action did.
     ListFooter {
         height: 26px;

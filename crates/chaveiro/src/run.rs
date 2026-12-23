@@ -1894,9 +1894,11 @@ pub fn execute<S: Read + Write + Sync>(
         Command::VaultApproveSource => Request::VaultApproveSource,
         Command::VaultQuickUnlock(QuickUnlockAction::Status) => Request::VaultQuickUnlockStatus,
         Command::VaultQuickUnlock(QuickUnlockAction::Disable) => Request::VaultQuickUnlockDisable,
-        Command::VaultList { search, trash, .. } => {
+        Command::VaultList { search, trash, in_notes, .. } => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
-            if *trash {
+            if let (true, Some(search)) = (*in_notes, search) {
+                Request::VaultSearch { search: search.clone(), prompt: true }
+            } else if *trash {
                 Request::VaultTrashed { search: search.clone(), prompt: true }
             } else {
                 Request::VaultItems { search: search.clone(), prompt: true }
@@ -2096,7 +2098,7 @@ pub fn execute<S: Read + Write + Sync>(
         (Command::VaultQuickUnlock(QuickUnlockAction::Disable), Response::VaultQuickUnlock(_)) => {
             render::quick_unlock_disabled()
         }
-        (Command::VaultList { search, trash, folder }, Response::VaultItems { items }) => {
+        (Command::VaultList { search, trash, folder, .. }, Response::VaultItems { items }) => {
             printed(json, &in_folder(items, folder.as_deref()), |shown| {
                 if *trash {
                     render::trashed_items(style, shown, search.as_deref())
@@ -2489,7 +2491,12 @@ mod tests {
 
     #[test]
     fn vault_list_says_a_dialog_opens_only_for_a_locked_vault_and_prints_the_items() {
-        let list = Command::VaultList { search: Some("git".into()), trash: false, folder: None };
+        let list = Command::VaultList {
+            search: Some("git".into()),
+            trash: false,
+            in_notes: false,
+            folder: None,
+        };
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let items = Response::VaultItems { items: sample_items() };
 
@@ -2505,7 +2512,7 @@ mod tests {
         assert_eq!(notices, [unlock_notice()]);
 
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let json = Command::VaultList { search: None, trash: false, folder: None };
+        let json = Command::VaultList { search: None, trash: false, in_notes: false, folder: None };
         let (result, _, notices) = converse(in_json(&json), &[unlocked, items]);
         assert_eq!(
             serde_json::from_str::<Vec<VaultItem>>(&result.unwrap()).unwrap(),
@@ -2515,8 +2522,28 @@ mod tests {
     }
 
     #[test]
+    fn vault_list_in_notes_sends_a_search_of_its_own() {
+        let list = Command::VaultList {
+            search: Some("pin 90".into()),
+            in_notes: true,
+            trash: false,
+            folder: None,
+        };
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+
+        let (result, sent, _) =
+            converse(&list, &[unlocked, Response::VaultItems { items: sample_items() }]);
+
+        assert!(result.unwrap().contains("GitHub"));
+        assert!(
+            sent.ends_with("{\"version\":1,\"request\":\"vault-search\",\"search\":\"pin 90\"}\n"),
+            "(vault list --in-notes): expected a vault-search request | received: {sent}"
+        );
+    }
+
+    #[test]
     fn vault_list_trash_asks_for_the_trashed_items_and_says_when_there_are_none() {
-        let list = Command::VaultList { search: None, trash: true, folder: None };
+        let list = Command::VaultList { search: None, trash: true, in_notes: false, folder: None };
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
 
         let (result, sent, _) =
@@ -3094,7 +3121,7 @@ mod tests {
         assert!(refuse_a_secret_on_a_terminal(&Command::VaultUnlock, true).is_ok());
         assert!(
             refuse_a_secret_on_a_terminal(
-                &Command::VaultList { search: None, trash: false, folder: None },
+                &Command::VaultList { search: None, trash: false, in_notes: false, folder: None },
                 true
             )
             .is_ok()
@@ -3198,7 +3225,7 @@ mod tests {
             ErrorCode::UnknownRequest,
             "(control request): expected one of status | stop | received: \"vault-items\"",
         ));
-        let list = Command::VaultList { search: None, trash: false, folder: None };
+        let list = Command::VaultList { search: None, trash: false, in_notes: false, folder: None };
 
         let (result, _, _) = converse(&list, &[unlocked, unknown]);
 

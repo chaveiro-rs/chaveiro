@@ -322,6 +322,11 @@ pub enum TerminalDetail {
         /// The counts.
         counts: chaveiro_prompt_proto::TransferCounts,
     },
+    /// The words a search of notes and text fields looks for.
+    SearchWords {
+        /// The words, separated by spaces.
+        words: String,
+    },
     /// Something an import or an export does not carry.
     TransferLeftOut {
         /// What, and how much of it.
@@ -487,6 +492,7 @@ impl TerminalDetail {
                 "File: {file} (NOT ENCRYPTED: anyone who reads it reads every secret in it)"
             ),
             Self::ExportHolds { counts } => format!("Writes: {}.", counted(counts, "folders")),
+            Self::SearchWords { words } => format!("Searching for: {words}"),
             Self::TransferLeftOut { left } => {
                 format!("Not carried: {} ({}).", loss_english(left.what), left.count)
             }
@@ -610,6 +616,7 @@ mod tests {
                 TerminalDetail::KeyDerivation { key_derivation: own("Argon2id") },
                 "Key derivation: Argon2id",
             ),
+            (TerminalDetail::SearchWords { words: "pin 90".to_owned() }, "Searching for: pin 90"),
             (TerminalDetail::ImportFile { file: "/e.json".to_owned() }, "File: /e.json"),
             (
                 TerminalDetail::ExportFile { file: "/o.json".to_owned(), unencrypted: false },

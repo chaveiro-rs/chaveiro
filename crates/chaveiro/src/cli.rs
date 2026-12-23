@@ -135,7 +135,8 @@ pub fn usage() -> String {
         (
             "  vault list [<search>]",
             tr!("The items of the vault, without their secrets; with --trash,\n\
-                 the items in the trash"),
+                 the items in the trash. With --in-notes, the search reads notes\n\
+                 and text fields too, and asks as vault get does"),
         ),
         (
             "  vault get <item> [<field>]",
@@ -365,6 +366,11 @@ pub fn usage() -> String {
             "      --trash",
             tr!("List the items in the trash (vault list), or the folders in the\n\
                  recycle bin (vault folder list)"),
+        ),
+        (
+            "      --in-notes",
+            tr!("Search the notes and the custom fields shown as text too (vault\n\
+                 list <search>)"),
         ),
         (
             "      --into <folder|item>",
@@ -774,10 +780,13 @@ pub enum Command {
     VaultApproveSource,
     /// `chaveiro vault quick-unlock [status | enable [--yes] | disable]`.
     VaultQuickUnlock(QuickUnlockAction),
-    /// `chaveiro vault list [<search>] [--trash] [--folder <path> | --no-folder]`.
+    /// `chaveiro vault list [<search>] [--in-notes] [--trash] [--folder <path> |
+    /// --no-folder]`.
     VaultList {
-        /// Text the name, the subtitle or a URI has to contain.
+        /// Words the name, the subtitle or the URIs have to hold.
         search: Option<String>,
+        /// `--in-notes`: the words may be in the notes and text fields too.
+        in_notes: bool,
         /// List the items in the trash instead.
         trash: bool,
         /// The folder whose items to list, its subfolders' included; empty for the items in
@@ -2891,6 +2900,7 @@ pub fn parse_invocation(
     // The last secret asked for by an option given bare, for the hint of a word left over.
     let mut last_bare_secret: Option<AskedSecret> = None;
     let mut trash = false;
+    let mut in_notes = false;
     let mut yes = false;
     let (mut apply, mut undo) = (false, false);
     let mut signing_key: Option<String> = None;
@@ -2966,6 +2976,7 @@ pub fn parse_invocation(
             Long("force") => force = true,
             Long("ansi-code-page") => ansi_code_page = true,
             Long("trash") => trash = true,
+            Long("in-notes") => in_notes = true,
             Long("yes") => yes = true,
             Long("apply") => apply = true,
             Long("undo") => undo = true,
@@ -3084,7 +3095,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --yes | --copy | --show | --output <file> | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --apply | --undo | --signing-key <name> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --in-notes | --yes | --copy | --show | --output <file> | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --apply | --undo | --signing-key <name> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -3196,10 +3207,11 @@ pub fn parse_invocation(
             Command::VaultQuickUnlock(QuickUnlockAction::Disable)
         }
         ["vault", "list"] => {
-            Command::VaultList { search: None, trash, folder: write.take_folder_filter() }
+            Command::VaultList { search: None, in_notes, trash, folder: write.take_folder_filter() }
         }
         ["vault", "list", search] => Command::VaultList {
             search: Some((*search).to_owned()),
+            in_notes,
             trash,
             folder: write.take_folder_filter(),
         },
@@ -3455,7 +3467,7 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 37] = [
+    let misplaced: [Option<(&str, &str)>; 38] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
@@ -3495,6 +3507,9 @@ pub fn parse_invocation(
             .then_some(("--pin", "ssh new --source tpm")),
         (trash && !matches!(command, Command::VaultList { .. } | Command::VaultFolderList { .. }))
             .then_some(("--trash", "vault list or vault folder list")),
+        (in_notes
+            && !matches!(command, Command::VaultList { search: Some(_), trash: false, .. }))
+        .then_some(("--in-notes", "vault list <search>, without --trash")),
         (public && !matches!(command, Command::SshKeys { .. })).then_some(("--public", "ssh keys")),
         (lines.is_some() && !matches!(command, Command::Log { .. })).then_some(("--lines", "log")),
         (accept_kdf_change
@@ -3768,6 +3783,7 @@ mod tests {
     fn every_command_is_recognized() {
         let list = |search: Option<&str>, trash, folder: Option<&str>| Command::VaultList {
             search: search.map(str::to_owned),
+            in_notes: false,
             trash,
             folder: folder.map(str::to_owned),
         };
@@ -4379,6 +4395,7 @@ mod tests {
             "--keep <field=side>",
             "--top-level",
             "--trash",
+            "--in-notes",
             "vault generate",
             "ssh new <name>",
             "ssh import <file>",
@@ -4551,7 +4568,7 @@ mod tests {
         ), "{text}");
         // A name that leaves no room for the description puts it on the next line.
         assert!(text.contains(
-            "  vault list [<search>]\n                      The items of the vault, without their secrets; with --trash,\n                      the items in the trash\n"
+            "  vault list [<search>]\n                      The items of the vault, without their secrets; with --trash,\n                      the items in the trash. With --in-notes, the search reads notes\n                      and text fields too, and asks as vault get does\n"
         ), "{text}");
         assert!(
             text.ends_with(
@@ -6088,6 +6105,28 @@ mod tests {
                   totp=<value>"
             )
         );
+    }
+
+    #[test]
+    fn vault_list_in_notes_needs_a_search_and_not_the_trash() {
+        assert_eq!(
+            parse_line("vault list pin --in-notes"),
+            Ok(Command::VaultList {
+                search: Some("pin".into()),
+                in_notes: true,
+                trash: false,
+                folder: None,
+            })
+        );
+        for line in
+            ["vault list --in-notes", "vault list pin --in-notes --trash", "status --in-notes"]
+        {
+            let error = parse_line(line).unwrap_err();
+            assert!(
+                error.starts_with("(--in-notes): expected it with vault list <search>"),
+                "({line}) received: {error}"
+            );
+        }
     }
 
     #[test]

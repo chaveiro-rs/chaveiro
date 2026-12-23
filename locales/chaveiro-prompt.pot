@@ -260,6 +260,10 @@ msgid "{field} of “{item}” as {variable}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Searching for"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Changes"
 msgstr ""
 
@@ -345,6 +349,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Reveal"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Search"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs crates/chaveiro-prompt/ui/prompt.slint
@@ -475,6 +483,10 @@ msgstr[1] ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Choose a password for the export file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Search the notes and fields of the vault?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

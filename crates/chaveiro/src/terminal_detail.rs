@@ -59,6 +59,7 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
             tr!("Key derivation: {key_derivation}", key_derivation = key_derivation)
         }
         TerminalDetail::ImportFile { file } => tr!("File: {file}", file = file),
+        TerminalDetail::SearchWords { words } => tr!("Searching for: {words}", words = words),
         TerminalDetail::ImportCreates { counts } => {
             let mut parts = crate::render::transfer_count_lines(counts);
             if counts.new_folders > 0 {
@@ -421,6 +422,7 @@ mod tests {
                 TerminalDetail::KeyDerivation { key_derivation: own("Argon2id") },
                 "Derivação de chave: Argon2id",
             ),
+            (TerminalDetail::SearchWords { words: own("pin 90") }, "Procurando por: pin 90"),
             (TerminalDetail::ImportFile { file: own("/e.json") }, "Arquivo: /e.json"),
             (
                 TerminalDetail::ExportFile { file: own("/o.json"), unencrypted: false },

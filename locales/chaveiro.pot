@@ -120,7 +120,7 @@ msgid "Approve a changed vault source at this terminal, on a device\nwith no dia
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash"
+msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash. With --in-notes, the search reads notes\nand text fields too, and asks as vault get does"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -329,6 +329,10 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Search the notes and the custom fields shown as text too (vault\nlist <search>)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -2365,6 +2369,10 @@ msgid "File: {file}"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
+msgid "Searching for: {words}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
 msgid "new folders: {count}"
 msgstr ""
 
@@ -2793,6 +2801,10 @@ msgid "Master password for {account} on {server}, to export: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password for {account} on {server}, to search notes and fields: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password for {account} on {server}, to import: "
 msgstr ""
 
@@ -2894,6 +2906,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, to export {path}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to search notes and fields of {path}: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

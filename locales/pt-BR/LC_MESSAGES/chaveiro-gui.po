@@ -1239,6 +1239,9 @@ msgstr "Copiado: {label}"
 msgid "Could not copy: {message}"
 msgstr "Não foi possível copiar: {message}"
 
+msgid "search the notes and fields"
+msgstr "pesquisar as notas e os campos"
+
 msgid "Save or cancel the open form first, then choose another vault."
 msgstr "Salve ou cancele o formulário aberto antes de escolher outro cofre."
 
@@ -3367,6 +3370,12 @@ msgstr "Sincronizando"
 
 msgid "Sync"
 msgstr "Sincronizar"
+
+msgid "Searching notes and fields"
+msgstr "Pesquisando notas e campos"
+
+msgid "Search notes and fields too"
+msgstr "Pesquisar também notas e campos"
 
 msgid "Vault items"
 msgstr "Itens do cofre"
