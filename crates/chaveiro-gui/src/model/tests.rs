@@ -3684,6 +3684,75 @@ fn only_the_agents_window_asks_for_the_shortcut_and_asks_again_while_another_hol
     assert_eq!(asked, [None], "(turned off): expected it let go");
 }
 
+/// The daemon's window over the `vault` fixture, asking for Ctrl+Alt+K, and the shortcut.
+fn window_asking_for_a_shortcut() -> (AppModel, FixtureDaemon, Shortcut, Instant) {
+    let daemon = fixture("vault");
+    let (mut model, _, now) = new_model();
+    model.apply(Event::Watching { window: true }, now);
+    let effects = model.apply(poll_with_shortcut(&daemon, Some("ctrl+alt+k")), now);
+    assert_eq!(shortcuts_asked(&effects), [Some("Ctrl+Alt+K".to_owned())], "(first poll)");
+    (model, daemon, "Ctrl+Alt+K".parse().unwrap(), now)
+}
+
+#[test]
+fn a_taken_shortcut_is_not_asked_for_again_by_its_own_answer() {
+    let (mut model, _, shortcut, now) = window_asking_for_a_shortcut();
+
+    let taken = Event::ShortcutHeld { shortcut, outcome: Err(ShortcutError::Taken) };
+    let asked = shortcuts_asked(&model.apply(taken, now));
+
+    assert!(asked.is_empty(), "(held by another): expected no ask at once | received: {asked:?}");
+    let asked = shortcuts_asked(&model.apply(Event::WatchEnded, now));
+    assert_eq!(asked, [None], "(no longer the window): expected it let go");
+}
+
+#[test]
+fn a_hidden_window_asks_again_for_a_taken_shortcut_a_few_times_on_the_clock() {
+    let (mut model, daemon, shortcut, mut now) = window_asking_for_a_shortcut();
+    model.hide_to_tray();
+    let taken = || Event::ShortcutHeld { shortcut, outcome: Err(ShortcutError::Taken) };
+
+    let waits: Vec<Duration> = (0..).map_while(shortcut_retry_wait).collect();
+    let all: Duration = waits.iter().sum();
+    assert!(
+        all < Duration::from_secs(10),
+        "(retries): expected seconds in all | received: {all:?}"
+    );
+    for (attempt, wait) in waits.into_iter().enumerate() {
+        model.apply(taken(), now);
+        assert_eq!(model.next_deadline(now), Some(now + wait), "(retry {attempt}): its time");
+        let early = shortcuts_asked(&model.tick(now + wait - Duration::from_millis(1)));
+        assert!(early.is_empty(), "(retry {attempt}, early): received: {early:?}");
+        now += wait;
+        let asked = shortcuts_asked(&model.tick(now));
+        assert_eq!(asked, [Some("Ctrl+Alt+K".to_owned())], "(retry {attempt}): expected one ask");
+    }
+    model.apply(taken(), now);
+    assert_eq!(model.next_deadline(now), None, "(retries spent): expected no more on the clock");
+
+    // Still reported, and still asked for when the agent's status is read.
+    model.show_from_tray();
+    model.select_section(Section::Settings);
+    finish_settings_job(&mut model, &daemon, Job::FetchSettings, now);
+    let rows = format!("{:?}", model.view(now).settings.rows);
+    assert!(rows.contains("Another program holds Ctrl+Alt+K"), "(Settings): received: {rows}");
+    let asked = shortcuts_asked(&model.apply(poll_with_shortcut(&daemon, Some("ctrl+alt+k")), now));
+    assert_eq!(asked, [Some("Ctrl+Alt+K".to_owned())], "(status read): expected an ask");
+}
+
+#[test]
+fn a_shortcut_that_was_let_go_and_taken_stops_the_retries() {
+    let (mut model, _, shortcut, now) = window_asking_for_a_shortcut();
+    model.hide_to_tray();
+    model.apply(Event::ShortcutHeld { shortcut, outcome: Err(ShortcutError::Taken) }, now);
+    assert!(model.next_deadline(now).is_some(), "(taken): expected a retry due");
+    model.tick(now + Duration::from_secs(1));
+
+    model.apply(Event::ShortcutHeld { shortcut, outcome: Ok(()) }, now);
+
+    assert_eq!(model.next_deadline(now), None, "(held): expected nothing more on the clock");
+}
+
 #[test]
 fn the_agents_window_asks_for_the_shortcut_as_it_learns_what_it_is() {
     let daemon = fixture("vault");

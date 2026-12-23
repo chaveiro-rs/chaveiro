@@ -30,7 +30,7 @@ use chaveiro_gui::fields::FieldLook;
 #[cfg(feature = "fixtures")]
 use chaveiro_gui::fixture::FixtureDaemon;
 use chaveiro_gui::folder_panel::FolderAction;
-use chaveiro_gui::global_shortcut::{GlobalShortcut, SystemShortcut};
+use chaveiro_gui::global_shortcut::{self, GlobalShortcut, SystemShortcut};
 use chaveiro_gui::item_editor::{ItemEdit, ItemEditorView, ItemKind};
 use chaveiro_gui::key_creator::{KeyCreatorView, NewKeyEdit};
 use chaveiro_gui::login_editor::{LoginEdit, LoginEditorView, SecretSlot};
@@ -166,6 +166,9 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
         let _ = slint::invoke_from_event_loop(move || with_shell(|shell| shell.apply(event)));
     });
     let mut model = AppModel::new(Box::new(SystemClipboard::new()));
+    if global_shortcut::over_portal() {
+        model.release_shortcut_before_replacing();
+    }
     let start_hidden = tray == TrayRequest::Hidden;
     if start_hidden {
         model.hide_to_tray();
