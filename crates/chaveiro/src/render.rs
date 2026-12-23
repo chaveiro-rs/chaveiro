@@ -2428,6 +2428,14 @@ pub fn ssh_setup(style: Style, agent: &Endpoint, openssh: Option<&OpenSsh>) -> S
             "with one line of `chaveiro ssh keys --public` instead of the example. `git commit -S` then signs with the agent."
         ),
     );
+    // Without this file `git log --show-signature` reports every signature as none.
+    let _ = write!(
+        out,
+        "\n{}\n\n    git config --global gpg.ssh.allowedSignersFile \"~/.ssh/allowed_signers\"\n",
+        tr!(
+            "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
+        ),
+    );
     out.push('\n');
     out.push_str(tr!(
         "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
@@ -3935,6 +3943,8 @@ mod tests {
         ] {
             let text = ssh_setup(Style::PLAIN, &agent, None);
             for line in [
+                // Regression: signatures made as printed did not verify.
+                "    git config --global gpg.ssh.allowedSignersFile \"~/.ssh/allowed_signers\"\n",
                 "    git config --global gpg.format ssh\n",
                 "    git config --global user.signingkey \"key::ssh-ed25519 AAAA...\"\n",
             ] {

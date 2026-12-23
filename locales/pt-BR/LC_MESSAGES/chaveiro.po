@@ -1592,6 +1592,9 @@ msgstr "Para assinar commits do git com uma chave que o agente serve:"
 msgid "with one line of `chaveiro ssh keys --public` instead of the example. `git commit -S` then signs with the agent."
 msgstr "com uma linha de `chaveiro ssh keys --public` no lugar do exemplo. `git commit -S` então assina com o agente."
 
+msgid "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
+msgstr "Para verificar commits assinados, liste cada assinante em um arquivo, uma linha `<email> <chave pública>` para cada um, e indique o arquivo:"
+
 msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
 msgstr "Depois, com SSH_AUTH_SOCK definida, `ssh-add -l` lista as chaves que o agente serve.\n"
 
