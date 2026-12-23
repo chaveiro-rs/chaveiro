@@ -35,8 +35,8 @@ pub const RESPONSE_LIMIT: usize = 1 << 20;
 /// KiB on the wire, so the limit still fits about 16 000 items.
 pub const SYNC_RESPONSE_LIMIT: usize = 32 << 20;
 
-/// `client_id` of the password and refresh grants.
-const CLIENT_ID: &str = "desktop";
+/// `client_id` of the password, single sign-on and refresh grants.
+pub(super) const CLIENT_ID: &str = "desktop";
 
 /// The device type sent with logins and in the `Device-Type` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,8 +168,9 @@ pub struct ServerConfig {
 
 /// Which token grant a response answers; errors read differently for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Grant {
+pub(super) enum Grant {
     Password { with_second_factor: bool },
+    Sso { with_second_factor: bool },
     ApiKey,
     Refresh,
 }
@@ -455,7 +456,7 @@ impl<T: HttpTransport> ApiClient<T> {
         })
     }
 
-    fn token(&self, fields: &[(&str, &str)], grant: Grant) -> Result<Tokens, ApiError> {
+    pub(super) fn token(&self, fields: &[(&str, &str)], grant: Grant) -> Result<Tokens, ApiError> {
         let response =
             self.exchange(Method::Post, "/identity/connect/token", form_body(fields), None)?;
         if response.status != 200 {
@@ -529,6 +530,11 @@ impl<T: HttpTransport> ApiClient<T> {
                     return ApiError::TwoFactorCodeRejected;
                 }
             }
+            Grant::Sso { with_second_factor } => {
+                if with_second_factor && (says("two-step") || says("totp")) {
+                    return ApiError::TwoFactorCodeRejected;
+                }
+            }
             Grant::ApiKey => {
                 if error == "invalid_client" || says("client_secret") || says("client_id") {
                     return ApiError::WrongCredentials;
@@ -567,7 +573,7 @@ impl<T: HttpTransport> ApiClient<T> {
         }
     }
 
-    fn ensure_success(&self, response: HttpResponse) -> Result<HttpResponse, ApiError> {
+    pub(super) fn ensure_success(&self, response: HttpResponse) -> Result<HttpResponse, ApiError> {
         if (200..300).contains(&response.status) {
             return Ok(response);
         }
@@ -586,7 +592,7 @@ impl<T: HttpTransport> ApiClient<T> {
         Err(status_error(response.status, message))
     }
 
-    fn exchange(
+    pub(super) fn exchange(
         &self,
         method: Method,
         path: &str,

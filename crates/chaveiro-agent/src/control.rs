@@ -264,6 +264,9 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
                 *accept_kdf_change,
             ))
         }
+        Request::VaultLoginSso { organization, accept_kdf_change } => {
+            vault(login::login_with_sso(state, caller, organization.as_deref(), *accept_kdf_change))
+        }
         Request::VaultLogout => vault(commands::logout(state, caller)),
         Request::VaultSync => vault(commands::sync(state, caller)),
         Request::VaultQuickUnlockStatus => {

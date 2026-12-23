@@ -9,11 +9,19 @@
 //! A login with a personal API key is the exception: the client sends the key, which
 //! stands in for the email and the second step, and the dialog asks only for the master
 //! password that decrypts the vault.
+//!
+//! Single sign-on proves who the user is in their browser, which comes back to a
+//! listener on loopback ([`sso_callback`]); the dialogs ask for the second step, when
+//! the server wants one, and for the master password.
+//!
+//! [`sso_callback`]: crate::vault::sso_callback
 
 use std::cell::Cell;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError, mpsc};
+use std::thread;
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_platform::web_address::WebAddress;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultStatus};
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
@@ -23,7 +31,8 @@ use super::commands::{
     audit_outcome_of, not_answered, not_for_this_vault, open_vault, record_lock_applied_by_login,
     status_of, vault_event,
 };
-use super::{ApiKey, CodeRequest, LoginCode, LoginError, VaultState};
+use super::sso_callback::{CallbackError, CallbackListener};
+use super::{ApiKey, CodeRequest, LoginCode, LoginError, PendingLogin, VaultState};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -299,47 +308,7 @@ pub(crate) fn login_with_api_key(
     }
     // The key goes to the server before any dialog could warn (#301), so a source no
     // approved configuration names gets no key at all.
-    if let Some(unapproved) = vault.service.unapproved_source() {
-        let account =
-            held_account(vault).or_else(|| state.vault_email(&vault.name)).unwrap_or_default();
-        state.audit.record(AuditEvent {
-            reason: Some(crate::daemon::UNAPPROVED_SOURCE_REASON.to_owned()),
-            subject: Some(account).filter(|account| !account.is_empty()),
-            purpose: Some(if unapproved.unverified {
-                format!(
-                    "API key login refused: the configuration file names {}, but the agent has \
-                     not yet checked that you approved it",
-                    unapproved.source
-                )
-            } else {
-                format!(
-                    "API key login refused: no configuration you approved names {}",
-                    unapproved.source
-                )
-            }),
-            ..vault_event(AuditAction::Login, AuditOutcome::Refused, "", caller)
-        });
-        return Err(ControlError::new(
-            ErrorCode::NotApproved,
-            if unapproved.unverified {
-                format!(
-                    "(vault login): expected a vault source the agent checked you approved | \
-                     received: {}, which the configuration file names, but the agent has not \
-                     yet checked that you approved it, and a program could have written it. \
-                     Run `chaveiro reload` to approve the file, then log in again.",
-                    unapproved.source
-                )
-            } else {
-                format!(
-                    "(vault login): expected a vault source a configuration you approved names \
-                     | received: {}. Run `chaveiro reload` to approve the file if you made the \
-                     change, then log in again.",
-                    unapproved.source
-                )
-            },
-        )
-        .with_reason(crate::daemon::UNAPPROVED_SOURCE_REASON));
-    }
+    refuse_unapproved_source(state, vault, caller, "API key login")?;
 
     let pending = match vault.service.start_api_key_login(key) {
         Ok(pending) => pending,
@@ -366,6 +335,20 @@ pub(crate) fn login_with_api_key(
             return Err(ControlError::new(ErrorCode::Failed, message).with_reason(reason));
         }
     };
+    let approval = API_KEY_APPROVAL;
+    unlock_downloaded(state, vault, caller, &pending, accept_kdf_change, approval)
+}
+
+/// Asks for the master password that opens what a login downloaded, and records how the
+/// login ended.
+fn unlock_downloaded(
+    state: &DaemonState,
+    vault: &OpenVault,
+    caller: &Caller<'_>,
+    pending: &PendingLogin,
+    accept_kdf_change: bool,
+    approval: &'static str,
+) -> Result<VaultStatus, ControlError> {
     // A device that holds another account keeps it until a logout.
     let email = account_to_log_in(state, vault, Some(pending.email()))?;
 
@@ -387,7 +370,7 @@ pub(crate) fn login_with_api_key(
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             let attempt = typed(response, false);
-            match vault.service.finish_api_key_login(&pending, &attempt, accept_kdf_change) {
+            match vault.service.finish_downloaded_login(pending, &attempt, accept_kdf_change) {
                 Ok(()) => Judgement::Accept,
                 Err(LoginError::WrongCredentials) => {
                     Judgement::Wrong(prompt::Rejection::WrongMasterPassword.into())
@@ -398,13 +381,224 @@ pub(crate) fn login_with_api_key(
                 }
             }
         });
-    let ended = Ended {
-        outcome,
-        wanted: "the master password",
-        approval: API_KEY_APPROVAL,
-        kdf_changed: kdf_changed.get(),
-    };
+    let ended =
+        Ended { outcome, wanted: "the master password", approval, kdf_changed: kdf_changed.get() };
     finish_login(state, vault, caller, &email, ended)
+}
+
+/// Refuses to send anything to a server no approved configuration names, and records it.
+/// `attempted` names the login in the audit log.
+fn refuse_unapproved_source(
+    state: &DaemonState,
+    vault: &OpenVault,
+    caller: &Caller<'_>,
+    attempted: &str,
+) -> Result<(), ControlError> {
+    let Some(unapproved) = vault.service.unapproved_source() else {
+        return Ok(());
+    };
+    let account = known_account(state, vault);
+    state.audit.record(AuditEvent {
+        reason: Some(crate::daemon::UNAPPROVED_SOURCE_REASON.to_owned()),
+        subject: Some(account).filter(|account| !account.is_empty()),
+        purpose: Some(if unapproved.unverified {
+            format!(
+                "{attempted} refused: the configuration file names {}, but the agent has not \
+                 yet checked that you approved it",
+                unapproved.source
+            )
+        } else {
+            format!(
+                "{attempted} refused: no configuration you approved names {}",
+                unapproved.source
+            )
+        }),
+        ..vault_event(AuditAction::Login, AuditOutcome::Refused, "", caller)
+    });
+    Err(ControlError::new(
+        ErrorCode::NotApproved,
+        if unapproved.unverified {
+            format!(
+                "(vault login): expected a vault source the agent checked you approved | \
+                 received: {}, which the configuration file names, but the agent has not yet \
+                 checked that you approved it, and a program could have written it. Run \
+                 `chaveiro reload` to approve the file, then log in again.",
+                unapproved.source
+            )
+        } else {
+            format!(
+                "(vault login): expected a vault source a configuration you approved names | \
+                 received: {}. Run `chaveiro reload` to approve the file if you made the \
+                 change, then log in again.",
+                unapproved.source
+            )
+        },
+    )
+    .with_reason(crate::daemon::UNAPPROVED_SOURCE_REASON))
+}
+
+/// The account a record names before the server has: the one the device holds, else the
+/// configured one, else none.
+fn known_account(state: &DaemonState, vault: &OpenVault) -> String {
+    held_account(vault).or_else(|| state.vault_email(&vault.name)).unwrap_or_default()
+}
+
+/// Records a login that failed before any dialog of its own, and answers it.
+fn failed_before_dialog(
+    state: &DaemonState,
+    vault: &OpenVault,
+    caller: &Caller<'_>,
+    reason: &'static str,
+    message: String,
+) -> ControlError {
+    // Never the key or the code: only the account the device knows of, if any.
+    let account = known_account(state, vault);
+    state.audit.record(AuditEvent {
+        reason: Some(reason.to_owned()),
+        subject: Some(account).filter(|account| !account.is_empty()),
+        ..vault_event(AuditAction::Login, AuditOutcome::Failed, "", caller)
+    });
+    ControlError::new(ErrorCode::Failed, message).with_reason(reason)
+}
+
+/// What the audit log names as the approval of a single sign-on: the server took the
+/// browser's sign-in, the master password opened the vault.
+const SSO_APPROVAL: &str = "sso+master-password";
+const SSO_CODE_APPROVAL: &str = "sso+master-password+code";
+
+/// Answers `vault-login-sso`: opens the server's sign-in page in the browser, waits for
+/// it to come back, asks for the second step when the server wants one, then for the
+/// master password.
+///
+/// The browser's code and the server's tokens reach no error, log line or audit record.
+pub(crate) fn login_with_sso(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    organization: Option<&str>,
+    accept_kdf_change: bool,
+) -> Result<VaultStatus, ControlError> {
+    let vault = open_vault(state, caller)?;
+    if !vault.service.capabilities().login {
+        return Err(not_for_this_vault(vault, chaveiro_proto::SourceOperation::LogIn));
+    }
+    // See `DaemonState::vault_login`.
+    let _one_login = state.vault_login.lock().unwrap_or_else(PoisonError::into_inner);
+    if matches!(
+        vault.service.state(),
+        VaultState::Locked { login_required: false, .. }
+            | VaultState::Unlocked { login_required: false, .. }
+    ) {
+        return Ok(status_of(state, vault));
+    }
+    // The browser would be sent to the server of the file.
+    refuse_unapproved_source(state, vault, caller, "single sign-on")?;
+
+    let failed = |reason, message| failed_before_dialog(state, vault, caller, reason, message);
+    let unavailable =
+        |error: &dyn std::fmt::Display| failed("unavailable", format!("(vault login): {error}"));
+    let browser = &state.sso_browser;
+    let listener = CallbackListener::bind(&browser.ports).map_err(|error| unavailable(&error))?;
+    let organization =
+        organization.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+    let sign_in = vault
+        .service
+        .start_sso_login(organization, listener.redirect_uri())
+        .map_err(|error| unavailable(&error))?;
+    let address = WebAddress::parse(sign_in.authorize_url()).ok_or_else(|| {
+        unavailable(&"(sign-in address): expected an https URL | received: something else")
+    })?;
+    // On its own thread: an opener may return only when the browser closes, and the
+    // browser is waiting for this listener by then.
+    let (report, opened) = mpsc::channel();
+    let opener = Arc::clone(&browser.opener);
+    thread::spawn(move || {
+        let _ = report.send(opener.open(&address));
+    });
+    let interrupted = || match opened.try_recv() {
+        Ok(Err(error)) => Some(CallbackError::NoBrowser(error)),
+        _ => (caller.hung_up)().then_some(CallbackError::Abandoned),
+    };
+    let code =
+        listener.wait(sign_in.state(), browser.time_limit, &interrupted).map_err(|error| {
+            let reason = match error {
+                CallbackError::Refused(_) => "sso-refused",
+                CallbackError::NoBrowser(_) => "browser-unavailable",
+                _ => "sso-not-completed",
+            };
+            failed(reason, format!("(vault login): {error}"))
+        })?;
+
+    let request = match sign_in.redeem(&code, None) {
+        Ok(pending) => {
+            return unlock_downloaded(
+                state,
+                vault,
+                caller,
+                &pending,
+                accept_kdf_change,
+                SSO_APPROVAL,
+            );
+        }
+        Err(LoginError::CodeRequired(
+            request @ (CodeRequest::Authenticator | CodeRequest::YubiKey),
+        )) => request,
+        // The server emails a code only to a password login, or to a client that holds
+        // its own session token for it.
+        Err(LoginError::CodeRequired(_)) => {
+            return Err(failed(
+                "second-factor-unsupported",
+                "(vault login): expected a second step by authenticator app or YubiKey | \
+                 received: one by email, which single sign-on cannot use yet"
+                    .to_owned(),
+            ));
+        }
+        Err(error) => return Err(unavailable(&error)),
+    };
+
+    let mut downloaded = None;
+    let question = Question {
+        ask: prompt::Ask::Code,
+        burst_seconds: None,
+        subject: vault.dialog_subject(&known_account(state, vault)),
+        action: prompt::Action::Login,
+        origin: prompt::Origin::Local,
+        process: caller.requester.process.clone(),
+        asker: caller.asker(),
+        code_source: Some(code_source(&request)),
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source(),
+    };
+    let outcome =
+        state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
+            let second =
+                LoginCode { request: request.clone(), code: typed(response, true).to_string() };
+            match sign_in.redeem(&code, Some(&second)) {
+                Ok(pending) => {
+                    downloaded = Some(pending);
+                    Judgement::Accept
+                }
+                Err(LoginError::WrongCode) => {
+                    Judgement::Wrong(prompt::Rejection::CodeNotAccepted.into())
+                }
+                Err(error) => Judgement::Stop(error.to_string()),
+            }
+        });
+    match downloaded {
+        Some(pending) => {
+            unlock_downloaded(state, vault, caller, &pending, accept_kdf_change, SSO_CODE_APPROVAL)
+        }
+        None => {
+            let ended = Ended {
+                outcome,
+                wanted: "the code",
+                approval: SSO_CODE_APPROVAL,
+                kdf_changed: false,
+            };
+            finish_login(state, vault, caller, &known_account(state, vault), ended)
+        }
+    }
 }
 
 /// The account the device holds, if any.
@@ -502,3 +696,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod sso_tests;

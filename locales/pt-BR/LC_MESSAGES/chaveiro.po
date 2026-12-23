@@ -152,6 +152,9 @@ msgstr "Entra neste dispositivo; o agente pede a senha mestra"
 msgid "Log in with the account's personal API key, typed here or given\nas two lines on standard input; no second step is asked, the\nmaster password still is"
 msgstr "Entra com a chave de API pessoal da conta, digitada aqui ou dada\nem duas linhas na entrada padrão; nenhuma segunda etapa é pedida,\nmas a senha mestra continua sendo"
 
+msgid "Log in with single sign-on: the agent opens your web browser,\nthen asks for the master password. The official server\nneeds the organization's identifier"
+msgstr "Entra com logon único: o agente abre o seu navegador e depois\npede a senha mestra. O servidor oficial precisa do\nidentificador da organização"
+
 msgid "Remove the account, its session and API key from this device"
 msgstr "Remove deste dispositivo a conta, a sessão e a chave de API"
 
@@ -388,6 +391,9 @@ msgstr "Entra mesmo que o servidor ofereça configurações de derivação de\nc
 
 msgid "Log in with a personal API key instead of the email (vault login)"
 msgstr "Entra com uma chave de API pessoal em vez do e-mail (vault login)"
+
+msgid "Log in with single sign-on in the web browser (vault login)"
+msgstr "Entra com logon único no navegador (vault login)"
 
 msgid "End the agent's process if it does not stop when asked (stop)"
 msgstr "Encerra o processo do agente se ele não parar ao ser solicitado (stop)"
@@ -1537,6 +1543,12 @@ msgstr "Digite a senha mestra no diálogo do chaveiro."
 
 msgid "Type the master password in the chaveiro dialog. It asks for a code next if the account needs one."
 msgstr "Digite a senha mestra no diálogo do chaveiro. Em seguida ele pede um código, se a conta exigir."
+
+msgid "Sign in in the web browser the agent opens, then type the master password in the chaveiro dialog."
+msgstr "Entre no navegador que o agente abrir e depois digite a senha mestra no diálogo do chaveiro."
+
+msgid "Sign in in the web browser the agent opens."
+msgstr "Entre no navegador que o agente abrir."
 
 msgid "If the edit loosens a key or a setting, approve it in the chaveiro dialog."
 msgstr "Se a edição afrouxar uma chave ou uma configuração, aprove no diálogo do chaveiro."
