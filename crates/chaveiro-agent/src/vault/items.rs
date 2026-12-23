@@ -18,13 +18,14 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ControlError, ErrorCode, SHORT_ITEM_ID_LENGTH, SecretText, VaultFieldKind, VaultFieldSummary,
-    VaultFieldValue, VaultItemType,
+    ControlError, ErrorCode, SHORT_ITEM_ID_LENGTH, SecretText, VaultCredential,
+    VaultCredentialQuery, VaultFieldKind, VaultFieldSummary, VaultFieldValue, VaultItemType,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{FieldKind, ItemType, SecretField};
 use zeroize::Zeroizing;
 
+mod login_match;
 mod program;
 
 pub(crate) use program::run;
@@ -384,6 +385,17 @@ fn absent_field(item: &str, field: &str) -> Refusal {
 /// and was told not to.
 const NOT_ASKED: &str = "not-asked";
 
+/// What a release is asked for.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    /// A field of the item named so.
+    Field { item: &'a str, field: &'a str },
+    /// An entry of the password history of the item named so, 1 for the oldest.
+    Previous { item: &'a str, number: u32 },
+    /// The password of the login that matches an address.
+    Login(&'a VaultCredentialQuery),
+}
+
 /// Answers `vault-get`: field `asked_field` of the item `asked_item` names, once whatever
 /// the gate asks for was given. With `prompt` false nothing is asked: what would need a
 /// dialog is refused instead.
@@ -394,7 +406,8 @@ pub(crate) fn get(
     asked_field: &str,
     prompt: bool,
 ) -> Result<VaultFieldValue, ControlError> {
-    release(state, caller, asked_item, &Released::Field(asked_field), prompt)
+    let asked = Asked::Field { item: asked_item, field: asked_field };
+    release(state, caller, asked, prompt).map(|(value, _)| value)
 }
 
 /// Answers `vault-history-password`: entry `number` of the password history of the item
@@ -406,31 +419,46 @@ pub(crate) fn get_previous(
     number: u32,
     prompt: bool,
 ) -> Result<VaultFieldValue, ControlError> {
-    release(state, caller, asked_item, &Released::Previous(number), prompt)
+    let asked = Asked::Previous { item: asked_item, number };
+    release(state, caller, asked, prompt).map(|(value, _)| value)
 }
 
-/// What a release takes out of an item.
-enum Released<'a> {
-    /// A field, by the name the request gives it.
-    Field(&'a str),
-    /// An entry of the password history, 1 for the oldest.
-    Previous(u32),
+/// Answers `vault-credential`: the user name and password of the login `query` matches,
+/// the password released as [`get`] releases one.
+pub(crate) fn credential(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    query: &VaultCredentialQuery,
+) -> Result<VaultCredential, ControlError> {
+    let (value, username) = release(state, caller, Asked::Login(query), true)?;
+    Ok(VaultCredential {
+        item: value.item,
+        item_id: value.item_id,
+        username,
+        password: value.value,
+    })
 }
 
-/// [`get`] and [`get_previous`].
+/// The value asked for, and the user name of its item.
 fn release(
     state: &DaemonState,
     caller: &Caller<'_>,
-    asked_item: &str,
-    wanted: &Released<'_>,
+    asked: Asked<'_>,
     prompt: bool,
-) -> Result<VaultFieldValue, ControlError> {
-    let vault = open_vault(state, caller)?;
-    let asked_field = match wanted {
-        Released::Field(field) => (*field).to_owned(),
-        Released::Previous(number) => format!("previous password {number}"),
+) -> Result<(VaultFieldValue, Option<String>), ControlError> {
+    let (address, previous);
+    let (asked_item, asked_field, command) = match asked {
+        Asked::Field { item, field } => (item, field, "vault get"),
+        Asked::Previous { item, number } => {
+            previous = format!("previous password {number}");
+            (item, previous.as_str(), "vault history show")
+        }
+        Asked::Login(query) => {
+            address = login_match::shown_address(query)?;
+            (address.as_str(), "password", "git-credential")
+        }
     };
-    let asked_field = asked_field.as_str();
+    let vault = open_vault(state, caller)?;
     let refuse = |item: &str, item_id: Option<&str>, field: &str, refusal: Refusal| {
         state.audit.record(AuditEvent {
             reason: Some(refusal.reason.to_owned()),
@@ -443,7 +471,7 @@ fn release(
         return Err(refuse(asked_item, None, PRIVATE_KEY_FIELD, refusal));
     }
 
-    if matches!(wanted, Released::Previous(_)) && vault.kind == chaveiro_proto::VaultKind::Keepass {
+    if matches!(asked, Asked::Previous { .. }) && vault.kind == chaveiro_proto::VaultKind::Keepass {
         let refusal = Refusal::new(
             "unsupported-source",
             "(vault history show): expected a vault on a server | received: a KeePass \
@@ -484,9 +512,9 @@ fn release(
                 vault,
                 caller,
                 asked_item,
-                &match wanted {
-                    Released::Field(field) => label_of_asked_field(field),
-                    Released::Previous(_) => asked_field.to_owned(),
+                &match asked {
+                    Asked::Previous { .. } => asked_field.to_owned(),
+                    Asked::Field { .. } | Asked::Login(_) => label_of_asked_field(asked_field),
                 },
                 prompt::Ask::MasterPassword,
                 None,
@@ -505,23 +533,31 @@ fn release(
                     });
                 }
                 let asker = state.agent.prompter_with(caller.terminal);
-                return Err(not_answered("vault get", "the master password", outcome, asker));
+                return Err(not_answered(command, "the master password", outcome, asker));
             }
             approved_with = Some("master-password");
         }
         VaultState::Unlocked { .. } => {}
     }
 
-    let items =
-        vault.service.items_matching(false, &may_be_named(asked_item)).map_err(|error| {
-            let refusal = Refusal::new("unavailable", error.to_string());
-            refuse(asked_item, None, asked_field, refusal)
-        })?;
-    let item = find_item(&items, asked_item)
-        .map_err(|refusal| refuse(asked_item, None, asked_field, refusal))?;
+    let items = match asked {
+        Asked::Login(_) => vault.service.items(),
+        Asked::Field { .. } | Asked::Previous { .. } => {
+            vault.service.items_matching(false, &may_be_named(asked_item))
+        }
+    }
+    .map_err(|error| {
+        let refusal = Refusal::new("unavailable", error.to_string());
+        refuse(asked_item, None, asked_field, refusal)
+    })?;
+    let item = match asked {
+        Asked::Field { .. } | Asked::Previous { .. } => find_item(&items, asked_item),
+        Asked::Login(query) => login_match::find_login(&items, query),
+    }
+    .map_err(|refusal| refuse(asked_item, None, asked_field, refusal))?;
     let name = shown_name(item);
-    let field = match wanted {
-        Released::Field(_) => {
+    let field = match asked {
+        Asked::Field { .. } | Asked::Login(_) => {
             let field = find_field(item, asked_field)
                 .map_err(|refusal| refuse(name, Some(&item.id), asked_field, refusal))?;
             // A field that holds nothing is refused before the gate asks: a dialog that
@@ -533,13 +569,13 @@ fn release(
             }
             field
         }
-        Released::Previous(number) => {
+        Asked::Previous { number, .. } => {
             let kept = vault.service.password_history(&item.id).map_err(|error| {
                 let refusal = Refusal::new("unavailable", error.to_string());
                 refuse(name, Some(&item.id), asked_field, refusal)
             })?;
-            let entry = usize::try_from(*number).unwrap_or(usize::MAX);
-            if *number == 0 || entry > kept.len() {
+            let entry = usize::try_from(number).unwrap_or(usize::MAX);
+            if number == 0 || entry > kept.len() {
                 let refusal = Refusal::new(
                     "unknown-version",
                     format!(
@@ -637,7 +673,7 @@ fn release(
                         "the master password"
                     };
                     let asker = state.agent.prompter_with(caller.terminal);
-                    return Err(not_answered("vault get", wanted, outcome, asker));
+                    return Err(not_answered(command, wanted, outcome, asker));
                 }
             }
             approval
@@ -649,11 +685,13 @@ fn release(
         ItemField::Uris => Ok(plain_value(Some(item.uris.join("\n")))),
         ItemField::PublicKey => Ok(plain_value(item.public_key.clone())),
         ItemField::Fingerprint => Ok(plain_value(item.fingerprint.clone())),
-        ItemField::Secret(secret) => match wanted {
-            Released::Previous(number) => {
-                vault.service.previous_password(&item.id, *number).map(Some)
+        ItemField::Secret(secret) => match asked {
+            Asked::Previous { number, .. } => {
+                vault.service.previous_password(&item.id, number).map(Some)
             }
-            Released::Field(_) => vault.service.reveal(&item.id, secret, unix_now()),
+            Asked::Field { .. } | Asked::Login(_) => {
+                vault.service.reveal(&item.id, secret, unix_now())
+            }
         },
     };
     let revealed = match revealed {
@@ -686,13 +724,14 @@ fn release(
     state
         .audit
         .record(AuditEvent { approval: Some(approval.to_owned()), ..event(AuditOutcome::Allowed) });
-    Ok(VaultFieldValue {
+    let value = VaultFieldValue {
         item: name.to_owned(),
         item_id: item.id.clone(),
         field: field.name,
         value: SecretText::new(String::from(revealed.value.as_str())),
         seconds_remaining: revealed.seconds_remaining,
-    })
+    };
+    Ok((value, item.username.clone().filter(|username| !username.is_empty())))
 }
 
 /// Answers `vault-items`: the items whose name, subtitle or a URI contains `search` in

@@ -339,6 +339,7 @@ fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> Vault
         // A login's subtitle is its user name; other kinds put something else there.
         username: summary.subtitle.clone().filter(|_| summary.item_type == ItemType::Login),
         uris: summary.uris.clone(),
+        uri_matches: summary.uri_matches.clone(),
         public_key: ssh_key.and_then(|key| key.public_key.clone()),
         fingerprint: ssh_key.and_then(|key| key.fingerprint.clone()),
         custom_fields: summary.fields.clone(),

@@ -282,6 +282,9 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::VaultGet { item, field, prompt } => {
             answer(items::get(state, caller, item, field, *prompt), Response::VaultField)
         }
+        Request::VaultCredential { query } => {
+            answer(items::credential(state, caller, query), Response::VaultCredential)
+        }
         Request::VaultRun { program, fields } => {
             answer(items::run(state, caller, program, fields), |fields| Response::VaultRun {
                 fields,
@@ -928,7 +931,8 @@ mod tests {
 
     use chaveiro_core::policy::{Gate, KeyPolicy};
     use chaveiro_proto::{
-        VaultFieldValue, VaultItemType, VaultLoginMethod, VaultRunField, VaultState, VaultStatus,
+        NO_LOGIN_REASON, VaultCredentialQuery, VaultFieldValue, VaultItemType, VaultLoginMethod,
+        VaultRunField, VaultState, VaultStatus,
     };
     use chaveiro_ssh::certificate::testing::{CertificateSpec, certificate_line_for_blob};
     use chaveiro_vault::model::{FieldKind, FieldSummary, SecretField};
@@ -2749,6 +2753,91 @@ mod tests {
 
     fn get(item: &str, field: &str) -> Request {
         Request::VaultGet { item: item.into(), field: field.into(), prompt: true }
+    }
+
+    fn credential_for(protocol: &str, host: &str, username: Option<&str>) -> Request {
+        Request::VaultCredential {
+            query: VaultCredentialQuery {
+                protocol: protocol.into(),
+                host: host.into(),
+                path: None,
+                username: username.map(str::to_owned),
+            },
+        }
+    }
+
+    #[test]
+    fn git_gets_the_one_login_of_an_address_after_the_approval_vault_get_asks_for() {
+        let sandbox = Sandbox::new("control-credential", &vault_config());
+        let mut bot = login_item("item-6", "Forge");
+        bot.username = Some("bot".into());
+        bot.uris = vec!["https://github.example.com".into()];
+        let account = account_with_items().with_item_of(bot, &[(SecretField::Password, "token")]);
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let request = credential_for("https", "github.example.com", Some("bot"));
+        let Ok(Response::VaultCredential(credential)) = control.call(&request) else {
+            panic!("(vault credential): expected the credential of item-6");
+        };
+        assert_eq!(
+            (credential.item_id.as_str(), credential.username.as_deref()),
+            ("item-6", Some("bot"))
+        );
+        assert_eq!(credential.password.expose(), "token");
+        let line = last_audit_line(&sandbox);
+        assert!(
+            line.contains(r#""action":"reveal""#)
+                && line.contains(r#""approval":"confirm""#)
+                && !line.contains(r#""token""#),
+            "received: {line}"
+        );
+
+        // Three logins stand for the host: they are named, and none is picked.
+        let several = refusal(control.call(&credential_for("https", "github.example.com", None)));
+        assert_eq!(several.reason.as_deref(), Some("ambiguous-login"), "received: {several}");
+        for id in ["item-2", "item-3", "item-6"] {
+            assert!(several.message.contains(id), "({id}) received: {several}");
+        }
+        // Over http, by another host, or for a login without a password: none.
+        for (protocol, host) in [
+            ("http", "github.example.com"),
+            ("https", "example.com"),
+            ("https", "mail.example.com"),
+        ] {
+            let none = refusal(control.call(&credential_for(protocol, host, None)));
+            assert_eq!(none.reason.as_deref(), Some(NO_LOGIN_REASON), "({host}): {none}");
+        }
+    }
+
+    #[test]
+    fn a_denied_git_credential_releases_nothing() {
+        let sandbox = Sandbox::new("control-credential-denied", &vault_config());
+        let _daemon =
+            start_with_vault(&sandbox, &script_confirming_with("deny"), account_with_items());
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let mail = credential_for("https", "github.example.com", Some("nobody"));
+        let none = refusal(control.call(&mail));
+        assert_eq!(none.reason.as_deref(), Some(NO_LOGIN_REASON), "received: {none}");
+        let malformed = refusal(control.call(&credential_for("https", "a/b", None)));
+        assert!(malformed.message.contains("a protocol and a host"), "received: {malformed}");
+    }
+
+    #[test]
+    fn a_denial_of_the_one_matching_login_refuses_git() {
+        let sandbox = Sandbox::new("control-credential-deny", &vault_config());
+        let account = account_with_items()
+            .with_item_of(login_item("item-6", "Forge"), &[(SecretField::Password, "token")]);
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("deny"), account);
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let denied =
+            refusal(control.call(&credential_for("https", "forge.example.com", Some("ana"))));
+        assert_eq!(denied.code, ErrorCode::NotApproved, "received: {denied}");
     }
 
     fn run_program(fields: &[(&str, &str)]) -> Request {

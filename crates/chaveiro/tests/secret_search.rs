@@ -22,6 +22,8 @@
     reason = "test setup: a failure should stop the test with its message"
 )]
 
+#[path = "secret_search/git.rs"]
+mod git;
 #[path = "secret_search/run.rs"]
 mod run;
 #[path = "secret_search/search.rs"]
@@ -232,6 +234,20 @@ fn read_edit_sign_and_lock(run: &mut SecretSearchRun) {
     };
     let arguments = [&["run", "--env", "TOKEN=GitHub/password", "--"], program].concat();
     run.chaveiro_expecting(7, &arguments, None, &[]);
+    // Git's side of the credential helper: the password goes to Git and nowhere else.
+    let asked = "protocol=https\nhost=github.com\n\n";
+    let answer =
+        run.chaveiro_expecting(0, &["git-credential", "get"], Some(asked), &[ITEM_PASSWORD]);
+    assert!(
+        answer == format!("username=ana\npassword={ITEM_PASSWORD_VALUE}\n"),
+        "(git-credential get): expected the login's two lines | received: something else"
+    );
+    // No login for a host: nothing for Git, which goes on to its next helper.
+    let unknown = "protocol=https\nhost=unknown.example\n\n";
+    let nothing = run.chaveiro_expecting(0, &["git-credential", "get"], Some(unknown), &[]);
+    assert!(nothing.is_empty(), "(git-credential get, unknown host): received: {nothing:?}");
+    let stored = format!("{asked}password=unused\n");
+    run.chaveiro_expecting(0, &["git-credential", "store"], Some(&stored), &[]);
     let edited_password = format!("{EDITED_ITEM_PASSWORD_VALUE}\n");
     run.chaveiro_expecting(
         0,
@@ -291,6 +307,11 @@ fn keepass_database() -> Vec<u8> {
         &format!("otpauth://totp/GitHub:ana?secret={TOTP_SECRET_VALUE}&period=30&digits=6"),
     ));
     github.fields.push(protected("Recovery", HIDDEN_FIELD_VALUE));
+    github.fields.push(TestField {
+        key: "URL".into(),
+        value: "https://github.com".into(),
+        protected: false,
+    });
     let mut cloud = TestEntry::login(3, "Cloud", "ops", "");
     cloud.fields.push(protected("api-key", KEEPASS_API_KEY_VALUE));
     let root = TestGroup {
@@ -356,7 +377,12 @@ fn a_vaultwarden_run_writes_no_secret_where_it_was_not_asked_to() {
         1,
         &json!({
             "name": "GitHub",
-            "login": {"username": "ana", "password": ITEM_PASSWORD_VALUE, "totp": TOTP_SECRET_VALUE},
+            "login": {
+                "username": "ana",
+                "password": ITEM_PASSWORD_VALUE,
+                "totp": TOTP_SECRET_VALUE,
+                "uris": [{"uri": "https://github.com"}],
+            },
             "fields": [seed::hidden("Recovery", HIDDEN_FIELD_VALUE)],
         }),
     );

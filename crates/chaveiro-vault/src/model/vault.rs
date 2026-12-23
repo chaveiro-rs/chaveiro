@@ -552,6 +552,7 @@ fn skeleton(id: &str, wire: Option<&CipherWire>) -> ItemSummary {
         name: String::new(),
         subtitle: None,
         uris: Vec::new(),
+        uri_matches: Vec::new(),
         favorite: wire.is_some_and(|wire| wire.favorite),
         revision_date: wire.and_then(|wire| wire.revision_date.clone()),
         deleted: wire.is_some_and(|wire| wire.deleted_date.is_some()),
@@ -1082,12 +1083,20 @@ fn fill<S: FieldText>(summary: &mut ItemSummary, view: &View<'_, S>, key: &Symme
     match summary.item_type {
         ItemType::Login => {
             summary.subtitle = read("username", data.username.as_ref());
-            summary.uris = data
+            (summary.uris, summary.uri_matches) = data
                 .uris
                 .iter()
                 .enumerate()
-                .filter_map(|(index, uri)| read(&format!("uri {index}"), uri.uri.as_ref()))
-                .collect();
+                .filter_map(|(index, uri)| {
+                    let text = read(&format!("uri {index}"), uri.uri.as_ref())?;
+                    // A setting this client does not know is read as the one that matches
+                    // nothing.
+                    let setting = uri
+                        .match_type
+                        .map(|number| UriMatch::from_wire(number).unwrap_or(UriMatch::Never));
+                    Some((text, setting))
+                })
+                .unzip();
             summary.has_password = present(data.password.as_ref());
             summary.has_totp = present(data.totp.as_ref());
         }

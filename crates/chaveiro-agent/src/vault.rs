@@ -37,7 +37,7 @@ pub use chaveiro_vault::account::{
 };
 pub use chaveiro_vault::api::ApiKey;
 pub use chaveiro_vault::model::{CardItem, IdentityItem, LoginItem, NoteItem, SshKeyItem};
-use chaveiro_vault::model::{FieldSummary, ItemType, SecretField};
+use chaveiro_vault::model::{FieldSummary, ItemType, SecretField, UriMatch};
 use zeroize::Zeroizing;
 
 use crate::keys::{KeyProblem, LoadedKeys};
@@ -148,6 +148,9 @@ pub struct VaultItem {
     pub username: Option<String>,
     /// A login's URIs.
     pub uris: Vec<String>,
+    /// The match setting of each of [`VaultItem::uris`], in the same order; `None` for the
+    /// default. Empty when the source has no such setting.
+    pub uri_matches: Vec<Option<UriMatch>>,
     /// An SSH key item's public key line.
     pub public_key: Option<String>,
     /// An SSH key item's `SHA256:` fingerprint.
@@ -4347,6 +4350,7 @@ pub(crate) mod tests {
             let in_trash = "(vault write): expected an item outside the trash | received: an \
                             item in the trash; restore it first";
             VaultItem {
+                uri_matches: Vec::new(),
                 id: self.key.id.clone(),
                 name: self.key.name.clone(),
                 item_type: ItemType::SshKey,
@@ -4430,6 +4434,7 @@ pub(crate) mod tests {
     /// URI, no custom field.
     pub(crate) fn login_item(id: &str, name: &str) -> VaultItem {
         VaultItem {
+            uri_matches: Vec::new(),
             id: id.into(),
             name: name.into(),
             item_type: ItemType::Login,
@@ -4759,6 +4764,7 @@ pub(crate) mod tests {
         }
         FakeSecretItem {
             item: VaultItem {
+                uri_matches: Vec::new(),
                 id: id.to_owned(),
                 name: login.name.clone(),
                 item_type: ItemType::Login,
