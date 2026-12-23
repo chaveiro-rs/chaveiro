@@ -5,8 +5,8 @@
 //!
 //! - [`HttpTransport`] is the seam to the network: one request in, one response out.
 //!   [`UreqTransport`] is the real one; tests script a fake.
-//! - [`ApiClient`] makes the calls: prelogin, the password, API key and refresh grants, the
-//!   email login code, sync, the revision date and the server configuration.
+//! - [`ApiClient`] makes the calls: prelogin, the password, single sign-on, API key and refresh
+//!   grants, the email login code, sync, the revision date and the server configuration.
 //! - [`ApiError`] tells apart what a caller has to react to differently: wrong
 //!   credentials, a second factor or new-device code to ask for, a session to log in to
 //!   again, a rate limit, an unreachable server, a TLS failure, and a server that does not
@@ -19,6 +19,7 @@ mod api_key;
 mod client;
 mod error;
 mod server_url;
+mod sso;
 mod transport;
 mod ureq_transport;
 mod wire;
@@ -33,6 +34,7 @@ pub use client::{
 };
 pub use error::{ApiError, TwoFactorProvider};
 pub use server_url::ServerUrl;
+pub use sso::{SSO_REDIRECT_PORTS, SsoAttempt};
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 pub use ureq_transport::UreqTransport;
 

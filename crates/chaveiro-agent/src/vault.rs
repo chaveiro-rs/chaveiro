@@ -55,6 +55,7 @@ pub(crate) mod keepass_settings;
 pub(crate) mod login;
 pub(crate) mod move_item;
 pub mod quick_unlock;
+pub mod sso_callback;
 pub mod touch_id;
 pub mod tpm_pin;
 pub(crate) mod transfer;
@@ -967,7 +968,7 @@ pub type LoginStep<T> = Box<dyn FnOnce() -> T + Send>;
 
 /// How an API key login, halfway, unlocks what it downloaded: without the account and
 /// without the network. Implemented by what each account's own start hands over.
-pub trait ApiKeyUnlock: Send {
+pub trait DownloadUnlock: Send {
     /// Derives the master key from `password` and opens the download with it, for
     /// [`VaultLogin::finish_login`]. `accept_kdf_change` goes past
     /// [`LoginError::KdfChanged`].
@@ -977,15 +978,15 @@ pub trait ApiKeyUnlock: Send {
 /// An API key login halfway, from [`VaultLogin::start_api_key_login`]: the server took
 /// the key; the master password has yet to open the vault. What is inside holds the key
 /// and is wiped when dropped.
-pub struct PendingApiKeyLogin {
+pub struct PendingLogin {
     email: String,
-    inner: Box<dyn ApiKeyUnlock>,
+    inner: Box<dyn DownloadUnlock>,
 }
 
-impl PendingApiKeyLogin {
+impl PendingLogin {
     /// Wraps what an account's own start returned, for the account of `email`.
     #[must_use]
-    pub fn new(email: String, inner: impl ApiKeyUnlock + 'static) -> Self {
+    pub fn new(email: String, inner: impl DownloadUnlock + 'static) -> Self {
         Self { email, inner: Box::new(inner) }
     }
 
@@ -995,7 +996,7 @@ impl PendingApiKeyLogin {
         &self.email
     }
 
-    /// Unlocks the download with the master password, as [`ApiKeyUnlock::unlock_vault`].
+    /// Unlocks the download with the master password, as [`DownloadUnlock::unlock_vault`].
     /// It can be tried again with another password.
     #[must_use]
     pub fn unlock(&self, password: &str, accept_kdf_change: bool) -> FetchedLogin {
@@ -1003,10 +1004,32 @@ impl PendingApiKeyLogin {
     }
 }
 
-impl fmt::Debug for PendingApiKeyLogin {
+impl fmt::Debug for PendingLogin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PendingApiKeyLogin").field("email", &self.email).finish_non_exhaustive()
+        f.debug_struct("PendingLogin").field("email", &self.email).finish_non_exhaustive()
     }
+}
+
+/// The network half that starts a single sign-on, run without the account.
+pub type SsoStart = LoginStep<Result<Box<dyn BrowserSignIn>, LoginError>>;
+
+/// A single sign-on waiting for the browser, from [`VaultLogin::start_sso_login`].
+/// Implemented by what each account's own start hands over.
+pub trait BrowserSignIn: Send {
+    /// The address the browser has to open.
+    fn authorize_url(&self) -> &str;
+
+    /// The `state` the redirect back must carry.
+    fn state(&self) -> &str;
+
+    /// Trades the code the browser brought back for the encrypted vault, without the
+    /// account. `second_step` answers an earlier [`LoginError::CodeRequired`], with the
+    /// same code of the browser. What it returns is unlocked with the master password.
+    fn redeem(
+        &self,
+        code: &str,
+        second_step: Option<&LoginCode>,
+    ) -> Result<PendingLogin, LoginError>;
 }
 
 /// The network half of a sync, from [`VaultSync::start_sync`]. It runs without the
@@ -1574,7 +1597,7 @@ pub trait VaultLogin {
     /// Applies a login back from the network, replacing what this device held, checked
     /// again against what it holds now. Returns warnings as [`VaultAccount::unlock`]
     /// does. For an API key login, [`LoginError::WrongCredentials`] means a wrong master
-    /// password; its [`PendingApiKeyLogin`] can be unlocked again.
+    /// password; its [`PendingLogin`] can be unlocked again.
     fn finish_login(&mut self, fetched: FetchedLogin) -> Result<Vec<VaultWarning>, LoginError>;
 
     /// Starts asking the server to email the code for [`CodeRequest::Email`]; the step it
@@ -1589,12 +1612,21 @@ pub trait VaultLogin {
     /// Starts an API key login; the step it returns sends the key and downloads the
     /// encrypted vault, without the account. Nothing on the device changes.
     /// [`LoginError::WrongCredentials`] means the server refused the key. The master
-    /// password then goes to [`PendingApiKeyLogin::unlock`], and what that returns to
+    /// password then goes to [`PendingLogin::unlock`], and what that returns to
     /// [`VaultLogin::finish_login`], which keeps the key to renew the session with.
     fn start_api_key_login(
         &self,
         key: ApiKey,
-    ) -> Result<LoginStep<Result<PendingApiKeyLogin, LoginError>>, LoginError>;
+    ) -> Result<LoginStep<Result<PendingLogin, LoginError>>, LoginError>;
+
+    /// Starts a single sign-on; the step it returns asks the server for the address the
+    /// browser has to open, which comes back to `redirect_uri`. `organization` is the
+    /// organization's SSO identifier. Nothing on the device changes.
+    fn start_sso_login(
+        &self,
+        organization: Option<String>,
+        redirect_uri: String,
+    ) -> Result<SsoStart, LoginError>;
 
     /// How the account on this device logged in, when it is known.
     fn login_method(&self) -> Option<LoginMethod>;
@@ -3279,20 +3311,34 @@ impl VaultService {
 
     /// Sends an API key, as [`VaultLogin::start_api_key_login`], without holding the
     /// account while the server answers.
-    pub fn start_api_key_login(&self, key: ApiKey) -> Result<PendingApiKeyLogin, LoginError> {
+    pub fn start_api_key_login(&self, key: ApiKey) -> Result<PendingLogin, LoginError> {
         let _turn = self.login_turn();
         let start = logging_in(self.account().as_mut())?.start_api_key_login(key)?;
         start()
     }
 
-    /// Finishes an API key login: unlocks what `pending` downloaded with the master
+    /// Starts a single sign-on, as [`VaultLogin::start_sso_login`], without holding the
+    /// account while the server answers. What it returns ends with
+    /// [`VaultService::finish_downloaded_login`].
+    pub fn start_sso_login(
+        &self,
+        organization: Option<String>,
+        redirect_uri: String,
+    ) -> Result<Box<dyn BrowserSignIn>, LoginError> {
+        let _turn = self.login_turn();
+        let start =
+            logging_in(self.account().as_mut())?.start_sso_login(organization, redirect_uri)?;
+        start()
+    }
+
+    /// Finishes an API key login or a single sign-on: unlocks what `pending` downloaded with the master
     /// password without the account, then applies it as [`VaultLogin::finish_login`].
     /// After [`LoginError::WrongCredentials`], a wrong master password, `pending` can be
     /// finished again. A lock asked for while the key is derived wins, as for
     /// [`VaultService::login`].
-    pub fn finish_api_key_login(
+    pub fn finish_downloaded_login(
         &self,
-        pending: &PendingApiKeyLogin,
+        pending: &PendingLogin,
         password: &str,
         accept_kdf_change: bool,
     ) -> Result<(), LoginError> {
@@ -4175,15 +4221,57 @@ pub(crate) mod tests {
     /// What [`FakeVaultLogin::start_api_key_login`] hands over: the account the key
     /// belongs to and what the server knows of it.
     struct FakePendingLogin {
+        /// How the account logged in to the server.
+        method: LoginMethod,
         email: String,
         credentials: FakeCredentials,
     }
 
-    impl ApiKeyUnlock for FakePendingLogin {
+    /// Where the fake's single sign-on sends the browser.
+    pub(crate) const FAKE_SSO_ADDRESS: &str = "https://sso.test.invalid/authorize";
+    pub(crate) const FAKE_SSO_STATE: &str = "state-of-this-sign-in";
+    /// The code the fake server takes back from the browser.
+    pub(crate) const FAKE_SSO_CODE: &str = "code-from-the-browser";
+    pub(crate) const FAKE_ORGANIZATION_WITHOUT_SSO: &str = "no-sso";
+
+    struct FakeSignIn {
+        authorize_url: String,
+        email: String,
+        credentials: FakeCredentials,
+    }
+
+    impl BrowserSignIn for FakeSignIn {
+        fn authorize_url(&self) -> &str {
+            &self.authorize_url
+        }
+
+        fn state(&self) -> &str {
+            FAKE_SSO_STATE
+        }
+
+        fn redeem(
+            &self,
+            code: &str,
+            second_step: Option<&LoginCode>,
+        ) -> Result<PendingLogin, LoginError> {
+            if code != FAKE_SSO_CODE {
+                return Err(LoginError::Unavailable("(server): unknown code".to_owned()));
+            }
+            self.credentials.check_code(second_step)?;
+            let pending = FakePendingLogin {
+                method: LoginMethod::Password,
+                email: self.email.clone(),
+                credentials: self.credentials.clone(),
+            };
+            Ok(PendingLogin::new(self.email.clone(), pending))
+        }
+    }
+
+    impl DownloadUnlock for FakePendingLogin {
         fn unlock_vault(&self, password: &str, accept_kdf_change: bool) -> FetchedLogin {
             let outcome = self.credentials.check(&self.email, password, accept_kdf_change);
             FetchedLogin::new(FakeFetchedLogin {
-                method: LoginMethod::ApiKey,
+                method: self.method,
                 logouts: self.credentials.logouts,
                 outcome,
             })
@@ -5551,7 +5639,7 @@ pub(crate) mod tests {
         fn start_api_key_login(
             &self,
             key: ApiKey,
-        ) -> Result<LoginStep<Result<PendingApiKeyLogin, LoginError>>, LoginError> {
+        ) -> Result<LoginStep<Result<PendingLogin, LoginError>>, LoginError> {
             let (server, credentials) = (Arc::clone(&self.server), self.credentials());
             let email = self.api_key_account.clone().unwrap_or_else(|| self.email.clone());
             Ok(Box::new(move || {
@@ -5561,7 +5649,31 @@ pub(crate) mod tests {
                 {
                     return Err(LoginError::WrongCredentials);
                 }
-                Ok(PendingApiKeyLogin::new(email.clone(), FakePendingLogin { email, credentials }))
+                let method = LoginMethod::ApiKey;
+                let pending = FakePendingLogin { method, email: email.clone(), credentials };
+                Ok(PendingLogin::new(email, pending))
+            }))
+        }
+
+        fn start_sso_login(
+            &self,
+            organization: Option<String>,
+            redirect_uri: String,
+        ) -> Result<SsoStart, LoginError> {
+            let (server, credentials) = (Arc::clone(&self.server), self.credentials());
+            let email = self.email.clone();
+            Ok(Box::new(move || {
+                server.answer_login();
+                if organization.as_deref() == Some(FAKE_ORGANIZATION_WITHOUT_SSO) {
+                    return Err(LoginError::Unavailable(
+                        "(server): no single sign-on for this identifier".to_owned(),
+                    ));
+                }
+                let authorize_url = format!(
+                    "{FAKE_SSO_ADDRESS}?state={FAKE_SSO_STATE}&redirect_uri={redirect_uri}"
+                );
+                let sign_in = FakeSignIn { authorize_url, email, credentials };
+                Ok(Box::new(sign_in) as Box<dyn BrowserSignIn>)
             }))
         }
 
@@ -8063,11 +8175,11 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!(
-            service.finish_api_key_login(&pending, "wrong", false),
+            service.finish_downloaded_login(&pending, "wrong", false),
             Err(LoginError::WrongCredentials)
         );
         assert!(!service.state().is_unlocked(), "(wrong password): expected nothing applied");
-        service.finish_api_key_login(&pending, MASTER_PASSWORD, false).unwrap();
+        service.finish_downloaded_login(&pending, MASTER_PASSWORD, false).unwrap();
         assert!(service.state().is_unlocked());
         assert_eq!(service.login_method(), Some(LoginMethod::ApiKey));
     }

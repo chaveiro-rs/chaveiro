@@ -10,10 +10,10 @@ use chaveiro_core::policy::{Gate, KeyPolicy, PolicyOverride};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
-    Account, AccountError, AccountStatus, AccountWarning, ApiKeyLogin, DerivedPasswordCheck,
-    DerivedUnlock, EnabledQuickUnlock, FetchedSync, FetchedWrite, ImportCipher, KdfChange,
+    Account, AccountError, AccountStatus, AccountWarning, DerivedPasswordCheck, DerivedUnlock,
+    DownloadedLogin, EnabledQuickUnlock, FetchedSync, FetchedWrite, ImportCipher, KdfChange,
     LoginMethod, QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget, QuickUnlockKeyProvider,
-    QuickUnlockLimits, QuickUnlockStatus, Report, SystemClock, SystemRng, TokenStore,
+    QuickUnlockLimits, QuickUnlockStatus, Report, SsoSignIn, SystemClock, SystemRng, TokenStore,
     TokenStoreError, VaultWrite, check_editable, check_new_item, check_restorable, check_trashable,
     system_rng,
 };
@@ -29,12 +29,13 @@ use zeroize::Zeroizing;
 
 use super::transfer::ImportedItem;
 use super::{
-    ApiKeyUnlock, ChosenFolder, CodeRequest, DerivedPassword, EditableItem, FetchedLogin,
-    FetchedVault, ItemExtras, KeyDerive, LoginCode, LoginError, LoginStep, PasswordDerive,
-    PasswordFinishError, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
-    QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount,
-    VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState,
-    VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend, foreign_derivation,
+    BrowserSignIn, ChosenFolder, CodeRequest, DerivedPassword, DownloadUnlock, EditableItem,
+    FetchedLogin, FetchedVault, ItemExtras, KeyDerive, LoginCode, LoginError, LoginStep,
+    PasswordDerive, PasswordFinishError, PendingLogin, QuickUnlockEnrolment, QuickUnlockFailure,
+    QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SsoStart, SyncError,
+    VaultAccount, VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey,
+    VaultState, VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError, WriteSend,
+    foreign_derivation,
 };
 
 /// Most parts one token is stored in: 40 KiB, several times the largest session a server
@@ -662,21 +663,23 @@ impl VaultLogin for ClientAccount {
                 factor,
                 kdf_change(accept_kdf_change),
             );
-            FetchedLogin::new(ClientLogin { by_api_key: false, fetched })
+            FetchedLogin::new(ClientLogin { password_after_server: false, fetched })
         }))
     }
 
     fn finish_login(&mut self, fetched: FetchedLogin) -> Result<Vec<VaultWarning>, LoginError> {
-        let ClientLogin { by_api_key, fetched } = fetched.into_inner().ok_or_else(|| {
-            LoginError::Unavailable(
-                "(login result): expected what this account's own login fetched | received: \
+        let ClientLogin { password_after_server, fetched } =
+            fetched.into_inner().ok_or_else(|| {
+                LoginError::Unavailable(
+                    "(login result): expected what this account's own login fetched | received: \
                  something else"
-                    .to_owned(),
-            )
-        })?;
+                        .to_owned(),
+                )
+            })?;
         self.account.finish_login(fetched).map(vault_warnings).map_err(|error| match error {
-            // The key was taken already: what is wrong now is the master password.
-            AccountError::Crypto(CryptoError::WrongPassword) if by_api_key => {
+            // The server took the key or the sign-on already: what is wrong now is the
+            // master password.
+            AccountError::Crypto(CryptoError::WrongPassword) if password_after_server => {
                 LoginError::WrongCredentials
             }
             other => login_error(&other),
@@ -701,11 +704,25 @@ impl VaultLogin for ClientAccount {
     fn start_api_key_login(
         &self,
         key: ApiKey,
-    ) -> Result<LoginStep<Result<PendingApiKeyLogin, LoginError>>, LoginError> {
+    ) -> Result<LoginStep<Result<PendingLogin, LoginError>>, LoginError> {
         let ticket = self.account.start_login().map_err(|error| login_error(&error))?;
         Ok(Box::new(move || {
             let login = ticket.start_api_key_login(key).map_err(|error| login_error(&error))?;
-            Ok(PendingApiKeyLogin::new(login.email().to_owned(), login))
+            Ok(PendingLogin::new(login.email().to_owned(), login))
+        }))
+    }
+
+    fn start_sso_login(
+        &self,
+        organization: Option<String>,
+        redirect_uri: String,
+    ) -> Result<SsoStart, LoginError> {
+        let ticket = self.account.start_login().map_err(|error| login_error(&error))?;
+        Ok(Box::new(move || {
+            let sign_in = ticket
+                .start_sso_login(organization.as_deref(), redirect_uri)
+                .map_err(|error| login_error(&error))?;
+            Ok(Box::new(ClientSignIn(sign_in)) as Box<dyn BrowserSignIn>)
         }))
     }
 
@@ -931,14 +948,37 @@ fn write_error(error: &AccountError) -> WriteError {
 struct ClientLogin {
     /// An API key login: the key was taken already, so a wrong password is the user's
     /// credential that is wrong.
-    by_api_key: bool,
+    password_after_server: bool,
     fetched: chaveiro_vault::account::FetchedLogin,
 }
 
-impl ApiKeyUnlock for ApiKeyLogin {
+/// A single sign-on of a server account.
+struct ClientSignIn(SsoSignIn<UreqTransport>);
+
+impl BrowserSignIn for ClientSignIn {
+    fn authorize_url(&self) -> &str {
+        self.0.authorize_url()
+    }
+
+    fn state(&self) -> &str {
+        self.0.state()
+    }
+
+    fn redeem(
+        &self,
+        code: &str,
+        second_step: Option<&LoginCode>,
+    ) -> Result<PendingLogin, LoginError> {
+        let factor = second_step.map(second_factor);
+        let login = self.0.redeem(code, factor.as_ref()).map_err(|error| login_error(&error))?;
+        Ok(PendingLogin::new(login.email().to_owned(), login))
+    }
+}
+
+impl DownloadUnlock for DownloadedLogin {
     fn unlock_vault(&self, password: &str, accept_kdf_change: bool) -> FetchedLogin {
         let fetched = self.unlock(password, kdf_change(accept_kdf_change));
-        FetchedLogin::new(ClientLogin { by_api_key: true, fetched })
+        FetchedLogin::new(ClientLogin { password_after_server: true, fetched })
     }
 }
 

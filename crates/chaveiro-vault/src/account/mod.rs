@@ -23,7 +23,7 @@
 //! lock over the network: [`Account::start_sync`] and [`Account::finish_sync`] are short,
 //! and [`SyncTicket::fetch`] between them does not touch the account. Logins split the
 //! same way: [`Account::start_login`], then the network calls and the key derivation on
-//! the [`LoginTicket`] or the [`ApiKeyLogin`], then [`Account::finish_login`]. Writes
+//! the [`LoginTicket`] or the [`DownloadedLogin`], then [`Account::finish_login`]. Writes
 //! too: [`Account::start_write`], [`WriteTicket::send`], [`Account::finish_write`].
 
 use std::fmt;
@@ -66,7 +66,8 @@ pub use write::{
 };
 
 use crate::api::{
-    ApiClient, ApiError, ApiKey, Device, DeviceType, HttpTransport, SecondFactor, ServerUrl, Tokens,
+    ApiClient, ApiError, ApiKey, Device, DeviceType, HttpTransport, SecondFactor, ServerUrl,
+    SsoAttempt, Tokens,
 };
 use crate::crypto::CryptoError;
 use crate::crypto::kdf::{Kdf, KdfComparison, KdfShortfall, MasterKey};
@@ -1001,7 +1002,7 @@ where
     ///
     /// This is [`Account::start_login`] and [`LoginTicket::start_api_key_login`] in a row,
     /// holding the account throughout.
-    pub fn start_api_key_login(&self, key: ApiKey) -> Result<ApiKeyLogin, AccountError> {
+    pub fn start_api_key_login(&self, key: ApiKey) -> Result<DownloadedLogin, AccountError> {
         self.start_login()?.start_api_key_login(key)
     }
 
@@ -1020,11 +1021,11 @@ where
     /// comes first. [`CryptoError::WrongPassword`] for a wrong master password; the KDF
     /// errors of [`Account::login_with_password`]; cache and token store failures.
     ///
-    /// This is [`ApiKeyLogin::unlock`] and [`Account::finish_login`] in a row, holding the
+    /// This is [`DownloadedLogin::unlock`] and [`Account::finish_login`] in a row, holding the
     /// account throughout.
     pub fn finish_api_key_login(
         &mut self,
-        login: &ApiKeyLogin,
+        login: &DownloadedLogin,
         password: &str,
         kdf_change: KdfChange,
     ) -> Result<Report, AccountError> {
@@ -1053,7 +1054,7 @@ where
         })
     }
 
-    /// Applies a login run on a [`LoginTicket`], or unlocked by [`ApiKeyLogin::unlock`]:
+    /// Applies a login run on a [`LoginTicket`], or unlocked by [`DownloadedLogin::unlock`]:
     /// replaces the cache, stores the session and unlocks, as
     /// [`Account::login_with_password`] and [`Account::finish_api_key_login`] do.
     ///
@@ -1418,7 +1419,7 @@ where
         } = ready;
         let known = self.known_account();
         if api_key.is_some() {
-            check_api_key_account(known.as_ref(), &sync.profile.id, &sync.profile.email)?;
+            check_downloaded_account(known.as_ref(), &sync.profile.id, &sync.profile.email)?;
         }
         // The ticket checked the same against what the device held when the login started;
         // a login that finished meanwhile may have cached other settings since.
@@ -1715,8 +1716,10 @@ fn renew_session<T: HttpTransport>(
 ///
 /// It holds the key, the session's tokens and the encrypted vault, all wiped when it is
 /// dropped. `Debug` shows only the account.
-pub struct ApiKeyLogin {
-    key: ApiKey,
+pub struct DownloadedLogin {
+    /// The personal API key that logged in, kept to renew the session; `None` for a
+    /// single sign-on, whose refresh token does.
+    key: Option<ApiKey>,
     session: Session,
     sync_bytes: Zeroizing<Vec<u8>>,
     email: String,
@@ -1732,7 +1735,7 @@ pub struct ApiKeyLogin {
     logout_generation: u64,
 }
 
-impl ApiKeyLogin {
+impl DownloadedLogin {
     /// The email of the account the key belongs to, as the server's sync names it.
     #[must_use]
     pub fn email(&self) -> &str {
@@ -1756,7 +1759,7 @@ impl ApiKeyLogin {
     }
 
     fn unlocked(&self, password: &str, kdf_change: KdfChange) -> Result<ReadyLogin, AccountError> {
-        check_api_key_account(self.known.as_ref(), &self.user_id, &self.email)?;
+        check_downloaded_account(self.known.as_ref(), &self.user_id, &self.email)?;
         let kdf = self.kdf_record.to_kdf()?;
         let known = known_kdf(self.known.as_ref(), |known| known.user_id == self.user_id);
         check_kdf_change(known, kdf, &self.salt, kdf_change)?;
@@ -1773,14 +1776,14 @@ impl ApiKeyLogin {
             kdf_change,
             prelogin_email: None,
             user_key,
-            api_key: Some(self.key.clone()),
+            api_key: self.key.clone(),
         })
     }
 }
 
-impl fmt::Debug for ApiKeyLogin {
+impl fmt::Debug for DownloadedLogin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ApiKeyLogin").field("email", &self.email).finish_non_exhaustive()
+        f.debug_struct("DownloadedLogin").field("email", &self.email).finish_non_exhaustive()
     }
 }
 
@@ -1803,14 +1806,14 @@ fn known_kdf(
 
 /// Refuses an API key login of `user_id` (`email`) on a device that holds another
 /// account: a logout comes first.
-fn check_api_key_account(
+fn check_downloaded_account(
     known: Option<&KnownAccount>,
     user_id: &str,
     email: &str,
 ) -> Result<(), AccountError> {
     match known {
         Some(known) if known.user_id != user_id => Err(AccountError::Inconsistent {
-            what: "API key account",
+            what: "downloaded account",
             expected: format!("{}, the account on this device; log out first", known.email),
             received: email.to_owned(),
         }),
@@ -1959,8 +1962,34 @@ impl<T: HttpTransport> LoginTicket<T> {
     /// # Errors
     /// As [`Account::start_api_key_login`]; [`AccountError::Inconsistent`] for a sync that
     /// carries no wrapped user key.
-    pub fn start_api_key_login(self, key: ApiKey) -> Result<ApiKeyLogin, AccountError> {
+    pub fn start_api_key_login(self, key: ApiKey) -> Result<DownloadedLogin, AccountError> {
         let tokens = self.client.login_with_api_key(&key)?;
+        self.download(tokens, Some(key))
+    }
+
+    /// Starts a single sign-on: asks the server for the address the browser has to
+    /// open, which comes back to `redirect_uri`. `organization` is the organization's
+    /// SSO identifier; see [`ApiClient::sso_authorize_url`].
+    ///
+    /// # Errors
+    /// The server errors of [`ApiClient::sso_authorize_url`].
+    pub fn start_sso_login(
+        self,
+        organization: Option<&str>,
+        redirect_uri: String,
+    ) -> Result<SsoSignIn<T>, AccountError> {
+        let attempt = SsoAttempt::generate()?;
+        let authorize_url = self.client.sso_authorize_url(&attempt, organization, &redirect_uri)?;
+        Ok(SsoSignIn { ticket: self, attempt, redirect_uri, authorize_url })
+    }
+
+    /// Downloads the encrypted vault of the session `tokens` opened, for the master
+    /// password to unlock.
+    fn download(
+        &self,
+        tokens: Tokens,
+        key: Option<ApiKey>,
+    ) -> Result<DownloadedLogin, AccountError> {
         let session = Session::new(tokens, self.now);
         let sync_bytes = self.client.sync(session.access_token.as_str())?;
         let sync = parse_sync(&sync_bytes)?;
@@ -1969,14 +1998,24 @@ impl<T: HttpTransport> LoginTicket<T> {
             // An older server's sync names no KDF; prelogin does. Asked now, the master
             // password needs no network.
             None => {
-                let wrapped = profile_key(&sync)?;
+                // An account that signs in only through its organization has no
+                // master password, so nothing here could open its vault. Vaultwarden
+                // sends its key as empty text.
+                let key = sync.profile.key.clone().filter(|key| !key.is_empty());
+                let wrapped = key.ok_or_else(|| AccountError::Inconsistent {
+                    what: "downloaded account",
+                    expected: "an account with a master password".into(),
+                    received: "one without, as with trusted devices or Key Connector, \
+                                   which chaveiro cannot open"
+                        .into(),
+                })?;
                 let answer = self.client.prelogin(&sync.profile.email)?;
                 let salt = answer.salt.unwrap_or_else(|| sync.profile.email.clone());
                 (KdfRecord::from_kdf(answer.kdf), salt, wrapped)
             }
         };
         let profile = sync.profile;
-        Ok(ApiKeyLogin {
+        Ok(DownloadedLogin {
             key,
             session,
             sync_bytes,
@@ -1985,9 +2024,60 @@ impl<T: HttpTransport> LoginTicket<T> {
             kdf_record,
             salt,
             wrapped_user_key,
-            known: self.known,
+            known: self.known.clone(),
             logout_generation: self.logout_generation,
         })
+    }
+}
+
+/// A single sign-on waiting for the browser. From [`LoginTicket::start_sso_login`].
+///
+/// It holds the PKCE verifier. `Debug` shows nothing of it.
+pub struct SsoSignIn<T> {
+    ticket: LoginTicket<T>,
+    attempt: SsoAttempt,
+    redirect_uri: String,
+    authorize_url: String,
+}
+
+impl<T: HttpTransport> SsoSignIn<T> {
+    /// The address the browser has to open.
+    #[must_use]
+    pub fn authorize_url(&self) -> &str {
+        &self.authorize_url
+    }
+
+    /// The `state` the redirect back must carry.
+    #[must_use]
+    pub fn state(&self) -> &str {
+        self.attempt.state()
+    }
+
+    /// Trades the code the browser brought back for a session, and downloads the
+    /// encrypted vault. After [`ApiError::TwoFactorRequired`] the same code goes again
+    /// with the second factor.
+    ///
+    /// # Errors
+    /// As [`ApiClient::login_with_sso_code`]; [`AccountError::Inconsistent`] for an
+    /// account with no master password; a sync that cannot be read.
+    pub fn redeem(
+        &self,
+        code: &str,
+        second_factor: Option<&SecondFactor>,
+    ) -> Result<DownloadedLogin, AccountError> {
+        let tokens = self.ticket.client.login_with_sso_code(
+            &self.attempt,
+            code,
+            &self.redirect_uri,
+            second_factor,
+        )?;
+        self.ticket.download(tokens, None)
+    }
+}
+
+impl<T> fmt::Debug for SsoSignIn<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SsoSignIn").finish_non_exhaustive()
     }
 }
 
@@ -2010,7 +2100,7 @@ enum RememberUpdate {
 }
 
 /// A login back from the network and unlocked, for [`Account::finish_login`]. From
-/// [`LoginTicket::login_with_password`] or [`ApiKeyLogin::unlock`].
+/// [`LoginTicket::login_with_password`] or [`DownloadedLogin::unlock`].
 ///
 /// It holds the session's tokens, the remember token, the API key and the unlocked keys,
 /// all wiped when it is dropped. `Debug` shows only whether it got that far.

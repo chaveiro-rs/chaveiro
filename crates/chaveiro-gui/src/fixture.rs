@@ -2888,7 +2888,9 @@ impl FixtureDaemon {
             Some(DaemonError::Refused(operation.refusal(&vault.server, vault.kind)))
         };
         match request {
-            Request::VaultLogin { .. } | Request::VaultLoginApiKey { .. }
+            Request::VaultLogin { .. }
+            | Request::VaultLoginApiKey { .. }
+            | Request::VaultLoginSso { .. }
                 if !vault.supports.login =>
             {
                 refused(chaveiro_proto::SourceOperation::LogIn)
@@ -2991,6 +2993,11 @@ impl FixtureDaemon {
             Request::VaultLogin { email, .. } => {
                 self.set_vault(|vault, _| vault.login_method = Some(VaultLoginMethod::Password));
                 self.login(email.as_deref())
+            }
+            // The browser names the account: the fixture's own.
+            Request::VaultLoginSso { .. } => {
+                self.set_vault(|vault, _| vault.login_method = Some(VaultLoginMethod::Password));
+                self.login(None)
             }
             // The key names the account: the fixture's own.
             Request::VaultLoginApiKey { .. } => {

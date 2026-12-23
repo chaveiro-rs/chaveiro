@@ -200,6 +200,10 @@ msgid "Log in with the account's personal API key, typed here or given\nas two l
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Log in with single sign-on: the agent opens your web browser,\nthen asks for the master password. The official server\nneeds the organization's identifier"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Remove the account, its session and API key from this device"
 msgstr ""
 
@@ -513,6 +517,10 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "Log in with a personal API key instead of the email (vault login)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Log in with single sign-on in the web browser (vault login)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -2010,6 +2018,14 @@ msgstr ""
 
 #: crates/chaveiro/src/run.rs
 msgid "Type the master password in the chaveiro dialog. It asks for a code next if the account needs one."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Sign in in the web browser the agent opens, then type the master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Sign in in the web browser the agent opens."
 msgstr ""
 
 #: crates/chaveiro/src/run.rs
