@@ -8439,24 +8439,32 @@ mod tests {
         assert_eq!(client.call(&Request::Status).unwrap(), Response::Stopping);
     }
 
+    /// No sleeps: a loaded machine runs the clock's thread when it can, so the test waits
+    /// for what that thread does.
     #[test]
     fn a_clock_stopped_in_time_never_interrupts_and_one_run_out_says_so() {
-        let interrupts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&interrupts);
-        let interrupt: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        });
+        // Far longer than the thread needs; reached only when it never comes.
+        let patience = Duration::from_secs(60);
+        let interrupt_and_interrupted = || {
+            let (sent, interrupted) = mpsc::channel();
+            let interrupt: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let _ = sent.send(());
+            });
+            (interrupt, interrupted)
+        };
 
-        let stopped =
-            AnswerClock::start(Duration::from_millis(50), Arc::clone(&interrupt)).unwrap();
+        // A wait that cannot pass, so the clock is stopped in time whatever the load. The
+        // thread then ends, and dropping the interrupt unused closes the channel.
+        let (interrupt, interrupted) = interrupt_and_interrupted();
+        let stopped = AnswerClock::start(Duration::from_secs(3600), interrupt).unwrap();
         assert!(!stopped.stop(), "(clock stopped at once): expected it not run out");
-        thread::sleep(Duration::from_millis(150));
-        assert_eq!(interrupts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(interrupted.recv_timeout(patience), Err(RecvTimeoutError::Disconnected));
 
-        let late = AnswerClock::start(Duration::from_millis(20), interrupt).unwrap();
-        thread::sleep(Duration::from_millis(200));
+        let (interrupt, interrupted) = interrupt_and_interrupted();
+        let late = AnswerClock::start(Duration::from_millis(1), interrupt).unwrap();
+        assert_eq!(interrupted.recv_timeout(patience), Ok(()), "(1 ms clock): an interrupt");
         assert!(late.stop(), "(clock stopped after its wait): expected it run out");
-        assert_eq!(interrupts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(interrupted.recv_timeout(patience), Err(RecvTimeoutError::Disconnected));
     }
 
     fn assert_all_zero(bytes: &[u8], what: &str) {
