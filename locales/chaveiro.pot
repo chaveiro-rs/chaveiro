@@ -1783,6 +1783,18 @@ msgid "\n{name} is set in this shell ({value}), so this looked for the agent sta
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "To sign from WSL ({names}), install the listener there:"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Requests from WSL were refused in the last day by keys that do not allow it: {keys}."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Add to ~/.ssh/config, above any other Host block:"
 msgstr ""
 
