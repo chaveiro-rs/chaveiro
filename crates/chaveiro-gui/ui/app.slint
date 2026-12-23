@@ -279,6 +279,22 @@ component Sidebar inherits Rectangle {
             }
         }
 
+        // The way out of "the server wants a new login" for a vault still open or locked,
+        // beside the problem that says so.
+        if App.relogin != "": FlatButton {
+            icon: Icons.login;
+            label: @tr("Log in");
+            tip: App.relogin;
+            emphasized: true;
+            enabled: !App.busy;
+            clicked => {
+                Actions.login("");
+            }
+            changed focused => {
+                UiState.relogin-focused = self.focused;
+            }
+        }
+
         VerticalLayout {
             padding-left: 6px;
             padding-right: 6px;

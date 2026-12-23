@@ -133,6 +133,7 @@ export component FlatButton inherits Rectangle {
     in property <bool> toggle;
     in property <bool> on;
     callback clicked();
+    out property <bool> focused: key-focus.has-focus;
 
     height: 30px;
     // So the keyboard can be handed back to the button, as a menu it opened closes.
