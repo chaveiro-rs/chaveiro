@@ -544,6 +544,14 @@ msgid "Reveal the vault?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Give Git the password of “{item}” for {server}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Give Git a password for {server}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Unlock the key {name}?"
 msgstr ""
 

@@ -895,7 +895,11 @@ and on Windows those copies stay in the hardened process until the program ends.
 `chaveiro git-credential get` releases a password to Git, which sends it to the server it
 asked for. The address is what the command was told: a program of yours can ask for any
 host, as it can with `vault get`, and the approval is what stands in its way. The dialog
-names the item, not the address, so read the process line: it shows what ran Git. A login is
+names the item and the address, and the process line shows what ran Git. A prompter of your
+own is told only that a field is wanted. The dialog offers no allowance for a while here: Git
+runs the helper in a shell that ends with the request, so one bound to it would be worth
+nothing, and one bound to the shell above Git would reach further than the
+allowance of a `cli_gate = "confirm"` read does. A login is
 chosen by comparing protocol, host and port, never by text, and a password goes to `http`
 only when the item's URI says `http`. A base domain match setting is narrowed to the host and
 a regular expression matches nothing. A value with a control character is not handed over,

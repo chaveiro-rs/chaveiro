@@ -355,9 +355,9 @@ fn ask_about_reveal(
     state: &DaemonState,
     vault: &OpenVault,
     caller: &Caller<'_>,
-    item: &str,
-    field_label: &str,
+    (item, field_label): (&str, &str),
     ask: prompt::Ask,
+    action: prompt::Action,
     offer: Option<u32>,
 ) -> (QuestionOutcome, bool) {
     let mut remember = false;
@@ -368,7 +368,7 @@ fn ask_about_reveal(
             item: item.to_owned(),
             field: field_label.to_owned(),
         },
-        action: prompt::Action::Reveal,
+        action,
         origin: prompt::Origin::Local,
         process: caller.requester.process.clone(),
         asker: caller.asker(),
@@ -556,6 +556,18 @@ pub(crate) fn credential(
     })
 }
 
+/// What the dialog is told the field is wanted for.
+fn reveal_action(asked: Asked<'_>) -> Result<prompt::Action, ControlError> {
+    Ok(match asked {
+        Asked::Login(query) => {
+            prompt::Action::RevealForGit { address: login_match::shown_address(query)? }
+        }
+        Asked::Field { .. } | Asked::Previous { .. } | Asked::Attachment { .. } => {
+            prompt::Action::Reveal
+        }
+    })
+}
+
 /// The value asked for, and the user name of its item.
 fn release(
     state: &DaemonState,
@@ -632,12 +644,15 @@ fn release(
                 state,
                 vault,
                 caller,
-                asked_item,
-                &match asked {
-                    Asked::Previous { .. } | Asked::Attachment { .. } => asked_field.to_owned(),
-                    Asked::Field { .. } | Asked::Login(_) => label_of_asked_field(asked_field),
-                },
+                (
+                    asked_item,
+                    &match asked {
+                        Asked::Previous { .. } | Asked::Attachment { .. } => asked_field.to_owned(),
+                        Asked::Field { .. } | Asked::Login(_) => label_of_asked_field(asked_field),
+                    },
+                ),
                 prompt::Ask::MasterPassword,
+                reveal_action(asked)?,
                 None,
             );
             if outcome != QuestionOutcome::Accepted {
@@ -795,10 +810,22 @@ fn release(
                 .with_reason(NOT_ASKED));
             }
             if let Some(ask) = ask {
+                // No allowance is offered for Git: it runs the helper in a shell that ends
+                // with this request, and one bound to the shell above Git would reach past
+                // what a grant covers. See docs/security.md.
+                let lineage = lineage.filter(|_| !matches!(asked, Asked::Login(_)));
+                let action = reveal_action(asked)?;
                 let offer =
                     lineage.filter(|_| ask == prompt::Ask::Confirm).map(|_| burst_seconds(state));
-                let (outcome, remember) =
-                    ask_about_reveal(state, vault, caller, name, &field.label, ask, offer);
+                let (outcome, remember) = ask_about_reveal(
+                    state,
+                    vault,
+                    caller,
+                    (name, &field.label),
+                    ask,
+                    action,
+                    offer,
+                );
                 if let (true, Some(lineage)) = (remember, lineage) {
                     state.remember_reveal(remembered, lineage.clone());
                 }

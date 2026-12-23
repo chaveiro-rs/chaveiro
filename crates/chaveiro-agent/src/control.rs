@@ -3121,6 +3121,28 @@ mod tests {
         assert_eq!(refused.reason.as_deref(), Some("not-asked"), "(after a lock): {refused}");
     }
 
+    /// Regression: the dialog of `git-credential` offered to allow the throwaway shell Git
+    /// runs it in, and remembered the field for it.
+    #[test]
+    fn an_approval_of_a_password_for_git_is_not_remembered() {
+        let sandbox = Sandbox::new("control-remember-git", &vault_config());
+        let mut bot = login_item("item-6", "Forge");
+        bot.username = Some("bot".into());
+        bot.uris = vec!["https://forge.example.com".into()];
+        let account = account_with_items().with_item_of(bot, &[(SecretField::Password, "token")]);
+        // A dialog that would choose the allowance, were it offered.
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve+burst"), account);
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let request = credential_for("https", "forge.example.com", Some("bot"));
+        let answer = control.call(&request);
+        assert!(matches!(answer, Ok(Response::VaultCredential(_))), "received: {answer:?}");
+
+        let refused = refusal(control.call(&get_quietly("item-6", "password")));
+        assert_eq!(refused.reason.as_deref(), Some("not-asked"), "received: {refused}");
+    }
+
     #[test]
     fn a_release_of_an_earlier_password_is_never_remembered_nor_covered_by_a_custom_field() {
         let sandbox = Sandbox::new("control-remember-history", &vault_config());

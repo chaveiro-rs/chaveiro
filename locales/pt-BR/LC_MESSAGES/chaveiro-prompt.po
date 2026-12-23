@@ -413,6 +413,12 @@ msgstr "Revelar “{item}”?"
 msgid "Reveal the vault?"
 msgstr "Revelar o cofre?"
 
+msgid "Give Git the password of “{item}” for {server}?"
+msgstr "Entregar ao Git a senha de “{item}” para {server}?"
+
+msgid "Give Git a password for {server}?"
+msgstr "Entregar ao Git uma senha para {server}?"
+
 msgid "Unlock the key {name}?"
 msgstr "Desbloquear a chave {name}?"
 
