@@ -7,6 +7,7 @@
 //! cases the connecting side checks that the listener belongs to the same user before it
 //! sends anything, because a pipe name or a `/tmp` path can be taken by someone else first.
 
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
@@ -77,6 +78,42 @@ impl Listener {
     /// the name is only free once they are closed too.
     pub fn close(&self) {
         self.inner.close();
+    }
+}
+
+/// The process that holds a pipe name, as far as it can be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipeHolder {
+    /// Its process id, as the kernel recorded it for the pipe.
+    pub process_id: u32,
+    /// The file name of its program, when the system tells it.
+    pub program: Option<String>,
+}
+
+impl fmt::Display for PipeHolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.program {
+            Some(program) => write!(f, "{program} (PID {})", self.process_id),
+            None => write!(f, "the program with PID {}", self.process_id),
+        }
+    }
+}
+
+/// Who holds the pipe `endpoint` names, told without sending the holder anything. `None`
+/// where nobody does, where the pipe cannot be opened (another user's, or every instance
+/// taken) and on systems without named pipes.
+#[must_use]
+pub fn pipe_holder(endpoint: &Endpoint) -> Option<PipeHolder> {
+    #[cfg(windows)]
+    {
+        let process_id = sys::server_process_id(endpoint)?;
+        let program = crate::agent_process::program_name_of(process_id);
+        Some(PipeHolder { process_id, program })
+    }
+    #[cfg(unix)]
+    {
+        let _ = endpoint;
+        None
     }
 }
 
@@ -530,7 +567,7 @@ pub(crate) mod tests {
         (endpoint, listener, client, server)
     }
 
-    fn assert_interrupted<T: std::fmt::Debug>(what: &str, result: io::Result<T>) {
+    fn assert_interrupted<T: fmt::Debug>(what: &str, result: io::Result<T>) {
         let error = result.expect_err("expected the I/O to fail");
         assert_eq!(
             error.kind(),

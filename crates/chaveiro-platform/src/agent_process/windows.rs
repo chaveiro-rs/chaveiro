@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use chaveiro_peercred::ProcessInfo;
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::Security::EqualSid;
+use windows_sys::Win32::Security::{EqualSid, PSID};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW, WTSEnumerateProcessesW, WTSFreeMemory,
 };
@@ -116,6 +116,24 @@ pub(super) fn running_from(executable: &Path) -> io::Result<Vec<(u32, ProcessHan
 /// The id and file name of every process of `user`, as the terminal services list them:
 /// each with the account of its token, read by the system, without opening the process.
 fn processes_of(user: &CurrentUser) -> io::Result<Vec<(u32, String)>> {
+    listed_processes(|sid| {
+        // SAFETY: both SIDs are valid: one in the list, one inside `user`.
+        !sid.is_null() && unsafe { EqualSid(sid, user.sid()) } != 0
+    })
+}
+
+/// The file name of the program of `process_id`: of the process itself where it can be
+/// opened, else from the list of the terminal services, which names every process.
+pub(super) fn program_name_of(process_id: u32) -> Option<String> {
+    ProcessInfo::of(process_id).map(|info| info.name).ok().or_else(|| {
+        let listed = listed_processes(|_| true).ok()?;
+        listed.into_iter().find(|(id, _)| *id == process_id).map(|(_, name)| name)
+    })
+}
+
+/// The id and file name of every process whose account `wanted` takes. The account is null
+/// for a process whose token the caller may not read.
+fn listed_processes(wanted: impl Fn(PSID) -> bool) -> io::Result<Vec<(u32, String)>> {
     let mut list: *mut WTS_PROCESS_INFOW = ptr::null_mut();
     let mut count = 0_u32;
     // SAFETY: both outputs are writable slots; the current server needs no handle.
@@ -131,9 +149,7 @@ fn processes_of(user: &CurrentUser) -> io::Result<Vec<(u32, String)>> {
     let entries = unsafe { std::slice::from_raw_parts(list, length) };
     Ok(entries
         .iter()
-        .filter(|entry| !entry.pUserSid.is_null() && !entry.pProcessName.is_null())
-        // SAFETY: both SIDs are valid: one in the list, one inside `user`.
-        .filter(|entry| unsafe { EqualSid(entry.pUserSid, user.sid()) } != 0)
+        .filter(|entry| !entry.pProcessName.is_null() && wanted(entry.pUserSid))
         // SAFETY: the name is a NUL-terminated string inside the list.
         .map(|entry| (entry.ProcessId, unsafe { from_wide_nul(entry.pProcessName) }))
         .collect())
@@ -163,6 +179,21 @@ mod tests {
             std::process::id(),
             listed.len()
         );
+    }
+
+    #[test]
+    fn a_program_is_named_even_when_its_process_cannot_be_opened() {
+        let own = program_name_of(std::process::id()).unwrap();
+        let expected = std::env::current_exe().unwrap();
+        let expected = expected.file_name().unwrap().to_string_lossy();
+        assert_eq!(own, expected, "(own program name)");
+        // Process 4 is the system's own, which no program of a user opens.
+        let system = program_name_of(4);
+        assert!(
+            system.as_deref().is_some_and(|name| !name.is_empty()),
+            "(program of PID 4): expected a name | received: {system:?}"
+        );
+        assert_eq!(program_name_of(u32::MAX - 3), None);
     }
 
     #[test]

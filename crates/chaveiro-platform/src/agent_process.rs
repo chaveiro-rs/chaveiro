@@ -45,6 +45,13 @@ use unsupported as sys;
 #[cfg(windows)]
 use windows as sys;
 
+/// The file name of the program process `process_id` runs, also for one this user may not
+/// open, such as a service.
+#[cfg(windows)]
+pub(crate) fn program_name_of(process_id: u32) -> Option<String> {
+    sys::program_name_of(process_id)
+}
+
 /// How [`EndableProcess::end`] went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
