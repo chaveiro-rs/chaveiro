@@ -157,7 +157,11 @@ chaveiro ssh new <name> --source tpm [--pin]
 chaveiro ssh new <name> --source secure-enclave [--access presence|biometry]
                              Make an ECDSA P-256 key in the Secure Enclave (macOS) and
                              serve it
-chaveiro ssh rm <name>       Delete a TPM key, or remove a Secure Enclave key, and its entry
+chaveiro ssh add <file> [--name <name>] [--gate <gate>] [--retain <time>]
+                [--origins <list>] [--allow-unencrypted]
+                             Serve a key file: write its entry into the configuration
+chaveiro ssh rm <name>       Delete a TPM key, or remove a Secure Enclave key or a key
+                             file's entry
 chaveiro ssh setup           How to point ssh at the agent
 chaveiro vault               How the vault is doing: account, state, keys
 chaveiro vault status        The same as vault
@@ -255,7 +259,7 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
+`ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
 `vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
@@ -412,6 +416,21 @@ setting that needs a restart are not counted); when the vault is locked or logge
 says to run `chaveiro vault unlock` or `chaveiro vault login`; otherwise it says to add a
 key. `chaveiro status` ends with the same next step when no key is served, and leaves keys
 that failed to load to its `problems` section.
+
+`chaveiro ssh add <file>` serves an OpenSSH private key file. It writes a `[keys.<name>]`
+table, named after the file unless `--name` gives a name, with `path` under your home
+written as `~/…`, and `gate`, `retain` and `origins` only when you give them. It creates
+the configuration and its folder when there are none, and keeps the rest of the file,
+comments and line endings included. It prints what it wrote.
+
+A file without a passphrase needs `--allow-unencrypted`: any program that reads it can use
+the key. A public key, a missing file, a name another entry has, a key another entry serves
+and a key type the agent does not sign with are refused, and nothing is written. A security
+key file takes an entry with `source = "security-key"`, which you write yourself.
+
+With the agent running, it does the write, under the rules of a
+[reload](security.md#adding-a-key-file): an entry looser than the defaults opens the dialog.
+With no agent running, the command writes the file itself and says how to start the agent.
 
 `chaveiro ssh setup` prints the lines that point `ssh` at the agent: `IdentityAgent` for
 `ssh`, and `SSH_AUTH_SOCK` for `ssh-add` and other programs that read only the
@@ -1877,9 +1896,9 @@ entry whose key is already gone from the TPM can still be removed. So can one wh
 TPM now gives to another key (one made again under the same name): the entry goes, the key
 in the TPM is left alone, and the dialog and the output say so. The key is compared with the
 entry's public key when the dialog opens and again once you approve; one that changed in
-between is not deleted. `ssh rm` takes TPM keys
-only; remove a key file's entry from the configuration by hand, and a vault key with
-`vault rm`.
+between is not deleted. For the entry of a key file or a security key, `ssh rm` removes the
+entry without a dialog, as a reload that removes a key does, and leaves the file. Remove a
+vault key with `vault rm`.
 
 `--source vault` is the default and means what `ssh new` always did; `--pin` goes only with
 `--source tpm`, and the options of a vault key (`--type`, `--gate`, `--origins`, `--folder`

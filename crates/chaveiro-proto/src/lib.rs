@@ -227,6 +227,29 @@ pub enum Request {
         /// What each signature asks of the person.
         access: SshEnclaveAccess,
     },
+    /// Adds a `[keys.<name>]` entry for the key file at `path` to the configuration file
+    /// and serves it. The daemon reads the file, asks in its own dialog about anything the
+    /// entry loosens, as for [`Request::Reload`], and writes the entry keeping the rest of
+    /// the file. Answered with [`Response::SshKeyAdded`]. A daemon older than this request
+    /// answers [`ErrorCode::UnknownRequest`].
+    SshAdd {
+        /// The entry's name.
+        name: String,
+        /// The key file, absolute or starting with `~/`.
+        path: String,
+        /// The entry's `gate`; the default when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate: Option<String>,
+        /// The entry's `retain`; the default of the gate when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retain: Option<String>,
+        /// The entry's `origins`; the default when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        origins: Vec<String>,
+        /// The file has no passphrase and the user accepts that.
+        #[serde(default, skip_serializing_if = "is_false")]
+        allow_unencrypted: bool,
+    },
     /// Reads the configuration and the keys again.
     Reload,
     /// The settings of the configuration in force outside the keys: the agent's, the
@@ -782,6 +805,7 @@ requests! {
     SshTpmCreate => "ssh-tpm-create", Agent;
     SshTpmDelete => "ssh-tpm-delete", Agent;
     SshEnclaveCreate => "ssh-enclave-create", Agent;
+    SshAdd => "ssh-add", Agent;
     Reload => "reload", Agent;
     Settings => "settings", Agent;
     SettingsSet => "settings-set", Agent;
@@ -878,6 +902,7 @@ impl Request {
             | Self::SshTpmCreate { .. }
             | Self::SshTpmDelete { .. }
             | Self::SshEnclaveCreate { .. }
+            | Self::SshAdd { .. }
             | Self::Reload
             | Self::SettingsSet { .. }
             | Self::VaultUnlock
@@ -1023,6 +1048,21 @@ pub enum Response {
         name: String,
         /// The key's SHA256 fingerprint, for a server's authorized keys.
         fingerprint: String,
+    },
+    /// Answer to [`Request::SshAdd`]: the entry is written and the agent serves the key.
+    SshKeyAdded {
+        /// The key as the agent serves it now.
+        key: Box<SshKey>,
+        /// The configuration file the entry was written to.
+        config_file: String,
+    },
+    /// Answer to [`Request::SshTpmDelete`] for a key read from a file: the entry is gone
+    /// from the configuration and the file stays.
+    SshEntryRemoved {
+        /// The name the key was served under.
+        name: String,
+        /// The key file the entry named, which is not touched.
+        path: String,
     },
     /// Answer to [`Request::Settings`].
     Settings(Box<ConfigSettings>),
@@ -4536,6 +4576,22 @@ mod tests {
             Request::SshTpmCreate { name: "work".into(), pin: false },
             Request::SshTpmCreate { name: "work".into(), pin: true },
             Request::SshTpmDelete { name: "work".into() },
+            Request::SshAdd {
+                name: "work".into(),
+                path: "~/.ssh/id_ed25519".into(),
+                gate: None,
+                retain: None,
+                origins: Vec::new(),
+                allow_unencrypted: false,
+            },
+            Request::SshAdd {
+                name: "ci".into(),
+                path: "/srv/ci".into(),
+                gate: Some("none".into()),
+                retain: Some("session".into()),
+                origins: vec!["local".into()],
+                allow_unencrypted: true,
+            },
             Request::SshEnclaveCreate { name: "work".into(), access: SshEnclaveAccess::Presence },
             Request::SshEnclaveCreate { name: "work".into(), access: SshEnclaveAccess::Biometry },
             Request::Reload,
@@ -7157,6 +7213,11 @@ mod tests {
                 access: SshEnclaveAccess::Biometry,
             },
             Response::SshEnclaveDeleted { name: "work".into(), fingerprint: "SHA256:abc".into() },
+            Response::SshKeyAdded {
+                key: Box::new(sample_key()),
+                config_file: "/home/ana/.config/chaveiro/config.toml".into(),
+            },
+            Response::SshEntryRemoved { name: "work".into(), path: "~/.ssh/id_ed25519".into() },
             Response::Reloaded { keys: 3, problems: Vec::new() },
             Response::AuditTail {
                 records: vec![AuditRecord {
@@ -7407,6 +7468,7 @@ mod tests {
             ("ssh-tpm-create", Agent),
             ("ssh-tpm-delete", Agent),
             ("ssh-enclave-create", Agent),
+            ("ssh-add", Agent),
             ("reload", Agent),
             ("settings", Agent),
             ("settings-set", Agent),
@@ -7766,6 +7828,7 @@ mod tests {
                 | "ssh-tpm-create"
                 | "ssh-tpm-delete"
                 | "ssh-enclave-create"
+                | "ssh-add"
                 | "reload"
                 | "settings-set"
                 | "vault-unlock"

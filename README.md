@@ -35,27 +35,30 @@ Download the archive for your system from the
 your `PATH` ([Installing](docs/install.md)), install the `.deb` or `.rpm` on Linux, or
 build them as in [Development](#development).
 
-Create the folder and describe a key in `config.toml` there. Nothing creates it for you:
+Add a key file. This creates `config.toml` and its folder, and works before the agent
+runs:
 
-| System | File | Create the folder |
-| --- | --- | --- |
-| Linux | `~/.config/chaveiro/config.toml` | `mkdir -p ~/.config/chaveiro` |
-| macOS | `~/Library/Application Support/chaveiro/config.toml` | `mkdir -p ~/Library/Application\ Support/chaveiro` |
-| Windows | `%APPDATA%\chaveiro\config.toml` | `New-Item -ItemType Directory -Force $env:APPDATA\chaveiro` |
+```sh
+chaveiro ssh add ~/.ssh/id_ed25519
+```
 
+The entry it writes can be edited by hand, for example to keep the key unlocked for a
+working day and serve it on this machine only:
 
 ```toml
-[keys.infra]
+[keys.id_ed25519]
 path = "~/.ssh/id_ed25519"
 gate = "confirm"                  # one click per use
 retain = "8h"                     # passphrase once per working day
 origins = ["local"]
 ```
 
-Check the file, start the agent and point `ssh` at it:
+The file is `~/.config/chaveiro/config.toml` on Linux,
+`~/Library/Application Support/chaveiro/config.toml` on macOS and
+`%APPDATA%\chaveiro\config.toml` on Windows ([Configuration](docs/configuration.md)).
+Start the agent and point `ssh` at it:
 
 ```sh
-chaveiro-agent --check      # prints what is wrong with the file; exit status 1 if anything
 chaveiro-agent &
 chaveiro ssh setup          # prints the lines for ~/.ssh/config, SSH_AUTH_SOCK and git
 export SSH_AUTH_SOCK=...    # the path ssh setup printed; setx on Windows, in a new terminal

@@ -30,6 +30,7 @@ use crate::cli::{
 };
 use crate::offers::VaultOffers;
 use crate::render::{self, Style};
+use crate::ssh_add;
 
 /// Why a command produced nothing to print.
 #[derive(Debug)]
@@ -388,11 +389,17 @@ pub fn new_enclave_key_notice() -> &'static str {
     tr!("Confirm the new Secure Enclave key in the chaveiro dialog.")
 }
 
-/// What `chaveiro ssh rm` says while the agent's dialog is open: the key is a TPM key or a
-/// Secure Enclave key, which only the daemon knows.
+/// What `chaveiro ssh rm` says before the request. Only the daemon knows whether the key is
+/// in a device, which it deletes after asking, or a file whose entry it removes.
 #[must_use]
 pub fn delete_device_key_notice() -> &'static str {
-    tr!("Confirm the deletion of the key in the chaveiro dialog.")
+    tr!("A key in the TPM or Secure Enclave is deleted after you confirm in the chaveiro dialog.")
+}
+
+/// What `chaveiro ssh add` says when the entry sets something the dialog may ask about.
+#[must_use]
+pub fn add_key_notice() -> &'static str {
+    tr!("If the chaveiro dialog opens, approve the settings the new entry loosens.")
 }
 
 /// What `chaveiro vault keepass change-key` says while the agent's dialog is open.
@@ -1622,6 +1629,19 @@ pub fn execute<S: Read + Write + Sync>(
             notice(new_enclave_key_notice());
             Request::SshEnclaveCreate { name: name.clone(), access: *access }
         }
+        Command::SshAdd(add) => {
+            if add.gate.is_some() || add.retain.is_some() || !add.origins.is_empty() {
+                notice(add_key_notice());
+            }
+            Request::SshAdd {
+                name: add.name.clone().unwrap_or_default(),
+                path: add.file.clone(),
+                gate: add.gate.clone(),
+                retain: add.retain.clone(),
+                origins: add.origins.clone(),
+                allow_unencrypted: add.allow_unencrypted,
+            }
+        }
         Command::SshTpmRemove { name, .. } => {
             notice(delete_device_key_notice());
             Request::SshTpmDelete { name: name.clone() }
@@ -1805,6 +1825,17 @@ pub fn execute<S: Read + Write + Sync>(
                 render::enclave_key_created(&key, access)
             })
         }
+        (Command::SshAdd(add), Response::SshKeyAdded { key, config_file }) => {
+            let entry = ssh_add::entry_text(add).map_err(Failure::KeyInput)?;
+            printed(json, &serde_json::json!({ "key": key, "config_file": config_file }), |_| {
+                render::file_key_added(&config_file, &entry, &key)
+            })
+        }
+        (Command::SshTpmRemove { .. }, Response::SshEntryRemoved { name, path }) => {
+            printed(json, &serde_json::json!({ "name": name, "path": path }), |_| {
+                render::file_key_removed(&name, &path)
+            })
+        }
         (Command::SshTpmRemove { .. }, Response::SshEnclaveDeleted { name, fingerprint }) => {
             printed(json, &serde_json::json!({ "name": name, "fingerprint": fingerprint }), |_| {
                 render::enclave_key_deleted(&name, &fingerprint)
@@ -1952,7 +1983,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::cli::{AutostartAction, IdentitySecret, UpdateAction};
+    use crate::cli::{AutostartAction, IdentitySecret, KeyFileToAdd, UpdateAction};
     use crate::secrets_stdin::SecretsFromStdin;
     use crate::test_support::{sample_database, sample_vault};
     use chaveiro_proto::{VaultNote, VaultNoteChanges};
@@ -4198,6 +4229,44 @@ mod tests {
     }
 
     #[test]
+    fn ssh_add_sends_the_entry_and_prints_what_was_written() {
+        let add = Command::SshAdd(KeyFileToAdd {
+            file: "~/.ssh/work".into(),
+            name: Some("work".into()),
+            gate: Some("none".into()),
+            ..KeyFileToAdd::default()
+        });
+        let added = Response::SshKeyAdded {
+            key: Box::new(sample_key()),
+            config_file: "/home/ana/.config/chaveiro/config.toml".into(),
+        };
+        let (result, sent, notices) = converse(&add, &[added]);
+        let text = result.unwrap();
+        assert!(
+            text.contains("[keys.work]\npath = \"~/.ssh/work\"\ngate = \"none\"\n")
+                && text.contains("The agent serves work, SHA256:abc."),
+            "(ssh add): expected the entry and the served key | received: {text}"
+        );
+        assert_eq!(
+            sent,
+            "{\"version\":1,\"request\":\"ssh-add\",\"name\":\"work\",\
+             \"path\":\"~/.ssh/work\",\"gate\":\"none\"}\n"
+        );
+        assert_eq!(notices, [add_key_notice()], "(ssh add --gate): expected the dialog notice");
+    }
+
+    #[test]
+    fn ssh_rm_of_a_key_file_says_the_file_stays() {
+        let remove = Command::SshTpmRemove { name: "work".into() };
+        let removed = Response::SshEntryRemoved { name: "work".into(), path: "~/.ssh/work".into() };
+        let (result, _, _) = converse(&remove, &[removed]);
+        assert_eq!(
+            result.unwrap(),
+            "Removed the entry work from the configuration. The key file ~/.ssh/work stays.\n"
+        );
+    }
+
+    #[test]
     fn an_empty_key_list_says_whether_configured_keys_failed_to_load() {
         let table = Command::SshKeys { format: KeysFormat::Table };
         let none_served = Response::SshKeys { keys: Vec::new() };
@@ -4205,7 +4274,7 @@ mod tests {
         let (result, sent, _) =
             converse(&table, &[none_served.clone(), Response::Status(Box::new(sample_status()))]);
         assert!(
-            result.unwrap().starts_with("No SSH keys are served. Add one"),
+            result.unwrap().starts_with("No SSH keys are served. Add a key file"),
             "(nothing configured): expected the advice to add a key"
         );
         assert_eq!(
@@ -4260,7 +4329,7 @@ mod tests {
             ..sample_status()
         };
         assert!(
-            no_keys_with(notices).starts_with("No SSH keys are served. Add one"),
+            no_keys_with(notices).starts_with("No SSH keys are served. Add a key file"),
             "(only notices): expected the advice to add a key"
         );
     }
@@ -4318,7 +4387,10 @@ mod tests {
         assert!(logged_out.contains("chaveiro vault login"), "received: {logged_out}");
         // Unlocked and empty is a vault without keys: nothing to unlock.
         let unlocked = no_keys_with(with_vault(VaultState::Unlocked));
-        assert!(unlocked.starts_with("No SSH keys are served. Add one"), "received: {unlocked}");
+        assert!(
+            unlocked.starts_with("No SSH keys are served. Add a key file"),
+            "received: {unlocked}"
+        );
 
         // Failed keys come first: a vault to open does not explain them.
         let failed = DaemonStatus {

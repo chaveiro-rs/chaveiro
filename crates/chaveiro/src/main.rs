@@ -14,7 +14,9 @@ use chaveiro::CATALOG;
 use chaveiro::api_key_input::{
     ApiKeyInput, read_api_key_from_standard_input, read_api_key_from_terminal,
 };
-use chaveiro::cli::{self, Command, Invocation, PasswordSource, QuickUnlockAction, WslAction};
+use chaveiro::cli::{
+    self, Command, Invocation, KeyFileToAdd, PasswordSource, QuickUnlockAction, WslAction,
+};
 use chaveiro::copy::{self, CopyGuard, RealTime};
 use chaveiro::password_input::{
     read_hidden_value, read_new_password, read_password_from_standard_input,
@@ -23,7 +25,7 @@ use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::terminal_prompt::TerminalPrompter;
-use chaveiro::{autostart, force_stop, hardening, run, update, wsl};
+use chaveiro::{autostart, force_stop, hardening, run, ssh_add, update, wsl};
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
@@ -186,6 +188,39 @@ fn print_bytes(bytes: &[u8]) -> ExitCode {
     }
 }
 
+/// `ssh add` with no agent running: writes the entry and says how to start the agent.
+fn add_without_agent(add: &KeyFileToAdd, paths: &Paths, json: bool) -> ExitCode {
+    let config_file = paths.config_file();
+    let written = ssh_add::entry_text(add)
+        .and_then(|entry| ssh_add::write_without_agent(add, &config_file).map(|()| entry));
+    match written {
+        Ok(entry) => {
+            let file = config_file.display().to_string();
+            if json {
+                return print(&format!(
+                    "{}\n",
+                    serde_json::json!({ "config_file": file, "name": add.name, "served": false })
+                ));
+            }
+            let printed = print(&render::file_key_written(&file, &entry));
+            eprintln!(
+                "chaveiro: {}",
+                render::agent_not_running(
+                    System::current(),
+                    &paths.control,
+                    &paths.state_dir.join("agent.log"),
+                    None,
+                )
+            );
+            printed
+        }
+        Err(message) => {
+            eprintln!("chaveiro: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // First thing: a library loaded from here on comes from System32, never from the
     // working directory or PATH. Best effort; nothing to report from this program.
@@ -256,6 +291,26 @@ fn main() -> ExitCode {
         }
     };
     let style = style_for_stdout();
+    // Checked here, before the agent is asked, so that a file that cannot be served is
+    // refused the same way with and without one.
+    let command = match command {
+        Command::SshAdd(add) => {
+            let prepared = std::env::home_dir()
+                .zip(std::env::current_dir().ok())
+                .ok_or_else(|| {
+                    "(home and current directory): expected both | received: neither".to_owned()
+                })
+                .and_then(|(home, directory)| ssh_add::prepare(add, &home, &directory));
+            match prepared {
+                Ok(prepared) => Command::SshAdd(prepared),
+                Err(message) => {
+                    eprintln!("chaveiro: {message}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        other => other,
+    };
     if command == Command::SshSetup {
         let text = render::ssh_setup(style, &paths.agent);
         #[cfg(windows)]
@@ -337,6 +392,10 @@ fn main() -> ExitCode {
         {
             if command == Command::Stop {
                 return print(tr!("The agent is not running.\n"));
+            }
+            // The first command of a new install: the agent reads the file when it starts.
+            if let Command::SshAdd(add) = &command {
+                return add_without_agent(add, &paths, json);
             }
             let system = System::current();
             let variable = render::endpoint_variable(system);
