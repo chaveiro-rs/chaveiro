@@ -1769,3 +1769,26 @@ impl Approver for RecordingTerminal {
         AskOutcome::Answered
     }
 }
+
+#[test]
+fn the_request_after_the_unlock_of_a_restart_finds_the_source_approved() {
+    let sandbox = after_a_first_session(
+        "source-sync-after-unlock",
+        &server_vault("https://vault.example.com"),
+        false,
+    );
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_one(&sandbox, &dialog);
+    // The thread that follows the unlocks gets to no key, as when it is slower than the
+    // client's next request.
+    *daemon.state().baseline_keys.lock().unwrap() = mpsc::channel().0;
+
+    unlock(&daemon, None);
+    let synced = call(&daemon, None, &Request::VaultSync);
+
+    assert!(
+        matches!(synced, Response::Vault(_)),
+        "(vault sync right after the unlock): expected the vault synced | received: {synced:?}"
+    );
+    stop(daemon);
+}

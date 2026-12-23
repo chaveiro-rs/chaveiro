@@ -432,6 +432,9 @@ pub(crate) struct DaemonState {
     /// Where the unlocks hand the keys that authenticate the baseline. Another thread takes
     /// them from there: see [`DaemonState::offer_baseline_key`].
     baseline_keys: Mutex<mpsc::Sender<MacKey>>,
+    /// A key verified the baseline, and the file is not compared with it yet: see
+    /// [`DaemonState::offer_baseline_key`].
+    baseline_file_unchecked: AtomicBool,
     /// Whether a suspend waits for the session event's lock, read from the session monitor
     /// the [`Daemon`] owns. Unset when the monitor did not start.
     pub(crate) suspend_wait: OnceLock<SuspendWaitReader>,
@@ -868,14 +871,22 @@ impl DaemonState {
         self.events.publish(&Event::Reloaded);
     }
 
-    /// Takes a key an unlock produced, which authenticates the baseline or signs what the
-    /// user approved. Called from the thread that follows the unlocks.
+    /// Takes a key an unlock produced. Called from the thread that follows the unlocks,
+    /// which is the one that compares the file with a baseline just verified: that may open
+    /// a dialog, which no unlock waits for.
     fn offer_baseline_key(&self, key: MacKey) {
         // A vault key sent before a master key change and read after it: the baseline is
         // sealed with the new key already, and must not go back to one that opens nothing.
-        if self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
-            return;
+        if !self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
+            self.check_baseline_with(key);
         }
+        if self.baseline_file_unchecked.swap(false, Ordering::SeqCst) {
+            self.check_file_against_baseline();
+        }
+    }
+
+    /// Lets `key` authenticate the baseline or sign what the user approved.
+    fn check_baseline_with(&self, key: MacKey) {
         // The unlock that gives the key went through the warning, if any: the baseline it
         // writes records that vault.
         self.follow_source_approvals();
@@ -883,7 +894,7 @@ impl DaemonState {
         // A baseline that failed its MAC vouches for no source any more.
         self.follow_source_approvals();
         if offered == Offer::Verified {
-            self.check_file_against_baseline();
+            self.baseline_file_unchecked.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1142,9 +1153,18 @@ impl DaemonState {
 
     /// Hands the baseline the key the unlocked vault derives for it. Every key list built
     /// while the vault is unlocked comes by here, whichever way the vault was unlocked.
+    ///
+    /// The baseline is checked here and not on the thread that follows the unlocks: an
+    /// unlock answers after its key list is built, and a request sent on that answer must
+    /// find the source approved, or a sync or a write right after an unlock is refused.
     fn offer_vault_key_to_baseline(&self) {
         if let Some(offered) = self.vault_key_for_baseline() {
-            // Nobody is listening once the daemon stops, and nothing is lost then.
+            self.check_baseline_with(offered.duplicate());
+            // HMAC ran under the key on this thread.
+            chaveiro_core::secret::scrub_stack();
+            // That thread compares the file with what was just verified, and offers the key
+            // once more. Nobody is listening once the daemon stops, and nothing is lost
+            // then.
             let _ = self.baseline_keys.lock().unwrap_or_else(PoisonError::into_inner).send(offered);
         }
     }
@@ -2309,6 +2329,7 @@ impl Daemon {
             screen_capture,
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
+            baseline_file_unchecked: AtomicBool::new(false),
             suspend_wait: OnceLock::new(),
             myself: OnceLock::new(),
             moves_in_progress: Mutex::new(Vec::new()),
