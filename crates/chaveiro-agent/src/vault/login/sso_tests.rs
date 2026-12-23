@@ -12,6 +12,9 @@ use chaveiro_platform::web_address::{AddressOpener, WebAddress};
 use chaveiro_proto::{
     CallError, ErrorCode, Request, Response, VaultLoginMethod, VaultState, VaultStatus,
 };
+use chaveiro_ssh::security_key::Authenticator;
+use chaveiro_ssh::security_key::testing::ScriptedAuthenticator;
+use chaveiro_vault::api::{SecurityKeyChallenge, ServerUrl};
 
 use crate::daemon::tests::{Sandbox, VAULT_SECTION, config_with_key, scripted};
 use crate::daemon::{Daemon, Replacements};
@@ -69,11 +72,23 @@ struct Run {
 }
 
 fn start(name: &str, script: &str, account: FakeVaultAccount, visit: Visit) -> Run {
+    start_with_device(name, script, account, visit, None)
+}
+
+/// [`start`] with `device` as the machine's security key.
+fn start_with_device(
+    name: &str,
+    script: &str,
+    account: FakeVaultAccount,
+    visit: Visit,
+    device: Option<Arc<ScriptedAuthenticator>>,
+) -> Run {
     let sandbox = Sandbox::new(name, &format!("{}{VAULT_SECTION}", config_with_key("work")));
     let opened = Arc::new(Mutex::new(Vec::new()));
     let replacements = Replacements {
         approver: scripted(script),
         vault_account: Some(Box::new(account)),
+        authenticator: device.map(|device| device as Arc<dyn Authenticator>),
         sso_browser: Some(SsoBrowser {
             opener: Arc::new(FakeBrowser { visit, opened: Arc::clone(&opened) }),
             ports: vec![0],
@@ -148,6 +163,39 @@ fn a_single_sign_on_asks_for_the_code_of_the_second_step() {
     assert_eq!(vault_of(run.sign_in(None)).state, VaultState::Unlocked);
     let audit = run.audit();
     assert!(audit.contains(r#""approval":"sso+master-password+code""#), "received: {audit}");
+    assert_no_code(&audit);
+}
+
+#[test]
+fn a_single_sign_on_takes_a_security_key_as_the_second_step() {
+    let details = serde_json::json!({
+        "rpId": "vault.example.com",
+        "challenge": "Y2hhbGxlbmdl",
+        "allowCredentials": [{"type": "public-key", "id": "a2V5"}],
+    });
+    let server = ServerUrl::parse("https://vault.example.com").unwrap();
+    let challenge = SecurityKeyChallenge::from_details(&details, &server).unwrap();
+    let account =
+        FakeVaultAccount::logged_out().asking_for(CodeRequest::SecurityKey(Box::new(challenge)));
+    let device = Arc::new(ScriptedAuthenticator::ed25519());
+    let script = format!("secret:{MASTER_PASSWORD};confirm=approve");
+    let run = start_with_device(
+        "sso-security-key",
+        &script,
+        account,
+        Visit::ComesBack,
+        Some(Arc::clone(&device)),
+    );
+
+    assert_eq!(vault_of(run.sign_in(None)).state, VaultState::Unlocked);
+    let seen = device.seen();
+    assert_eq!(seen.len(), 1, "(assertions): received: {seen:?}");
+    assert_eq!(seen[0].application, "vault.example.com");
+    let audit = run.audit();
+    assert!(
+        audit.contains(r#""approval":"sso+master-password+security-key""#),
+        "received: {audit}"
+    );
     assert_no_code(&audit);
 }
 

@@ -321,6 +321,7 @@ fn two_factor_required_lists_providers_and_the_email_hint() {
         ApiError::TwoFactorRequired {
             providers: vec![TwoFactorProvider::Authenticator, TwoFactorProvider::Email],
             email_hint: Some("u***@example.com".into()),
+            security_key: None,
         }
     );
     // Numeric ids, or only the details map, read the same.
@@ -329,7 +330,8 @@ fn two_factor_required_lists_providers_and_the_email_hint() {
         token_error(400, &[], numeric, "password"),
         ApiError::TwoFactorRequired {
             providers: vec![TwoFactorProvider::WebAuthn],
-            email_hint: None
+            email_hint: None,
+            security_key: None
         }
     );
     let only_details = r#"{"error":"invalid_grant","error_description":"Two factor required.","TwoFactorProviders2":{"3":{"Nfc":true}}}"#;
@@ -337,9 +339,25 @@ fn two_factor_required_lists_providers_and_the_email_hint() {
         token_error(400, &[], only_details, "password"),
         ApiError::TwoFactorRequired {
             providers: vec![TwoFactorProvider::YubiKey],
-            email_hint: None
+            email_hint: None,
+            security_key: None
         }
     );
+}
+
+#[test]
+fn a_security_key_challenge_comes_with_the_request_for_a_second_factor() {
+    // Vaultwarden's spelling, and the same with the server's PascalCase.
+    let body = r#"{"error_description":"Two factor required.","TwoFactorProviders":["7"],"TwoFactorProviders2":{"7":{"rpId":"vault.example.com","challenge":"Y2hhbGxlbmdl","allowCredentials":[{"type":"public-key","id":"a2V5"}],"userVerification":"discouraged"}}}"#;
+    let ApiError::TwoFactorRequired { providers, security_key, .. } =
+        token_error(400, &[], body, "password")
+    else {
+        panic!("(token error): expected a second factor");
+    };
+    assert_eq!(providers, [TwoFactorProvider::WebAuthn]);
+    let challenge = security_key.expect("(WebAuthn details): expected a challenge");
+    assert_eq!(challenge.relying_party(), "vault.example.com");
+    assert_eq!(challenge.credential_ids(), [b"key".to_vec()]);
 }
 
 #[test]

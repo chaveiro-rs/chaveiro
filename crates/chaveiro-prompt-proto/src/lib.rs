@@ -1697,6 +1697,12 @@ pub enum CodeSource {
     /// A YubiKey, which types a one-time password when touched.
     #[serde(rename = "yubikey")]
     YubiKey,
+    /// No code is typed: after the user agrees, a security key is to be touched, and signs
+    /// in to this relying party.
+    SecurityKey {
+        /// The server's WebAuthn relying party, which is its host.
+        relying_party: String,
+    },
 }
 
 /// Where a request came from.
@@ -3848,6 +3854,10 @@ mod tests {
             (CodeSource::Email { address: None }, r#"{"type":"email"}"#),
             (CodeSource::NewDevice, r#"{"type":"new-device"}"#),
             (CodeSource::YubiKey, r#"{"type":"yubikey"}"#),
+            (
+                CodeSource::SecurityKey { relying_party: "a.example".into() },
+                r#"{"type":"security-key","relying-party":"a.example"}"#,
+            ),
         ];
         for (source, json) in cases {
             assert_eq!(serde_json::to_string(&source).unwrap(), json);

@@ -300,6 +300,14 @@ msgid "Fingerprint"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Security key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "after Log in, touch it: it signs in to {relying_party}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "the client, not chaveiro"
 msgstr ""
 

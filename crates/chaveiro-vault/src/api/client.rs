@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use super::error::sanitize_message;
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, Method};
 use super::wire::{form_body, json_body, parse_json, text_at};
-use super::{ApiError, ApiKey, ServerUrl, TwoFactorProvider};
+use super::{ApiError, ApiKey, SecurityKeyChallenge, ServerUrl, TwoFactorProvider};
 use crate::crypto::CryptoError;
 use crate::crypto::kdf::Kdf;
 
@@ -505,7 +505,7 @@ impl<T: HttpTransport> ApiClient<T> {
         if value.get("twoFactorProviders").is_some_and(|providers| !providers.is_null())
             || description == "Two factor required."
         {
-            return two_factor_required(&value);
+            return two_factor_required(&value, &self.server);
         }
         if says("new device verification required") {
             return ApiError::NewDeviceVerificationRequired;
@@ -639,7 +639,7 @@ impl<T: HttpTransport> ApiClient<T> {
 
 /// `TwoFactorRequired` from a token error body: provider ids from `TwoFactorProviders`
 /// (strings or numbers), else the keys of `TwoFactorProviders2`.
-fn two_factor_required(value: &Value) -> ApiError {
+fn two_factor_required(value: &Value, server: &ServerUrl) -> ApiError {
     let id_of = |item: &Value| {
         item.as_u64()
             .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
@@ -665,7 +665,11 @@ fn two_factor_required(value: &Value) -> ApiError {
         .and_then(|map| map.get("1"))
         .and_then(|data| text_at(data, "/email"))
         .map(sanitize_message);
-    ApiError::TwoFactorRequired { providers, email_hint }
+    let security_key = details
+        .and_then(|map| map.get("7"))
+        .and_then(|data| SecurityKeyChallenge::from_details(data, server))
+        .map(Box::new);
+    ApiError::TwoFactorRequired { providers, email_hint, security_key }
 }
 
 fn status_error(status: u16, message: Option<String>) -> ApiError {

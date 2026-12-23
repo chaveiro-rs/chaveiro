@@ -150,17 +150,23 @@ fn with_request<R>(
         // message with SHA-256 too, so the device signs what `sshd` verifies.
         pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
     };
-    let mut credential = WEBAUTHN_CREDENTIAL_EX {
-        dwVersion: WEBAUTHN_CREDENTIAL_EX_CURRENT_VERSION,
-        cbId: length_of("the key handle", &call.credential_id)?,
-        pbId: call.credential_id.as_ptr().cast_mut(),
-        pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
-        // No restriction: a key handle names the device, whatever it connects through.
-        dwTransports: 0,
+    let mut credentials = Vec::with_capacity(1 + call.more_credential_ids.len());
+    for id in std::iter::once(&call.credential_id).chain(&call.more_credential_ids) {
+        credentials.push(WEBAUTHN_CREDENTIAL_EX {
+            dwVersion: WEBAUTHN_CREDENTIAL_EX_CURRENT_VERSION,
+            cbId: length_of("the key handle", id)?,
+            pbId: id.as_ptr().cast_mut(),
+            pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
+            // No restriction: a key handle names the device, whatever it connects through.
+            dwTransports: 0,
+        });
+    }
+    let mut pointers: Vec<*mut WEBAUTHN_CREDENTIAL_EX> =
+        credentials.iter_mut().map(std::ptr::from_mut).collect();
+    let mut allowed = WEBAUTHN_CREDENTIAL_LIST {
+        cCredentials: u32::try_from(pointers.len()).unwrap_or(u32::MAX),
+        ppCredentials: pointers.as_mut_ptr(),
     };
-    let mut credential_pointer: *mut WEBAUTHN_CREDENTIAL_EX = &raw mut credential;
-    let mut allowed =
-        WEBAUTHN_CREDENTIAL_LIST { cCredentials: 1, ppCredentials: &raw mut credential_pointer };
     let options = WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS {
         // Version 4 adds the allow list, and every API version of Windows reads it.
         dwVersion: WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS_VERSION_4,
@@ -196,6 +202,7 @@ unsafe fn copy_assertion(raw: *const WEBAUTHN_ASSERTION) -> RawAssertion {
         unsafe { std::slice::from_raw_parts(bytes, length as usize) }.to_vec()
     };
     RawAssertion {
+        credential_id: copy(assertion.Credential.cbId, assertion.Credential.pbId),
         authenticator_data: copy(assertion.cbAuthenticatorData, assertion.pbAuthenticatorData),
         signature: copy(assertion.cbSignature, assertion.pbSignature),
     }
@@ -305,6 +312,7 @@ mod tests {
 
     fn call(user_verification: bool) -> AssertionCall {
         AssertionCall {
+            more_credential_ids: Vec::new(),
             rp_id: "ssh:".into(),
             client_data: b"data an SSH client asked to sign".to_vec(),
             credential_id: b"key handle".to_vec(),
@@ -361,6 +369,35 @@ mod tests {
     unsafe fn bytes_at(bytes: *const u8, length: u32) -> Vec<u8> {
         // SAFETY: the caller promised it.
         unsafe { std::slice::from_raw_parts(bytes, length as usize) }.to_vec()
+    }
+
+    #[test]
+    fn every_credential_of_a_call_is_on_the_allow_list() {
+        let call = AssertionCall {
+            more_credential_ids: vec![b"second".to_vec(), b"third".to_vec()],
+            ..call(false)
+        };
+        let mut guid = guid_of(&CancellationId([7; 16]));
+
+        let ids = with_request(&call, &mut guid, |_, _, options| {
+            // SAFETY: the structures were built for this closure and live until it returns.
+            let list = unsafe { pointee(options.pAllowCredentialList) };
+            (0..list.cCredentials as usize)
+                .map(|index| {
+                    // SAFETY: as above; the list holds `cCredentials` pointers.
+                    let pointer = unsafe { list.ppCredentials.add(index) };
+                    // SAFETY: as above; the pointer is inside the list.
+                    let pointer = unsafe { *pointer };
+                    // SAFETY: as above; it points to a credential.
+                    let credential = unsafe { pointee(pointer) };
+                    // SAFETY: as above; the length is that of the buffer.
+                    unsafe { bytes_at(credential.pbId, credential.cbId) }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+
+        assert_eq!(ids, [b"key handle".to_vec(), b"second".to_vec(), b"third".to_vec()]);
     }
 
     #[test]

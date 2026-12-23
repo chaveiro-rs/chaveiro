@@ -626,3 +626,32 @@ fn only_a_system_with_an_authenticator_offers_one() {
         );
     }
 }
+
+#[test]
+fn credentials_are_tried_in_turn_until_a_device_holds_one() {
+    let device = ScriptedAuthenticator::ed25519();
+    device.next(Scripted::Fails(AuthenticatorError::CredentialNotFound));
+    let request = AssertionRequest {
+        application: "a.example",
+        client_data: b"data",
+        key_handle: b"first",
+        user_presence: true,
+        user_verification: false,
+        timeout: Duration::from_secs(1),
+    };
+    let others = [b"second".to_vec()];
+
+    let (signed_with, _) = device.get_assertion_of_any(&request, &others, &|| false).unwrap();
+    assert_eq!(signed_with, b"second");
+
+    for _ in 0..2 {
+        device.next(Scripted::Fails(AuthenticatorError::CredentialNotFound));
+    }
+    let none = device.get_assertion_of_any(&request, &others, &|| false);
+    assert_eq!(none.unwrap_err(), AuthenticatorError::CredentialNotFound);
+
+    device.next(Scripted::Fails(AuthenticatorError::TimedOut));
+    let stopped = device.get_assertion_of_any(&request, &others, &|| false);
+    assert_eq!(stopped.unwrap_err(), AuthenticatorError::TimedOut);
+    assert_eq!(device.seen().len(), 5, "(assertions): expected none after a timeout");
+}

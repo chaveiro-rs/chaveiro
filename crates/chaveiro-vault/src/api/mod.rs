@@ -18,6 +18,7 @@
 mod api_key;
 mod client;
 mod error;
+mod security_key;
 mod server_url;
 mod sso;
 mod transport;
@@ -33,6 +34,7 @@ pub use client::{
     SecondFactor, ServerConfig, Tokens, USER_AGENT,
 };
 pub use error::{ApiError, TwoFactorProvider};
+pub use security_key::SecurityKeyChallenge;
 pub use server_url::ServerUrl;
 pub use sso::{SSO_REDIRECT_PORTS, SsoAttempt};
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};

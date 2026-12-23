@@ -19,6 +19,10 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
 use chaveiro_agent::daemon::{Daemon, Options, Replacements, StopReason};
 use chaveiro_agent::vault::client::CredentialTokenStore;
@@ -36,10 +40,13 @@ use chaveiro_proto::{
 };
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
+use chaveiro_ssh::security_key::Authenticator;
+use chaveiro_ssh::security_key::testing::{KEY_HANDLE, ScriptedAuthenticator};
 use chaveiro_ssh_parse::wire::{Reader, Writer};
 use chaveiro_vault::account::TokenStore;
 use chaveiro_vault::api::Method;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 // The same seeding the vault client's tests use.
 #[path = "../../chaveiro-vault/tests/vaultwarden/seed.rs"]
@@ -992,4 +999,104 @@ fn an_imported_file_is_stored_by_the_server_and_not_stored_again() {
     assert!(written.contains("pw-4729") && written.contains("Imported"), "(export): {written}");
     let audit = sandbox.audit();
     assert_no_secret_in_audit(&audit, &["correct horse", "pw-4729", seeded.password.as_str()]);
+}
+
+/// The CBOR of a byte string under 256 bytes.
+fn cbor_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x58, u8::try_from(bytes.len()).unwrap()];
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// Registers the credential of the scripted P-256 device for WebAuthn on `seeded`, as the web
+/// vault would, with a "none" attestation.
+fn register_security_key(seeded: &seed::Seeded) {
+    let url = &seeded.url;
+    let token = Some(seeded.access_token.as_str());
+    let post = |path: &str, body: &Value| seed::call_ok(url, Method::Post, path, token, body);
+    let password = json!({"masterPasswordHash": seeded.password_hash.as_str()});
+    let verified = post("/api/two-factor/get-webauthn", &password);
+    let verified = seed::field(&verified, "userVerificationToken").clone();
+    let options =
+        post("/api/two-factor/get-webauthn-challenge", &json!({"userVerificationToken": verified}));
+    let challenge = options["options"]["challenge"].as_str().unwrap().to_owned();
+
+    let line = fixture("id_ecdsa_p256.pub");
+    let blob = STANDARD.decode(line.split_whitespace().nth(1).unwrap()).unwrap();
+    let mut reader = Reader::new(&blob);
+    reader.string("key type").unwrap();
+    reader.string("curve").unwrap();
+    let point = reader.string("point").unwrap();
+    // COSE_Key: EC2, ES256, P-256, x, y.
+    let mut key = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21];
+    key.extend(cbor_bytes(&point[1..33]));
+    key.push(0x22);
+    key.extend(cbor_bytes(&point[33..65]));
+
+    let mut data = Sha256::digest(b"localhost").to_vec();
+    // A touch, and attested credential data; counter 0 and no authenticator model.
+    data.push(0x41);
+    data.extend_from_slice(&[0; 4 + 16]);
+    data.extend_from_slice(&u16::try_from(KEY_HANDLE.len()).unwrap().to_be_bytes());
+    data.extend_from_slice(KEY_HANDLE);
+    data.extend(key);
+    let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData".to_vec();
+    attestation.extend(cbor_bytes(&data));
+
+    let client_data = json!({
+        "type": "webauthn.create",
+        "challenge": challenge,
+        "origin": url,
+        "crossOrigin": false,
+    });
+    post(
+        "/api/two-factor/webauthn",
+        &json!({
+            "id": 1,
+            "name": "scripted",
+            "userVerificationToken": verified,
+            "deviceResponse": {
+                "id": URL_SAFE_NO_PAD.encode(KEY_HANDLE),
+                "rawId": URL_SAFE_NO_PAD.encode(KEY_HANDLE),
+                "type": "public-key",
+                "response": {
+                    "attestationObject": URL_SAFE_NO_PAD.encode(attestation),
+                    "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data.to_string()),
+                },
+            },
+        }),
+    );
+}
+
+#[test]
+fn a_security_key_is_the_second_factor_of_a_login() {
+    let Some(url) = seed::server_url() else {
+        return;
+    };
+    // The compose file's DOMAIN is localhost, and the relying party has to be the server's host.
+    let url = url.replace("//127.0.0.1", "//localhost");
+    let seeded = seed::register(&url);
+    register_security_key(&seeded);
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
+    let sandbox = Sandbox::new(&config);
+    let device = Arc::new(ScriptedAuthenticator::ecdsa_p256());
+    let user = TypesTheMasterPassword(seeded.password.clone());
+    let replacements = Replacements {
+        approver: Some(Box::new(user)),
+        authenticator: Some(Arc::clone(&device) as Arc<dyn Authenticator>),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+
+    let logged_in = vault_of(
+        sandbox.control().call(&Request::VaultLogin { email: None, accept_kdf_change: false }),
+    );
+
+    assert_eq!(logged_in.state, VaultState::Unlocked);
+    let seen = device.seen();
+    assert_eq!(seen.len(), 1, "(assertions): received: {seen:?}");
+    assert_eq!(seen[0].application, "localhost");
+    let audit = sandbox.audit();
+    assert!(audit.contains("master-password+security-key"), "received: {audit}");
+    drop(daemon);
 }

@@ -960,7 +960,11 @@ mod tests {
     use super::*;
     use crate::daemon::Daemon;
     use chaveiro_core::burst::ProcessIdentity;
+    use chaveiro_ssh::security_key::testing::{Scripted, ScriptedAuthenticator};
+    use chaveiro_ssh::security_key::{Authenticator, AuthenticatorError};
+    use chaveiro_vault::api::{SecurityKeyChallenge, ServerUrl};
 
+    use crate::daemon::Replacements;
     use crate::daemon::tests::{
         KEEPASS_VAULT_SECTION, PASSPHRASE_SCRIPT, Sandbox, VAULT_SECTION, config_with_key,
         headless, scripted, start_headless_with_vault, start_with_vault,
@@ -1244,7 +1248,7 @@ mod tests {
         // A display is named, as the session of a developer machine gives one: a runner
         // without a display would refuse the signature as `no-prompter`, before the dialog
         // program is looked at, and the test is about what is looked at.
-        let replacements = crate::daemon::Replacements {
+        let replacements = Replacements {
             display_finder: Some(Box::new(|| {
                 chaveiro_platform::display::DisplayEnvironment::Inherited
             })),
@@ -2420,6 +2424,88 @@ mod tests {
                 "received: {}",
                 audit[0]
             );
+        }
+    }
+
+    fn security_key_request(relying_party: &str) -> CodeRequest {
+        let details = serde_json::json!({
+            "rpId": relying_party,
+            "challenge": "Y2hhbGxlbmdl",
+            "allowCredentials": [{"type": "public-key", "id": "a2V5"}],
+        });
+        let server = ServerUrl::parse("https://vault.example.com").unwrap();
+        let challenge = SecurityKeyChallenge::from_details(&details, &server).unwrap();
+        CodeRequest::SecurityKey(Box::new(challenge))
+    }
+
+    fn start_with_security_key(
+        sandbox: &Sandbox,
+        script: &str,
+        relying_party: &str,
+        device: &Arc<ScriptedAuthenticator>,
+    ) -> Daemon {
+        let account =
+            FakeVaultAccount::logged_out().asking_for(security_key_request(relying_party));
+        let replacements = Replacements {
+            approver: scripted(script),
+            vault_account: Some(Box::new(account)),
+            authenticator: Some(Arc::clone(device) as Arc<dyn Authenticator>),
+            ..Replacements::default()
+        };
+        Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    }
+
+    #[test]
+    fn a_login_with_a_security_key_has_it_sign_the_servers_challenge() {
+        let sandbox = Sandbox::new("control-login-security-key", &vault_config());
+        let device = Arc::new(ScriptedAuthenticator::ed25519());
+        let script = format!("secret:{MASTER_PASSWORD};confirm=approve");
+        let _daemon = start_with_security_key(&sandbox, &script, "vault.example.com", &device);
+
+        let vault = vault_of(sandbox.control().call(&login_as("ana@example.com")));
+
+        assert_eq!(vault.state, VaultState::Unlocked);
+        let seen = device.seen();
+        assert_eq!(seen.len(), 1, "(assertions): received: {seen:?}");
+        assert_eq!(seen[0].application, "vault.example.com");
+        assert!(seen[0].user_presence && !seen[0].user_verification, "received: {seen:?}");
+        let audit = audit_lines(&sandbox);
+        assert!(
+            audit[0].contains(r#""approval":"master-password+security-key""#),
+            "received: {}",
+            audit[0]
+        );
+    }
+
+    #[test]
+    fn a_security_key_that_does_not_sign_or_another_relying_party_fails_the_login() {
+        let cases = [
+            (
+                "vault.example.com",
+                Some(Scripted::Fails(AuthenticatorError::NoDevice)),
+                "confirm=approve",
+                "received: none plugged in",
+                1,
+            ),
+            ("evil.example", None, "confirm=approve", "its own host, vault.example.com", 0),
+            ("vault.example.com", None, "confirm=deny", "the dialog was denied", 0),
+        ];
+        for (index, (relying_party, scripted_answer, confirm, expected, assertions)) in
+            cases.into_iter().enumerate()
+        {
+            let sandbox =
+                Sandbox::new(&format!("control-login-security-key-{index}"), &vault_config());
+            let device = Arc::new(ScriptedAuthenticator::ed25519());
+            if let Some(answer) = scripted_answer {
+                device.next(answer);
+            }
+            let script = format!("secret:{MASTER_PASSWORD};{confirm}");
+            let _daemon = start_with_security_key(&sandbox, &script, relying_party, &device);
+
+            let failed = refusal(sandbox.control().call(&login_as("ana@example.com")));
+
+            assert!(failed.message.contains(expected), "received: {failed}");
+            assert_eq!(device.seen().len(), assertions, "({expected})");
         }
     }
 

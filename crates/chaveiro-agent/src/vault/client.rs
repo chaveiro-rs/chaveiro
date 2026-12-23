@@ -18,7 +18,8 @@ use chaveiro_vault::account::{
     system_rng,
 };
 use chaveiro_vault::api::{
-    ApiError, ApiKey, SecondFactor, ServerUrl, TwoFactorProvider, UreqTransport,
+    ApiError, ApiKey, SecondFactor, SecurityKeyChallenge, ServerUrl, TwoFactorProvider,
+    UreqTransport,
 };
 use chaveiro_vault::crypto::CryptoError;
 use chaveiro_vault::model::{
@@ -1008,17 +1009,21 @@ fn second_factor(code: &LoginCode) -> SecondFactor {
         CodeRequest::Authenticator => from(TwoFactorProvider::Authenticator),
         CodeRequest::Email { .. } => from(TwoFactorProvider::Email),
         CodeRequest::YubiKey => from(TwoFactorProvider::YubiKey),
+        // The code is the key's signed answer.
+        CodeRequest::SecurityKey(_) => from(TwoFactorProvider::WebAuthn),
         CodeRequest::NewDevice => SecondFactor::NewDeviceCode(text.clone()),
     }
 }
 
 /// The second step the daemon can ask the user for, out of the ones the server offers. An
 /// authenticator app comes first: its code is at hand, an email has to arrive. A YubiKey
-/// comes last, because nothing here tells whether the key is at hand, and an account that
-/// also has one of the other two would otherwise be stuck without it.
+/// comes after those two, because nothing here tells whether the key is at hand, and an
+/// account that also has one of them would otherwise be stuck without it. A security key
+/// comes last for the same reason.
 fn code_request(
     providers: &[TwoFactorProvider],
     email_hint: Option<&String>,
+    security_key: Option<&SecurityKeyChallenge>,
 ) -> Result<CodeRequest, LoginError> {
     if providers.contains(&TwoFactorProvider::Authenticator) {
         Ok(CodeRequest::Authenticator)
@@ -1026,12 +1031,15 @@ fn code_request(
         Ok(CodeRequest::Email { address: email_hint.cloned() })
     } else if providers.contains(&TwoFactorProvider::YubiKey) {
         Ok(CodeRequest::YubiKey)
+    } else if let Some(challenge) = security_key {
+        Ok(CodeRequest::SecurityKey(Box::new(challenge.clone())))
     } else {
         let offered: Vec<String> =
             providers.iter().map(|provider| format!("{provider:?}")).collect();
         Err(LoginError::Unavailable(format!(
-            "(second factor): expected an authenticator app, an email code or a YubiKey code | \
-             received: only {}; add one of the three to the account, or log in with an API key",
+            "(second factor): expected an authenticator app, an email code, a YubiKey code or a \
+             security key | received: only {}; add one of them to the account, or log in with an \
+             API key",
             offered.join(", ")
         )))
     }
@@ -1041,8 +1049,8 @@ fn code_request(
 fn login_error(error: &AccountError) -> LoginError {
     match error {
         AccountError::Api(ApiError::WrongCredentials) => LoginError::WrongCredentials,
-        AccountError::Api(ApiError::TwoFactorRequired { providers, email_hint }) => {
-            match code_request(providers, email_hint.as_ref()) {
+        AccountError::Api(ApiError::TwoFactorRequired { providers, email_hint, security_key }) => {
+            match code_request(providers, email_hint.as_ref(), security_key.as_deref()) {
                 Ok(request) => LoginError::CodeRequired(request),
                 Err(unsupported) => unsupported,
             }
@@ -1604,11 +1612,13 @@ mod tests {
         let both = ApiError::TwoFactorRequired {
             providers: vec![TwoFactorProvider::Email, TwoFactorProvider::Authenticator],
             email_hint: Some("a***@example.com".into()),
+            security_key: None,
         };
         assert_eq!(api(both), LoginError::CodeRequired(CodeRequest::Authenticator));
         let email_only = ApiError::TwoFactorRequired {
             providers: vec![TwoFactorProvider::Email],
             email_hint: Some("a***@example.com".into()),
+            security_key: None,
         };
         assert_eq!(
             api(email_only),
@@ -1617,7 +1627,11 @@ mod tests {
             })
         );
         let offered = |providers: &[TwoFactorProvider]| {
-            api(ApiError::TwoFactorRequired { providers: providers.to_vec(), email_hint: None })
+            api(ApiError::TwoFactorRequired {
+                providers: providers.to_vec(),
+                email_hint: None,
+                security_key: None,
+            })
         };
         assert_eq!(
             offered(&[TwoFactorProvider::Duo, TwoFactorProvider::YubiKey]),
@@ -1631,11 +1645,33 @@ mod tests {
         assert_eq!(
             offered(&[TwoFactorProvider::Duo, TwoFactorProvider::WebAuthn]),
             LoginError::Unavailable(
-                "(second factor): expected an authenticator app, an email code or a YubiKey code \
-                 | received: only Duo, WebAuthn; add one of the three to the account, or log in \
-                 with an API key"
+                "(second factor): expected an authenticator app, an email code, a YubiKey code \
+                 or a security key | received: only Duo, WebAuthn; add one of them to the \
+                 account, or log in with an API key"
                     .into()
-            )
+            ),
+            "(WebAuthn without a challenge): expected it refused"
+        );
+        let details = serde_json::json!({
+            "rpId": "a.example", "challenge": "c", "allowCredentials": [{"id": "a2V5"}],
+        });
+        let server = ServerUrl::parse("https://a.example").unwrap();
+        let challenge = SecurityKeyChallenge::from_details(&details, &server).unwrap();
+        let both_kinds = |providers: &[TwoFactorProvider]| {
+            api(ApiError::TwoFactorRequired {
+                providers: providers.to_vec(),
+                email_hint: None,
+                security_key: Some(Box::new(challenge.clone())),
+            })
+        };
+        assert_eq!(
+            both_kinds(&[TwoFactorProvider::WebAuthn]),
+            LoginError::CodeRequired(CodeRequest::SecurityKey(Box::new(challenge.clone())))
+        );
+        assert_eq!(
+            both_kinds(&[TwoFactorProvider::WebAuthn, TwoFactorProvider::YubiKey]),
+            LoginError::CodeRequired(CodeRequest::YubiKey),
+            "(WebAuthn and a code): expected the code"
         );
         // Weak settings at a first login are accepted the way a downgrade is (#87).
         let weak = AccountError::KdfWeakAtFirstLogin {

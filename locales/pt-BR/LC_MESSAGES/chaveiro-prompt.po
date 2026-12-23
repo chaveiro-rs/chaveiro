@@ -229,6 +229,12 @@ msgstr "só o Touch ID"
 msgid "Fingerprint"
 msgstr "Impressão digital"
 
+msgid "Security key"
+msgstr "Chave de segurança"
+
+msgid "after Log in, touch it: it signs in to {relying_party}"
+msgstr "depois de Entrar, toque nela: ela entra em {relying_party}"
+
 msgid "the client, not chaveiro"
 msgstr "o cliente, não o chaveiro"
 
