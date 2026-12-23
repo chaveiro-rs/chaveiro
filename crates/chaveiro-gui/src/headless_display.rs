@@ -114,6 +114,12 @@ impl Platform for HeadlessPlatform {
         self.clock.now()
     }
 
+    // A focused field's caret stays lit: blinking, it would draw two different pictures of
+    // one window, by the time it is drawn at.
+    fn cursor_flash_cycle(&self) -> Duration {
+        Duration::ZERO
+    }
+
     // Slint reports what is not a panic, such as a binding loop it resolved, through here
     // rather than stderr; the tests fail on any of it.
     fn debug_log(&self, arguments: core::fmt::Arguments<'_>) {
