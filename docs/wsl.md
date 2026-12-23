@@ -25,15 +25,22 @@ Ubuntu` and names the program, and the audit log records the origin as `wsl:Ubun
 
 ## Set it up
 
-Build both sides, on Windows and inside the distribution:
+On Windows, [install](install.md) chaveiro and run, in a terminal of your own account:
 
-```sh
-cargo build --release -p chaveiro-agent -p chaveiro-wsl   # on Windows
-cargo build --release -p chaveiro-wsl                     # inside WSL
+```powershell
+chaveiro wsl install                  # the default distribution
+chaveiro wsl install Ubuntu-24.04     # or one that `wsl --list` names
 ```
 
-Copy `chaveiro-wsl.exe` next to `chaveiro-agent.exe`, and the Linux `chaveiro-wsl`
-somewhere on your `PATH` inside WSL, such as `~/.local/bin`.
+The MSI and the zip hold the listener for Linux, `chaveiro-wsl-linux`, beside the programs.
+The command copies it to `~/.local/bin/chaveiro-wsl` in the home directory of the
+distribution's default user and runs `chaveiro-wsl install` there, with the relay of this
+install. That program is linked statically, so it runs on any distribution of the same
+processor, Alpine included, as long as systemd runs in it. Do not start a Linux
+`chaveiro-agent` in the same distribution as well: both would listen on the same socket.
+
+After an update of chaveiro, run it again in each distribution. `chaveiro status` says when a
+listener is older than the agent.
 
 Allow WSL for each key that should sign there. It is not in the default `origins`:
 
@@ -43,13 +50,11 @@ path = "~/.ssh/id_ed25519_git"
 origins = ["local", "wsl"]
 ```
 
-Then, inside WSL:
+A key of a vault carries its own policy: give its item a text field named
+`chaveiro.origins` with the value `local,wsl`
+([Vault keys](configuration.md#vault-keys)). A `[keys.<name>]` entry cannot add `wsl` to it.
 
-```sh
-chaveiro-wsl install
-```
-
-It writes the systemd user service `chaveiro-wsl.service`, starts it now and with the
+The install writes the systemd user service `chaveiro-wsl.service`, starts it now and with the
 distribution from then on, and prints the lines to point `ssh` at its socket:
 
 ```
@@ -95,6 +100,46 @@ chaveiro-wsl status      # the service, what it runs, and whether the agent answ
 chaveiro-wsl uninstall   # stops the listener and removes the service
 journalctl --user -u chaveiro-wsl     # what the listener and the relay report
 ```
+
+From Windows, `chaveiro wsl status [<distribution>]` and `chaveiro wsl uninstall
+[<distribution>]` run the first two in the distribution, with their exit status. The
+uninstall also deletes the copy in `~/.local/bin`; a listener from a Linux package stays for
+the package manager to remove.
+
+## Install the listener inside WSL instead
+
+The Linux files of the release hold the same program
+([checking them](install.md#download-and-verify)). On Debian, Ubuntu and Fedora the package
+puts it in `/usr/bin`; from the archive, take the one program:
+
+```sh
+sudo apt install ./chaveiro-<version>-x86_64-unknown-linux-gnu.deb    # dnf and the .rpm on Fedora
+
+tar -xzf chaveiro-<version>-x86_64-unknown-linux-gnu.tar.gz
+install -D -m 0755 chaveiro-<version>-x86_64-unknown-linux-gnu/chaveiro-wsl ~/.local/bin/chaveiro-wsl
+```
+
+Then run `chaveiro-wsl install`. It needs the relay, which it finds as described above.
+
+To build from source, run `cargo build --release -p chaveiro-agent -p chaveiro-wsl` on Windows
+and `cargo build --release -p chaveiro-wsl` inside WSL, and put the two results in the same
+places.
+
+## The rest of chaveiro from WSL
+
+The listener carries signatures only. For everything else, run the Windows command: WSL
+starts it like any Windows program, by its name with `.exe` when its directory is on the
+Windows `PATH`, and it talks to the Windows agent.
+
+```sh
+chaveiro.exe status
+git config --global user.signingkey "key::$(chaveiro.exe ssh keys --public | head -n 1)"
+GH_TOKEN=$(chaveiro.exe vault get GitHub token) gh pr list
+```
+
+What it prints ends its lines with LF alone, so it can be used in a pipe or in `$(...)`. To the
+agent this is a program on Windows: the dialog and the audit log name `chaveiro.exe` and not
+the shell in WSL, and the `wsl` origin has no part in it.
 
 ## What install writes
 
@@ -142,8 +187,8 @@ that exits at once.
 ## Versions
 
 The agent and the Linux `chaveiro-wsl` are installed apart: an update replaces the agent, and
-the listener in each distribution is replaced by hand or by that distribution's package. While
-an update rolls out, one of them is older. They tolerate one release of difference and refuse
+the listener in each distribution is replaced by the next `chaveiro wsl install` or by that
+distribution's package. While an update rolls out, one of them is older. They tolerate one release of difference and refuse
 two.
 
 A *release* is the `major.minor` of a version; the patch never counts. Two versions are:

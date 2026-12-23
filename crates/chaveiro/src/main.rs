@@ -14,7 +14,7 @@ use chaveiro::CATALOG;
 use chaveiro::api_key_input::{
     ApiKeyInput, read_api_key_from_standard_input, read_api_key_from_terminal,
 };
-use chaveiro::cli::{self, Command, Invocation, PasswordSource, QuickUnlockAction};
+use chaveiro::cli::{self, Command, Invocation, PasswordSource, QuickUnlockAction, WslAction};
 use chaveiro::copy::{self, CopyGuard, RealTime};
 use chaveiro::password_input::{
     read_hidden_value, read_new_password, read_password_from_standard_input,
@@ -23,7 +23,7 @@ use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::terminal_prompt::TerminalPrompter;
-use chaveiro::{autostart, force_stop, hardening, run, update};
+use chaveiro::{autostart, force_stop, hardening, run, update, wsl};
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
@@ -155,6 +155,20 @@ fn style_for_stdout() -> Style {
     Style { color: wanted && understood }
 }
 
+/// `chaveiro wsl`: the exit status is the one of the program inside WSL.
+#[cfg(windows)]
+fn manage_wsl_listener(action: &WslAction) -> Result<ExitCode, String> {
+    let executable = autostart::running_executable()
+        .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
+    let prefix = std::env::var("CHAVEIRO_PIPE_PREFIX").ok();
+    wsl::execute(action, &executable, prefix.as_deref(), &wsl::SystemWsl)
+}
+
+#[cfg(not(windows))]
+fn manage_wsl_listener(_action: &WslAction) -> Result<ExitCode, String> {
+    Err(wsl::only_on_windows())
+}
+
 /// Prints `text`. A reader that went away (`chaveiro log | head`) is not an error.
 fn print(text: &str) -> ExitCode {
     print_bytes(text.as_bytes())
@@ -284,6 +298,12 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if let Command::Wsl(action) = command {
+        return manage_wsl_listener(&action).unwrap_or_else(|message| {
+            eprintln!("chaveiro: {message}");
+            ExitCode::FAILURE
+        });
     }
     // The agent does not download; this command does. It reaches the agent itself, to stop and
     // start it, so it never needs the shared connection below.

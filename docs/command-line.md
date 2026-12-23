@@ -219,6 +219,13 @@ chaveiro stop --force        The same, and end the agent's process if it does no
 chaveiro autostart           Whether the agent starts at login
 chaveiro autostart enable    Start the agent at login, and now
 chaveiro autostart disable   Stop starting it at login (a running agent keeps running)
+chaveiro wsl install [<distribution>]
+                             Put the listener of this release into a WSL distribution and
+                             start it (Windows only)
+chaveiro wsl status [<distribution>]
+                             How that listener is doing
+chaveiro wsl uninstall [<distribution>]
+                             Stop it and remove it
 chaveiro update check        Look for a newer release in the signed feed
                              (--channel stable|beta: look in that channel, not config.toml's)
 chaveiro update stage        Check, then download the newer release of this install,
@@ -1925,6 +1932,15 @@ On every system, a registration whose program no longer exists starts nothing at
 `chaveiro autostart` says so and names the program; `enable` says that the registration it
 replaced named a program that was gone; and the agent logs the same warning in `agent.log`
 when it starts.
+
+### The listener in WSL
+
+`chaveiro wsl install`, `wsl status` and `wsl uninstall` manage the
+[WSL](wsl.md#set-it-up) listener of a distribution from Windows, the default one unless you name
+another. They run a short script with that distribution's `/bin/sh`, as its default user, and
+exit with the status of the program they ran there: for `status`, the ones [listed for
+`chaveiro-wsl status`](wsl.md#when-something-is-off). They need no agent. On other systems they
+are refused.
 
 ### Updates
 

@@ -1644,6 +1644,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::Version
         | Command::SshSetup
         | Command::Autostart(_)
+        | Command::Wsl(_)
         | Command::Update { .. }
         | Command::ForceStop { .. }
         | Command::VaultLoginApiKey { .. }
@@ -3205,7 +3206,8 @@ mod tests {
         assert!(
             text.contains(
                 "runs chaveiro-wsl 0.4.1, the agent is 0.6.0: more than one release apart"
-            ) && text.contains("its connections are refused; update chaveiro-wsl inside WSL\n"),
+            ) && text
+                .contains("its connections are refused; run `chaveiro wsl install` to update it\n"),
             "(status, listener 0.4.1 against agent 0.6.0): expected the refusal with both versions | received:\n{text}"
         );
         // The agent is the older one: it is the one to update.

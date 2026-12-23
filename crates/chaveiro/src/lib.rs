@@ -22,6 +22,7 @@
 //! - [`terminal_prompt`]: answering the agent's questions in the terminal.
 //! - [`update`] and [`update_apply`]: looking for a newer release, downloading it and
 //!   installing it.
+//! - [`wsl`]: putting the listener of this install into a WSL distribution.
 
 #![forbid(unsafe_code)]
 
@@ -55,3 +56,4 @@ pub mod terminal_prompt;
 mod test_support;
 pub mod update;
 pub mod update_apply;
+pub mod wsl;

@@ -226,6 +226,17 @@ jobs:
           packages=()
           for binary in $BINARIES; do packages+=(-p "$binary"); done
           cargo build --release --locked --target "$TARGET" "${packages[@]}"
+      # The listener that `chaveiro wsl install` puts into a WSL distribution, of this same
+      # source. Linked statically, so it runs whatever C library the distribution has, and
+      # with the linker of the Rust toolchain, since the runner has none for Linux.
+      - name: Build the Linux listener for WSL
+        if: runner.os == 'Windows'
+        run: |
+          linux_target="${TARGET%%-*}-unknown-linux-musl"
+          rustup target add "$linux_target"
+          cargo build --release --locked --target "$linux_target" -p chaveiro-wsl \
+            --config "target.$linux_target.linker = 'rust-lld'"
+          cp "target/$linux_target/release/chaveiro-wsl" "target/$TARGET/release/chaveiro-wsl-linux"
       - name: Report the glibc floor
         if: runner.os == 'Linux'
         working-directory: target/${{ matrix.target }}/release
@@ -321,6 +332,9 @@ jobs:
             for binary in $BINARIES; do
               cp "target/$TARGET/release/$binary$EXE" "$staging/"
             done
+            if [[ "$TARGET" == *windows* ]]; then
+              cp "target/$TARGET/release/chaveiro-wsl-linux" "$staging/"
+            fi
             # What `chaveiro update` reads before it modifies this install.
             receipt_kind=tar.gz
             if [[ "$TARGET" == *windows* ]]; then receipt_kind=zip; fi
@@ -390,6 +404,7 @@ jobs:
           else
             expected="$expected install-receipt.json"
             for binary in $BINARIES; do expected="$expected $binary$EXE"; done
+            if [[ "$TARGET" == *windows* ]]; then expected="$expected chaveiro-wsl-linux"; fi
           fi
           # BSD paste (macOS) wants the "-" for standard input that GNU paste implies.
           expected=$(tr ' ' '\n' <<< "$expected" | sort | paste -s -d ' ' -)
@@ -445,6 +460,16 @@ jobs:
               elif ! spctl --assess --type execute --verbose=2 "$app"; then
                 echo "::warning::(spctl --assess): expected the app accepted | received: rejected, as an app that is not notarized is"
               fi
+            fi
+          fi
+          if [[ "$TARGET" == *windows* ]]; then
+            # It cannot run here. The header says it is a Linux program of this processor:
+            # 02 for 64 bits at byte 4, the machine at byte 18 (3e x86-64, b7 ARM64).
+            case "$TARGET" in x86_64-*) machine=3e ;; *) machine=b7 ;; esac
+            header=$(od -An -v -tx1 -N20 "$programs/chaveiro-wsl-linux" | tr -d ' \n')
+            if [[ "${header:0:10}" != 7f454c4602 || "${header:36:2}" != "$machine" ]]; then
+              echo "::error::(chaveiro-wsl-linux): expected a 64-bit ELF of machine $machine | received: $header"
+              exit 1
             fi
           fi
           for binary in $BINARIES; do

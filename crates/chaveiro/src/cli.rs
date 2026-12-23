@@ -239,6 +239,13 @@ pub fn usage() -> String {
         ("  autostart", tr!("Whether the agent starts at login")),
         ("  autostart enable", tr!("Start the agent at login, and now")),
         ("  autostart disable", tr!("Stop starting it at login (a running agent keeps running)")),
+        (
+            "  wsl install [<distribution>]",
+            tr!("Put the listener of this release into a WSL distribution, the\n\
+                 default one unless named, and start it (Windows only)"),
+        ),
+        ("  wsl status [<distribution>]", tr!("How that listener is doing")),
+        ("  wsl uninstall [<distribution>]", tr!("Stop it and remove it")),
         ("  update check", tr!("Look for a newer release in the signed feed")),
         (
             "  update stage",
@@ -843,6 +850,8 @@ pub enum Command {
     },
     /// `chaveiro autostart [enable | disable]`.
     Autostart(AutostartAction),
+    /// `chaveiro wsl install | status | uninstall [<distribution>]`.
+    Wsl(WslAction),
     /// `chaveiro update check`, `update stage` and `update apply`.
     Update {
         /// What to do.
@@ -879,6 +888,26 @@ pub enum AutostartAction {
     Enable,
     /// Stop starting the agent at login.
     Disable,
+}
+
+/// What `chaveiro wsl` does, in the distribution named or in the default one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WslAction {
+    /// Put the listener there and start it.
+    Install {
+        /// The distribution, as `wsl --list` names it.
+        distribution: Option<String>,
+    },
+    /// Say how it is doing.
+    Status {
+        /// See [`WslAction::Install`].
+        distribution: Option<String>,
+    },
+    /// Stop and remove it.
+    Uninstall {
+        /// See [`WslAction::Install`].
+        distribution: Option<String>,
+    },
 }
 
 /// What `chaveiro vault quick-unlock` does.
@@ -1288,7 +1317,9 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
                         keepass [create <file> | change-key | settings]] | \
                         gui | log | reload | stop | \
-                        autostart [enable | disable] | update check | update stage | update apply";
+                        autostart [enable | disable] | \
+                        wsl install [<distribution>] | wsl status [<distribution>] | \
+                        wsl uninstall [<distribution>] | update check | update stage | update apply";
 
 /// The number of a history version in `word`, counted from 1 as `vault history` lists them.
 fn version_number(command: &str, word: &str) -> Result<u32, String> {
@@ -1336,6 +1367,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "keepass",
         ],
         Some("autostart") => &["enable", "disable"],
+        Some("wsl") => &["install", "status", "uninstall"],
         Some("update") => &["check", "stage", "apply"],
         Some("status" | "gui" | "log" | "reload" | "stop" | "help") => &[],
         _ => return (String::new(), words.len()),
@@ -2858,6 +2890,14 @@ pub fn parse_invocation(
         ["autostart"] => Command::Autostart(AutostartAction::Status),
         ["autostart", "enable"] => Command::Autostart(AutostartAction::Enable),
         ["autostart", "disable"] => Command::Autostart(AutostartAction::Disable),
+        ["wsl", action @ ("install" | "status" | "uninstall"), rest @ ..] if rest.len() <= 1 => {
+            let distribution = rest.first().map(|name| (*name).to_owned());
+            Command::Wsl(match *action {
+                "install" => WslAction::Install { distribution },
+                "status" => WslAction::Status { distribution },
+                _ => WslAction::Uninstall { distribution },
+            })
+        }
         ["update", "check"] => {
             Command::Update { action: UpdateAction::Check { channel: update_channel.take() } }
         }
@@ -3154,7 +3194,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&str, Command); 53] = [
+        let cases: [(&str, Command); 57] = [
             ("stop --force", Command::ForceStop { ansi_code_page: false }),
             ("--force stop", Command::ForceStop { ansi_code_page: false }),
             ("stop --force --ansi-code-page", Command::ForceStop { ansi_code_page: true }),
@@ -3202,6 +3242,13 @@ mod tests {
             ("autostart", Command::Autostart(AutostartAction::Status)),
             ("autostart enable", Command::Autostart(AutostartAction::Enable)),
             ("autostart disable", Command::Autostart(AutostartAction::Disable)),
+            ("wsl install", Command::Wsl(WslAction::Install { distribution: None })),
+            (
+                "wsl install Ubuntu-24.04",
+                Command::Wsl(WslAction::Install { distribution: Some("Ubuntu-24.04".into()) }),
+            ),
+            ("wsl status", Command::Wsl(WslAction::Status { distribution: None })),
+            ("wsl uninstall", Command::Wsl(WslAction::Uninstall { distribution: None })),
             ("update check", Command::Update { action: UpdateAction::Check { channel: None } }),
             ("update stage", Command::Update { action: UpdateAction::Stage }),
             ("update apply", Command::Update { action: UpdateAction::Apply { yes: false } }),
@@ -3329,6 +3376,10 @@ mod tests {
              options that carry a value take it as --option=value"
         );
         assert!(parse_line("autostart now").unwrap_err().starts_with("(autostart): expected"));
+        assert!(parse_line("wsl").unwrap_err().starts_with("(wsl): expected"));
+        assert!(
+            parse_line("wsl install one two").unwrap_err().starts_with("(wsl install): expected")
+        );
         // `update` needs a word of its own.
         for words in ["update", "update apply now", "update now"] {
             let error = parse_line(words).unwrap_err();
@@ -3713,6 +3764,9 @@ mod tests {
             "autostart",
             "autostart enable",
             "autostart disable",
+            "wsl install [<distribution>]",
+            "wsl status [<distribution>]",
+            "wsl uninstall [<distribution>]",
             "update check",
             "update stage",
             "update apply",
