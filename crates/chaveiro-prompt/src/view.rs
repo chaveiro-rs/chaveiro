@@ -612,6 +612,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         | Action::CreateFolder
         | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
         Action::EmptyTrash { items, folders } => empty_trash_facts(*items, *folders),
+        // The words are the program's choice, and what the answer tells depends on them.
+        Action::SearchSecrets { words } => {
+            vec![Fact { label: tr!("Searching for"), value: quoted(words), caution: false }]
+        }
         Action::ImportItems { file, counts, left_out } => import_facts(file, counts, left_out),
         Action::ExportItems { file, unencrypted, counts, left_out } => {
             export_facts(file, *unencrypted, counts, left_out)
@@ -771,6 +775,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::Unlock => tr!("Unlock"),
             Action::Login => tr!("Log in"),
             Action::Reveal => tr!("Reveal"),
+            Action::SearchSecrets { .. } => tr!("Search"),
             Action::RunProgram { .. } => tr!("Allow"),
             Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => tr!("Save"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
@@ -919,6 +924,7 @@ fn headline(action: &Action, subject: &Subject) -> String {
             count = counts.items()
         ),
         Action::ExportPassword => tr!("Choose a password for the export file").into(),
+        Action::SearchSecrets { .. } => tr!("Search the notes and fields of the vault?").into(),
         Action::ImportItems { counts, .. } => trn!(
             "Import {count} item into the vault?",
             "Import {count} items into the vault?",
@@ -3564,6 +3570,28 @@ mod tests {
             burst_seconds: None,
             ..login_request()
         }
+    }
+
+    #[test]
+    fn a_search_of_notes_and_fields_shows_the_words_searched_for() {
+        let mut request = login_request();
+        request.ask = Ask::Confirm;
+        request.action = Action::SearchSecrets { words: "recovery 4729".into() };
+        request.subject = Subject::Vault {
+            account: "ana@example.com".into(),
+            server: "vault.example.com".into(),
+        };
+
+        let view = describe(&request);
+
+        assert_eq!(view.headline, "Search the notes and fields of the vault?");
+        assert_eq!(view.approve_label, "Search");
+        assert!(
+            view.facts.iter().any(|fact| (fact.label, fact.value.as_str())
+                == ("Searching for", "\u{201c}recovery 4729\u{201d}")),
+            "(facts): expected the words | received: {:?}",
+            view.facts
+        );
     }
 
     #[test]

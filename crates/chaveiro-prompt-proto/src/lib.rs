@@ -542,6 +542,13 @@ pub enum Action {
     SshUnrecognized,
     /// Read the secret itself, for example to print or copy a password.
     Reveal,
+    /// Search the notes and the text fields of every item of the vault in the subject for
+    /// `words`, and say which items hold them: an answer that tells something about
+    /// secrets.
+    SearchSecrets {
+        /// The words searched for.
+        words: String,
+    },
     /// Unlock for later use, with no single operation behind it.
     Unlock,
     /// Log in to the account on this device: the vault is downloaded and unlocked.
@@ -3639,6 +3646,10 @@ mod tests {
             (
                 Action::RestoreFolder { items: 2 },
                 serde_json::json!({ "type": "restore-folder", "items": 2 }),
+            ),
+            (
+                Action::SearchSecrets { words: "recovery".into() },
+                serde_json::json!({ "type": "search-secrets", "words": "recovery" }),
             ),
             (
                 Action::EmptyTrash { items: 4, folders: 1 },

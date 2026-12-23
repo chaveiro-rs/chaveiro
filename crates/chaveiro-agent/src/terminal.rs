@@ -225,6 +225,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::Unlock => TerminalAction::Unlock,
         prompt::Action::Login => TerminalAction::Login,
         prompt::Action::Reveal => TerminalAction::Reveal,
+        prompt::Action::SearchSecrets { .. } => TerminalAction::Search,
         prompt::Action::SaveLogin { .. } => TerminalAction::Save,
         prompt::Action::SaveSshKey { .. } => TerminalAction::SaveSshKey,
         prompt::Action::TrashItem => TerminalAction::Trash,
@@ -358,6 +359,9 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
                 lines.push(TerminalDetail::NoKeyFileNeeded);
             }
             lines
+        }
+        prompt::Action::SearchSecrets { words } => {
+            vec![TerminalDetail::SearchWords { words: words.clone() }]
         }
         prompt::Action::ApproveVaultSources { sources } => approval_lines(sources),
         prompt::Action::MoveItem { .. } => move_lines(&request.action, request.vault.as_deref()),

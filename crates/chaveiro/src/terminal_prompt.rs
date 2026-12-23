@@ -205,6 +205,11 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
                     account = account,
                     server = server
                 ),
+                TerminalAction::Search => tr!(
+                    "Master password for {account} on {server}, to search notes and fields: ",
+                    account = account,
+                    server = server
+                ),
                 TerminalAction::Import => tr!(
                     "Master password for {account} on {server}, to import: ",
                     account = account,
@@ -309,6 +314,9 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             }
             TerminalAction::Export => {
                 tr!("Master password, to export {path}: ", path = path)
+            }
+            TerminalAction::Search => {
+                tr!("Master password, to search notes and fields of {path}: ", path = path)
             }
             TerminalAction::EmptyTrash => {
                 tr!("Master password, to empty the recycle bin of {path} for good: ", path = path)

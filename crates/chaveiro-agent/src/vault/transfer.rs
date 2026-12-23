@@ -14,6 +14,8 @@ pub(crate) mod import;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use import::vault_subject;
+
 use std::fmt;
 
 use chaveiro_proto::{TransferCounts, TransferLoss};

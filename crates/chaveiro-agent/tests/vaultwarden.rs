@@ -530,6 +530,44 @@ fn folders_of_an_account_are_made_renamed_and_deleted_keeping_their_items() {
 }
 
 #[test]
+fn a_search_finds_words_in_the_notes_and_text_fields_the_server_holds() {
+    let Some(url) = seed::server_url() else { return };
+    let seeded = seed::register(&url);
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
+    let sandbox = Sandbox::new(&config);
+    let user = TypesTheMasterPassword(seeded.password.clone());
+    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let mut control = sandbox.control();
+    vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+    let field = |name: &str, value: &str, hidden| VaultCustomField {
+        name: name.into(),
+        value: SecretText::new(value.into()),
+        hidden: Some(hidden),
+        kind: None,
+    };
+    let login = VaultLogin {
+        name: "Forge".into(),
+        notes: Some(SecretText::new("Spare token in the blue drawer".into())),
+        fields: vec![field("team", "Platform", false), field("seed", "walrus", true)],
+        ..VaultLogin::default()
+    };
+    control.call(&Request::VaultCreateLogin { login }).unwrap();
+
+    let mut found = |search: &str| match control
+        .call(&Request::VaultSearch { search: search.into(), prompt: true })
+    {
+        Ok(Response::VaultItems { items }) => {
+            items.into_iter().map(|item| item.name).collect::<Vec<_>>()
+        }
+        other => panic!("(vault-search {search}): expected the items | received: {other:?}"),
+    };
+    assert_eq!(found("platform DRAWER forge"), ["Forge"]);
+    assert!(found("walrus").is_empty(), "(hidden field): expected no match");
+    assert!(!sandbox.audit().contains("drawer"), "(audit): expected no word of the search");
+}
+
+#[test]
 fn an_ssh_key_made_over_the_control_channel_is_served_with_its_policy_and_trashed() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);

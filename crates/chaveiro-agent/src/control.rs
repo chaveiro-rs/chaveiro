@@ -284,6 +284,11 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
                 Response::VaultItems { items }
             })
         }
+        Request::VaultSearch { search, prompt } => {
+            answer(items::search(state, caller, search, *prompt), |items| Response::VaultItems {
+                items,
+            })
+        }
         Request::VaultGet { item, field, prompt } => {
             answer(items::get(state, caller, item, field, *prompt), Response::VaultField)
         }
@@ -980,7 +985,7 @@ mod tests {
     };
     use crate::vault::tests::{
         FAKE_API_CLIENT_ID, FAKE_API_CLIENT_SECRET, FAKE_TOTP_CODE, FakeVaultAccount, LOGIN_CODE,
-        MASTER_PASSWORD, ReadOnlyFakeAccount, login_item,
+        MASTER_PASSWORD, ReadOnlyFakeAccount, UNREADABLE_SECRET, login_item,
     };
     use crate::vault::{CodeRequest, SyncError};
     use crate::window::WindowStart;
@@ -3302,6 +3307,102 @@ mod tests {
         };
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["github"]);
+    }
+
+    /// The items with words to find in notes and fields: a note and a text field of
+    /// GitHub beside its hidden one, and a note of an item with the re-prompt.
+    fn account_with_notes() -> FakeVaultAccount {
+        let mut forge = login_item("item-5", "Forge");
+        forge.custom_fields = vec![
+            FieldSummary { name: "team".into(), kind: FieldKind::Text },
+            FieldSummary { name: "seed".into(), kind: FieldKind::Hidden },
+        ];
+        let mut guarded = login_item("item-6", "Bank");
+        guarded.reprompt = true;
+        account_with_items()
+            .with_item_of(
+                forge,
+                &[
+                    (SecretField::Notes, "Spare token in the blue drawer"),
+                    (SecretField::CustomField(0), "Platform"),
+                    (SecretField::CustomField(1), "walrus"),
+                ],
+            )
+            .with_item_of(guarded, &[(SecretField::Notes, "blue drawer too")])
+    }
+
+    fn content_search(search: &str) -> Request {
+        Request::VaultSearch { search: search.into(), prompt: true }
+    }
+
+    fn names_found(response: Result<Response, CallError>) -> Vec<String> {
+        match response {
+            Ok(Response::VaultItems { items }) => items.into_iter().map(|item| item.name).collect(),
+            other => panic!("(vault search): expected the items | received: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_search_reads_notes_and_text_fields_after_one_approval_and_never_hidden_ones() {
+        let sandbox = Sandbox::new("control-search", &vault_config());
+        let _daemon =
+            start_with_vault(&sandbox, &script_confirming_with("approve"), account_with_notes());
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        // Words from the name, the note and a text field, in any order.
+        for search in ["drawer", "platform FORGE blue"] {
+            assert_eq!(names_found(control.call(&content_search(search))), ["Forge"], "({search})");
+        }
+        // A hidden field, a password, and words one item does not hold together.
+        for search in ["walrus", "hunter2", "4729", "drawer recovery"] {
+            let found = names_found(control.call(&content_search(search)));
+            assert!(found.is_empty(), "({search}): expected no item | received: {found:?}");
+        }
+        // The plain list reads no note.
+        let listed = Request::VaultItems { search: Some("drawer".into()), prompt: true };
+        assert!(names_found(control.call(&listed)).is_empty());
+        let line = last_audit_line(&sandbox);
+        assert!(
+            line.contains(r#""action":"reveal""#)
+                && line.contains("search notes and fields")
+                && line.contains(r#""approval":"confirm""#)
+                && !line.contains("drawer"),
+            "received: {line}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_does_not_decrypt_matches_nothing_and_stops_no_search() {
+        let sandbox = Sandbox::new("control-search-damaged", &vault_config());
+        let account = account_with_notes().with_item_of(
+            login_item("item-0", "Anvil"),
+            &[(SecretField::Notes, UNREADABLE_SECRET)],
+        );
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        assert_eq!(names_found(control.call(&content_search("drawer"))), ["Forge"]);
+        // The words the list shows of it still find it.
+        assert_eq!(names_found(control.call(&content_search("anvil"))), ["Anvil"]);
+    }
+
+    #[test]
+    fn a_search_of_notes_that_is_not_approved_finds_nothing() {
+        let sandbox = Sandbox::new("control-search-denied", &vault_config());
+        let _daemon =
+            start_with_vault(&sandbox, &script_confirming_with("deny"), account_with_notes());
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let denied = refusal(control.call(&content_search("drawer")));
+        assert_eq!(denied.code, ErrorCode::NotApproved, "received: {denied}");
+        let quiet = Request::VaultSearch { search: "drawer".into(), prompt: false };
+        let refused = refusal(control.call(&quiet));
+        assert_eq!(refused.reason.as_deref(), Some("not-asked"), "received: {refused}");
+        let empty = refusal(control.call(&content_search("  ")));
+        assert!(empty.message.contains("expected words to search for"), "received: {empty}");
     }
 
     #[test]
