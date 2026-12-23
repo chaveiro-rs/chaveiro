@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 
 use chaveiro_gui::catalog::FolderFilter;
 use chaveiro_gui::daemon::{DaemonError, EventFeed};
+use chaveiro_platform::web_address::WebAddress;
 use chaveiro_proto::{Request, Response};
 
 use super::headless_display::{HeadlessDisplay, OrPanic};
@@ -3694,4 +3695,97 @@ fn an_ended_session_is_logged_in_to_again_by_keyboard() {
             })
             .or_panic();
     }
+}
+
+/// The `vault` fixture, its Cloudflare login holding two web addresses and one that is not.
+struct SeveralAddressesDaemon(Arc<FixtureDaemon>);
+
+impl Daemon for SeveralAddressesDaemon {
+    fn call(&self, request: &Request) -> Result<Response, DaemonError> {
+        let mut response = self.0.call(request)?;
+        if let Response::VaultItems { items } = &mut response {
+            for item in items.iter_mut().filter(|item| item.name == "Cloudflare") {
+                item.uris = vec![
+                    "https://dash.cloudflare.com".into(),
+                    "ssh://edge.example".into(),
+                    "https://example.com/status".into(),
+                ];
+            }
+        }
+        Ok(response)
+    }
+
+    fn watch(&self) -> Result<Box<dyn EventFeed>, DaemonError> {
+        self.0.watch()
+    }
+}
+
+/// An opener that hands each address to the test.
+struct FakeOpener(std::sync::Mutex<mpsc::Sender<String>>);
+
+impl AddressOpener for FakeOpener {
+    fn open(&self, address: &WebAddress) -> Result<(), String> {
+        let sender = self.0.lock().map_err(|error| error.to_string())?;
+        sender.send(address.as_str().to_owned()).map_err(|error| error.to_string())
+    }
+}
+
+#[test]
+fn control_o_opens_the_address_of_a_login_or_the_one_chosen_of_several() {
+    use slint::platform::Key;
+    let display = HeadlessDisplay::install().or_panic();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+    let daemon = SeveralAddressesDaemon(Arc::new(FixtureDaemon::open(&directory).or_panic()));
+    let window = FixtureWindow::open_over(&display, "vault".into(), Arc::new(daemon)).or_panic();
+    window
+        .settle("vault list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
+        })
+        .or_panic();
+    let (sender, opened) = mpsc::channel();
+    window.shell.set_opener(Arc::new(FakeOpener(std::sync::Mutex::new(sender))));
+    display.render(1000, HEIGHT).map(drop).or_panic();
+
+    let control_o = || {
+        let control: SharedString = Key::Control.into();
+        let surface = window.window.window();
+        surface.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: control.clone() });
+        surface.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "o".into() });
+        surface.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: "o".into() });
+        surface.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: control });
+        slint::platform::update_timers_and_animations();
+        window.pump(Duration::from_millis(50));
+        display.render(1000, HEIGHT).map(drop).or_panic();
+    };
+    let next = || opened.recv_timeout(Duration::from_millis(500)).ok();
+
+    window.type_text("fastmail");
+    window.settle("Fastmail", |app| app.get_addresses().row_count() == 1).or_panic();
+    display.render(1000, HEIGHT).map(drop).or_panic();
+    control_o();
+    let received = next();
+    assert_eq!(
+        received.as_deref(),
+        Some("https://app.fastmail.com/"),
+        "(Ctrl+O on one address): expected it opened | received: {received:?}"
+    );
+
+    window.shell.update(|model, _| {
+        model.set_query("cloudflare");
+        Vec::new()
+    });
+    window.settle("Cloudflare", |app| app.get_addresses().row_count() == 2).or_panic();
+    display.render(1000, HEIGHT).map(drop).or_panic();
+    control_o();
+    let received = next();
+    assert_eq!(received, None, "(Ctrl+O on two addresses): expected a choice first");
+    window.press(Key::DownArrow);
+    window.press(Key::Return);
+    window.pump(Duration::from_millis(50));
+    let received = next();
+    assert_eq!(
+        received.as_deref(),
+        Some("https://example.com/status"),
+        "(the second choice): expected it opened | received: {received:?}"
+    );
 }

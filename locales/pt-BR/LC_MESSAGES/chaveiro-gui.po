@@ -880,6 +880,9 @@ msgstr "Este item está na lixeira: restaure-o para alterá-lo."
 msgid "This item could not be read; change it in the web vault."
 msgstr "Não foi possível ler este item; altere-o no cofre web."
 
+msgid "Could not open the address: {message}"
+msgstr "Não foi possível abrir o endereço: {message}"
+
 msgid "list the items"
 msgstr "listar os itens"
 
@@ -3057,6 +3060,9 @@ msgstr "No cofre {}"
 msgid "{}, in the vault {}"
 msgstr "{}, no cofre {}"
 
+msgid "Open an address"
+msgstr "Abrir um endereço"
+
 msgid "{}, hidden"
 msgstr "{}, oculto"
 
@@ -3065,6 +3071,9 @@ msgstr "Ocultar {}"
 
 msgid "Show {}"
 msgstr "Mostrar {}"
+
+msgid "Open {}"
+msgstr "Abrir {}"
 
 msgid "Copy {}"
 msgstr "Copiar {}"
