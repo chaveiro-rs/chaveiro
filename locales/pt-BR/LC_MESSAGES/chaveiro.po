@@ -1365,6 +1365,15 @@ msgstr "Se ele parar logo, os erros estão em {log_file}. `chaveiro-agent --chec
 msgid "\n{name} is set in this shell ({value}), so this looked for the agent started with it. Unset it to reach an agent started without."
 msgstr "\n{name} está definida neste shell ({value}), então a busca procurou o agente iniciado com ela. Remova-a para alcançar um agente iniciado sem ela."
 
+msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
+msgstr "Permita em cada chave com `origins = [\"local\", \"wsl\"]` em [keys.<name>] na configuração e `chaveiro reload`, ou com um campo `chaveiro.origins` contendo `local,wsl` no item do cofre."
+
+msgid "To sign from WSL ({names}), install the listener there:"
+msgstr "Para assinar a partir do WSL ({names}), instale lá o listener:"
+
+msgid "Requests from WSL were refused in the last day by keys that do not allow it: {keys}."
+msgstr "Pedidos vindos do WSL foram recusados no último dia por chaves que não o permitem: {keys}."
+
 msgid "Add to ~/.ssh/config, above any other Host block:"
 msgstr "Adicione a ~/.ssh/config, acima de qualquer outro bloco Host:"
 

@@ -5,8 +5,11 @@
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
+use chaveiro_core::audit::AuditRecord;
 use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_passgen as generator;
 use chaveiro_proto::{
@@ -405,6 +408,50 @@ fn announce_a_locked_vault<S: Read + Write>(
         }
         _ => Err(Failure::UnexpectedAnswer { request: "vault-status" }),
     }
+}
+
+/// How far back `status` looks for requests from WSL that a key refused.
+const WSL_REFUSAL_WINDOW: Duration = Duration::from_secs(24 * 3600);
+
+/// How many of the newest audit records it reads for them.
+const WSL_REFUSAL_RECORDS: u32 = 200;
+
+/// The keys that refused a request from WSL lately and still do not allow it. Empty also
+/// when the agent cannot say: the status stands without the hint.
+fn wsl_refusals<S: Read + Write>(client: &mut Client<S>) -> Vec<String> {
+    let tail = Request::AuditTail { limit: WSL_REFUSAL_RECORDS };
+    let Ok(Response::AuditTail { records }) = client.call(&tail) else { return Vec::new() };
+    let mut keys = refused_from_wsl(&records, SystemTime::now());
+    if keys.is_empty() {
+        return keys;
+    }
+    if let Ok(Response::SshKeys { keys: served }) = client.call(&Request::SshKeys) {
+        keys.retain(|name| {
+            !served.iter().any(|key| {
+                &key.name == name && key.policy.origins.iter().any(|origin| origin == "wsl")
+            })
+        });
+    }
+    keys
+}
+
+/// The names of the keys `records` shows refusing WSL for its origin within the window.
+fn refused_from_wsl(records: &[AuditRecord], now: SystemTime) -> Vec<String> {
+    let from_wsl = |origin: &str| origin == "wsl" || origin.starts_with("wsl:");
+    let mut keys: Vec<String> = records
+        .iter()
+        .filter(|record| {
+            record.event.reason.as_deref() == Some("origin-not-allowed")
+                && record.event.origin.as_deref().is_some_and(from_wsl)
+                && parse_rfc3339_utc(&record.time).is_some_and(|time| {
+                    now.duration_since(time).is_ok_and(|age| age <= WSL_REFUSAL_WINDOW)
+                })
+        })
+        .filter_map(|record| record.event.subject.clone())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// Asks the daemon why it serves no key.
@@ -1685,7 +1732,13 @@ pub fn execute<S: Read + Write + Sync>(
     let response = send(client, &request, terminal)?;
     let text = match (command, response) {
         (Command::Status, Response::Status(status)) => {
-            printed(json, &status, |status| render::status(style, status))
+            let mut text = printed(json, &status, |status| render::status(style, status));
+            // Only an agent with a WSL endpoint can have refused one, and a script reading
+            // `--json` gets the status alone.
+            if !json && status.wsl_endpoint.is_some() {
+                text.push_str(&render::wsl_refusals_section(&wsl_refusals(client)));
+            }
+            text
         }
         (Command::SshKeys { format }, Response::SshKeys { keys }) => match format {
             // Nothing served may be an empty configuration or keys that failed to load:
@@ -3191,6 +3244,47 @@ mod tests {
             }],
             ..sample_status()
         }))
+    }
+
+    /// A refusal for its origin of a signature asked from `origin` with the key `work`.
+    fn refused_record(time: SystemTime, origin: &str) -> AuditRecord {
+        serde_json::from_value(serde_json::json!({
+            "time": chaveiro_core::timestamp::rfc3339_utc(time),
+            "action": "sign",
+            "outcome": "refused",
+            "reason": "origin-not-allowed",
+            "subject": "work",
+            "origin": origin,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_recent_origin_refusals_from_wsl_count() {
+        let now = SystemTime::now();
+        let old = now - WSL_REFUSAL_WINDOW - Duration::from_secs(60);
+        let found = |record| refused_from_wsl(&[record], now);
+
+        assert_eq!(found(refused_record(now, "wsl:Ubuntu")), ["work"]);
+        assert_eq!(found(refused_record(now, "wsl")), ["work"]);
+        assert!(found(refused_record(now, "container")).is_empty(), "(container)");
+        assert!(found(refused_record(old, "wsl")).is_empty(), "(a day old)");
+    }
+
+    #[test]
+    fn status_says_which_key_refused_wsl_and_how_to_allow_it() {
+        let status = Response::Status(Box::new(DaemonStatus {
+            wsl_endpoint: Some(r"\\.\pipe\chaveiro-wsl".into()),
+            ..sample_status()
+        }));
+        let tail =
+            Response::AuditTail { records: vec![refused_record(SystemTime::now(), "wsl:Ubuntu")] };
+        let (result, _, _) = converse(&Command::Status, &[status, tail]);
+        let text = result.unwrap();
+        assert!(
+            text.contains("do not allow it: work.") && text.contains(r#"["local", "wsl"]"#),
+            "(status): expected the refusal and the setting | received:\n{text}"
+        );
     }
 
     fn status_text_of(response: Response) -> String {

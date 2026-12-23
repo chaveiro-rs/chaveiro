@@ -69,6 +69,7 @@
 //!   that decodes it so (Windows Installer's `WixQuietExec`).
 //! - [`panic_report`]: what a panic writes to standard error, which leaves the message out of
 //!   a release build.
+//! - `wsl_distributions` (Windows): the registered WSL distributions, without starting WSL.
 //! - `scratch_directory` (test support only): a directory of a test's own, removed when
 //!   the test ends.
 
@@ -121,3 +122,5 @@ pub mod tpm;
 pub mod webauthn;
 #[cfg(windows)]
 mod win32;
+#[cfg(windows)]
+pub mod wsl_distributions;

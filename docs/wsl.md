@@ -54,6 +54,11 @@ A key of a vault carries its own policy: give its item a text field named
 `chaveiro.origins` with the value `local,wsl`
 ([Vault keys](configuration.md#vault-keys)). A `[keys.<name>]` entry cannot add `wsl` to it.
 
+On a machine with a registered distribution, `chaveiro ssh setup` ends with these two steps,
+and `chaveiro status` names the keys that refused a request from WSL in the last day and do
+not allow it yet. The list of distributions comes from the registry, so neither command
+starts WSL.
+
 The install writes the systemd user service `chaveiro-wsl.service`, starts it now and with the
 distribution from then on, and prints the lines to point `ssh` at its socket:
 
