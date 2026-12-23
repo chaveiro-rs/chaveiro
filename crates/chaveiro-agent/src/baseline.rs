@@ -69,7 +69,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::config::{
-    Config, UpdateConfig, VaultConfig, VaultSource, default_file_key_policy,
+    Config, UpdateChannel, UpdateConfig, UpdateInstall, VaultConfig, VaultSource,
+    default_file_key_policy,
 };
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
@@ -402,9 +403,15 @@ struct ApprovedUpdate {
 }
 
 impl Default for ApprovedUpdate {
-    /// What a record written before `[update]` existed approved: the defaults.
+    /// What a record without the table approved. Written out and not taken from
+    /// [`UpdateConfig::default`], whose channel depends on the version of the build: a record
+    /// has to mean the same, and serialize the same for its MAC, after an update.
     fn default() -> Self {
-        Self::of(&UpdateConfig::default())
+        Self::of(&UpdateConfig {
+            check: true,
+            channel: UpdateChannel::Stable,
+            install: UpdateInstall::Ask,
+        })
     }
 }
 
@@ -417,7 +424,7 @@ impl ApprovedUpdate {
         }
     }
 
-    /// For `skip_serializing_if`: a record at the defaults serializes as it did before the
+    /// For `skip_serializing_if`: a record at those values serializes as it did before the
     /// table existed, so its MAC, computed over the serialization, holds.
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -519,7 +526,8 @@ pub(crate) struct Approved {
     keys: Vec<ApprovedKey>,
     agent: ApprovedAgent,
     /// `[update]`. A record written before the table existed has none, and approved the
-    /// defaults; one at the defaults is left out, so it serializes as it did.
+    /// values of [`ApprovedUpdate::default`]; one at those values is left out, so it
+    /// serializes as it did.
     #[serde(default, skip_serializing_if = "ApprovedUpdate::is_default")]
     update: ApprovedUpdate,
     /// The vault called `default`: the one of a `[vault]` table, or `[vaults.default]`.

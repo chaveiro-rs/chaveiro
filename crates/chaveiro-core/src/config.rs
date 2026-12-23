@@ -124,6 +124,27 @@ pub enum UpdateChannel {
 }
 
 impl UpdateChannel {
+    /// The channel of this build when the configuration names none. Someone who installed a
+    /// pre-release is offered the next one too: on `stable` they would stay on it, faults
+    /// included, until the release that ends its series.
+    pub const OF_THIS_BUILD: Self = Self::of_version(env!("CARGO_PKG_VERSION"));
+
+    /// The channel `version` is published on: a pre-release suffix (`0.2.0-beta.1`) puts it
+    /// on `beta`.
+    #[must_use]
+    pub const fn of_version(version: &str) -> Self {
+        let mut rest = version.as_bytes();
+        while let [first, after @ ..] = rest {
+            match first {
+                b'-' => return Self::Beta,
+                // What follows is build metadata, where a hyphen says nothing.
+                b'+' => return Self::Stable,
+                _ => rest = after,
+            }
+        }
+        Self::Stable
+    }
+
     /// The name the configuration, the feed and the manifest give it.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -194,7 +215,7 @@ pub struct UpdateConfig {
 
 impl Default for UpdateConfig {
     fn default() -> Self {
-        Self { check: true, channel: UpdateChannel::Stable, install: UpdateInstall::Ask }
+        Self { check: true, channel: UpdateChannel::OF_THIS_BUILD, install: UpdateInstall::Ask }
     }
 }
 
@@ -3002,16 +3023,28 @@ prompt = "tty"
     }
 
     #[test]
-    fn the_update_table_defaults_to_a_daily_check_on_stable_that_asks() {
+    fn a_version_is_published_on_the_channel_its_suffix_says() {
+        for (version, channel) in [
+            ("0.1.0", UpdateChannel::Stable),
+            ("0.1.0-rc.1", UpdateChannel::Beta),
+            ("1.20.300-beta.4", UpdateChannel::Beta),
+            ("0.1.0+build-7", UpdateChannel::Stable),
+        ] {
+            assert_eq!(UpdateChannel::of_version(version), channel, "(channel of {version})");
+        }
+    }
+
+    #[test]
+    fn the_update_table_defaults_to_a_daily_check_on_the_channel_of_the_build_that_asks() {
         let defaults: Config = "".parse().unwrap();
         assert_eq!(
             defaults.update,
             UpdateConfig {
                 check: true,
-                channel: UpdateChannel::Stable,
+                channel: UpdateChannel::OF_THIS_BUILD,
                 install: UpdateInstall::Ask
             },
-            "(no [update]): expected the check on, the stable channel and install = ask"
+            "(no [update]): expected the check on, the channel of the build and install = ask"
         );
 
         let configured: Config =

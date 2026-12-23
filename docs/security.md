@@ -1893,7 +1893,9 @@ anything:
   `[update].install` moved from `ask` to `when-locked`: each makes the agent ask the feed,
   offer pre-releases or install without being asked. A
   setting the file leaves out counts at its default: `relock_on` left out names every event,
-  so writing `relock_on = []` is asked first. With
+  so writing `relock_on = []` is asked first. The default of `[update].channel` is the
+  channel of the installed version, so a pre-release put over a stable install asks too, and
+  the stable release that follows a pre-release does not. With
   [several vaults](configuration.md#several-vaults) each vault's settings are
   compared with those of the vault of the same name, and a vault the file adds loosens by
   itself: it serves its SSH keys and takes a master password in the agent's dialogs. So

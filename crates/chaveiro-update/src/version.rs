@@ -59,7 +59,7 @@ impl Version {
     /// The channel a release of this version is published on.
     #[must_use]
     pub fn channel(&self) -> crate::Channel {
-        if self.is_pre_release() { crate::Channel::Beta } else { crate::Channel::Stable }
+        crate::Channel::of_version(&self.text)
     }
 
     /// The version as written.

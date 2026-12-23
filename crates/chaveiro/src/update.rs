@@ -742,7 +742,7 @@ mod tests {
             .run(
                 UpdateAction::Check { channel: None },
                 false,
-                UpdateConfig::default(),
+                UpdateConfig { channel: UpdateChannel::Stable, ..UpdateConfig::default() },
                 &key,
                 &ScriptedFeed::empty(),
             )
@@ -827,7 +827,13 @@ mod tests {
         let feed = ScriptedFeed::empty().serving_channel(BASE, "stable", &release(&key));
         let machine = Machine::new("cli-check-json", None);
         let text = machine
-            .run(UpdateAction::Check { channel: None }, true, UpdateConfig::default(), &key, &feed)
+            .run(
+                UpdateAction::Check { channel: None },
+                true,
+                UpdateConfig { channel: UpdateChannel::Stable, ..UpdateConfig::default() },
+                &key,
+                &feed,
+            )
             .unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(

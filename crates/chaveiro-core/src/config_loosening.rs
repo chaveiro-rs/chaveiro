@@ -710,8 +710,19 @@ mod tests {
             ("update.check", "[update]\ncheck = false\n", "[update]\ncheck = true\n", true),
             ("update.check", "[update]\ncheck = false\n", "", true),
             ("update.check", "", "[update]\ncheck = false\n", false),
-            ("update.channel", "", "[update]\nchannel = \"beta\"\n", true),
-            ("update.channel", "[update]\nchannel = \"beta\"\n", "", false),
+            // Both written out: what no channel means depends on the version of the build.
+            (
+                "update.channel",
+                "[update]\nchannel = \"stable\"\n",
+                "[update]\nchannel = \"beta\"\n",
+                true,
+            ),
+            (
+                "update.channel",
+                "[update]\nchannel = \"beta\"\n",
+                "[update]\nchannel = \"stable\"\n",
+                false,
+            ),
             ("update.install", "", "[update]\ninstall = \"when-locked\"\n", true),
             ("update.install", "[update]\ninstall = \"when-locked\"\n", "", false),
         ];
@@ -725,7 +736,11 @@ mod tests {
                 found[0]
             );
         }
-        assert_eq!(changes("", "[update]\ncheck = true\nchannel = \"stable\"\n"), []);
+        let written_out = format!(
+            "[update]\ncheck = true\nchannel = \"{}\"\n",
+            UpdateChannel::OF_THIS_BUILD.as_str()
+        );
+        assert_eq!(changes("", &written_out), []);
     }
 
     #[test]
@@ -749,7 +764,7 @@ mod tests {
         let check_only = UpdateConfig { check: true, ..shut };
         assert_eq!(stricter_update(&beta_only, &check_only), shut);
         // Applied to a configuration that wants the loose values, the approved ones win.
-        let approved = SecuritySettings::of(&config(""));
+        let approved = SecuritySettings::of(&config("[update]\nchannel = \"stable\"\n"));
         let wanted = SecuritySettings::of(&config(
             "[update]\ncheck = true\nchannel = \"beta\"\ninstall = \"when-locked\"\n",
         ));
@@ -758,8 +773,8 @@ mod tests {
         ));
         assert_eq!(
             held.update,
-            UpdateConfig::default(),
-            "(approved defaults against a file that loosens every [update] setting)"
+            UpdateConfig { channel: UpdateChannel::Stable, ..UpdateConfig::default() },
+            "(approved defaults on stable against a file that loosens every [update] setting)"
         );
     }
 
