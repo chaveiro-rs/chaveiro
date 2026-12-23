@@ -629,6 +629,7 @@ fn deleting_a_group_for_good_is_refused_when_they_changed_what_is_in_it() {
         fields: vec![NewField::new("Title", "theirs")],
         tags: Vec::new(),
         attachments: Vec::new(),
+        history: Vec::new(),
     });
     let (base, theirs) = base_and_other(&bin_disabled(), &[added]);
     let remove = Change::RemoveGroup { uuid: uuid(WORK) };
@@ -643,6 +644,7 @@ fn deleting_a_group_for_good_is_refused_when_they_changed_what_is_in_it() {
             fields: Vec::new(),
             tags: Vec::new(),
             attachments: Vec::new(),
+            history: Vec::new(),
         })],
     );
     theirs.apply_over(&base, &remove, &context()).unwrap();

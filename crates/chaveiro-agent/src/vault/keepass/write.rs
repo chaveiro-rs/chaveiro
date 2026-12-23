@@ -32,14 +32,15 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::kdf::KdfCost;
+use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_core::vault_item::ItemType;
 use chaveiro_kdbx::{
     Applied, Argon2Variant, Change, Cipher, CompositeKey, Compression, Context, Difference,
-    EditError, Editor, EntryEdit, GroupEdit, GroupSummary, Header, KdbxError, Kdf, NewEntry,
-    NewField, NewGroup, ParseLimits, Saved, SettingsEdit, Uuid,
+    EarlierVersion, EditError, Editor, EntryEdit, GroupEdit, GroupSummary, Header, KdbxError, Kdf,
+    NewEntry, NewField, NewGroup, ParseLimits, Saved, SettingsEdit, Uuid,
 };
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::safe_replace::{
@@ -291,15 +292,12 @@ impl VaultWriting for KeePassAccount {
     /// Every item is planned against the entries as read, and the whole list is applied
     /// before the one save.
     fn start_import(&mut self, items: &[ImportedItem]) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
+        if self.unlocked.is_none() {
             return Err(WriteError::NotUnlocked(
                 "(vault import): expected an unlocked vault | received: locked".to_owned(),
             ));
         };
-        let planned = items
-            .iter()
-            .map(|item| Ok(plan(&unlocked.entries, in_group(item)?.create())?.0))
-            .collect::<Result<Vec<_>, WriteError>>()?;
+        let planned = items.iter().map(plan_import).collect::<Result<Vec<_>, WriteError>>()?;
         self.start_planned(planned, String::new())
     }
 
@@ -905,6 +903,27 @@ fn changes_of(planned: &[Planned], groups: &[GroupSummary]) -> Result<Vec<Change
     Ok(changes)
 }
 
+/// The entry an imported item becomes, its earlier passwords as history items.
+fn plan_import(item: &ImportedItem) -> Result<Planned, WriteError> {
+    let (mut planned, _) = plan_create(in_group(item)?.create())?;
+    if let Change::Add(entry) = &mut planned.change {
+        entry.history = item
+            .history
+            .iter()
+            .map(|past| EarlierVersion {
+                password: NewField::new("Password", past.password.as_str()).protected(true),
+                saved: past
+                    .used
+                    .as_deref()
+                    .and_then(parse_rfc3339_utc)
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|since| i64::try_from(since.as_secs()).ok()),
+            })
+            .collect();
+    }
+    Ok(planned)
+}
+
 /// The content of an imported item with the group path of its folder as its folder id.
 fn in_group(item: &ImportedItem) -> Result<ItemContent, WriteError> {
     let mut content = item.content.clone();
@@ -1020,7 +1039,7 @@ fn plan_create(write: VaultWrite<'_>) -> Result<(Planned, String), WriteError> {
 pub(super) fn add_items(editor: &mut Editor, items: &[ImportedItem]) -> Result<(), String> {
     let planned = items
         .iter()
-        .map(|item| Ok(plan_create(in_group(item)?.create())?.0))
+        .map(plan_import)
         .collect::<Result<Vec<_>, WriteError>>()
         .map_err(|error| error.to_string())?;
     let context = Context {

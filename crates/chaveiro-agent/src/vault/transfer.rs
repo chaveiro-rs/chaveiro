@@ -14,8 +14,11 @@ pub(crate) mod import;
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
+
 use chaveiro_proto::{TransferCounts, TransferLoss};
 use chaveiro_vault::model::ItemType;
+use zeroize::Zeroizing;
 
 use super::{EditableItem, PlannedWrite, SshKeyItem, VaultWrite};
 
@@ -91,6 +94,23 @@ pub struct ImportedItem {
     /// Whether it asks for the master password again before it shows a secret. A vault
     /// that cannot keep it is told so before the user is asked.
     pub reprompt: bool,
+    /// Its earlier passwords, oldest first, as an account's password history keeps them.
+    pub history: Vec<EarlierPassword>,
+}
+
+/// One entry of an item's password history.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EarlierPassword {
+    /// The password, or the `name: value` a changed hidden field leaves.
+    pub password: Zeroizing<String>,
+    /// When it was replaced, as `2026-12-07T17:09:14.123Z`, when known.
+    pub used: Option<String>,
+}
+
+impl fmt::Debug for EarlierPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EarlierPassword").field("used", &self.used).finish_non_exhaustive()
+    }
 }
 
 /// What `items` in `folders` folders are, counted by kind.

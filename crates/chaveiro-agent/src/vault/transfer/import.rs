@@ -23,6 +23,7 @@ use chaveiro_proto::{
     VaultImportColumn, VaultImportFormat, VaultImportReport, VaultKind, VaultTransferOmission,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_vault::account::PASSWORD_HISTORY_LIMIT;
 use chaveiro_vault::model::{CustomField, CustomValue, ItemType, ssh_key_policy};
 use zeroize::Zeroizing;
 
@@ -230,10 +231,23 @@ fn drop_looser_policy(item: &mut ImportedItem, losses: &mut Vec<TransferLoss>) {
     }
 }
 
+/// The history items a new KeePass database keeps for each entry, and the most an import
+/// brings into one.
+const KEEPASS_HISTORY_ITEMS: usize = 10;
+
 /// Drops from `item` what a KeePass database keeps no place for, naming each.
 pub(super) fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<TransferLoss>) {
     if std::mem::take(&mut item.reprompt) {
         losses.push(TransferLoss::Reprompt);
+    }
+    // A reference in a history entry would be resolved to another entry's value by whoever
+    // reads it there.
+    let listed = item.history.len();
+    item.history.retain(|past| !past.password.to_ascii_lowercase().contains("{ref:"));
+    let older = item.history.len().saturating_sub(KEEPASS_HISTORY_ITEMS);
+    item.history.drain(..older);
+    if item.history.len() < listed {
+        losses.push(TransferLoss::PasswordHistory);
     }
     // A group path: the empty parts of a name such as `a//b` or `/a` are none.
     item.folder = item.folder.take().and_then(|folder| {
@@ -364,6 +378,9 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
         drop_looser_policy(&mut item, &mut losses);
         if vault.kind == VaultKind::Keepass {
             fit_keepass(&mut item, &mut losses);
+        } else if item.history.len() > PASSWORD_HISTORY_LIMIT {
+            item.history.drain(..item.history.len() - PASSWORD_HISTORY_LIMIT);
+            losses.push(TransferLoss::PasswordHistory);
         }
         let name = item.content.name().to_owned();
         if !duplicates && existing.contains(&Identity::of_content(&item.content)) {
@@ -496,9 +513,11 @@ mod tests {
     use chaveiro_vault::model::SshKeyItem;
 
     use super::*;
+    use crate::vault::transfer::EarlierPassword;
 
     fn key_with(fields: &[(&str, &str)]) -> ImportedItem {
         ImportedItem {
+            history: Vec::new(),
             content: ItemContent::SshKey(SshKeyItem {
                 name: "work".into(),
                 private_key: Zeroizing::new(String::new()),
@@ -515,6 +534,23 @@ mod tests {
             folder: None,
             reprompt: false,
         }
+    }
+
+    #[test]
+    fn a_keepass_entry_takes_the_newest_history_and_no_reference_in_it() {
+        let mut item = key_with(&[]);
+        item.history = (1..=12)
+            .map(|number| format!("old-{number}"))
+            .chain(["{REF:P@I:0123}".to_owned()])
+            .map(|password| EarlierPassword { password: Zeroizing::new(password), used: None })
+            .collect();
+        let mut losses = Vec::new();
+
+        fit_keepass(&mut item, &mut losses);
+
+        let kept: Vec<&str> = item.history.iter().map(|past| past.password.as_str()).collect();
+        assert_eq!((kept.len(), kept[0], kept[9]), (10, "old-3", "old-12"));
+        assert_eq!(losses, [TransferLoss::PasswordHistory]);
     }
 
     fn field_names(item: &ImportedItem) -> Vec<String> {

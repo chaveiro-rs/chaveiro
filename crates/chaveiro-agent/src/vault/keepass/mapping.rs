@@ -230,7 +230,7 @@ pub(super) fn entry_of(
     fields: Vec<NewField>,
     attachments: Vec<NewAttachment>,
 ) -> NewEntry {
-    NewEntry { uuid, group: None, fields, tags: Vec::new(), attachments }
+    NewEntry { uuid, group: None, fields, tags: Vec::new(), attachments, history: Vec::new() }
 }
 
 /// The entry that holds `item`; the write puts it in its folder's group.

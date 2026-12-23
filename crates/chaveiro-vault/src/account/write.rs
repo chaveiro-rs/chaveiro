@@ -198,6 +198,25 @@ pub struct ImportCipher<'a> {
     pub folder: Option<&'a str>,
     /// Whether the item asks for the master password again before it shows a secret.
     pub reprompt: bool,
+    /// Its earlier passwords, oldest first. The newest [`PASSWORD_HISTORY_LIMIT`] are
+    /// sent, as many as the clients keep.
+    pub history: &'a [PastPassword<'a>],
+}
+
+/// An entry of a password history to create.
+#[derive(Clone, Copy)]
+pub struct PastPassword<'a> {
+    /// The password.
+    pub password: &'a str,
+    /// When it was replaced, as `2026-12-07T17:09:14.123Z`; `None` sends the time of the
+    /// write.
+    pub used: Option<&'a str>,
+}
+
+impl fmt::Debug for PastPassword<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PastPassword").field("used", &self.used).finish_non_exhaustive()
+    }
 }
 
 /// The largest request body an import may take. Vaultwarden takes 20 MiB of JSON by
@@ -669,7 +688,7 @@ fn prepare(
                 item_id: None,
             })
         }
-        VaultWrite::Import { items } => prepare_import(vault, user_id, items, rng),
+        VaultWrite::Import { items } => prepare_import(vault, user_id, items, now, rng),
         VaultWrite::UpdateLogin { id, item } => {
             prepare_update(vault, user_id, id, Content::Login(item), None, now, rng)
         }
@@ -837,12 +856,14 @@ fn prepare_import(
     vault: &Vault,
     user_id: &str,
     items: &[ImportCipher<'_>],
+    now: u64,
     rng: &mut impl rand_core::CryptoRng,
 ) -> Result<PreparedWrite, AccountError> {
     if items.is_empty() {
         return Err(refused("items to import", "none"));
     }
     let user_key = vault.keys().user_key()?;
+    let written_at = timestamp(now);
     let mut ciphers = Vec::with_capacity(items.len());
     let mut folders = Vec::new();
     let mut placed = HashMap::new();
@@ -850,6 +871,19 @@ fn prepare_import(
     for (index, entry) in items.iter().enumerate() {
         let mut body = create_body(vault, user_id, entry.write, rng)?;
         body.insert("reprompt".into(), json!(u8::from(entry.reprompt)));
+        if !entry.history.is_empty() {
+            // Under the item's own key, which the body holds wrapped.
+            let key = item_key(&user_key, body.get("key").and_then(Value::as_str))?;
+            let newest_first = entry.history.iter().rev().take(PASSWORD_HISTORY_LIMIT);
+            let history = newest_first
+                .map(|past| {
+                    let password = encrypt_field(&key, past.password, rng)?;
+                    let used = past.used.unwrap_or(&written_at);
+                    Ok(json!({"password": password, "lastUsedDate": used}))
+                })
+                .collect::<Result<Vec<_>, CryptoError>>()?;
+            body.insert("passwordHistory".into(), Value::Array(history));
+        }
         if let Some(name) = entry.folder {
             let folder = match placed.get(name) {
                 Some(folder) => *folder,
@@ -1228,7 +1262,7 @@ fn join_or(items: &[String]) -> String {
 }
 
 /// The most entries a password history keeps, as the clients cap it.
-const PASSWORD_HISTORY_LIMIT: usize = 5;
+pub const PASSWORD_HISTORY_LIMIT: usize = 5;
 
 /// The password history of an update, newest first, as the clients keep it: a changed or
 /// removed non-empty password, then each changed or removed non-empty hidden field as

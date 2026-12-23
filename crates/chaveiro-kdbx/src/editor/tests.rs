@@ -1137,7 +1137,28 @@ fn new_entry(id: u8, group: Option<u8>) -> NewEntry {
             name: "n.txt".into(),
             data: Zeroizing::new(b"note".to_vec()),
         }],
+        history: Vec::new(),
     }
+}
+
+#[test]
+fn an_added_entry_keeps_its_earlier_passwords_as_dated_history() {
+    let mut editor = fixture().editor();
+    let earlier = |password, saved| EarlierVersion {
+        password: NewField::new("Password", password),
+        saved: Some(saved),
+    };
+    let entry = NewEntry {
+        history: vec![earlier("first", 1_700_000_000), earlier("second", 1_750_000_000)],
+        ..new_entry(0x30, None)
+    };
+
+    editor.apply(&Change::Add(entry), &context()).unwrap();
+
+    assert_eq!(
+        editor.history_of(uuid(0x30)),
+        [("Fresh".to_owned(), Some(1_700_000_000)), ("Fresh".to_owned(), Some(1_750_000_000))],
+    );
 }
 
 #[test]
