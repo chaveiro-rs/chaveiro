@@ -379,6 +379,16 @@ pub fn approve_new_vault_notice() -> &'static str {
     tr!("Approve the new vault in the chaveiro dialog.")
 }
 
+/// A name free for one more vault, for an agent that has one. `None` for an agent without
+/// a vault, or one that cannot say: the database is made either way.
+fn name_beside_the_vaults<S: Read + Write + Sync>(client: &mut Client<S>) -> Option<String> {
+    let Ok(Response::Status(status)) = client.call(&Request::Status) else { return None };
+    if status.vault.is_none() && status.vaults.is_empty() {
+        return None;
+    }
+    (2..).map(|n| format!("vault-{n}")).find(|name| status.vaults.iter().all(|v| v.name != *name))
+}
+
 /// Refuses `--save` for an agent that has a vault, or that cannot add one.
 fn no_vault_to_save_over<S: Read + Write + Sync>(client: &mut Client<S>) -> Result<(), Failure> {
     let Response::Status(status) = client.call(&Request::Status)? else {
@@ -2146,7 +2156,11 @@ pub fn execute<S: Read + Write + Sync>(
             printed(json, &report, |report| render::vault_exported(report, *unencrypted))
         }
         (Command::VaultKeepassCreate { save: false, .. }, Response::KeepassCreated(created)) => {
-            printed(json, &created, render::keepass_created)
+            let beside = name_beside_the_vaults(client);
+            printed(json, &created, |created| match &beside {
+                Some(name) => render::keepass_created_beside(created, name),
+                None => render::keepass_created(created),
+            })
         }
         (Command::VaultKeepassCreate { save: true, .. }, Response::KeepassCreated(created)) => {
             let source = NewVaultSource::Keepass {
@@ -4221,7 +4235,14 @@ mod tests {
             key_file: Some("new.keyx".into()),
             save: false,
         };
-        let mut client = ScriptedDaemon::answering(&created);
+        let mut client = ScriptedDaemon::answering_each(&[
+            created.clone(),
+            Response::Status(Box::new(DaemonStatus {
+                vault: None,
+                vaults: Vec::new(),
+                ..sample_status()
+            })),
+        ]);
         let mut notices = Vec::new();
         let text = execute(
             &create,
@@ -4232,7 +4253,9 @@ mod tests {
             None,
         )
         .unwrap();
-        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        let received = client.into_inner().received;
+        let sent: Request =
+            serde_json::Deserializer::from_slice(&received).into_iter().next().unwrap().unwrap();
         assert_eq!(
             sent,
             Request::VaultKeepassCreate {
