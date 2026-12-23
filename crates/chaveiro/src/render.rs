@@ -2058,6 +2058,45 @@ pub fn agent_not_running(
     out
 }
 
+/// How to let WSL use a key: said by `ssh setup` and after a refusal in `status`.
+fn allow_wsl_words() -> &'static str {
+    tr!(
+        "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
+    )
+}
+
+/// What `chaveiro ssh setup` ends with where WSL distributions are registered.
+#[must_use]
+pub fn wsl_steps(style: Style, distributions: &[String]) -> String {
+    format!(
+        "\n{}\n\n    chaveiro wsl install [<distribution>]\n\n{}\n",
+        style.paint(
+            Tone::Strong,
+            &tr!(
+                "To sign from WSL ({names}), install the listener there:",
+                names = distributions.join(", ")
+            )
+        ),
+        allow_wsl_words()
+    )
+}
+
+/// What `chaveiro status` adds after `keys` refused requests from WSL.
+#[must_use]
+pub fn wsl_refusals_section(keys: &[String]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n{}\n{}\n",
+        tr!(
+            "Requests from WSL were refused in the last day by keys that do not allow it: {keys}.",
+            keys = keys.join(", ")
+        ),
+        allow_wsl_words()
+    )
+}
+
 /// `chaveiro ssh setup`: how to point `ssh` at `agent`.
 #[must_use]
 pub fn ssh_setup(style: Style, agent: &Endpoint) -> String {
@@ -3605,6 +3644,14 @@ mod tests {
                 text.contains("with one line of `chaveiro ssh keys --public`"),
                 "(signing key): expected where the key comes from | received:\n{text}"
             );
+        }
+    }
+
+    #[test]
+    fn wsl_steps_name_the_install_command_and_the_setting() {
+        let text = wsl_steps(Style::PLAIN, &["Debian".into(), "Ubuntu".into()]);
+        for part in ["(Debian, Ubuntu)", "chaveiro wsl install", "chaveiro.origins"] {
+            assert!(text.contains(part), "(steps): expected {part:?} | received: {text}");
         }
     }
 

@@ -257,7 +257,17 @@ fn main() -> ExitCode {
     };
     let style = style_for_stdout();
     if command == Command::SshSetup {
-        return print(&render::ssh_setup(style, &paths.agent));
+        let text = render::ssh_setup(style, &paths.agent);
+        #[cfg(windows)]
+        let text = {
+            let distributions = chaveiro_platform::wsl_distributions::registered();
+            if distributions.is_empty() {
+                text
+            } else {
+                text + &render::wsl_steps(style, &distributions)
+            }
+        };
+        return print(&text);
     }
     if let Command::ForceStop { ansi_code_page } = command {
         // The result and the failure both go where the installer's log reads them, and so
