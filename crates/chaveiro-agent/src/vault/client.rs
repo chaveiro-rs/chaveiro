@@ -351,6 +351,10 @@ fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> Vault
         folder,
         stored_secrets: summary.stored_secrets.clone(),
         organization_id: summary.organization_id.clone(),
+        organization: summary
+            .organization_id
+            .as_deref()
+            .map(|id| vault.organization_name(id).unwrap_or(id).to_owned()),
         edit_refusal: refusal(check_editable(vault, &summary.id)),
         trash_refusal: refusal(check_trashable(vault, &summary.id)),
         restore_refusal: refusal(check_restorable(vault, &summary.id)),

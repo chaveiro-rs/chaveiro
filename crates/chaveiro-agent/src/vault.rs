@@ -168,6 +168,8 @@ pub struct VaultItem {
     pub stored_secrets: Vec<SecretField>,
     /// The organization that owns the item; `None` for a personal item.
     pub organization_id: Option<String>,
+    /// That organization's name, for the dialog that asks before a change to the item.
+    pub organization: Option<String>,
     /// Why the account would refuse to change the item's content, in `expected |
     /// received` words; `None` when it would not. Whether the content reads back is
     /// [`VaultWriting::editable_item`]'s to say.
@@ -4596,6 +4598,7 @@ pub(crate) mod tests {
                 folder: None,
                 stored_secrets: vec![SecretField::SshPrivateKey],
                 organization_id: None,
+                organization: None,
                 // An account rewrites no SSH key item: it refuses the edit, in or out of the
                 // trash.
                 edit_refusal: Some(
@@ -4678,6 +4681,7 @@ pub(crate) mod tests {
             // The fake fills it in from the secrets the item is given.
             stored_secrets: Vec::new(),
             organization_id: None,
+            organization: None,
             edit_refusal: None,
             trash_refusal: None,
             restore_refusal: None,
@@ -5010,6 +5014,7 @@ pub(crate) mod tests {
                 folder: login.folder_id.clone(),
                 stored_secrets: Vec::new(),
                 organization_id: None,
+                organization: None,
                 edit_refusal: None,
                 trash_refusal: None,
                 restore_refusal: None,
@@ -5427,6 +5432,7 @@ pub(crate) mod tests {
         pub(crate) fn with_organization(mut self, id: &str) -> Self {
             for kept in self.other_items.iter_mut().filter(|kept| kept.item.id == id) {
                 kept.item.organization_id = Some("acme".to_owned());
+                kept.item.organization = Some("Acme".to_owned());
             }
             self
         }

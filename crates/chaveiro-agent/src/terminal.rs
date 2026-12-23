@@ -296,6 +296,12 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             TerminalSubject::VaultField { item: item.clone(), field: field.clone() }
         }
         prompt::Subject::VaultItem { item } => TerminalSubject::VaultItem { item: item.clone() },
+        prompt::Subject::OrganizationItem { item, organization } => {
+            TerminalSubject::OrganizationItem {
+                item: item.clone(),
+                organization: organization.clone(),
+            }
+        }
         prompt::Subject::Database { path } => TerminalSubject::Database { path: path.clone() },
         prompt::Subject::VaultFolder { folder } => {
             TerminalSubject::VaultFolder { folder: folder.clone() }
@@ -1485,6 +1491,22 @@ mod tests {
                 )
             );
         }
+        let shared = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::TrashItem,
+            subject: prompt::Subject::OrganizationItem {
+                item: "GitHub".to_owned(),
+                organization: "Acme".to_owned(),
+            },
+            ..passphrase_request(10_000)
+        };
+        assert_eq!(
+            terminal_ask(&shared).unwrap().subject,
+            TerminalSubject::OrganizationItem {
+                item: "GitHub".to_owned(),
+                organization: "Acme".to_owned(),
+            }
+        );
         // A yes or no is never put to a terminal.
         let confirm = prompt::PromptRequest {
             ask: prompt::Ask::Confirm,

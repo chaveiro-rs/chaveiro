@@ -1244,7 +1244,7 @@ pub(crate) fn create_ssh_key(
         policy: dialog_policy(&policy),
         folder: folder.as_ref().map(|chosen| chosen.name.clone()),
     };
-    let approval = approve(state, vault, caller, operation, action, &target)?;
+    let approval = approve(state, vault, caller, operation, action, None, &target)?;
 
     // Made only now, so a denied request makes no key.
     let key = match prepared {
@@ -1846,10 +1846,10 @@ fn carry_out(
     };
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
-    let (target, action, listed_folder) = match wanted {
+    let (target, action, listed_folder, organization) = match wanted {
         Wanted::Create(new) => {
             check_new_item(new).map_err(|refusal| refuse(&asked, refusal))?;
-            (asked, wanted.action(None, None, false), None)
+            (asked, wanted.action(None, None, false), None, None)
         }
         Wanted::Edit { item, .. } | Wanted::Trash { item } | Wanted::Restore { item } => {
             // A restore looks among the trashed items only, every other write outside them.
@@ -1904,7 +1904,7 @@ fn carry_out(
                 let scope = state.vault_scope(&config, vault);
                 action = restore_ssh_key_action(&key, &public, &config, scope);
             }
-            (target, action, found.folder.clone())
+            (target, action, found.folder.clone(), found.organization.clone())
         }
     };
     // Looked up before the dialog, so a folder the vault has no place for is refused before
@@ -1948,7 +1948,8 @@ fn carry_out(
     .transpose()
     .map_err(|refusal| refuse(&target, refusal))?;
 
-    let approval = approve(state, vault, caller, wanted.operation(), action, &target)?;
+    let approval =
+        approve(state, vault, caller, wanted.operation(), action, organization, &target)?;
 
     let id = target.id.as_deref().unwrap_or_default();
     // Checked again: a sync, a reload or another write may have come while the dialog was
@@ -2496,9 +2497,15 @@ fn approve(
     caller: &Caller<'_>,
     operation: &str,
     action: prompt::Action,
+    organization: Option<String>,
     target: &Target,
 ) -> Result<&'static str, ControlError> {
-    let subject = prompt::Subject::VaultItem { item: target.name.clone() };
+    let item = target.name.clone();
+    // An organization's item is named with it: the change reaches its other members.
+    let subject = match organization {
+        Some(organization) => prompt::Subject::OrganizationItem { item, organization },
+        None => prompt::Subject::VaultItem { item },
+    };
     approve_about(state, vault, caller, operation, action, subject, target)
 }
 
@@ -4965,6 +4972,7 @@ mod tests {
         fn an_item_the_account_would_not_write_is_refused_without_a_dialog() {
             let organization = VaultItem {
                 organization_id: Some("org-1".into()),
+                organization: Some("Acme".into()),
                 edit_refusal: Some(
                     "(vault write): expected a personal item | received: an item of organization \
                      org-1"
@@ -5002,6 +5010,28 @@ mod tests {
                     "(audit): expected a refused record of team-1 | received: {line}"
                 );
             }
+        }
+
+        #[test]
+        fn a_write_the_member_may_make_names_the_organization_in_the_dialog() {
+            let shared = VaultItem {
+                organization_id: Some("org-1".into()),
+                organization: Some("Acme".into()),
+                ..login_item("team-1", "Team login")
+            };
+            let account = unlocked_account().with_item_of(shared, &[]);
+            let running =
+                Running::start("trash-organization", "", account, &[DialogAnswer::Approve]);
+
+            written(running.call(&Request::VaultTrash { item: "team-1".into() }));
+
+            assert_eq!(
+                running.dialog.shown()[0].subject,
+                prompt::Subject::OrganizationItem {
+                    item: "Team login".into(),
+                    organization: "Acme".into(),
+                }
+            );
         }
 
         /// A card the fake holds as `card-1`.
@@ -5471,6 +5501,7 @@ mod tests {
         fn the_listing_says_up_front_what_an_edit_or_a_trash_would_refuse() {
             let organization = VaultItem {
                 organization_id: Some("org-1".into()),
+                organization: Some("Acme".into()),
                 edit_refusal: Some("(vault write): expected a personal item".into()),
                 trash_refusal: Some("(vault write): expected a personal item".into()),
                 ..login_item("team-1", "Team login")
@@ -5538,6 +5569,7 @@ mod tests {
                 subtitle: Some("Visa, *1111".into()),
                 username: None,
                 organization_id: Some("org-1".into()),
+                organization: Some("Acme".into()),
                 edit_refusal: Some("(vault write): expected a personal item".into()),
                 ..login_item("team-card", "Team card")
             };

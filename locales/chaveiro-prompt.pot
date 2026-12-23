@@ -208,6 +208,10 @@ msgid "The configuration file was edited, and it makes these keys or settings as
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The item belongs to an organization: the change reaches its other members."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
 msgstr ""
 
@@ -1879,6 +1883,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "{item} · vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{item} · organization {organization}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

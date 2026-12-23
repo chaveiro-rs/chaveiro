@@ -682,6 +682,7 @@ fn find<'a>(
         .items_matching(false, &may_be_named(asked))
         .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
     let found = find_item(&items, asked)?.clone();
+    refuse_shared(&found)?;
     refusal_of(&found, OPERATION, WRITTEN_TYPES, found.trash_refusal.as_deref())?;
     // An account refuses an SSH key item's edit, which says nothing of whether its parts
     // read: those are read as a note's below.
@@ -695,6 +696,7 @@ fn find<'a>(
                 .items_matching(false, &may_be_named(asked))
                 .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
             let into = find_item(&items, asked)?.clone();
+            refuse_shared(&into)?;
             // An account lets no SSH key item be edited, and a merge edits the target's.
             if into.item_type == ItemType::SshKey
                 && let Some(refusal) = &into.edit_refusal
@@ -715,6 +717,21 @@ fn find<'a>(
         })
         .transpose()?;
     Ok(Route { source, target, found, into })
+}
+
+/// Refuses an organization's item as either side of a move. It may be edited or trashed
+/// where it is, but a move would take it from the other members, or merge into what they
+/// share under a dialog that does not say so.
+fn refuse_shared(item: &VaultItem) -> Result<(), Refusal> {
+    let Some(organization) = &item.organization else { return Ok(()) };
+    Err(Refusal::new(
+        "refused",
+        format!(
+            "({OPERATION} {:?}): expected a personal item | received: an item of organization \
+             {organization}; move it in the web vault",
+            shown_name(item)
+        ),
+    ))
 }
 
 /// Refuses moving an SSH key item a `[keys.<name>]` entry names in the source vault: the

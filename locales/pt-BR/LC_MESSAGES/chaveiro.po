@@ -2124,6 +2124,12 @@ msgstr "Senha mestra de {account} em {server}: "
 msgid "Master password, to read the {field} of {item}: "
 msgstr "Senha mestra, para ler {field} de {item}: "
 
+msgid "Master password, to move {item} of {organization} to the trash for all its members: "
+msgstr "Senha mestra, para mover {item} de {organization} para a lixeira para todos os membros: "
+
+msgid "Master password, to save {item} of {organization} for all its members: "
+msgstr "Senha mestra, para salvar {item} de {organization} para todos os membros: "
+
 msgid "Master password, to save login {item}: "
 msgstr "Senha mestra, para salvar o login {item}: "
 

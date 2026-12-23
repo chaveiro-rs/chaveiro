@@ -406,6 +406,21 @@ fn what_a_move_does_not_carry_is_refused_before_the_dialog() {
 }
 
 #[test]
+fn an_organization_item_does_not_move_though_it_may_be_edited_and_trashed() {
+    let home = home_with_github().with_organization("login-1");
+    let moving = Moving::two("move-shared", home, FakeVaultAccount::locked(), &[]);
+
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+
+    assert!(
+        error.message.contains("received: an item of organization Acme"),
+        "(move of a shared item): expected a refusal naming it | received: {}",
+        error.message
+    );
+    assert!(moving.shown().is_empty(), "(dialog): expected none");
+}
+
+#[test]
 fn history_left_behind_is_named_in_the_dialog() {
     let extras = ItemExtras { history: 3, ..ItemExtras::default() };
     let home = home_with_github().with_extras("login-1", extras);

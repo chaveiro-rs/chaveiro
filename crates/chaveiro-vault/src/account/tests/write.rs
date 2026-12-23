@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::api::{ApiError, TransportError};
 use crate::crypto::cipher::decrypt_field;
+use crate::crypto::test_support::encrypt_to_test_private_key;
 use crate::model::login::tests::sample_login;
 use crate::model::ssh::tests::{FINGERPRINT, PRIVATE_BODY, sample_ssh_key};
 use crate::model::{CustomField, CustomValue, ItemType, LoginItem, SshKeyItem, VaultError};
@@ -632,7 +633,8 @@ fn writes_this_client_cannot_make_are_refused_before_sending() {
         ),
         (
             VaultWrite::Trash { id: LOGIN_ID },
-            "expected a personal item | received: an item of organization org-1",
+            "expected an item this account may change | received: an item of organization org-1 \
+             without the right to delete it",
         ),
         (
             VaultWrite::UpdateLogin { id: "ssh-1", item: &named },
@@ -675,7 +677,8 @@ fn writability_is_checked_without_writing_as_the_write_would_refuse() {
     );
     let organization = check_editable(vault, LOGIN_ID).unwrap_err().to_string();
     assert!(
-        organization.contains("expected a personal item | received: an item of organization org-1"),
+        organization
+            .ends_with("received: an item of organization org-1 without the right to edit it"),
         "(organization item): expected a refusal naming it | received: {organization}"
     );
     assert!(check_trashable(vault, LOGIN_ID).is_err());
@@ -1305,4 +1308,108 @@ fn a_folder_write_without_a_name_or_a_folder_is_refused_before_sending() {
     }
 
     assert_eq!(harness.server.requests().len(), sent);
+}
+
+/// The organization of the shared items below.
+const ORGANIZATION: &str = "org-1";
+
+/// A login of [`ORGANIZATION`] under its own item key, wrapped by the organization key, with
+/// what the server says this member may do; and the sync that holds it and that key.
+fn shared_login(remote: &mut ServerAccount, may: &Value) -> (String, SymmetricKey) {
+    let organization_key = SymmetricKey::generate_aes256_cbc_hmac(&mut remote.rng);
+    let (mut item, item_key) = stored_login(remote, Some(ORGANIZATION));
+    item["key"] =
+        json!(item_key.wrap_with(&organization_key, &mut remote.rng).unwrap().to_string());
+    item["collectionIds"] = json!(["col-1"]);
+    for (name, value) in may.as_object().unwrap() {
+        item[name] = value.clone();
+    }
+    let wrapped = encrypt_to_test_private_key(organization_key.expose_for_tests(), &mut remote.rng);
+    let mut sync: Value = serde_json::from_str(&sync_with(remote, &[item])).unwrap();
+    sync["profile"]["organizations"] =
+        json!([{"id": ORGANIZATION, "name": "Acme", "key": wrapped}]);
+    (sync.to_string(), item_key)
+}
+
+fn logged_in_to<'a>(harness: &'a Harness, sync: &str) -> TestAccount<'a> {
+    harness
+        .server
+        .expect(Method::Post, PRELOGIN, 200, &harness.remote().prelogin())
+        .expect(Method::Post, TOKEN, 200, &tokens("access-1", Some("refresh-1")))
+        .expect(Method::Get, SYNC, 200, sync);
+    let mut account = harness.open();
+    account.login_with_password(EMAIL, PASSWORD, None, FIRST_LOGIN).unwrap();
+    account
+}
+
+#[test]
+fn an_organization_login_is_edited_as_the_organizations() {
+    let harness = Harness::new("write-shared-edit");
+    let may = json!({"edit": true, "viewPassword": true, "permissions": {"delete": true}});
+    let (sync, item_key) = shared_login(&mut harness.remote.borrow_mut(), &may);
+    let mut account = logged_in_to(&harness, &sync);
+    let vault = account.vault().unwrap();
+    assert_eq!(vault.organization_name(ORGANIZATION), Some("Acme"));
+    let mut login = vault.login_item(LOGIN_ID).unwrap();
+    login.password = Some(Zeroizing::new("rotated".to_owned()));
+
+    harness.server.expect(Method::Put, &format!("/api/ciphers/{LOGIN_ID}"), 200, "{}").expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync,
+    );
+    account.write(VaultWrite::UpdateLogin { id: LOGIN_ID, item: &login }).unwrap();
+
+    let sent = harness.server.requests();
+    let body: Value = serde_json::from_str(&sent[sent.len() - 2].body).unwrap();
+    assert_eq!(body["organizationId"], ORGANIZATION, "(shared edit): kept its organization");
+    assert_eq!(text(&item_key, &body["login"]["password"]), "rotated");
+    assert_eq!(body["login"]["aFieldFromTheFuture"], json!({"kept": 1}));
+    assert!(body.get("collectionIds").is_none(), "(shared edit): collections are the server's");
+}
+
+#[test]
+fn what_an_organization_item_allows_is_what_the_server_sent_with_it() {
+    let cases = [
+        // (what the server sent, may edit, may trash)
+        (json!({"edit": true, "viewPassword": true, "permissions": {"delete": true}}), true, true),
+        (
+            json!({"edit": false, "viewPassword": true, "permissions": {"delete": false}}),
+            false,
+            false,
+        ),
+        // "Edit, except passwords": the official clients let such a member delete.
+        (
+            json!({"edit": true, "viewPassword": false, "permissions": {"delete": true}}),
+            false,
+            true,
+        ),
+        // Deletion limited to managers.
+        (
+            json!({"edit": true, "viewPassword": true, "permissions": {"delete": false}}),
+            true,
+            false,
+        ),
+        // A server that says nothing gives nothing.
+        (json!({}), false, false),
+    ];
+    for (may, edits, trashes) in cases {
+        let harness = Harness::new("write-shared-permissions");
+        let (sync, _) = shared_login(&mut harness.remote.borrow_mut(), &may);
+        let account = logged_in_to(&harness, &sync);
+        let vault = account.vault().unwrap();
+        assert_eq!(
+            check_editable(vault, LOGIN_ID).is_ok(),
+            edits,
+            "(edit with {may}): expected allowed = {edits}"
+        );
+        assert_eq!(
+            check_trashable(vault, LOGIN_ID).is_ok(),
+            trashes,
+            "(trash with {may}): expected allowed = {trashes}"
+        );
+        let restore = check_restorable(vault, LOGIN_ID).unwrap_err().to_string();
+        assert!(restore.contains("an item of organization org-1"), "{restore}");
+    }
 }

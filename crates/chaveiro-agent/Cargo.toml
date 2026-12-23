@@ -53,6 +53,8 @@ chaveiro-test-alloc = { workspace = true }
 chaveiro-update = { workspace = true, features = ["test-support"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 rsa = { workspace = true, features = ["std", "encoding"] }
+# The organization keys the Vaultwarden tests seed.
+sha1 = { workspace = true, features = ["oid"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # A job object that ends the agent the command-line tests start, and the process it restarts
