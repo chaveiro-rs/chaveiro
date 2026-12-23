@@ -313,6 +313,7 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **vault:** Delete trashed items of a Bitwarden account for good (#580)
 - **vault:** Carry the password history through import and export (#589)
 - **vault:** Search notes and text fields when asked (#579)
+- **vault:** Create items in an organization's collections (#599)
 
 ### Fixed
 
@@ -561,6 +562,7 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **agent:** Check the baseline before an unlock answers (#592)
 - **gui:** Open and read the list of problems from the keyboard (#593)
 - **gui:** Reach the sidebar, the dividers and an off toggle by keyboard (#596)
+- **vault:** Keep a quick unlock enrolment across a sync (#602)
 
 ### Performance
 
