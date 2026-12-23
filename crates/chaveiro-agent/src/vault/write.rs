@@ -2618,6 +2618,13 @@ pub(super) fn write_failure(
                  `chaveiro vault login` starts a new one, then run the command again"
             )),
         ),
+        WriteError::OutcomeUnknown(reason) => (
+            "outcome-unknown",
+            failed(format!(
+                "({operation}): {reason}; run `chaveiro vault sync` and look before trying \
+                 again, so that nothing is saved twice"
+            )),
+        ),
         WriteError::Unavailable(reason) => (
             "unavailable",
             failed(format!(
@@ -3503,6 +3510,11 @@ mod tests {
             (WriteError::Refused("(vault write): sealed".into()), "refused", "sealed"),
             (WriteError::LoginRequired("ended".into()), "login-required", "vault login"),
             (WriteError::Unavailable("timeout".into()), "unavailable", "look before trying"),
+            (
+                WriteError::OutcomeUnknown("it may have been saved".into()),
+                "outcome-unknown",
+                "vault sync` and look before trying again",
+            ),
             (
                 WriteError::NotUnlocked("locked; `chaveiro vault unlock` first".into()),
                 "vault-locked",

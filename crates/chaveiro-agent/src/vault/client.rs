@@ -879,6 +879,7 @@ fn write_error(error: &AccountError) -> WriteError {
         AccountError::LoginRequired { .. }
         | AccountError::KdfDowngrade { .. }
         | AccountError::KdfAlgorithmChanged { .. } => WriteError::LoginRequired(error.to_string()),
+        AccountError::WriteOutcomeUnknown { .. } => WriteError::OutcomeUnknown(error.to_string()),
         other => WriteError::Unavailable(other.to_string()),
     }
 }
@@ -1620,6 +1621,10 @@ mod tests {
             ),
             (AccountError::LoginRequired { reason: "no stored session".into() }, "no stored"),
             (AccountError::Api(ApiError::Timeout), ""),
+            (
+                AccountError::WriteOutcomeUnknown { cause: "a timeout".into() },
+                "may have been saved",
+            ),
             (AccountError::Vault(ModelError::ItemNotFound { id: "item-2".into() }), "item-2"),
             (
                 AccountError::WrongState {
@@ -1649,6 +1654,7 @@ mod tests {
                 "Refused",
                 "LoginRequired",
                 "Unavailable",
+                "OutcomeUnknown",
                 "ItemMissing",
                 "NotUnlocked"
             ]

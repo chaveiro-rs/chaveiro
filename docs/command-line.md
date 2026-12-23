@@ -1710,6 +1710,12 @@ serves it now" is printed only when it does. When the sync after the write fails
 item is on the server but not on this device yet, and `chaveiro vault sync` brings it;
 the output says so, and says why in any other case the key is not served.
 
+When a write to the server gets no answer (a timeout, a lost connection, a server error),
+the agent syncs and looks. A new item that is there is reported as saved; one that is not, and
+any other change, fails with the error. If the sync fails too, the error says the change may
+have been saved: run `chaveiro vault sync` and look before trying again, since a create sent
+twice makes two items.
+
 `--folder <folder>` puts the key in a folder, named as `vault add --folder` does: the exact
 name of a folder of the account, or a group path in a
 [KeePass database](#a-keepass-database). A folder the account lacks, or a name two or more
