@@ -207,6 +207,8 @@ component FieldLine inherits Rectangle {
         x: root.width - self.width - 8px;
         y: root.height - 4px;
         width: min(380px, root.width - 16px);
+        // No taller than the lowest window keeps on screen.
+        height: min(choices-list.preferred-height, 320px);
         close-policy: close-on-click-outside;
 
         PopupCard {}
@@ -236,39 +238,59 @@ component FieldLine inherits Rectangle {
                 accept
             }
 
-            VerticalLayout {
-                padding: 4px;
-                spacing: 2px;
-                accessible-role: AccessibleRole.list;
-                accessible-label: @tr("Open an address");
+            // More addresses than the menu holds scroll.
+            scroll := ScrollView {
+                content-width: self.visible-width;
+                content-height: choices-list.preferred-height;
 
-                for address[index] in App.addresses: Rectangle {
-                    border-radius: 4px;
-                    background: index == root.choices || touch.has-hover ? Theme.hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: address;
-                    accessible-item-selected: index == root.choices;
-                    accessible-action-default => {
-                        Actions.open-address(address);
-                        open-menu.close();
-                    }
+                choices-list := VerticalLayout {
+                    width: scroll.visible-width;
+                    padding: 4px;
+                    spacing: 2px;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: @tr("Open an address");
 
-                    HorizontalLayout {
-                        padding: 8px;
-
-                        // Whole, over several lines: the end of a name says whose it is.
-                        Text {
-                            text: address;
-                            color: Theme.text;
-                            font-size: Theme.body;
-                            wrap: char-wrap;
+                    for address[index] in App.addresses: Rectangle {
+                        property <bool> highlighted: index == root.choices;
+                        // The keyboard moved to an address out of view: it comes into it,
+                        // so that Enter never opens one that is not shown.
+                        changed highlighted => {
+                            if (self.highlighted) {
+                                if (self.y + scroll.content-y < 0px) {
+                                    scroll.content-y = -self.y;
+                                } else if (self.y + self.height + scroll.content-y > scroll.visible-height) {
+                                    scroll.content-y = scroll.visible-height - self.y - self.height;
+                                }
+                            }
                         }
-                    }
 
-                    touch := TouchArea {
-                        clicked => {
+                        border-radius: 4px;
+                        background: self.highlighted || touch.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: address;
+                        accessible-item-selected: self.highlighted;
+                        accessible-action-default => {
                             Actions.open-address(address);
                             open-menu.close();
+                        }
+
+                        HorizontalLayout {
+                            padding: 8px;
+
+                            // Whole, over several lines: the end of a name says whose it is.
+                            Text {
+                                text: address;
+                                color: Theme.text;
+                                font-size: Theme.body;
+                                wrap: char-wrap;
+                            }
+                        }
+
+                        touch := TouchArea {
+                            clicked => {
+                                Actions.open-address(address);
+                                open-menu.close();
+                            }
                         }
                     }
                 }
@@ -341,7 +363,8 @@ component FieldLine inherits Rectangle {
                     font-size: Theme.body;
                     font-weight: root.field.shown && root.field.look == Look.totp ? 600 : 400;
                     letter-spacing: root.field.shown && root.field.look != Look.totp ? 0 : 1px;
-                    wrap: root.field.look == Look.notes && root.field.shown ? word-wrap : no-wrap;
+                    // An address is read to its end: what Open goes to is named there.
+                    wrap: root.field.name == "uri" ? char-wrap : root.field.look == Look.notes && root.field.shown ? word-wrap : no-wrap;
                     overflow: elide;
                     // A value on the screen is read out as it is seen; a hidden one is
                     // only named, never its mask.
