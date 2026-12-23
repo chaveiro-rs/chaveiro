@@ -1212,6 +1212,9 @@ msgstr "configurar o cofre"
 msgid "The new database was made: add it as an existing KeePass file."
 msgstr "O novo banco de dados foi criado: adicione-o como um arquivo KeePass existente."
 
+msgid "The organization hides this password"
+msgstr "A organização oculta esta senha"
+
 msgid "No {label} on this item"
 msgstr "Sem {label} neste item"
 
@@ -1464,6 +1467,9 @@ msgstr "Este ambiente de trabalho não tem atalhos globais"
 
 msgid "Could not take {shortcut}: {message}"
 msgstr "Não foi possível registrar {shortcut}: {message}"
+
+msgid "Hidden by the organization"
+msgstr "Oculta pela organização"
 
 msgid "Not loaded"
 msgstr "Não carregado"

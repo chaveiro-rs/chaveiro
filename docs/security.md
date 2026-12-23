@@ -2556,6 +2556,14 @@ What it does not cover:
   can read that field until the time ends. It ends when the vault locks, is kept in memory
   only, is never offered or used for a re-prompt item or under `cli_gate = "master"`, and
   each read it allows is in the audit log with the approval `burst`.
+- An item whose organization **hides its passwords** from you (`viewPassword: false`, the
+  collection permission "View items, hidden passwords") releases neither its password, its
+  hidden custom fields nor its password history, to the command line, the window or a
+  terminal, whatever the gate. The window offers no Show and no Copy, and no History. This
+  follows the official clients and is not encryption: the server sends the sealed values to
+  every member, so someone who reads chaveiro's memory or writes their own client can still
+  open them. One-time codes are still given, never their seed. Such an item cannot be edited
+  or moved, as no organization item can.
 - An item with Bitwarden's **master password re-prompt** asks for the master password itself,
   whatever `cli_gate` says:
   - every read of a secret field, one-time codes included, from the command line, the

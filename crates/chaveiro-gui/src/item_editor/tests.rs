@@ -25,6 +25,7 @@ fn listed(
         card: None,
         identity: None,
         reprompt: false,
+        password_hidden: false,
     }
 }
 

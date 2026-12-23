@@ -568,3 +568,19 @@ fn a_server_item_lists_its_earlier_passwords_and_copies_the_selected_one() {
     answer(&mut model, &daemon, job, now);
     assert!(history_of(&model, now).can_copy);
 }
+
+#[test]
+fn a_hidden_password_offers_no_reveal_no_copy_and_no_history() {
+    let daemon = fixture("vault");
+    let (mut model, now) = database_of(&daemon);
+    select_named(&mut model, "Acme shared admin");
+
+    let view = model.view(now).vault;
+    assert!(!view.history.offered, "(history): expected no button");
+    let fields = view.detail.map(|detail| detail.fields).unwrap_or_default();
+    let password = fields.iter().find(|field| field.name == "password").unwrap();
+    assert_eq!(password.value, "Hidden by the organization");
+    assert!(!password.can_reveal && !password.can_copy, "(password row): expected no buttons");
+    assert!(model.copy_field_named("password", now).is_empty(), "(Ctrl+P): expected no request");
+    assert_eq!(model.view(now).toast.1, "The organization hides this password");
+}

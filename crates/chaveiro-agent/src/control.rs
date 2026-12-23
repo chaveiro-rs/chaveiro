@@ -3184,6 +3184,53 @@ mod tests {
     }
 
     #[test]
+    fn a_password_the_organization_hides_is_released_by_no_request() {
+        let sandbox = Sandbox::new("control-hidden-password", &vault_config());
+        let mut shared = login_item("item-5", "Shared");
+        shared.password_hidden = true;
+        shared.uris = vec!["https://shared.example".into()];
+        let account = account_with_items()
+            .with_item_of(
+                shared,
+                &[(SecretField::Password, "5ecret"), (SecretField::Totp, "JBSWY3DPEHPK3PXP")],
+            )
+            .with_password_history("item-5", &["0ld-one"])
+            .already_unlocked();
+        // Anything asked would be approved: nothing may be asked.
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+
+        let history =
+            Request::VaultHistoryPassword { item: "item-5".into(), number: 1, prompt: true };
+        let program = run_program(&[("item-5", "totp"), ("item-5", "password")]);
+        let credential = Request::VaultCredential {
+            query: VaultCredentialQuery {
+                protocol: "https".into(),
+                host: "shared.example".into(),
+                path: None,
+                username: None,
+            },
+        };
+        for request in [get("item-5", "password"), history, program, credential] {
+            let error = refusal(control.call(&request));
+            assert_eq!(
+                error.reason.as_deref(),
+                Some("password-hidden"),
+                "({}): received: {error}",
+                request.name()
+            );
+        }
+        let line = last_audit_line(&sandbox);
+        assert!(line.contains(r#""reason":"password-hidden""#), "received: {line}");
+        let listed = control.call(&Request::VaultItems { search: None, prompt: false });
+        let Ok(Response::VaultItems { items }) = listed else {
+            panic!("(vault-items): expected the items | received: {listed:?}");
+        };
+        let shared = items.iter().find(|item| item.id == "item-5").unwrap();
+        assert!(shared.password_hidden, "(listing): expected it marked");
+    }
+
+    #[test]
     fn a_server_items_password_history_is_listed_and_released_behind_the_gate() {
         let sandbox = Sandbox::new("control-server-history", &vault_config());
         let account = account_with_a_protected_item()

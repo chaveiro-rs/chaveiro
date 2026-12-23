@@ -356,6 +356,7 @@ fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> Vault
         card: summary.card.as_ref().map(listed_card),
         identity: summary.identity.as_ref().map(listed_identity),
         reprompt: vault.asks_reprompt(&summary.id),
+        password_hidden: vault.hides_password(&summary.id),
     }
 }
 
