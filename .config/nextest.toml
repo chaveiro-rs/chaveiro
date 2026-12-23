@@ -27,13 +27,6 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'binary_id(chaveiro::secret_search) & test(/^a_(keepass|vaultwarden)_run_writes_no_secret_where_it_was_not_asked_to$/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
-# These window tests time what is drawn against the clock: a hover hint's delay. With the
-# per-fixture render tests drawing beside them, frames on a four-core runner came too
-# slowly, so they run alone. The countdown test holds the display's clock instead.
-[[profile.default.overrides]]
-filter = '''binary_id(chaveiro-gui::bin/chaveiro-gui) & test(/^headless_tests::(a_hover_hint_does_not_outlive_the_button_it_named|an_icon_only_button_names_itself_on_hover_and_the_hint_leaves_with_the_pointer)$/)'''
-threads-required = "num-test-threads"
-
 # Tests with no wait in them that only take long when the machine is busy. The dialog
 # test draws every example request at three height limits in each language: about 12 s of
 # CPU in a debug build on Linux, so a run beside other builds stretches it past the default

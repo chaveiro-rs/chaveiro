@@ -17,7 +17,7 @@ use chaveiro_gui::daemon::{DaemonError, EventFeed};
 use chaveiro_platform::web_address::WebAddress;
 use chaveiro_proto::{Request, Response};
 
-use super::headless_display::{HeadlessDisplay, OrPanic};
+use super::headless_display::{HeadlessDisplay, HeldClock, OrPanic};
 use super::*;
 
 /// The narrowest the window goes, a middle width and a wide one.
@@ -1637,92 +1637,46 @@ fn a_long_toast_and_footer_render_at_the_minimum_window_size_in_one_language() {
     );
 }
 
-/// Moves the pointer to `(x, y)` in the window and lets `lasting` pass, drawing at the end.
+/// Moves the pointer to `(x, y)` in the window, moves the held `clock` on by `lasting` and
+/// draws. A hover's delay and fades run on that clock, so the picture is the one of exactly
+/// that long into the hover, however slowly the machine draws.
 fn hover_for(
     display: &HeadlessDisplay,
     window: &FixtureWindow<'_>,
-    x: f32,
-    y: f32,
+    clock: &HeldClock,
+    (x, y): (f32, f32),
     lasting: Duration,
 ) -> u64 {
+    const FRAME: Duration = Duration::from_millis(10);
     window.window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved {
         position: slint::LogicalPosition::new(x, y),
     });
-    let until = Instant::now() + lasting;
-    while Instant::now() < until {
+    let until = clock.now() + lasting;
+    while clock.now() < until {
         slint::platform::update_timers_and_animations();
-        std::thread::sleep(Duration::from_millis(10));
+        clock.advance(FRAME);
     }
     display.render(1040, 680).or_panic().fingerprint
 }
 
-/// Moves the pointer to `(x, y)`, then draws until `wanted` holds for the picture or
-/// `deadline` passes, and returns the last picture. Waiting on the picture rather than a fixed
-/// time keeps a slow CI runner from sampling a fade still in flight.
-fn hover_until(
-    display: &HeadlessDisplay,
-    window: &FixtureWindow<'_>,
-    (x, y): (f32, f32),
-    deadline: Duration,
-    wanted: impl Fn(u64) -> bool,
-) -> u64 {
-    window.window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(x, y),
-    });
-    let until = Instant::now() + deadline;
-    loop {
-        slint::platform::update_timers_and_animations();
-        let picture = display.render(1040, 680).or_panic().fingerprint;
-        if wanted(picture) || Instant::now() >= until {
-            return picture;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// `hover_until` returns as soon as the picture is the wanted one, and the last picture
-/// when the deadline passes first.
+/// On a held clock a picture depends on where the pointer has been and for how long on that
+/// clock, not on how long the test takes: a stall between two steps changes nothing.
 #[test]
-fn hover_until_stops_on_the_wanted_picture_or_at_the_deadline() {
+fn a_hover_is_timed_by_the_held_clock_alone() {
     let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
+    let clock = display.hold_clock();
     display.render(1040, 680).or_panic();
-    // The pictures `wanted` saw, in order. Comparing the returned picture with the last one
-    // seen checks the contract without assuming the window stays still between two calls: a
-    // hover state settling under the pointer once made that comparison flaky.
-    let seen = RefCell::new(Vec::new());
-    let started = Instant::now();
-    let first = hover_until(&display, &window, (700.0, 600.0), Duration::from_secs(5), |picture| {
-        seen.borrow_mut().push(picture);
-        true
-    });
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "(hover_until, always wanted): expected an early return | received: {:?}",
-        started.elapsed()
-    );
+    let started = clock.now();
+    let at = |lasting| hover_for(&display, &window, &clock, (700.0, 600.0), lasting);
+    let first = at(Duration::from_millis(250));
+    assert_eq!(clock.now() - started, Duration::from_millis(250), "(hover_for, 250 ms)");
+    // Longer than a hint's delay and than half a caret's blink.
+    std::thread::sleep(Duration::from_millis(700));
     assert_eq!(
-        *seen.borrow(),
-        vec![first],
-        "(hover_until, always wanted): expected one picture checked and returned | received: \
-         another sequence"
-    );
-    seen.borrow_mut().clear();
-    let started = Instant::now();
-    let last =
-        hover_until(&display, &window, (700.0, 600.0), Duration::from_millis(200), |picture| {
-            seen.borrow_mut().push(picture);
-            false
-        });
-    assert!(
-        started.elapsed() >= Duration::from_millis(200),
-        "(hover_until, never wanted): expected to wait out 200 ms | received: {:?}",
-        started.elapsed()
-    );
-    assert_eq!(
-        seen.borrow().last(),
-        Some(&last),
-        "(hover_until, never wanted): expected the last picture checked | received: another one"
+        at(Duration::from_millis(750)),
+        first,
+        "(a pointer resting on no button, after a stall): expected the same picture"
     );
 }
 
@@ -1742,34 +1696,29 @@ fn an_icon_only_button_names_itself_on_hover_and_the_hint_leaves_with_the_pointe
     // Size the window first: a pointer position means nothing before that.
     display.render(1040, 680).or_panic();
     // The copy button of the first field, in the 1040 x 680 window: found in a render of it.
-    let (button_x, button_y) = (939.0, 196.0);
+    let button = (939.0, 196.0);
     // Away from every button.
-    let (away_x, away_y) = (700.0, 600.0);
-    let bare = hover_for(&display, &window, away_x, away_y, Duration::from_millis(50));
-    // The button's own hover wash (120 ms) shows at once and is settled by the first frame
-    // here; the hint is what a later frame changes. Fingerprints compare whole pictures.
-    let soon = hover_for(&display, &window, button_x, button_y, Duration::from_millis(250));
+    let away = (700.0, 600.0);
+    let clock = display.hold_clock();
+    let at =
+        |point, millis| hover_for(&display, &window, &clock, point, Duration::from_millis(millis));
+    let bare = at(away, 500);
+    // The button's own hover wash (120 ms) is settled by 250 ms; the hint, due at 500 ms, is
+    // what changes the picture after that.
+    let soon = at(button, 250);
     assert_ne!(
         soon, bare,
         "(hover, 250 ms): expected the button's wash to change the picture | received: the bare picture"
     );
-    // The hint shows 500 ms into the hover; a loaded runner may take longer to get there.
-    let shown =
-        hover_until(&display, &window, (button_x, button_y), Duration::from_secs(5), |picture| {
-            picture != soon
-        });
     assert_ne!(
-        shown, soon,
-        "(hint, up to 5 s into a hover over \"Copy User name\"): expected a hint added to the \
+        at(button, 500),
+        soon,
+        "(hint, 750 ms into a hover over \"Copy User name\"): expected a hint added to the \
          picture of 250 ms in | received: the same picture"
     );
-    // The wash fades over 120 ms and the hint goes at once; wait for both, within reason.
-    let gone =
-        hover_until(&display, &window, (away_x, away_y), Duration::from_secs(5), |picture| {
-            picture == bare
-        });
     assert_eq!(
-        gone, bare,
+        at(away, 500),
+        bare,
         "(hint, pointer moved away): expected the bare picture again | received: another one"
     );
     let logged = display.take_log();
@@ -1792,15 +1741,13 @@ fn a_hover_hint_does_not_outlive_the_button_it_named_in_one_language() {
     window.settle("detail of the first login", |app| app.get_has_detail()).or_panic();
     display.render(1040, 680).or_panic();
     // The copy button of the first field, as in the hover test above.
-    let (button_x, button_y) = (939.0, 196.0);
-    let soon = hover_for(&display, &window, button_x, button_y, Duration::from_millis(250));
-    let shown =
-        hover_until(&display, &window, (button_x, button_y), Duration::from_secs(5), |picture| {
-            picture != soon
-        });
+    let button = (939.0, 196.0);
+    let clock = display.hold_clock();
+    let soon = hover_for(&display, &window, &clock, button, Duration::from_millis(250));
+    let shown = hover_for(&display, &window, &clock, button, Duration::from_millis(500));
     assert_ne!(
         shown, soon,
-        "(hint before the lock): expected the hint up within 5 s | received: the picture of 250 ms in"
+        "(hint before the lock): expected the hint up 750 ms in | received: the picture of 250 ms in"
     );
 
     // The vault locks with the pointer still on the button: the screen under it is swapped.
@@ -1808,8 +1755,7 @@ fn a_hover_hint_does_not_outlive_the_button_it_named_in_one_language() {
     let locked = FixtureDaemon::open(&directory).or_panic();
     window.shell.apply(worker::poll_once(&locked));
     let corner = (2.0, 2.0);
-    let after_the_lock =
-        hover_for(&display, &window, corner.0, corner.1, Duration::from_millis(700));
+    let after_the_lock = hover_for(&display, &window, &clock, corner, Duration::from_millis(700));
     assert!(
         window.window.global::<App>().get_screen() == ui::Screen::Locked,
         "(after the lock): expected the locked screen"
@@ -1822,7 +1768,7 @@ fn a_hover_hint_does_not_outlive_the_button_it_named_in_one_language() {
             app.get_screen() == ui::Screen::Locked && app.get_quick_unlock_shown()
         })
         .or_panic();
-    let untouched = hover_for(&display, &reference, corner.0, corner.1, Duration::from_millis(700));
+    let untouched = hover_for(&display, &reference, &clock, corner, Duration::from_millis(700));
     assert_eq!(
         after_the_lock, untouched,
         "(locked screen after a hint was up): expected the picture of a window without one \
