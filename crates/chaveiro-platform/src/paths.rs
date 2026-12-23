@@ -151,6 +151,10 @@ pub struct Paths {
     /// Where the WSL relay reaches the agent. Windows only: requests arriving here are
     /// classified as coming from WSL.
     pub wsl: Option<Endpoint>,
+    /// The name the OpenSSH agent's pipe has, which the agent also serves with
+    /// `[agent] openssh_pipe`. Windows only. An instance with `CHAVEIRO_PIPE_PREFIX` gets a
+    /// name of its own under the prefix, so a sandbox or a test never takes the real one.
+    pub openssh: Option<Endpoint>,
     /// What the credentials in Credential Manager, the Keychain and Windows Hello are named
     /// under: `chaveiro` unless `CHAVEIRO_STATE_DIR` or, on Windows, `CHAVEIRO_PIPE_PREFIX`
     /// moves the instance, then a name of its own. See [`credentials::namespace`].
@@ -285,6 +289,7 @@ impl Paths {
                     agent: Endpoint::UnixSocket(runtime_dir.join("agent.sock")),
                     control: Endpoint::UnixSocket(runtime_dir.join("control.sock")),
                     wsl: None,
+                    openssh: None,
                     credential_namespace: namespace(None, None),
                 })
             }
@@ -312,6 +317,7 @@ impl Paths {
                     agent: Endpoint::UnixSocket(runtime_dir.join("agent.sock")),
                     control: Endpoint::UnixSocket(runtime_dir.join("control.sock")),
                     wsl: None,
+                    openssh: None,
                     credential_namespace: namespace(None, None),
                 })
             }
@@ -357,6 +363,9 @@ impl Paths {
                     agent: Endpoint::NamedPipe(format!("{prefix}-agent")),
                     control: Endpoint::NamedPipe(format!("{prefix}-control")),
                     wsl: Some(Endpoint::NamedPipe(format!("{prefix}-wsl"))),
+                    openssh: Some(Endpoint::NamedPipe(openssh_pipe_name(
+                        prefix_override.as_deref(),
+                    ))),
                     credential_namespace: namespace(
                         prefix_override.as_deref(),
                         Some(&default_prefix),
@@ -424,6 +433,12 @@ impl Paths {
     pub fn config_baseline(&self) -> PathBuf {
         self.state_dir.join("config-baseline.json")
     }
+}
+
+/// The pipe OpenSSH's agent serves, or the one that stands for it under `prefix_override`.
+fn openssh_pipe_name(prefix_override: Option<&str>) -> String {
+    const OPENSSH: &str = "openssh-ssh-agent";
+    prefix_override.map_or_else(|| OPENSSH.to_owned(), |prefix| format!("{prefix}-{OPENSSH}"))
 }
 
 /// The longest temporary directory, in bytes, that [`Paths::sandbox_base_directory`] keeps.
@@ -568,6 +583,7 @@ mod tests {
         assert_eq!(paths.agent, Endpoint::NamedPipe("chaveiro-ana_souza-agent".into()));
         assert_eq!(paths.control, Endpoint::NamedPipe("chaveiro-ana_souza-control".into()));
         assert_eq!(paths.wsl, Some(Endpoint::NamedPipe("chaveiro-ana_souza-wsl".into())));
+        assert_eq!(paths.openssh, Some(Endpoint::NamedPipe("openssh-ssh-agent".into())));
     }
 
     #[test]
@@ -976,6 +992,11 @@ mod tests {
         assert!(paths.config_dir.ends_with("given"), "received: {:?}", paths.config_dir);
         if cfg!(windows) {
             assert_eq!(paths.wsl, Some(Endpoint::NamedPipe("sandbox-wsl".into())));
+            assert_eq!(
+                paths.openssh,
+                Some(Endpoint::NamedPipe("sandbox-openssh-ssh-agent".into())),
+                "(a sandbox): expected never the real OpenSSH name"
+            );
         }
     }
 
