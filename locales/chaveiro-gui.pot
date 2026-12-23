@@ -1148,6 +1148,10 @@ msgid "This item could not be read; change it in the web vault."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Could not open the address: {message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "list the items"
 msgstr ""
 
@@ -4042,6 +4046,10 @@ msgid "{}, in the vault {}"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
+msgid "Open an address"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
 msgid "{}, hidden"
 msgstr ""
 
@@ -4051,6 +4059,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Show {}"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Open {}"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

@@ -986,6 +986,7 @@ dependencies = [
  "p256",
  "serde",
  "sha2",
+ "url",
  "windows",
  "windows-future",
  "windows-sys 0.101.0",

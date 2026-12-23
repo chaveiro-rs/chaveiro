@@ -331,6 +331,8 @@ export global App {
     in property <string> detail-kind-words;
     in property <string> detail-subtitle;
     in property <[FieldRow]> fields;
+    // The addresses of the selected login that may be opened.
+    in property <[string]> addresses;
 
     // The buttons that write to the vault.
     in property <bool> can-create;
@@ -607,6 +609,8 @@ export global Actions {
     // The field at an index of the selected item: reveal (true) or copy (false).
     callback field(int, bool);
     callback copy-named(string);
+    // One of `App.addresses`, in the browser.
+    callback open-address(string);
     callback lock-key(int);
     callback unlock-key(int);
     callback lock-all-keys();

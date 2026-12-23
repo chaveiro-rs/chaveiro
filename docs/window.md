@@ -128,6 +128,11 @@ value, never the values. An agent too old to list them leaves every field its bu
 says "Not set" when asked. A button that is only an icon, such as a field's eye and copy,
 names itself in a hint after the pointer rests on it for half a second.
 
+**Open**, beside Copy on the website field (`Ctrl+O`), opens the address in your browser.
+A login with several addresses shows them whole in a menu; choose one with a click, or the
+arrows and `Enter`. Only some addresses can be opened, and the button is absent when none
+of a login's can ([Opening an address](security.md#opening-an-address)).
+
 **New login** (`Ctrl+N`) in the toolbar, with the arrow beside it for the other kinds, and
 **Edit** (`Ctrl+E`) and the trash button beside a selected item, change the vault; see
 [Changing items](#changing-items). The folder filter ends with **Trash**, which lists what
@@ -747,6 +752,7 @@ copies the same way and clears after the same time, and the notes below hold for
 | `Enter` / `Space` on a field | Copy it / show or hide it |
 | `Esc` | Back to the search; clear it |
 | `Ctrl+U`, `Ctrl+P`, `Ctrl+T` | Copy the user name, password, one-time code |
+| `Ctrl+O` | Open the address of a login in the browser, or choose among several |
 | `Ctrl+N` / `Ctrl+E` | New login / edit the selected item in the form of its kind |
 | `Ctrl+Shift+N` | Open the New menu: Login, Secure note, Card, Identity |
 | `Delete` in the fields | Move the item to the trash (delete it for good, in a database with no recycle bin), after the agent's dialog |

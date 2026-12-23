@@ -580,6 +580,11 @@ fn new_key_request(key: &NewKeyJob) -> Result<Request, DaemonError> {
 /// What the workers report.
 #[derive(Debug)]
 pub enum Event {
+    /// The system could not open the address of a login.
+    AddressNotOpened {
+        /// What it said.
+        message: String,
+    },
     /// The daemon answered a poll. `keys` is `None` when the key list could not be read.
     Polled {
         /// The answer to `status`.
