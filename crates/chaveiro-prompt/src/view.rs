@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chaveiro_core::display_text::without_disguises;
 use chaveiro_core::duration::parse_duration;
 use chaveiro_core::quick_unlock::Mechanism;
+use chaveiro_core::source_words::{Fit, server_words};
 use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
@@ -782,7 +783,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::Login => tr!("Log in"),
             Action::Reveal => tr!("Reveal"),
             Action::SearchSecrets { .. } => tr!("Search"),
-            Action::RunProgram { .. } => tr!("Allow"),
+            Action::RunProgram { .. } | Action::RevealForGit { .. } => tr!("Allow"),
             Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => tr!("Save"),
             Action::ReloadConfiguration { first_vault: true, .. } => tr!("Set up"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
@@ -961,6 +962,18 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Subject::VaultItem { item } => tr!("Reveal \u{201c}{item}\u{201d}?", item = item),
             _ => tr!("Reveal the vault?").into(),
         },
+        Action::RevealForGit { address } => {
+            let server = server_words(address, Fit::Cut);
+            match subject {
+                // A locked vault has no item yet: the address stands in for its name.
+                Subject::VaultField { item, .. } if item != address => tr!(
+                    "Give Git the password of \u{201c}{item}\u{201d} for {server}?",
+                    item = item,
+                    server = server
+                ),
+                _ => tr!("Give Git a password for {server}?", server = server),
+            }
+        }
         Action::Unlock => match subject {
             Subject::SshKey { name, .. } => tr!("Unlock the key {name}?", name = name),
             Subject::VaultField { item, .. } | Subject::VaultItem { item } => {
@@ -3303,7 +3316,7 @@ mod tests {
     /// each language.
     #[test]
     fn a_homoglyph_server_reads_in_its_ascii_form_in_the_headline() {
-        use chaveiro_core::source_words::{Fit, bitwarden_source_words, email_words, server_words};
+        use chaveiro_core::source_words::{bitwarden_source_words, email_words};
         let server = "https://v\u{430}ult.example.com";
         let mut request = unapproved_vault_login(Some(UnapprovedVaultSource {
             source: bitwarden_source_words(server, Some("ana@example.com"), Fit::Cut),
@@ -5889,6 +5902,23 @@ mod tests {
             Some("ssh-keygen (pid 3268) ← powershell ← cmd ← Code ← …")
         );
         assert_eq!(view.burst_label.as_deref(), Some("Allow ssh-keygen for 30 s"));
+    }
+
+    /// Regression: the dialog of `git-credential` said neither Git nor the address.
+    #[test]
+    fn a_password_asked_for_git_names_git_and_the_address() {
+        let mut request = unapproved_vault_login(None);
+        request.action = Action::RevealForGit { address: "https://forge.example".to_owned() };
+        for (item, headline) in [
+            ("Forge", "Give Git the password of \u{201c}Forge\u{201d} for forge.example?"),
+            ("https://forge.example", "Give Git a password for forge.example?"),
+        ] {
+            request.subject =
+                Subject::VaultField { item: item.to_owned(), field: "password".to_owned() };
+            let view = describe(&request);
+            assert_eq!(view.headline, headline);
+            assert_eq!(view.approve_label, "Allow");
+        }
     }
 
     #[test]

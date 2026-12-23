@@ -1526,9 +1526,10 @@ for. Nothing is matched as text, so `github.com.example.net` is not `github.com`
   (`https://ana@github.com/...`) or `credential.username`. Otherwise the helper answers
   nothing and lists the candidates.
 
-The release is approved as for `vault get`: `cli_gate` applies, the dialog can allow the
-program for a while, a re-prompt item asks for the master password, and a locked vault is
-unlocked by the same dialog. The audit log records it. `store` and `erase` do nothing, so a
+The release is approved as for `vault get`: `cli_gate` applies, a re-prompt item asks for the
+master password, and a locked vault is unlocked by the same dialog, which names Git, the item
+and the address. Unlike that of `vault get`, it offers no [allowance for a
+while](security.md#the-vault). The audit log records it. `store` and `erase` do nothing, so a
 token the server rejects has to be changed in the item. With no match, Git goes on to ask
 you as it would without a helper.
 
