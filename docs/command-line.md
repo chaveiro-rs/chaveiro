@@ -1852,7 +1852,7 @@ ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB... lapt
 ```
 
 The agent asks for the creation in its own dialog and nowhere else. With `--pin` the dialog
-asks for a PIN twice, and the TPM asks the agent for it at each signature; the PIN is typed
+asks for a PIN of at least 6 characters twice, and the TPM asks the agent for it at each signature; the PIN is typed
 there, never on the command line or in the configuration file, and nothing can read it back.
 **Each wrong PIN counts toward the TPM's own lockout**, which blocks the PINs of every
 program on the computer for a while: the dialog warns of it when the key is made.
