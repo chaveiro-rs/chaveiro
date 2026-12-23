@@ -4,16 +4,20 @@
 
 #![allow(unsafe_code)]
 
+use std::fs::{File, OpenOptions};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::{fs, io, ptr};
 
+use windows_sys::Win32::Foundation::GENERIC_WRITE;
 use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW, WRITE_DAC,
 };
 
 use super::backup_beside;
-use crate::win32::last_error;
+use crate::win32::{CurrentUser, SecurityDescriptor, last_error};
 
 /// Moves `from` to `to`, keeping the identity of a file already at `to`.
 ///
@@ -66,7 +70,7 @@ pub(crate) fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
 /// `FlushFileBuffers` needs a handle with write access, so the file is opened for writing;
 /// nothing is written to it. The moves above are written through and need no flush.
 pub(crate) fn flush_replacement(path: &Path) -> io::Result<()> {
-    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+    OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
 /// Moves `from` to `to`, replacing what is there, and returns once the move is on disk.
@@ -100,6 +104,19 @@ fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// Asks for the right to change the new file's access list along with writing it.
+pub(super) fn open_to_restrict(options: &mut OpenOptions) {
+    options.access_mode(GENERIC_WRITE | WRITE_DAC);
+}
+
+/// Replaces the inherited access list of `file` with full access for the current user and
+/// nobody else.
+pub(super) fn restrict_to_user(file: &File) -> io::Result<()> {
+    let sid = CurrentUser::query()?.sid_string()?;
+    SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{sid})"))?
+        .apply("the new file", file.as_raw_handle())
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -114,7 +131,7 @@ mod tests {
     use super::*;
     use crate::config_file::ConfigFile;
     use crate::scratch_directory::ScratchDirectory;
-    use crate::win32::{CurrentUser, LocalAllocation, from_wide_nul};
+    use crate::win32::{LocalAllocation, from_wide_nul};
 
     /// The access list of the file at `path`, as SDDL.
     fn access_list_of(path: &Path) -> String {
@@ -138,6 +155,11 @@ mod tests {
             "(GetNamedSecurityInfoW): expected ERROR_SUCCESS | received: {status}"
         );
         let _free_descriptor = LocalAllocation(descriptor);
+        sddl_of(descriptor)
+    }
+
+    /// The access list of `descriptor`, as SDDL.
+    fn sddl_of(descriptor: PSECURITY_DESCRIPTOR) -> String {
         let mut text: *mut u16 = ptr::null_mut();
         // SAFETY: the descriptor is valid and `text` is a writable slot.
         let converted = unsafe {
@@ -312,5 +334,24 @@ mod tests {
 
         assert!(error.to_string().contains("ReplaceFileW"), "received: {error}");
         assert_eq!(fs::read_to_string(&to).unwrap(), "# old\n");
+    }
+
+    #[test]
+    fn a_private_file_admits_the_current_user_and_nobody_else() {
+        let scratch = ScratchDirectory::new("replace-private");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let path = scratch.path().join("export.json");
+
+        replace_file(&path, b"secret", &SystemSteps::private(), &mut |_| Ok(())).unwrap();
+
+        let user = CurrentUser::query().unwrap().sid_string().unwrap();
+        let expected = SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{user})")).unwrap();
+        let list = access_list_of(&path);
+        assert_eq!(fs::read(&path).unwrap(), b"secret");
+        assert_eq!(
+            list,
+            sddl_of(expected.as_raw()),
+            "(access list): expected full access for {user} alone"
+        );
     }
 }

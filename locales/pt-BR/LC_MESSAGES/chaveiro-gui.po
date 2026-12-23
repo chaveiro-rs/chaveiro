@@ -2348,6 +2348,9 @@ msgstr "Esvaziar a lixeira de {item}"
 msgid "Import {item}"
 msgstr "Importar {item}"
 
+msgid "Export to {item}"
+msgstr "Exportar para {item}"
+
 msgid "Create the database {item}"
 msgstr "Criar o banco de dados {item}"
 

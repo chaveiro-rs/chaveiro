@@ -319,6 +319,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
             | Command::VaultImport { .. }
+            | Command::VaultExport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
             | Command::VaultFolderRename { .. }
@@ -383,6 +384,17 @@ fn no_vault_to_save_over<S: Read + Write + Sync>(client: &mut Client<S>) -> Resu
         ));
     }
     Ok(())
+}
+
+/// What `chaveiro vault export` says while the agent's dialog is open.
+#[must_use]
+pub fn export_notice(unencrypted: bool) -> &'static str {
+    if unencrypted {
+        tr!("Approve the export in the chaveiro dialog.")
+    } else {
+        tr!("Approve the export in the chaveiro dialog, then choose a password for the file \
+             there.")
+    }
 }
 
 /// What `chaveiro vault keepass create` says while the agent's dialog is open.
@@ -1883,6 +1895,13 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultKeepassSettings { prompt: true }
         }
+        Command::VaultExport { file, format, unencrypted } => {
+            let file = absolute_file("vault export", file)?;
+            if the_dialog_asks(client, offers_terminal)? {
+                notice(export_notice(*unencrypted));
+            }
+            Request::VaultExport { file, format: *format, unencrypted: *unencrypted }
+        }
         Command::VaultKeepassCreate { path, key_file, save } => {
             // Before a database is made that could not be added.
             if *save {
@@ -2073,6 +2092,9 @@ pub fn execute<S: Read + Write + Sync>(
             tr!("The agent locked its keys and is stopping.\n").to_owned()
         }
         (Command::Gui, Response::WindowOpened { already }) => render::window_opened(already),
+        (Command::VaultExport { unencrypted, .. }, Response::VaultExport(report)) => {
+            printed(json, &report, |report| render::vault_exported(report, *unencrypted))
+        }
         (Command::VaultKeepassCreate { save: false, .. }, Response::KeepassCreated(created)) => {
             printed(json, &created, render::keepass_created)
         }
@@ -5989,9 +6011,9 @@ mod tests {
         let report = |logins, imported| {
             Response::VaultImport(chaveiro_proto::VaultImportReport {
                 vault: "default".into(),
-                counts: chaveiro_proto::ImportCounts {
+                counts: chaveiro_proto::TransferCounts {
                     logins,
-                    ..chaveiro_proto::ImportCounts::default()
+                    ..chaveiro_proto::TransferCounts::default()
                 },
                 imported,
                 ..chaveiro_proto::VaultImportReport::default()
@@ -6015,5 +6037,36 @@ mod tests {
         );
         assert!(nothing.unwrap().contains("Vault default"));
         assert_eq!(sent_for_nothing.lines().count(), 2, "{sent_for_nothing}");
+    }
+
+    #[test]
+    fn an_export_sends_an_absolute_path_and_prints_what_the_file_holds() {
+        let file = std::env::temp_dir().join("chaveiro-export-run.json");
+        let command = Command::VaultExport {
+            file: file.to_string_lossy().into_owned(),
+            format: chaveiro_proto::VaultExportFormat::BitwardenJson,
+            unencrypted: true,
+        };
+        let report = Response::VaultExport(chaveiro_proto::VaultExportReport {
+            vault: "default".into(),
+            file: "out.json".into(),
+            counts: chaveiro_proto::TransferCounts {
+                logins: 2,
+                ..chaveiro_proto::TransferCounts::default()
+            },
+            left_out: Vec::new(),
+        });
+
+        let (result, sent, notices) = converse(&command, &[report]);
+
+        assert_eq!(
+            result.unwrap(),
+            "Wrote 2 items of the vault default to out.json.\n  logins: 2\n\
+             The file is not encrypted: delete it once you have used it.\n"
+        );
+        assert!(
+            sent.contains("\"request\":\"vault-export\"") && sent.contains("\"unencrypted\":true")
+        );
+        assert_eq!(notices, [export_notice(true)]);
     }
 }

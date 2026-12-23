@@ -60,7 +60,7 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
         }
         TerminalDetail::ImportFile { file } => tr!("File: {file}", file = file),
         TerminalDetail::ImportCreates { counts } => {
-            let mut parts = crate::render::import_count_lines(counts);
+            let mut parts = crate::render::transfer_count_lines(counts);
             if counts.new_folders > 0 {
                 parts.push(tr!("new folders: {count}", count = counts.new_folders));
             }
@@ -69,9 +69,23 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
             }
             tr!("Creates: {parts}.", parts = parts.join(", "))
         }
-        TerminalDetail::ImportLeftOut { left } => tr!(
+        TerminalDetail::ExportFile { file, unencrypted: false } => {
+            tr!("File: {file} (encrypted)", file = file)
+        }
+        TerminalDetail::ExportFile { file, unencrypted: true } => tr!(
+            "File: {file} (NOT ENCRYPTED: anyone who reads it reads every secret in it)",
+            file = file
+        ),
+        TerminalDetail::ExportHolds { counts } => {
+            let mut parts = crate::render::transfer_count_lines(counts);
+            if counts.new_folders > 0 {
+                parts.push(tr!("folders: {count}", count = counts.new_folders));
+            }
+            tr!("Writes: {parts}.", parts = parts.join(", "))
+        }
+        TerminalDetail::TransferLeftOut { left } => tr!(
             "Not carried: {what} ({count}).",
-            what = crate::render::import_loss_words(left.what),
+            what = crate::render::transfer_loss_words(left.what),
             count = left.count
         ),
         TerminalDetail::MasterPasswordStays => tr!("The master password stays.").to_owned(),
@@ -406,19 +420,37 @@ mod tests {
             ),
             (TerminalDetail::ImportFile { file: own("/e.json") }, "Arquivo: /e.json"),
             (
+                TerminalDetail::ExportFile { file: own("/o.json"), unencrypted: false },
+                "Arquivo: /o.json (cifrado)",
+            ),
+            (
+                TerminalDetail::ExportFile { file: own("/o.json"), unencrypted: true },
+                "Arquivo: /o.json (NÃO CIFRADO: quem ler o arquivo lê todos os segredos nele)",
+            ),
+            (
+                TerminalDetail::ExportHolds {
+                    counts: chaveiro_proto::TransferCounts {
+                        notes: 1,
+                        new_folders: 2,
+                        ..chaveiro_proto::TransferCounts::default()
+                    },
+                },
+                "Grava: notas seguras: 1, pastas: 2.",
+            ),
+            (
                 TerminalDetail::ImportCreates {
-                    counts: chaveiro_proto::ImportCounts {
+                    counts: chaveiro_proto::TransferCounts {
                         logins: 2,
                         duplicates: 1,
-                        ..chaveiro_proto::ImportCounts::default()
+                        ..chaveiro_proto::TransferCounts::default()
                     },
                 },
                 "Cria: logins: 2, deixados de fora por já existir: 1.",
             ),
             (
-                TerminalDetail::ImportLeftOut {
-                    left: chaveiro_proto::ImportLeft {
-                        what: chaveiro_proto::ImportLoss::Passkeys,
+                TerminalDetail::TransferLeftOut {
+                    left: chaveiro_proto::TransferLeft {
+                        what: chaveiro_proto::TransferLoss::Passkeys,
                         count: 3,
                     },
                 },

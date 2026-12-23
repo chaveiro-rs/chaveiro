@@ -948,36 +948,61 @@ pub enum Action {
         /// The file the items are read from.
         file: String,
         /// What is created.
-        counts: ImportCounts,
+        counts: TransferCounts,
         /// What the vault does not get.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        left_out: Vec<ImportLeft>,
+        left_out: Vec<TransferLeft>,
     },
+    /// Write the items of the vault to a file. The subject names the vault as a whole. The
+    /// prompter lists the counts and what the file does not get, never a value, and warns
+    /// when the file is not encrypted.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ExportItems {
+        /// The file written.
+        file: String,
+        /// Whether anyone who can read the file can read every secret in it.
+        unencrypted: bool,
+        /// What the file holds.
+        counts: TransferCounts,
+        /// What the file does not get.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<TransferLeft>,
+    },
+    /// Choose the password that protects the export file in the subject, approved by
+    /// [`Action::ExportItems`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ExportPassword,
 }
 
-/// What an [`Action::ImportItems`] would create, counted.
+/// What an [`Action::ImportItems`] would create, or an [`Action::ExportItems`] writes,
+/// counted.
 ///
 /// Added in version 1 of the contract without a change of number.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct ImportCounts {
-    /// New logins.
+pub struct TransferCounts {
+    /// Logins.
     pub logins: u32,
-    /// New secure notes.
+    /// Secure notes.
     pub notes: u32,
-    /// New cards.
+    /// Cards.
     pub cards: u32,
-    /// New identities.
+    /// Identities.
     pub identities: u32,
-    /// New SSH key items.
+    /// SSH key items.
     pub ssh_keys: u32,
-    /// Folders the vault does not have yet.
+    /// Folders an import makes, because the vault does not have them yet, or an export
+    /// writes.
     pub new_folders: u32,
     /// Items left out because the vault has them already.
     pub duplicates: u32,
 }
 
-impl ImportCounts {
+impl TransferCounts {
     /// How many items are created.
     #[must_use]
     pub const fn items(&self) -> u32 {
@@ -989,10 +1014,10 @@ impl ImportCounts {
     }
 }
 
-/// Something of an imported file the vault does not get.
+/// Something an import or an export does not carry over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ImportLoss {
+pub enum TransferLoss {
     /// Attached files.
     Attachments,
     /// Passkeys of a login.
@@ -1023,17 +1048,19 @@ pub enum ImportLoss {
     Refused,
     /// The `chaveiro.*` settings of an SSH key that would ask for less than the default.
     LooserPolicy,
+    /// An item of an organization, which an export leaves out.
+    OrganizationItem,
     /// A kind from a newer daemon.
     #[serde(other)]
     Other,
 }
 
-/// How many items, or columns, one [`ImportLoss`] touches.
+/// How many items, or columns, one [`TransferLoss`] touches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct ImportLeft {
+pub struct TransferLeft {
     /// What is lost.
-    pub what: ImportLoss,
+    pub what: TransferLoss,
     /// How many items or columns it touches.
     pub count: u32,
 }

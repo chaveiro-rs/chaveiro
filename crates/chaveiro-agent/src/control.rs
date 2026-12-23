@@ -54,6 +54,7 @@ use crate::terminal::{Connection, ConnectionTerminal};
 use crate::tpm_keys;
 use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
+use crate::vault::transfer::export::{self, ExportRequest};
 use crate::vault::transfer::import::{self, ImportRequest};
 use crate::vault::write::{Changes, NewItem};
 use crate::vault::{
@@ -325,6 +326,10 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         }
         Request::VaultApproveSource => {
             answer(approve_source::approve(state, caller), Response::VaultSourceApproved)
+        }
+        Request::VaultExport { file, format, unencrypted } => {
+            let request = ExportRequest { file, format: *format, unencrypted: *unencrypted };
+            answer(export::export(state, caller, request), Response::VaultExport)
         }
         Request::VaultImport { file, format, columns, duplicates, dry_run, prompt } => {
             let request = ImportRequest {

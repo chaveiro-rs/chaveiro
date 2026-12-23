@@ -191,6 +191,9 @@ chaveiro vault move <item> --to <vault>
                              --into, merge it into an item there instead
 chaveiro vault restore <item>
                              Bring an item back from the trash
+chaveiro vault export <file> [--format bitwarden-json|keepass] [--unencrypted]
+                             Write the items to a new file; the agent asks for the master
+                             password, see below
 chaveiro vault import <file> [--format bitwarden-json|csv] [--column <field=header>] [--duplicates] [--dry-run]
                              Add the items of a Bitwarden JSON export or a CSV file,
                              approved once; see below
@@ -265,7 +268,7 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault import`, `vault restore`,
+`ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault import`, `vault export`, `vault restore`,
 `vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
@@ -1857,6 +1860,44 @@ answer unknown. In both cases run `chaveiro vault sync` and then the same import
 what arrived is left out, and the rest is added.
 
 An export holds your secrets in a file. Delete it once imported.
+
+#### Exporting items
+
+`chaveiro vault export <file>` writes the items of the vault `--vault` names (or the default
+one), which must be unlocked, to a new file. A `.json` name makes a Bitwarden JSON export
+protected with a password, and a `.kdbx` name a new KeePass database; `--format
+bitwarden-json|keepass` says it for a file named otherwise. The file is private to your
+user, and an existing file is never replaced.
+
+The agent's dialog shows the file, the count of each kind and what the file does not get,
+and asks for the master password, whatever `cli_gate` says. It then asks for the password
+of the file, twice. Neither is read by `chaveiro`, so neither is in its arguments.
+
+```console
+$ chaveiro vault export vault.json
+Approve the export in the chaveiro dialog, then choose a password for the file there.
+Wrote 3 items of the vault default to /home/ana/vault.json.
+  logins: 2
+  SSH keys: 1
+```
+
+A protected export is opened by `vault import` and by the official clients, under a key
+derived from the file's password (PBKDF2-SHA256, 600 000 iterations). `--unencrypted` writes
+the JSON in plain text instead: the dialog warns, starts on Deny, and every password, key
+and card is readable to whoever and whatever can read the file. Use it only for a program
+that reads nothing else, and delete the file afterwards.
+
+As the official clients do, an export holds your own items outside the trash, the ones with
+the master password re-prompt among them, with the re-prompt kept in a JSON export.
+Organization items stay out: they belong to the organization, and this also keeps out the
+passwords a collection hides from you. Also not carried: attachments, passkeys, password
+history, and items of a kind chaveiro does not read. A KeePass database also loses the
+re-prompt, favorites, URI match types and linked custom fields, keeps checkbox fields as
+text, and leaves out an entry holding a field reference (`{REF:...}`).
+
+`chaveiro vault import` of the file into an empty vault gives back the items as they were,
+except for what is listed above. A folder or a sync client that copies files elsewhere
+copies an export too.
 
 ### Secrets from standard input
 

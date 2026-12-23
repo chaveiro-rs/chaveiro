@@ -2461,6 +2461,10 @@ fn write_question_for(gate: Gate, action: &prompt::Action) -> (prompt::Ask, &'st
     {
         return (prompt::Ask::MasterPassword, "master-password");
     }
+    // Every secret of the vault leaves it: a click is never enough.
+    if matches!(action, prompt::Action::ExportItems { .. }) {
+        return (prompt::Ask::MasterPassword, "master-password");
+    }
     // A new SSH key is served to every program that asks the agent: a click is not enough
     // to add keys from a file.
     if let prompt::Action::ImportItems { counts, .. } = action

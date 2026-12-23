@@ -103,10 +103,10 @@ pub use chaveiro_core::explanation::Explanation;
 /// Where a key is stored and what a Secure Enclave key asks of the person are written the
 /// same way on both channels: one definition each, the prompt contract's.
 pub use chaveiro_prompt_proto::{EnclaveAccess as SshEnclaveAccess, KeySource as SshKeySource};
+pub use chaveiro_prompt_proto::{ItemPart, Rejection};
 /// The part of an item a merge names and the reason an answer was refused travel as the
 /// prompt contract has them: values with no secret, for a client to word.
-pub use chaveiro_prompt_proto::{ImportCounts, ImportLeft, ImportLoss};
-pub use chaveiro_prompt_proto::{ItemPart, Rejection};
+pub use chaveiro_prompt_proto::{TransferCounts, TransferLeft, TransferLoss};
 pub use terminal_detail::{TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
 
 use std::fmt;
@@ -575,6 +575,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_false")]
         prompt: bool,
     },
+    /// Writes the items of the vault to a new file, private to the user; an existing file
+    /// is never replaced. Organization items and items in the trash are left out. The
+    /// daemon asks for the master password, and then, unless `unencrypted`, for the
+    /// password of the file. Answered with [`Response::VaultExport`].
+    VaultExport {
+        /// The absolute path of the file to make.
+        file: String,
+        /// What kind of file.
+        format: VaultExportFormat,
+        /// Write a Bitwarden JSON export that is not encrypted.
+        #[serde(default, skip_serializing_if = "is_false")]
+        unencrypted: bool,
+    },
     /// Moves an item of the vault the request names (see [`Client::name_vault`]) to the
     /// vault `to`, as a new item there. Both vaults have to be unlocked and written. The
     /// daemon reads the item, its secrets included, and writes it itself: no client ever
@@ -901,6 +914,7 @@ requests! {
     VaultSetup => "vault-setup", Agent;
     VaultKeepassChangeKey => "vault-keepass-change-key", Vault;
     VaultImport => "vault-import", Vault;
+    VaultExport => "vault-export", Vault;
     VaultMove => "vault-move", Vault;
     VaultMergePreview => "vault-merge-preview", Vault;
     VaultFolders => "vault-folders", Vault;
@@ -999,6 +1013,7 @@ impl Request {
             | Self::VaultRestore { .. }
             | Self::VaultMove { .. }
             | Self::VaultImport { .. }
+            | Self::VaultExport { .. }
             | Self::VaultFolderRename { .. }
             | Self::VaultFolderMove { .. }
             | Self::VaultFolderRemove { .. }
@@ -1185,6 +1200,8 @@ pub enum Response {
     VaultSshKeyCreated(VaultSshKeyCreated),
     /// Answer to [`Request::VaultImport`].
     VaultImport(VaultImportReport),
+    /// Answer to [`Request::VaultExport`]: the file is written.
+    VaultExport(VaultExportReport),
     /// Answer to [`Request::VaultMove`]: the item is in the other vault, and the original
     /// left its own.
     VaultMoved(VaultMoved),
@@ -2897,6 +2914,31 @@ pub struct VaultWritten {
     pub deleted_for_good: bool,
 }
 
+/// What [`Request::VaultExport`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VaultExportFormat {
+    /// A Bitwarden JSON export, protected with a password unless the request says
+    /// otherwise.
+    BitwardenJson,
+    /// A new KeePass database.
+    Keepass,
+}
+
+/// Answer to [`Request::VaultExport`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultExportReport {
+    /// The vault, by its name in the configuration.
+    pub vault: String,
+    /// The file written.
+    pub file: String,
+    /// What it holds.
+    pub counts: TransferCounts,
+    /// What it does not get.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<VaultTransferOmission>,
+}
+
 /// How [`Request::VaultImport`] reads its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2918,16 +2960,16 @@ pub struct VaultImportColumn {
 }
 
 /// The most names one list of a [`VaultImportReport`] holds; the counts are whole.
-pub const MAX_IMPORT_NAMES: usize = 50;
+pub const MAX_TRANSFER_NAMES: usize = 50;
 
 /// What a [`VaultImportReport`] leaves out, with the items or columns it touches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VaultImportOmission {
+pub struct VaultTransferOmission {
     /// What is lost.
-    pub what: ImportLoss,
+    pub what: TransferLoss,
     /// How many items or columns.
     pub count: u32,
-    /// Their names, at most [`MAX_IMPORT_NAMES`]. Never a value.
+    /// Their names, at most [`MAX_TRANSFER_NAMES`]. Never a value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
 }
@@ -2939,16 +2981,16 @@ pub struct VaultImportReport {
     pub vault: String,
     /// What is created.
     #[serde(default)]
-    pub counts: ImportCounts,
-    /// The folders made, at most [`MAX_IMPORT_NAMES`].
+    pub counts: TransferCounts,
+    /// The folders made, at most [`MAX_TRANSFER_NAMES`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
-    /// The names of the items the vault has already, at most [`MAX_IMPORT_NAMES`].
+    /// The names of the items the vault has already, at most [`MAX_TRANSFER_NAMES`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duplicates: Vec<String>,
     /// What the vault does not get.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub left_out: Vec<VaultImportOmission>,
+    pub left_out: Vec<VaultTransferOmission>,
     /// The items were written.
     #[serde(default, skip_serializing_if = "is_false")]
     pub imported: bool,
@@ -4002,6 +4044,8 @@ pub enum TerminalAction {
     /// Read the protected export file in the subject. A client older than it reads
     /// [`TerminalAction::Other`].
     OpenImport,
+    /// Write the items of a vault to a file.
+    Export,
     /// Change settings of the KeePass database in the subject; the ask's details list each
     /// with its value before and after. A client older than it reads
     /// [`TerminalAction::Other`].
@@ -4898,6 +4942,11 @@ mod tests {
                 key_file: None,
                 remove_key_file: true,
                 keep_password: false,
+            },
+            Request::VaultExport {
+                file: "/home/ana/export.json".into(),
+                format: VaultExportFormat::BitwardenJson,
+                unencrypted: true,
             },
             Request::VaultImport {
                 file: "/home/ana/logins.csv".into(),
@@ -7754,6 +7803,7 @@ mod tests {
             ("vault-setup", Agent),
             ("vault-keepass-change-key", Vault),
             ("vault-import", Vault),
+            ("vault-export", Vault),
             ("vault-move", Vault),
             ("vault-merge-preview", Vault),
             ("vault-folders", Vault),
@@ -8114,6 +8164,7 @@ mod tests {
                 | "vault-setup"
                 | "vault-keepass-change-key"
                 | "vault-keepass-settings-set" => AnswerWait::OnPerson,
+                "vault-export" => AnswerWait::OnPerson,
                 "vault-import" => match request {
                     Request::VaultImport { dry_run: true, prompt: false, .. } => {
                         AnswerWait::Within(QUICK_ANSWER_WAIT)
