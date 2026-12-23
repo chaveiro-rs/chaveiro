@@ -219,8 +219,18 @@ mod tests {
         let child = KilledOnDrop(child);
         let link = PathBuf::from(format!("/proc/{}/exe", child.0.id()));
         // The link names the copy only while the child runs it: a child that exited, or one
-        // still running something else, would make the checks below say nothing.
-        let target = fs::read_link(&link);
+        // still running something else, would make the checks below say nothing. `spawn` may
+        // return just before the kernel switches the child to its new program, while the link
+        // still names this test binary, so the link is given time to change.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let target = loop {
+            let target = fs::read_link(&link);
+            let arrived = target.as_ref().is_ok_and(|target| *target == resolved);
+            if arrived || std::time::Instant::now() > deadline {
+                break target;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert!(
             target.as_ref().is_ok_and(|target| *target == resolved),
             "(link of the running copy): expected {} | received: {target:?}",
