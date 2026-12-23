@@ -301,6 +301,37 @@ fn token_error(status: u16, headers: &[(&str, &str)], body: &str, grant: &str) -
 }
 
 #[test]
+fn a_password_refused_for_single_sign_on_is_recognised_on_both_server_kinds() {
+    let refusal = |message: &str, argument: Option<&str>| ApiError::SsoRequired {
+        status: 400,
+        message: message.to_owned(),
+        argument: argument.map(str::to_owned),
+    };
+    let vaultwarden = r#"{"error":"","error_description":"","message":"SSO sign-in is required","ErrorModel":{"Message":"SSO sign-in is required","Object":"error"},"Object":"error"}"#;
+    assert_eq!(
+        token_error(400, &[], vaultwarden, "password"),
+        refusal("SSO sign-in is required", None)
+    );
+    let official = |identifier: &str| {
+        format!(
+            r#"{{"error":"invalid_grant","error_description":"Sso authentication is required.","ErrorModel":{{"Message":"Sso authentication is required.","Object":"error"}}{identifier}}}"#
+        )
+    };
+    for (identifier, argument) in [
+        (r#","SsoOrganizationIdentifier":"acme-corp""#, "acme-corp"),
+        ("", "<identifier>"),
+        (r#","SsoOrganizationIdentifier":"a; rm -rf ~""#, "<identifier>"),
+        (r#","SsoOrganizationIdentifier":"--api-key""#, "<identifier>"),
+    ] {
+        assert_eq!(
+            token_error(400, &[], &official(identifier), "password"),
+            refusal("Sso authentication is required.", Some(argument)),
+            "(identifier): received: {identifier}"
+        );
+    }
+}
+
+#[test]
 fn wrong_credentials_are_recognised_on_both_server_kinds() {
     let vaultwarden = r#"{"error":"","error_description":"","message":"Username or password is incorrect. Try again","ErrorModel":{"Message":"Username or password is incorrect. Try again","Object":"error"},"Object":"error"}"#;
     assert_eq!(token_error(400, &[], vaultwarden, "password"), ApiError::WrongCredentials);

@@ -134,6 +134,16 @@ pub enum ApiError {
         /// The server's message.
         message: String,
     },
+    /// The account has to log in with single sign-on, so the password was refused.
+    SsoRequired {
+        /// HTTP status.
+        status: u16,
+        /// The server's message.
+        message: String,
+        /// What `vault login --sso` needs after it here: nothing, the organization's
+        /// identifier, or `<identifier>` when the server needs one and named none.
+        argument: Option<String>,
+    },
     /// Prelogin offered KDF settings below the accepted minimum. Nothing was derived or
     /// sent: a cheap KDF would make the password hash sent next cheap to brute-force.
     KdfBelowMinimum(KdfShortfall),
@@ -237,7 +247,7 @@ impl fmt::Display for ApiError {
             Self::Timeout => {
                 f.write_str("(server connection): expected an answer in time | received: a timeout")
             }
-            Self::Rejected { status, message } => {
+            Self::Rejected { status, message } | Self::SsoRequired { status, message, .. } => {
                 write!(f, "(server): expected success | received: HTTP {status}: {message}")
             }
             Self::KdfBelowMinimum(shortfall) => write!(

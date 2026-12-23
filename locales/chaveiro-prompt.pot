@@ -2252,3 +2252,7 @@ msgstr ""
 #: shared/dialog-and-cli/rejection.rs
 msgid "The TPM did not unlock: the PIN was wrong."
 msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
+msgstr ""

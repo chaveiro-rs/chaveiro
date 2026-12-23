@@ -9,7 +9,7 @@ use chaveiro_i18n::tr;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, CERTIFICATE_EXPIRY_WARNING_SECONDS, ControlError,
     ErrorCode, SshKey, SshKeyCertificateState, SshKeySource, SshKeyState, VaultItemType,
-    VaultQuickUnlock, local_time_words, utc_time_words,
+    VaultQuickUnlock, local_time_words, sso_login_command, utc_time_words,
 };
 
 use crate::daemon::DaemonError;
@@ -294,6 +294,17 @@ pub fn refusal_words(doing: &str, error: &DaemonError) -> String {
             "Could not {doing}: the agent is older than this window. Restart it: `chaveiro stop`, then start `chaveiro-agent`.",
             doing = doing
         ),
+        DaemonError::Refused(ControlError { message, reason, .. })
+            if sso_login_command(reason.as_deref()).is_some() =>
+        {
+            tr!(
+                "Could not {doing}: {message}\nThis account signs in with single sign-on, which \
+                 this window has no button for. Run `{command}` in a terminal.",
+                doing = doing,
+                message = message,
+                command = sso_login_command(reason.as_deref()).unwrap_or_default()
+            )
+        }
         DaemonError::Refused(ControlError { message, .. })
         | DaemonError::NoAnswer(message)
         | DaemonError::Failed(message)
@@ -1773,6 +1784,14 @@ mod tests {
         assert!(
             refusal_words("log in", &refused(ErrorCode::KdfChanged, "(server KDF): weaker"))
                 .contains("--accept-kdf-change")
+        );
+        let sso_required = DaemonError::Refused(
+            ControlError::new(ErrorCode::Failed, "SSO sign-in is required")
+                .with_reason(chaveiro_proto::sso_required_reason(None)),
+        );
+        assert!(
+            refusal_words("log in", &sso_required)
+                .contains("Run `chaveiro vault login --sso` in a terminal.")
         );
         assert!(
             refusal_words("sync", &refused(ErrorCode::UnknownRequest, "x"))

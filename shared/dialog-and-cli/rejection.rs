@@ -61,6 +61,10 @@ pub(crate) fn rejection_words(rejection: &Rejection) -> Option<String> {
         }
         Rejection::PinTooShort => tr!("A PIN needs at least 6 characters.").to_owned(),
         Rejection::TpmPinWrong => tr!("The TPM did not unlock: the PIN was wrong.").to_owned(),
+        Rejection::SingleSignOnRequired => tr!(
+            "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
+        )
+        .to_owned(),
         Rejection::Other => return None,
     })
 }

@@ -20,7 +20,7 @@ use chaveiro_proto::{
     TerminalAnswer, TerminalAsk, VaultCard, VaultCardChanges, VaultCredential,
     VaultCredentialQuery, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
     VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey, VaultQuickUnlock,
-    VaultRunField, VaultState, capability,
+    VaultRunField, VaultState, capability, sso_login_command,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -42,6 +42,13 @@ pub enum Failure {
     Call(CallError),
     /// A login met key derivation settings the daemon refuses unless told otherwise.
     KdfChanged(ControlError),
+    /// A password login of an account that has to use single sign-on.
+    SsoRequired {
+        /// What the agent answered, with the server's words.
+        refusal: ControlError,
+        /// The command that logs the account in.
+        command: String,
+    },
     /// The daemon does not know the request: it is older than this program.
     OlderAgent(ControlError),
     /// The daemon answered with a response of another kind than the request's.
@@ -90,6 +97,11 @@ impl fmt::Display for Failure {
                  --accept-kdf-change`; if you did not, the server may not be the one you think \
                  it is.",
                 refusal = refusal
+            )),
+            Self::SsoRequired { refusal, command } => f.write_str(&tr!(
+                "{refusal}\nThis account signs in with single sign-on. Run `{command}`.",
+                refusal = refusal,
+                command = command
             )),
             Self::OlderAgent(refusal) => f.write_str(&tr!(
                 "{refusal}\nThe agent is older than this chaveiro. Restart it to use this \
@@ -838,6 +850,10 @@ fn send<S: Read + Write + Sync>(
         CallError::Refused(refusal) if refusal.code == ErrorCode::UnknownRequest => {
             Failure::OlderAgent(refusal)
         }
+        CallError::Refused(refusal) => match sso_login_command(refusal.reason.as_deref()) {
+            Some(command) => Failure::SsoRequired { refusal, command },
+            None => Failure::Call(CallError::Refused(refusal)),
+        },
         other => Failure::Call(other),
     })
 }
@@ -3798,6 +3814,22 @@ mod tests {
         let (result, _, notices) = converse(&login(Some("bob@example.com")), &[unlocked, other]);
         assert_eq!(result.unwrap_err().to_string(), "log out first");
         assert!(notices.is_empty(), "received: {notices:?}");
+    }
+
+    #[test]
+    fn a_login_refused_for_single_sign_on_names_the_command() {
+        let logged_out = Response::Vault(sample_vault(VaultState::LoggedOut));
+        let refused = Response::Error(
+            ControlError::new(ErrorCode::Failed, "(vault login): SSO sign-in is required")
+                .with_reason(chaveiro_proto::sso_required_reason(Some("acme"))),
+        );
+        let login = Command::VaultLogin { email: None, accept_kdf_change: false };
+        let (result, _, _) = converse(&login, &[logged_out, refused]);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "(vault login): SSO sign-in is required\nThis account signs in with single sign-on. \
+             Run `chaveiro vault login --sso acme`."
+        );
     }
 
     #[test]

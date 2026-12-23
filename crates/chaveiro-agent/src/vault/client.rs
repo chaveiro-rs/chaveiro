@@ -1144,6 +1144,9 @@ fn login_error(error: &AccountError) -> LoginError {
             LoginError::CodeRequired(CodeRequest::NewDevice)
         }
         AccountError::Api(ApiError::TwoFactorCodeRejected) => LoginError::WrongCode,
+        AccountError::Api(ApiError::SsoRequired { argument, .. }) => {
+            LoginError::SsoRequired { reason: error.to_string(), argument: argument.clone() }
+        }
         // All three are answered the same way: a login that accepts the server's settings.
         AccountError::KdfDowngrade { .. }
         | AccountError::KdfAlgorithmChanged { .. }
@@ -1690,6 +1693,18 @@ mod tests {
         let api = |error| login_error(&AccountError::Api(error));
         assert_eq!(api(ApiError::WrongCredentials), LoginError::WrongCredentials);
         assert_eq!(api(ApiError::TwoFactorCodeRejected), LoginError::WrongCode);
+        assert_eq!(
+            api(ApiError::SsoRequired {
+                status: 400,
+                message: "SSO sign-in is required".into(),
+                argument: None,
+            }),
+            LoginError::SsoRequired {
+                reason: "(server): expected success | received: HTTP 400: SSO sign-in is required"
+                    .into(),
+                argument: None,
+            }
+        );
         assert_eq!(
             api(ApiError::NewDeviceVerificationRequired),
             LoginError::CodeRequired(CodeRequest::NewDevice)

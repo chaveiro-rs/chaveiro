@@ -1699,3 +1699,6 @@ msgstr "O PIN precisa de pelo menos 6 caracteres."
 
 msgid "The TPM did not unlock: the PIN was wrong."
 msgstr "O TPM não desbloqueou: o PIN estava errado."
+
+msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
+msgstr "Esta conta precisa usar o login único (SSO). Feche esta janela e execute `chaveiro vault login --sso`, com o identificador da sua organização se o servidor precisar."
