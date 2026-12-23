@@ -351,6 +351,16 @@ pub enum Request {
         #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
         prompt: bool,
     },
+    /// Fields of vault items for one program the client is about to start with them in its
+    /// environment. The fields are released all together or not at all: one dialog names
+    /// the program and each field, and approves the secret ones as `[vault].cli_gate` says.
+    /// An item with the master password re-prompt asks for the password.
+    VaultRun {
+        /// The program's file, for the dialog and the audit log.
+        program: String,
+        /// What it is to get.
+        fields: Vec<VaultRunField>,
+    },
     /// One field of one item. A secret field is released as `[vault].cli_gate` says; a
     /// locked vault asks for the master password instead, and typing it is the approval.
     VaultGet {
@@ -823,6 +833,7 @@ requests! {
     VaultQuickUnlockDisable => "vault-quick-unlock-disable", Vault;
     VaultItems => "vault-items", Vault;
     VaultGet => "vault-get", Vault;
+    VaultRun => "vault-run", Vault;
     VaultCreateLogin => "vault-create-login", Vault;
     VaultEditLogin => "vault-edit-login", Vault;
     VaultTrash => "vault-trash", Vault;
@@ -916,6 +927,7 @@ impl Request {
             | Self::VaultHistoryPassword { prompt: true, .. }
             | Self::VaultKeepassSettings { prompt: true }
             | Self::VaultGet { prompt: true, .. }
+            | Self::VaultRun { .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
             | Self::VaultEditLogin { .. }
@@ -1102,6 +1114,11 @@ pub enum Response {
     },
     /// Answer to [`Request::VaultGet`].
     VaultField(VaultFieldValue),
+    /// Answer to [`Request::VaultRun`].
+    VaultRun {
+        /// The values, in the order they were asked for.
+        fields: Vec<VaultFieldValue>,
+    },
     /// Answer to [`Request::VaultCreateLogin`], [`Request::VaultEditLogin`] and
     /// [`Request::VaultTrash`]: the server took the write.
     VaultWritten(VaultWritten),
@@ -2202,6 +2219,20 @@ pub enum VaultItemType {
     /// A kind this version does not know.
     #[serde(other)]
     Other,
+}
+
+/// The most fields one [`Request::VaultRun`] may name: more would not be read in a dialog.
+pub const MAX_RUN_FIELDS: usize = 32;
+
+/// One field a [`Request::VaultRun`] asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRunField {
+    /// The item, named as [`Request::VaultGet`] names one.
+    pub item: String,
+    /// The field, named as [`Request::VaultGet`] names one.
+    pub field: String,
+    /// The environment variable the program gets the value in, for the dialog.
+    pub variable: String,
 }
 
 /// One field of an item, as [`Request::VaultGet`] released it.
@@ -3813,6 +3844,8 @@ pub enum TerminalAction {
     /// with its value before and after. A client older than it reads
     /// [`TerminalAction::Other`].
     ChangeSettings,
+    /// Start the program in the subject with vault fields in its environment.
+    Run,
     /// An action from a newer daemon.
     #[serde(other)]
     Other,
@@ -3860,6 +3893,13 @@ pub enum TerminalSubject {
     VaultFolder {
         /// The folder's path, with `/` between the names of its groups.
         folder: String,
+    },
+    /// A program that is to get vault fields, for [`TerminalAction::Run`].
+    Program {
+        /// The program's file.
+        program: String,
+        /// What it gets, one `VARIABLE: field of item` line each.
+        fields: Vec<String>,
     },
     /// A subject from a newer daemon.
     #[serde(other)]
@@ -4628,6 +4668,14 @@ mod tests {
             Request::VaultItems { search: None, prompt: false },
             Request::VaultGet { item: "GitHub".into(), field: "totp".into(), prompt: true },
             Request::VaultGet { item: "GitHub".into(), field: "totp".into(), prompt: false },
+            Request::VaultRun {
+                program: "/usr/bin/gh".into(),
+                fields: vec![VaultRunField {
+                    item: "GitHub".into(),
+                    field: "password".into(),
+                    variable: "GH_TOKEN".into(),
+                }],
+            },
             Request::VaultCreateLogin { login: sample_login() },
             Request::VaultCreateLogin {
                 login: VaultLogin { name: "Bare".into(), ..VaultLogin::default() },
@@ -7486,6 +7534,7 @@ mod tests {
             ("vault-quick-unlock-disable", Vault),
             ("vault-items", Vault),
             ("vault-get", Vault),
+            ("vault-run", Vault),
             ("vault-create-login", Vault),
             ("vault-edit-login", Vault),
             ("vault-trash", Vault),
@@ -7834,6 +7883,7 @@ mod tests {
                 | "vault-unlock"
                 | "vault-quick-unlock-enable"
                 | "vault-login"
+                | "vault-run"
                 | "vault-login-api-key"
                 | "vault-create-login"
                 | "vault-edit-login"

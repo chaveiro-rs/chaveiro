@@ -827,7 +827,7 @@ window do, once it has understood the command line: the master password or a pas
 typed in the terminal, the key `ssh import` decrypts here, the password `vault generate`
 makes and the fields `vault get` releases pass through it. These are `ssh unlock`,
 `ssh new`, `ssh import`, and `vault` with `unlock`, `login`, `list`, `get`, `add`, `edit`,
-`rm`, `restore` or `generate`. No core dump is written (on Windows, a crash report leaves
+`rm`, `restore` or `generate`, and `run`. No core dump is written (on Windows, a crash report leaves
 out the heap), and on Linux your other programs can
 neither trace the process nor read `/proc/<pid>/mem`; on Windows an access list on the
 process and its threads lets them only query, wait for and end it. The buffers that
@@ -875,6 +875,22 @@ is a Windows console, it is read as UTF-16 and decoded one line at a time into w
 buffers, so a character typed there reaches the agent as typed, not in the console's code
 page.
 `--field name=value` and the other fields that are not secrets still take their value.
+
+`chaveiro run` puts fields into the environment of a program it starts. One approval names
+the program and every field; after it the values are the program's, which can write them
+anywhere and passes them to its own children, and on Linux your other programs can read
+them in `/proc/<pid>/environ`. The program's name in the dialog and the audit log is what
+the command sends: a program of yours that talks to the agent itself can claim another
+one, and gets no more than it could read with `vault get`. Read the process line of the
+dialog as for any request. The variables that change which code a program loads or which
+command it runs (`PATH`, `LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`,
+`GIT_SSH_COMMAND`, `GIT_CONFIG_*`, `EDITOR`, `PAGER` and others) are refused, because a vault item can be written by another device or an organization. The
+list cannot cover every program's own variables, so name a variable your program treats as
+data. `run` leaves what the program would inherit alone: unlike the other commands it
+does not turn off core dumps or new privileges on Linux and macOS. `chaveiro` wipes the
+values it holds once the program has its environment, but not the copies the Rust
+standard library makes to build it; on Linux and macOS the program replaces the process,
+and on Windows those copies stay in the hardened process until the program ends.
 
 One thing stays open. On Linux a process that is not dumpable hides its `/proc/<pid>/exe`
 and working directory from the rest of your programs, the agent included: the dialog and

@@ -92,6 +92,9 @@ msgstr "Os itens do cofre, sem os segredos; com --trash, os itens da\nlixeira"
 msgid "Print one field of an item: password unless named. A secret\nfield is printed to a pipe or a file, and to a terminal only\nwith --show; --copy puts it on the clipboard instead"
 msgstr "Imprime um campo de um item: a senha, a menos que se nomeie outro. Um\ncampo secreto é impresso em um pipe ou arquivo, e em um terminal só\ncom --show; --copy o põe na área de transferência"
 
+msgid "Start a program with vault fields in its environment; the agent\nnames the program and every field, and asks once. --env repeats,\nand --env-file reads NAME=<item>/<field> lines from a file"
+msgstr "Inicia um programa com campos do cofre no ambiente dele; o agente\ndiz o programa e cada campo e pergunta uma vez. --env se repete,\ne --env-file lê linhas NAME=<item>/<campo> de um arquivo"
+
 msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
 msgstr "Salva um novo login; o agente pede que você aprove. A senha é\ndigitada aqui sem eco, a menos que seja lida por --secrets-stdin ou\n--password-stdin, ou gerada por --generate. Com --type, uma nota\nsegura, cartão ou identidade"
 
@@ -1275,6 +1278,9 @@ msgstr "POR"
 msgid "{purpose} at {host}"
 msgstr "{purpose} em {host}"
 
+msgid "{purpose} for {program}"
+msgstr "{purpose} para {program}"
+
 msgid "\nno-prompter: no dialog could open. A key file: `chaveiro ssh unlock <key>` asks for the passphrase in a terminal; a key with gate = \"none\" then signs unattended. A key of the vault: `chaveiro vault unlock` asks for the master password in a terminal; a key whose item says `chaveiro.gate` = `none` then signs unattended.\n"
 msgstr "\nno-prompter: nenhum diálogo pôde abrir. Uma chave em arquivo: `chaveiro ssh unlock <key>` pede a frase secreta em um terminal; uma chave com gate = \"none\" então assina sem supervisão. Uma chave do cofre: `chaveiro vault unlock` pede a senha mestra em um terminal; uma chave cujo item diz `chaveiro.gate` = `none` então assina sem supervisão.\n"
 
@@ -1886,6 +1892,9 @@ msgstr "Senha mestra, para apagar de vez as versões anteriores de {item}: "
 
 msgid "Master password, for {item}: "
 msgstr "Senha mestra, para {item}: "
+
+msgid "Master password, to give {program} these values ({fields}): "
+msgstr "Senha mestra, para entregar a {program} estes valores ({fields}): "
 
 msgid "Master password, to rename the folder {folder}: "
 msgstr "Senha mestra, para renomear a pasta {folder}: "

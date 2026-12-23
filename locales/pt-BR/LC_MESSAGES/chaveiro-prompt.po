@@ -187,6 +187,12 @@ msgstr "{vault} lê {identity}"
 msgid "Folder"
 msgstr "Pasta"
 
+msgid "Value"
+msgstr "Valor"
+
+msgid "{field} of “{item}” as {variable}"
+msgstr "{field} de “{item}” como {variable}"
+
 msgid "Changes"
 msgstr "Alterações"
 
@@ -243,6 +249,9 @@ msgstr "Desbloquear"
 
 msgid "Reveal"
 msgstr "Revelar"
+
+msgid "Allow"
+msgstr "Permitir"
 
 msgid "Save"
 msgstr "Salvar"
@@ -366,6 +375,12 @@ msgstr "Alterar a política de {name}?"
 
 msgid "Change a policy?"
 msgstr "Alterar uma política?"
+
+msgid "Start {program} with these values from the vault?"
+msgstr "Iniciar {program} com estes valores do cofre?"
+
+msgid "Start a program with values from the vault?"
+msgstr "Iniciar um programa com valores do cofre?"
 
 msgid "Restore “{item}” from the trash?"
 msgstr "Restaurar “{item}” da lixeira?"
@@ -1440,9 +1455,6 @@ msgstr "{amount} min"
 
 msgid "{word} · {seconds} s"
 msgstr "{word} · {seconds} s"
-
-msgid "Allow"
-msgstr "Permitir"
 
 msgid "Keep unlocked"
 msgstr "Manter desbloqueada"

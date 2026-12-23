@@ -224,6 +224,14 @@ fn read_edit_sign_and_lock(run: &mut SecretSearchRun) {
         code.trim_end().len() == 6 && code.trim_end().bytes().all(|b| b.is_ascii_digit()),
         "(vault get GitHub totp): expected a 6-digit code | received: {code:?}"
     );
+    // The program says by its status that the variable reached it, and prints nothing.
+    let program: &[&str] = if cfg!(windows) {
+        &["cmd", "/d", "/c", "if defined TOKEN exit 7"]
+    } else {
+        &["sh", "-c", "test -n \"$TOKEN\" && exit 7"]
+    };
+    let arguments = [&["run", "--env", "TOKEN=GitHub/password", "--"], program].concat();
+    run.chaveiro_expecting(7, &arguments, None, &[]);
     let edited_password = format!("{EDITED_ITEM_PASSWORD_VALUE}\n");
     run.chaveiro_expecting(
         0,

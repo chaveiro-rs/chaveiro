@@ -25,6 +25,10 @@ use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{FieldKind, ItemType, SecretField};
 use zeroize::Zeroizing;
 
+mod program;
+
+pub(crate) use program::run;
+
 use super::commands::{
     audit_outcome_of, judge_master_password, logged_out, not_answered, open_vault, unlock,
     vault_event,

@@ -161,6 +161,9 @@ pub struct AuditEvent {
     /// or `edit` and the fields it touches by name: `edit username, password`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// For a reveal to a program the client starts with the value: that program's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
     /// The host being logged in to, by name or fingerprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -202,6 +205,7 @@ impl AuditEvent {
             subject: None,
             subject_id: None,
             purpose: None,
+            program: None,
             host: None,
             origin: None,
             approval: None,

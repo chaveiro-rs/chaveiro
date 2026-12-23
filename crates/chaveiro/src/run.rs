@@ -17,7 +17,7 @@ use chaveiro_proto::{
     PasswordRules, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
     TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder,
     VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey,
-    VaultQuickUnlock, VaultState, capability,
+    VaultQuickUnlock, VaultRunField, VaultState, capability,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -294,6 +294,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultLoginApiKey { .. }
             | Command::VaultList { .. }
             | Command::VaultGet { .. }
+            | Command::Run { .. }
             | Command::VaultAdd { .. }
             | Command::VaultEdit { .. }
             | Command::VaultAddItem { .. }
@@ -723,6 +724,32 @@ pub fn fetch_field_to_copy<S: Read + Write + Sync>(
             }
             Ok(FieldToCopy { field: released, keep_for_seconds: vault.clipboard_clear_seconds })
         }
+        _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
+    }
+}
+
+/// Asks the agent for the `fields` that `program` is to be started with, unlocking a locked
+/// vault as `vault get` does.
+///
+/// # Errors
+/// As [`execute`].
+pub fn fetch_fields_for_program<S: Read + Write + Sync>(
+    program: String,
+    fields: Vec<VaultRunField>,
+    client: &mut Client<S>,
+    notice: &mut dyn FnMut(&str),
+    terminal: Option<TerminalAnswerer<'_, S>>,
+) -> Result<Vec<VaultFieldValue>, Failure> {
+    let offers_terminal = terminal.is_some();
+    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
+        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
+    };
+    if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
+        notice(unlock_notice());
+    }
+    let request = Request::VaultRun { program, fields };
+    match send(client, &request, terminal)? {
+        Response::VaultRun { fields } => Ok(fields),
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
 }
@@ -1710,7 +1737,9 @@ pub fn execute<S: Read + Write + Sync>(
         }
         // The field goes to the clipboard, not to the text this returns: see
         // `fetch_field_to_copy`.
-        Command::VaultGet { copy: true, .. } => return Err(Failure::NotForTheDaemon),
+        Command::VaultGet { copy: true, .. } | Command::Run { .. } => {
+            return Err(Failure::NotForTheDaemon);
+        }
         Command::VaultGet { item, field, previous, .. } => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
             release_request(item, field, *previous)
