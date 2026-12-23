@@ -109,6 +109,7 @@ offered against their attempt limit, so put the ones you use most first.
 | `prompter` | the bundled `chaveiro-prompt` | A program to run instead. It has to speak the [prompter contract](../crates/chaveiro-prompt-proto/README.md). Read at start only. Once the agent keeps a [record of what you approved](security.md#restarting), a program is used only after an unlock has checked that the record names it; until then the bundled dialog asks. A reload that names a program you did not approve asks first. |
 | `language` | the system's | The language of the approval dialog, the window and the command line: `en` or `pt-BR`. Applies to the next dialog or window the agent starts; see [Language](#language). |
 | `allow_screen_capture` | `false` | Whether screenshots, screen recording and screen sharing may show the approval dialog and the window. Off, Windows and macOS leave both out of every capture: Windows 10 version 2004 and later show what is behind them, older versions show black, and macOS shows nothing. Linux has no way to ask for this and captures them either way. Turn it on to share your screen while you use them, or to report a bug with a screenshot. Turning it on [asks you first](security.md#restarting). Applies to the next dialog or window the agent starts. |
+| `openssh_pipe` | `false` | Windows only: also serve `\\.\pipe\openssh-ssh-agent`, the pipe of OpenSSH's agent, for programs that read neither `SSH_AUTH_SOCK` nor `IdentityAgent`. Same access list, same policies, same audit log. If another agent holds the name (the Windows `ssh-agent` service, a password manager), chaveiro keeps serving its own pipe, and `chaveiro status` names the program as a problem: stop that agent, then run `chaveiro reload`. With `CHAVEIRO_PIPE_PREFIX` set the name is `<prefix>-openssh-ssh-agent`, so a second instance never takes the real one. Applied by a reload. Accepted on other systems, where it does nothing. [Why it asks no approval](security.md#the-agent-process). |
 
 ### Language
 
@@ -725,8 +726,8 @@ its default leaves the file. The page can change:
   `cli_gate`, `clipboard_clear`, `sync_interval`, `quick_unlock_max_age`,
   `quick_unlock_after_restart` and, on a Mac, `quick_unlock_login_password`.
 
-The rest is changed here only. `prompter` names a program that answers the agent's
-questions, and a vault's `kind`, `server`, `path`, `email`, `key_file` and
+The rest is changed here only, `openssh_pipe` among it. `prompter` names a program that answers
+the agent's questions, and a vault's `kind`, `server`, `path`, `email`, `key_file` and
 `accept_weak_kdf` are read when the agent starts.
 
 A change that loosens anything (a longer `lock_after`, an event taken out of `relock_on`, a

@@ -39,6 +39,9 @@ so a startup error reaches a file or pipe you redirected it to. Once it serves i
 of all three, and a script that reads the output gets to its end. From then on the lines
 are in [`agent.log`](#where-the-agent-logs) alone.
 
+Programs that know only the OpenSSH agent's pipe can reach the agent too, with
+[`[agent] openssh_pipe`](configuration.md#agent).
+
 `--config <file>` reads that file instead of the default one, and the file must exist: a
 typo in the path is an error (exit status 1), not a start with no keys. Without
 `--config`, a missing default file is an empty configuration, as on a first run.

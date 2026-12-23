@@ -385,7 +385,9 @@ fn reloaded(
     let keys = state.load(config, text);
     // A Touch ID key that takes the login password the file no longer allows is not kept.
     crate::settings_edit::withdraw_login_password_keys(state, caller, &before);
-    Response::Reloaded { keys: count(keys), problems: problems(&state.problems(), Vec::new()) }
+    let mut found = state.problems();
+    found.extend(state.openssh.problem());
+    Response::Reloaded { keys: count(keys), problems: problems(&found, Vec::new()) }
 }
 
 /// Asks, in the dialog only, to load a configuration that loosens what `loosening` lists.
