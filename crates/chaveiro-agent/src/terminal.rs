@@ -257,7 +257,9 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         | prompt::Action::CreateEnclaveKey { .. }
         | prompt::Action::DeleteEnclaveKey
         | prompt::Action::ReloadConfiguration { .. }
-        | prompt::Action::EnableQuickUnlock { .. } => {
+        | prompt::Action::EnableQuickUnlock { .. }
+        | prompt::Action::UnlockWithPin
+        | prompt::Action::ChooseQuickUnlockPin { .. } => {
             return None;
         }
     };

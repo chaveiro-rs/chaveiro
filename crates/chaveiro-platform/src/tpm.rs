@@ -240,6 +240,28 @@ pub trait TpmKeyStore: Send + Sync {
     fn delete_key(&self, key_name: &str) -> Result<(), TpmFailure>;
 }
 
+/// A secret kept by the TPM behind a PIN, as quick unlock keeps the one that opens a vault.
+/// What [`TpmSealer::seal`] returns is no secret off the TPM that made it; the caller stores
+/// it. Linux only: a fake stands in for it in the tests of every system.
+pub trait TpmSealer: Send + Sync {
+    /// Seals `secret` in this TPM so that only `pin` gets it back. Wrong PINs count toward
+    /// the TPM's lockout.
+    ///
+    /// # Errors
+    ///
+    /// As the TPM answers.
+    fn seal(&self, secret: &[u8], pin: &str) -> Result<Vec<u8>, TpmFailure>;
+
+    /// The secret in `sealed`.
+    ///
+    /// # Errors
+    ///
+    /// [`TpmFailure::WrongPin`], [`TpmFailure::LockedOut`],
+    /// [`TpmFailure::StorageKeyChanged`] for a blob of a TPM that was cleared or is another
+    /// one, and the others as the TPM answers.
+    fn unseal(&self, sealed: &[u8], pin: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, TpmFailure>;
+}
+
 /// The failure an `HRESULT` of `call` means, in the terms the SSH side acts on.
 #[must_use]
 pub fn failure_from_hresult(call: &'static str, hresult: u32) -> TpmFailure {

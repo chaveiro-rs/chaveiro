@@ -4,8 +4,8 @@
 //! the window, so each says the same thing.
 //!
 //! Quick unlock opens the vault with Windows Hello (a face, a fingerprint or the Windows
-//! PIN) or Touch ID ([`Mechanism`]) instead of the master password, for a limited time after
-//! the password was last typed. The vault side is in `chaveiro-vault`'s `account` module.
+//! PIN), Touch ID or a PIN the TPM checks ([`Mechanism`]) instead of the master password,
+//! for a limited time after the password was last typed. The vault side is in `chaveiro-vault`'s `account` module.
 
 use std::time::Duration;
 
@@ -117,6 +117,8 @@ pub enum Mechanism {
     WindowsHello,
     /// Touch ID of a Mac, through a key of the Secure Enclave, asked by the agent.
     TouchId,
+    /// A PIN that opens a secret sealed in the TPM of a Linux machine, asked by the agent.
+    TpmPin,
 }
 
 impl Mechanism {
@@ -124,7 +126,13 @@ impl Mechanism {
     /// the machine whose agent it talks to.
     #[must_use]
     pub const fn of_this_system() -> Self {
-        if cfg!(target_os = "macos") { Self::TouchId } else { Self::WindowsHello }
+        if cfg!(target_os = "macos") {
+            Self::TouchId
+        } else if cfg!(target_os = "linux") {
+            Self::TpmPin
+        } else {
+            Self::WindowsHello
+        }
     }
 
     /// How the system names it.
@@ -133,6 +141,7 @@ impl Mechanism {
         match self {
             Self::WindowsHello => "Windows Hello",
             Self::TouchId => "Touch ID",
+            Self::TpmPin => "TPM PIN",
         }
     }
 
@@ -148,6 +157,7 @@ impl Mechanism {
         match self {
             Self::WindowsHello => warning(max_age, after_restart),
             Self::TouchId => touch_id_warning(max_age, after_restart, login_password),
+            Self::TpmPin => tpm_pin_warning(max_age, after_restart),
         }
     }
 }
@@ -177,6 +187,22 @@ pub fn touch_id_warning(
         about_who_unlocks.to_owned(),
         "Any program you run can start the Touch ID prompt, which does not say who asks. \
          Touch the sensor only after you asked chaveiro to unlock."
+            .to_owned(),
+        format!(
+            "It turns off after {} and at logout until turned on again{restart}.",
+            age_in_words(max_age)
+        ),
+    ]
+}
+
+/// [`warning`] for a TPM PIN.
+#[must_use]
+pub fn tpm_pin_warning(max_age: Duration, after_restart: bool) -> [String; 3] {
+    let restart = if after_restart { "" } else { ", and a restart needs the password first" };
+    [
+        "Anyone who knows the PIN unlocks the vault on this computer.".to_owned(),
+        "Any program you run can try PINs; enough wrong ones lock the TPM for everything that \
+         uses it."
             .to_owned(),
         format!(
             "It turns off after {} and at logout until turned on again{restart}.",
@@ -399,6 +425,9 @@ mod tests {
         let age = Duration::from_secs(3600);
         assert_eq!(Mechanism::WindowsHello.name(), "Windows Hello");
         assert_eq!(Mechanism::TouchId.name(), "Touch ID");
+        assert_eq!(Mechanism::TpmPin.name(), "TPM PIN");
+        assert_eq!(Mechanism::TpmPin.warning(age, false, true), tpm_pin_warning(age, false));
+        assert!(login_password_refusal(Mechanism::TpmPin).is_some(), "(a Mac's choice)");
         assert_eq!(Mechanism::WindowsHello.warning(age, true, false), warning(age, true));
         // Windows Hello has no login password choice: the flag changes nothing there.
         assert_eq!(Mechanism::WindowsHello.warning(age, true, true), warning(age, true));

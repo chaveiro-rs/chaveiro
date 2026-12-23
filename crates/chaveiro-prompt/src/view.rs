@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::display_text::without_disguises;
 use chaveiro_core::duration::parse_duration;
+use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
@@ -728,7 +729,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::RenameFolder { .. } => tr!("Rename"),
             Action::EnableQuickUnlock { .. } => tr!("Turn on"),
             Action::CreateDatabase { .. } => tr!("Create"),
-            Action::CreateTpmKey { confirming_pin: true, .. } => tr!("Confirm"),
+            Action::CreateTpmKey { confirming_pin: true, .. }
+            | Action::ChooseQuickUnlockPin { confirming: true } => tr!("Confirm"),
+            Action::ChooseQuickUnlockPin { confirming: false } => tr!("Continue"),
+            Action::UnlockWithPin => tr!("Unlock"),
             Action::CreateTpmKey { confirming_pin: false, .. }
             | Action::CreateEnclaveKey { .. } => tr!("Create"),
             Action::ChangeMasterKey { .. } => tr!("Change key"),
@@ -909,7 +913,7 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 _ => tr!("Load a configuration that loosens several keys or settings?").into(),
             }
         }
-        Action::EnableQuickUnlock { .. } => quick_unlock_headline(cfg!(target_os = "macos")),
+        Action::EnableQuickUnlock { .. } => quick_unlock_headline(Mechanism::of_this_system()),
         Action::ApproveVaultSources { sources } => match sources.as_slice() {
             [source] => tr!("Approve the source of the vault {vault}?", vault = source.vault),
             _ => tr!("Approve the sources of several vaults?").into(),
@@ -1012,6 +1016,13 @@ fn headline(action: &Action, subject: &Subject) -> String {
             }
             None => tr!("Delete the earlier versions of an item for good?").into(),
         },
+        Action::UnlockWithPin => tr!("Unlock with the TPM PIN").into(),
+        Action::ChooseQuickUnlockPin { confirming: false } => {
+            tr!("Choose a TPM PIN for quick unlock").into()
+        }
+        Action::ChooseQuickUnlockPin { confirming: true } => {
+            tr!("Type the new TPM PIN again").into()
+        }
         Action::CreateTpmKey { confirming_pin: true, .. } => match ssh_key_name(subject) {
             Some(name) => tr!("Type the PIN of the new TPM key {name} again", name = name),
             None => tr!("Type the PIN of the new TPM key again").into(),
@@ -1551,6 +1562,8 @@ fn decline_label(action: &Action) -> &'static str {
         | Action::ApproveVaultSources { .. }
         | Action::CreateDatabase { .. }
         | Action::CreateTpmKey { .. }
+        | Action::UnlockWithPin
+        | Action::ChooseQuickUnlockPin { .. }
         | Action::DeleteTpmKey { .. }
         | Action::CreateEnclaveKey { .. }
         | Action::DeleteEnclaveKey
@@ -2413,12 +2426,12 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
     about_action.into_iter().chain(about_origin).collect::<Vec<_>>().join(" ")
 }
 
-/// The question of the dialog that turns quick unlock on, for Touch ID or Windows Hello.
-fn quick_unlock_headline(touch_id: bool) -> String {
-    if touch_id {
-        tr!("Turn on quick unlock with Touch ID?").into()
-    } else {
-        tr!("Turn on quick unlock with Windows Hello?").into()
+/// The question of the dialog that turns quick unlock on, for each [`Mechanism`].
+fn quick_unlock_headline(mechanism: Mechanism) -> String {
+    match mechanism {
+        Mechanism::TouchId => tr!("Turn on quick unlock with Touch ID?").into(),
+        Mechanism::WindowsHello => tr!("Turn on quick unlock with Windows Hello?").into(),
+        Mechanism::TpmPin => tr!("Turn on quick unlock with a TPM PIN?").into(),
     }
 }
 
@@ -2432,25 +2445,25 @@ fn quick_unlock_warning(
     login_password: bool,
 ) -> [String; 3] {
     quick_unlock_warning_for(
-        cfg!(target_os = "macos"),
+        Mechanism::of_this_system(),
         max_age_seconds,
         password_after_restart,
         login_password,
     )
 }
 
-/// [`quick_unlock_warning`] for Touch ID (`touch_id`) or for Windows Hello: the dialog runs
-/// on the machine whose daemon opens the vault, and that machine has one of them. Windows
-/// Hello has no login password choice and ignores `login_password`.
+/// [`quick_unlock_warning`] for `mechanism`: the dialog runs on the machine whose daemon
+/// opens the vault, and that machine has one of them. Only Touch ID has a login password
+/// choice; the others ignore `login_password`.
 fn quick_unlock_warning_for(
-    touch_id: bool,
+    mechanism: Mechanism,
     max_age_seconds: u64,
     password_after_restart: bool,
     login_password: bool,
 ) -> [String; 3] {
     let age = quick_unlock_age(max_age_seconds);
-    let (about_who_unlocks, about_who_can_ask) = if touch_id {
-        (
+    let (about_who_unlocks, about_who_can_ask) = match mechanism {
+        Mechanism::TouchId => (
             if login_password {
                 tr!(
                     "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
@@ -2463,14 +2476,19 @@ fn quick_unlock_warning_for(
             tr!(
                 "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
             ),
-        )
-    } else {
-        (
+        ),
+        Mechanism::WindowsHello => (
             tr!("Your Windows PIN also unlocks the vault."),
             tr!(
                 "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
             ),
-        )
+        ),
+        Mechanism::TpmPin => (
+            tr!("Anyone who knows the PIN unlocks the vault on this computer."),
+            tr!(
+                "Any program you run can try PINs; enough wrong ones lock the TPM for everything that uses it."
+            ),
+        ),
     };
     [
         about_who_unlocks.to_owned(),
@@ -2545,7 +2563,14 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
                 tr!("New PIN for {name}", name = name)
             }
             (Subject::SshKey { name, .. }, _) => tr!("PIN for {name}", name = name),
-            _ => tr!("PIN").to_owned(),
+            _ => match request.action {
+                Action::UnlockWithPin => tr!("TPM PIN").to_owned(),
+                Action::ChooseQuickUnlockPin { confirming: false } => tr!("New TPM PIN").to_owned(),
+                Action::ChooseQuickUnlockPin { confirming: true } => {
+                    tr!("New TPM PIN, again").to_owned()
+                }
+                _ => tr!("PIN").to_owned(),
+            },
         }),
         Ask::MasterPassword => Some(match &request.subject {
             Subject::Vault { account, .. } => {
@@ -3331,17 +3356,12 @@ mod tests {
             )
         };
         let view = describe(&request);
-        let touch_id = cfg!(target_os = "macos");
-        assert_eq!(view.headline, quick_unlock_headline(touch_id));
+        let mechanism = Mechanism::of_this_system();
+        assert_eq!(view.headline, quick_unlock_headline(mechanism));
         assert_eq!(view.emblem, Emblem::Caution);
         assert_eq!((view.approve_label, view.decline_label), ("Turn on", "Cancel"));
         assert_eq!(view.secret_label.as_deref(), Some("Master password for ana@example.com"));
         assert!(!view.starts_on_deny(), "(password field): expected the keyboard to start there");
-        let mechanism = if touch_id {
-            chaveiro_core::quick_unlock::Mechanism::TouchId
-        } else {
-            chaveiro_core::quick_unlock::Mechanism::WindowsHello
-        };
         let expected = mechanism.warning(Duration::from_secs(14 * 86_400), true, false);
         assert_eq!(view.warning, expected.join(" "));
         assert!(view.warning.contains("after 14 days"), "(warning): received {}", view.warning);
@@ -3353,11 +3373,12 @@ mod tests {
     fn the_quick_unlock_dialog_of_each_mechanism_says_the_words_the_command_line_says() {
         use chaveiro_core::quick_unlock::Mechanism;
 
-        for (touch_id, mechanism, headline) in [
-            (true, Mechanism::TouchId, "Turn on quick unlock with Touch ID?"),
-            (false, Mechanism::WindowsHello, "Turn on quick unlock with Windows Hello?"),
+        for (mechanism, headline) in [
+            (Mechanism::TouchId, "Turn on quick unlock with Touch ID?"),
+            (Mechanism::WindowsHello, "Turn on quick unlock with Windows Hello?"),
+            (Mechanism::TpmPin, "Turn on quick unlock with a TPM PIN?"),
         ] {
-            assert_eq!(quick_unlock_headline(touch_id), headline);
+            assert_eq!(quick_unlock_headline(mechanism), headline);
             for (restart_needs_password, after_restart) in [(true, false), (false, true)] {
                 for login_password in [false, true] {
                     let expected = mechanism.warning(
@@ -3366,7 +3387,7 @@ mod tests {
                         login_password,
                     );
                     let shown = quick_unlock_warning_for(
-                        touch_id,
+                        mechanism,
                         14 * 86_400,
                         restart_needs_password,
                         login_password,
@@ -3385,7 +3406,9 @@ mod tests {
     #[test]
     fn the_login_password_warning_of_the_dialog_is_in_both_languages() {
         use chaveiro_i18n::Language::{BrazilianPortuguese, English};
-        let english = speaking(English, || quick_unlock_warning_for(true, 1_209_600, false, true));
+        let english = speaking(English, || {
+            quick_unlock_warning_for(Mechanism::TouchId, 1_209_600, false, true)
+        });
         assert!(
             english[0].contains("anyone who knows its login password")
                 && english[0].contains("without the master password")
@@ -3394,7 +3417,7 @@ mod tests {
             english[0]
         );
         let portuguese = speaking(BrazilianPortuguese, || {
-            quick_unlock_warning_for(true, 1_209_600, false, true)
+            quick_unlock_warning_for(Mechanism::TouchId, 1_209_600, false, true)
         });
         assert!(
             portuguese[0].contains("senha de login")
@@ -3406,7 +3429,7 @@ mod tests {
         assert_ne!(portuguese[0], english[0], "(pt-BR): expected a translation");
         // Only the first sentence changes with the setting.
         let plain = speaking(BrazilianPortuguese, || {
-            quick_unlock_warning_for(true, 1_209_600, false, false)
+            quick_unlock_warning_for(Mechanism::TouchId, 1_209_600, false, false)
         });
         assert_eq!(portuguese[1..], plain[1..]);
         assert_ne!(portuguese[0], plain[0]);
@@ -4469,6 +4492,14 @@ mod tests {
                 Rejection::VaultChangedDuringTouchId,
                 "O cofre mudou enquanto o Touch ID estava aberto.",
             ),
+            (Rejection::PinTooShort, "O PIN precisa de pelo menos 6 caracteres."),
+            (Rejection::TpmPinWrong, "O TPM n\u{e3}o desbloqueou: o PIN estava errado."),
+            (Rejection::TpmPinCancelled, "O PIN do TPM n\u{e3}o foi digitado."),
+            (
+                Rejection::TpmPinTurnedOff,
+                "Desbloqueio r\u{e1}pido desativado: este TPM n\u{e3}o abre mais o segredo dele, como depois de ser limpo. Ative de novo com o cofre desbloqueado.",
+            ),
+            (Rejection::VaultChangedDuringTpmPin, "O cofre mudou enquanto o PIN era pedido."),
         ] {
             assert_eq!(
                 portuguese(reason.english()),
@@ -6701,7 +6732,7 @@ mod tests {
             let dialog = speaking(English, || {
                 quick_unlock_warning(1_209_600, password_after_restart, false)
             });
-            let shared = chaveiro_core::quick_unlock::Mechanism::of_this_system().warning(
+            let shared = Mechanism::of_this_system().warning(
                 Duration::from_secs(1_209_600),
                 !password_after_restart,
                 false,

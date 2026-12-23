@@ -787,6 +787,8 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
     // The first point of the warning names what the system gives up.
     let first_point = if cfg!(target_os = "macos") {
         "Any fingerprint enrolled on this Mac unlocks the vault"
+    } else if cfg!(target_os = "linux") {
+        "Anyone who knows the PIN unlocks the vault"
     } else {
         "Windows PIN also unlocks the vault"
     };
@@ -798,7 +800,8 @@ fn turning_quick_unlock_on_opens_on_the_password_field() {
 }
 
 /// The login password variant of Touch ID quick unlock says who else unlocks and that a new
-/// fingerprint changes nothing. Windows Hello has no such choice: its dialog is the plain one.
+/// fingerprint changes nothing. The other systems have no such choice: their dialog is the
+/// plain one.
 #[test]
 fn turning_quick_unlock_on_with_the_login_password_says_what_it_gives_up() {
     let display = HeadlessDisplay::install().or_panic();
@@ -807,6 +810,8 @@ fn turning_quick_unlock_on_with_the_login_password_says_what_it_gives_up() {
     let expected = if cfg!(target_os = "macos") {
         "anyone who knows its login password, unlocks the vault without the master password. \
          A new fingerprint no longer turns quick unlock off."
+    } else if cfg!(target_os = "linux") {
+        "Anyone who knows the PIN unlocks the vault"
     } else {
         "Windows PIN also unlocks the vault"
     };

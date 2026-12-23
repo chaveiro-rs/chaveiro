@@ -26,8 +26,8 @@ msgstr "Comandos:"
 msgid "Whether the vault unlocks with {mechanism}, and why not"
 msgstr "Se o cofre desbloqueia com o {mechanism} e, se não, por quê"
 
-msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password. Windows and macOS only"
-msgstr "Desbloqueia o cofre com o {mechanism} daqui em diante; desativa\nem quick_unlock_max_age. Diz o que isso sacrifica e pergunta antes;\ndepois o agente pede a senha mestra. Só no Windows e no macOS"
+msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password"
+msgstr "Desbloqueia o cofre com o {mechanism} daqui em diante; desativa\nem quick_unlock_max_age. Diz o que isso sacrifica e pergunta antes;\ndepois o agente pede a senha mestra"
 
 msgid "Stop it and delete the {mechanism} key"
 msgstr "Desativa e exclui a chave do {mechanism}"
@@ -1491,6 +1491,9 @@ msgstr "Digite a senha mestra no diálogo do chaveiro e depois toque no sensor d
 msgid "Type the master password in the chaveiro dialog, then pass Windows Hello."
 msgstr "Digite a senha mestra no diálogo do chaveiro e depois passe pelo Windows Hello."
 
+msgid "Choose a PIN in the chaveiro dialog, typed twice, then type the master password."
+msgstr "Escolha um PIN no diálogo do chaveiro, digitado duas vezes, e depois digite a senha mestra."
+
 msgid "The agent locked its keys and is stopping.\n"
 msgstr "O agente bloqueou as chaves e está parando.\n"
 
@@ -2033,6 +2036,21 @@ msgstr "Desbloqueio rápido desativado: o Touch ID não abre mais a chave, como 
 
 msgid "The vault changed while Touch ID was open."
 msgstr "O cofre mudou enquanto o Touch ID estava aberto."
+
+msgid "The TPM PIN was not typed."
+msgstr "O PIN do TPM não foi digitado."
+
+msgid "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked."
+msgstr "Desbloqueio rápido desativado: este TPM não abre mais o segredo dele, como depois de ser limpo. Ative de novo com o cofre desbloqueado."
+
+msgid "The vault changed while the PIN was asked."
+msgstr "O cofre mudou enquanto o PIN era pedido."
+
+msgid "A PIN needs at least 6 characters."
+msgstr "O PIN precisa de pelo menos 6 caracteres."
+
+msgid "The TPM did not unlock: the PIN was wrong."
+msgstr "O TPM não desbloqueou: o PIN estava errado."
 
 msgid "{seconds}s"
 msgstr "{seconds}s"

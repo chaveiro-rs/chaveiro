@@ -898,6 +898,31 @@ mod tests {
                 "The vault changed while Touch ID was open.",
                 "O cofre mudou enquanto o Touch ID estava aberto.",
             ),
+            (
+                Rejection::PinTooShort,
+                "A PIN needs at least 6 characters.",
+                "O PIN precisa de pelo menos 6 caracteres.",
+            ),
+            (
+                Rejection::TpmPinWrong,
+                "The TPM did not unlock: the PIN was wrong.",
+                "O TPM n\u{e3}o desbloqueou: o PIN estava errado.",
+            ),
+            (
+                Rejection::TpmPinCancelled,
+                "The TPM PIN was not typed.",
+                "O PIN do TPM n\u{e3}o foi digitado.",
+            ),
+            (
+                Rejection::TpmPinTurnedOff,
+                "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked.",
+                "Desbloqueio r\u{e1}pido desativado: este TPM n\u{e3}o abre mais o segredo dele, como depois de ser limpo. Ative de novo com o cofre desbloqueado.",
+            ),
+            (
+                Rejection::VaultChangedDuringTpmPin,
+                "The vault changed while the PIN was asked.",
+                "O cofre mudou enquanto o PIN era pedido.",
+            ),
         ]
     }
 

@@ -63,7 +63,7 @@ pub fn usage() -> String {
     let quick_unlock_enable = tr!(
         "Unlock the vault with {mechanism} from now on; it turns off at\n\
          quick_unlock_max_age. Says what that gives up and asks first;\n\
-         the agent then asks for the master password. Windows and macOS only",
+         the agent then asks for the master password",
         mechanism = mechanism
     );
     let quick_unlock_disable = tr!("Stop it and delete the {mechanism} key", mechanism = mechanism);

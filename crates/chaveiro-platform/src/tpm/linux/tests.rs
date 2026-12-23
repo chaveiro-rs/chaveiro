@@ -436,3 +436,36 @@ fn tempdir_key_name(swtpm: &Swtpm) -> Vec<u8> {
     store_over(swtpm, &scratch.0).create_key(KEY_NAME, None).unwrap();
     KeyDirectory::new(scratch.0.clone()).read(KEY_NAME).unwrap().storage_name
 }
+
+#[test]
+fn a_sealed_secret_comes_back_with_its_pin_only() {
+    let Some(swtpm) = Swtpm::requested() else { return };
+    let scratch = Scratch::new("seal");
+    let (store, sent) = recording_store_over(&swtpm, &scratch.0);
+    let secret = [0xa7_u8; 32];
+
+    let sealed = store.seal(&secret, PIN).unwrap();
+    let wrong = store.unseal(&sealed, "a different PIN").map(|_| ());
+    let back = store.unseal(&sealed, PIN).unwrap();
+
+    assert_eq!(wrong, Err(TpmFailure::WrongPin), "(unseal with another PIN)");
+    assert_eq!(back.as_slice(), secret, "(unsealed secret)");
+    // Neither on the way in nor in what the TPM kept for the caller.
+    let hash: [u8; 32] = Sha256::digest(PIN.as_bytes()).into();
+    for needle in [&secret[..], PIN.as_bytes(), &hash[..]] {
+        assert!(!on_the_bus(&sent, needle), "(bus): expected no secret or PIN in a command");
+        assert!(!sealed.windows(needle.len()).any(|window| window == needle), "(sealed blob)");
+    }
+}
+
+#[test]
+fn a_secret_sealed_by_one_tpm_does_not_open_in_another() {
+    let Some(swtpm) = Swtpm::requested() else { return };
+    let other = Swtpm::start();
+    let scratch = Scratch::new("seal-other");
+    let sealed = store_over(&swtpm, &scratch.0).seal(&[1; 32], PIN).unwrap();
+
+    let opened = store_over(&other, &scratch.0).unseal(&sealed, PIN).map(|_| ());
+
+    assert_eq!(opened, Err(TpmFailure::StorageKeyChanged), "(unseal on another TPM)");
+}

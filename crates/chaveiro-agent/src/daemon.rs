@@ -1496,8 +1496,24 @@ fn platform_quick_unlock_system(options: &Options) -> Arc<dyn QuickUnlockSystem>
     ))
 }
 
+/// Linux seals the secret in the TPM behind a PIN, keeping the sealed blob in the
+/// credential store.
+#[cfg(target_os = "linux")]
+fn platform_quick_unlock_system(options: &Options) -> Arc<dyn QuickUnlockSystem> {
+    let selected =
+        credentials::select_store(&options.paths.state_dir, &options.paths.credential_namespace);
+    let state_dir = options.paths.state_dir.clone();
+    Arc::new(crate::vault::TpmPinSystem::new(
+        Arc::new(move || {
+            chaveiro_platform::tpm::SystemTpm::open(&state_dir)
+                .map(|tpm| Arc::new(tpm) as Arc<dyn chaveiro_platform::tpm::TpmSealer>)
+        }),
+        selected.store,
+    ))
+}
+
 /// See the macOS one.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn platform_quick_unlock_system(_options: &Options) -> Arc<dyn QuickUnlockSystem> {
     Arc::new(crate::vault::WindowsHelloSystem)
 }

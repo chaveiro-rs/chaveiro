@@ -2865,11 +2865,13 @@ random source.
 
 On Windows, quick unlock opens the vault with Windows Hello (face, fingerprint or the
 Windows PIN) instead of the master password, for a while. On a Mac it does with Touch ID
-(see [Quick unlock with Touch ID](#quick-unlock-with-touch-id)). It is off until you turn it on
+(see [Quick unlock with Touch ID](#quick-unlock-with-touch-id)), and on Linux with [a PIN
+that the TPM checks](#quick-unlock-with-a-tpm-pin). It is off until you turn it on
 with [`chaveiro vault quick-unlock enable`](command-line.md#quick-unlock) or the window's
 toggle. Elsewhere it reports "not supported on this system yet" and changes nothing. What
 follows describes Windows Hello; the limits (`quick_unlock_max_age`,
-`quick_unlock_after_restart`), the envelope and the refusals are the same on a Mac.
+`quick_unlock_after_restart`), the envelope and the refusals are the same on a Mac and on
+Linux.
 
 How it works:
 
@@ -3109,6 +3111,53 @@ What you give up, which `chaveiro vault quick-unlock enable` says before you tur
 - **Quick unlock turns off after `quick_unlock_max_age`** and at logout, and you turn it on
   again with the master password; a restart needs the password first when
   `quick_unlock_after_restart = false`.
+
+### Quick unlock with a TPM PIN
+
+On Linux the same quick unlock opens the vault with a PIN that the computer's TPM 2.0 checks.
+
+- **The seal.** Turning it on takes an unlocked vault. The agent's dialog asks for a new PIN
+  twice, then for the master password beside what you give up. The agent draws a random
+  32-byte secret and has the TPM seal it (`TPM2_Create` of a data object under the storage
+  key, `fixedTPM` and `fixedParent`, with dictionary-attack protection on) behind the
+  SHA-256 of the PIN. The sealed blob is kept in the credential store under the vault's
+  quick unlock name; it is no secret off this TPM. The secret then plays the part of the
+  Windows Hello signature, so the envelope, its limits and the refusals are the same. The
+  secret carries the hash of the vault's name, so a blob copied under another vault's name
+  opens nothing.
+- **The PIN's length.** A new PIN has at least 6 characters. `quick_unlock_max_age` is
+  chaveiro's own limit, which someone with the computer and the sealed blob does not run, so
+  what holds them back is the TPM's count. With the usual 32 tries and one more every 10
+  minutes, trying all 4-digit PINs takes about 70 days and all 6-digit ones about 19 years;
+  the TPM's owner may have set other numbers. A dialog takes three wrong PINs and then asks
+  for the master password.
+- **On the bus.** The PIN and the secret cross to the TPM and back only inside a session
+  salted for the storage key, whose Name the blob records, as for [TPM SSH
+  keys](#on-linux): the PIN is proved by an HMAC and never sent, and the secret is
+  obfuscated both ways. As there, something that answers in the TPM's place while quick
+  unlock is turned on can learn the secret.
+- **An unlock.** `chaveiro vault unlock` and the window's **Unlock** have the dialog ask for
+  the PIN. A wrong one is asked again and counted by the TPM. Closing the dialog, a locked
+  TPM or a TPM that does not answer leaves the master password. A TPM that was cleared
+  turns quick unlock off. The PIN is kept for that one call and wiped. The dialog of a
+  signature with a locked vault has no PIN field: it asks for the master password.
+- **The lockout.** Wrong PINs count toward the TPM's dictionary-attack lockout. How many it
+  takes and for how long it lasts is set by the TPM's owner, not by chaveiro, and the
+  lockout covers everything else the TPM guards, such as disk unlock and TPM SSH keys.
+- **Needs.** A TPM 2.0 and read and write access to `/dev/tpmrm0` (the `tss` group), and
+  chaveiro's own dialog in a graphical session. Without them `chaveiro vault quick-unlock`
+  says why. It is tested against a software TPM, not a hardware one.
+
+What you give up, which the dialog and `chaveiro vault quick-unlock enable` say before you
+turn it on:
+
+- **Anyone who knows the PIN unlocks the vault on this computer.** A stolen disk or copy of
+  your files does not, and a thief with the computer gets the guesses the TPM allows.
+- **Any program you run can try PINs**, since nothing ties the sealed blob to chaveiro, and
+  enough wrong ones lock the TPM. Malware that reads the PIN as you type it, or the agent's
+  memory while the vault is unlocked, is not stopped by it.
+- **Quick unlock turns off after `quick_unlock_max_age`** and at logout, and you turn it on
+  again with the master password.
 
 ### The Windows Hello banner
 

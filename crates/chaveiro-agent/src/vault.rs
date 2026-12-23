@@ -56,10 +56,12 @@ pub(crate) mod login;
 pub(crate) mod move_item;
 pub mod quick_unlock;
 pub mod touch_id;
+pub mod tpm_pin;
 pub(crate) mod write;
 
 pub use quick_unlock::{QuickUnlockSystem, VaultKeyQuickUnlock, WindowsHelloSystem};
 pub use touch_id::TouchIdSystem;
+pub use tpm_pin::TpmPinSystem;
 
 /// Why the private key of an SSH key item is never read out of the vault.
 pub(crate) const PRIVATE_KEY_REFUSAL: &str = "(vault field): expected a field other than the \
@@ -3684,6 +3686,11 @@ impl KeySource for VaultKeySource {
         let VaultState::Locked { email: account, .. } = self.service.state() else {
             return QuickUnlockOffer::default();
         };
+        // The dialog of a signature has no way to ask for a PIN: it takes the master
+        // password.
+        if support.system.asks_pin() {
+            return QuickUnlockOffer { check: None, notice: None };
+        }
         let offered = quick_unlock::offer_quick_unlock(
             &self.service,
             &*support.system,

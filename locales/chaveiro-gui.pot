@@ -2511,7 +2511,7 @@ msgid "Unlock the vault to turn quick unlock on."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "A click turns quick unlock on: the vault then unlocks with {mechanism}. The agent's dialog asks for the master password first."
+msgid "A click turns quick unlock on: the vault then unlocks with {mechanism}. The agent's dialog asks for the master password."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

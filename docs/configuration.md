@@ -418,8 +418,8 @@ puts an account on the device; a database needs no login.
 | `quick_unlock_login_password` | `false` | macOS only: whether Touch ID quick unlock also opens with the Mac's login password. Anyone who knows that password can then unlock the vault without the master password, and a new fingerprint no longer turns quick unlock off. The key's access control is fixed when it is made, so changing this makes a new key (see below). Elsewhere `true` is refused. |
 
 Quick unlock itself is turned on with [`chaveiro vault quick-unlock enable`](command-line.md#quick-unlock)
-or the window's toggle, not in this file: it needs the master password and Windows Hello
-or Touch ID.
+or the window's toggle, not in this file: it needs the master password and Windows Hello,
+Touch ID or, on Linux, a PIN that the TPM checks.
 A longer `quick_unlock_max_age`, and `quick_unlock_after_restart` or
 `quick_unlock_login_password` turned on, loosen the vault, so a reload that brings any of
 them is asked first, like any other loosening.

@@ -60,9 +60,27 @@ pub trait QuickUnlockSystem: Send + Sync {
     }
 
     /// The provider that asks the user in the daemon itself, for the credential `name`;
-    /// `Some` exactly when [`QuickUnlockSystem::runs_in_daemon`].
+    /// `Some` when [`QuickUnlockSystem::runs_in_daemon`] and not
+    /// [`QuickUnlockSystem::asks_pin`].
     fn local_provider(&self, name: &str) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
         let _ = name;
+        None
+    }
+
+    /// Whether the daemon asks for a PIN in its dialog before it asks the system, which
+    /// then takes it through [`QuickUnlockSystem::provider_with_pin`].
+    fn asks_pin(&self) -> bool {
+        false
+    }
+
+    /// The provider of one call for the credential `name`, holding the PIN just typed;
+    /// `Some` exactly when [`QuickUnlockSystem::asks_pin`].
+    fn provider_with_pin(
+        &self,
+        name: &str,
+        pin: zeroize::Zeroizing<String>,
+    ) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
+        let _ = (name, pin);
         None
     }
 
@@ -429,6 +447,9 @@ pub(crate) fn fallback_line_for(mechanism: Mechanism, failure: &QuickUnlockFailu
     if mechanism == Mechanism::WindowsHello {
         return fallback_line(failure);
     }
+    if mechanism == Mechanism::TpmPin {
+        return tpm_fallback_line(failure);
+    }
     match failure {
         QuickUnlockFailure::Cancelled => Rejection::TouchIdCancelled.english().to_owned(),
         QuickUnlockFailure::Invalidated(_) => Rejection::TouchIdTurnedOff.english().to_owned(),
@@ -444,10 +465,30 @@ pub(crate) fn fallback_line_for(mechanism: Mechanism, failure: &QuickUnlockFailu
     }
 }
 
+/// [`fallback_line`] for a TPM PIN.
+fn tpm_fallback_line(failure: &QuickUnlockFailure) -> String {
+    match failure {
+        QuickUnlockFailure::Cancelled => Rejection::TpmPinCancelled.english().to_owned(),
+        QuickUnlockFailure::Invalidated(_) => Rejection::TpmPinTurnedOff.english().to_owned(),
+        QuickUnlockFailure::Superseded(_) => {
+            Rejection::VaultChangedDuringTpmPin.english().to_owned()
+        }
+        QuickUnlockFailure::Unavailable(reason) => {
+            format!("The TPM did not unlock: {}", short_reason(reason))
+        }
+        QuickUnlockFailure::Expired { .. }
+        | QuickUnlockFailure::NotEnrolled
+        | QuickUnlockFailure::WrongPassword => fallback_line(failure),
+    }
+}
+
 /// [`enrolment_line`] in the words of `mechanism`.
 pub(crate) fn enrolment_line_for(mechanism: Mechanism, failure: &QuickUnlockFailure) -> String {
     if mechanism == Mechanism::WindowsHello {
         return enrolment_line(failure);
+    }
+    if mechanism == Mechanism::TpmPin {
+        return tpm_fallback_line(failure);
     }
     match failure {
         QuickUnlockFailure::Cancelled => "Touch ID was cancelled. Try again.".to_owned(),

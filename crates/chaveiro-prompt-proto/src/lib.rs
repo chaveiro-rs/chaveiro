@@ -856,6 +856,23 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "is_false")]
         confirming_pin: bool,
     },
+    /// Unlock the vault in the subject with the PIN of its quick unlock, asked with
+    /// [`Ask::Pin`]. Closing the dialog leaves the master password, which the daemon asks
+    /// for next.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    UnlockWithPin,
+    /// Choose the PIN of the quick unlock being turned on for the vault in the subject,
+    /// asked with [`Ask::Pin`], first and then again to rule out a typo.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ChooseQuickUnlockPin {
+        /// The dialog asks the PIN a second time, to check it against the first.
+        #[serde(default, skip_serializing_if = "is_false")]
+        confirming: bool,
+    },
     /// Delete the TPM key in the subject from the TPM, for good: the private half cannot
     /// be made again, and a server that authorises its public half stops letting it in. The
     /// prompter marks the request as destructive, as for [`Action::DeleteItem`].
@@ -1148,6 +1165,10 @@ pub enum Rejection {
     PinNotText,
     /// The two PINs of a new TPM key differ.
     PinsDiffer,
+    /// A new PIN is too short.
+    PinTooShort,
+    /// Too many wrong PINs were typed: the master password is left.
+    TpmPinWrong,
     /// The quick unlock check answered a second time: only the master password is left.
     QuickUnlockSpent,
     /// A quick unlock opened the vault and the key's gate wants the master password too.
@@ -1168,6 +1189,12 @@ pub enum Rejection {
     TouchIdTurnedOff,
     /// The vault changed while the Touch ID sheet was open.
     VaultChangedDuringTouchId,
+    /// The user closed the dialog that asked for the TPM PIN.
+    TpmPinCancelled,
+    /// Quick unlock turned itself off because the TPM no longer opens its secret.
+    TpmPinTurnedOff,
+    /// The vault changed while the TPM PIN was being asked.
+    VaultChangedDuringTpmPin,
     /// A reason from a newer daemon. Its words are in the `message` beside it.
     #[serde(other)]
     Other,
@@ -1192,6 +1219,8 @@ impl Rejection {
             Self::WrongPin => "Wrong PIN. Try again.",
             Self::PinNotText => "The PIN is not text. Try again.",
             Self::PinsDiffer => "The PINs differ. Type the same PIN again.",
+            Self::PinTooShort => "A PIN needs at least 6 characters.",
+            Self::TpmPinWrong => "The TPM did not unlock: the PIN was wrong.",
             Self::QuickUnlockSpent => {
                 "Windows Hello answered once already. Type the master password."
             }
@@ -1209,6 +1238,12 @@ impl Rejection {
                  fingerprint. Turn it on again once unlocked."
             }
             Self::VaultChangedDuringTouchId => "The vault changed while Touch ID was open.",
+            Self::TpmPinCancelled => "The TPM PIN was not typed.",
+            Self::TpmPinTurnedOff => {
+                "Quick unlock turned off: this TPM no longer opens its secret, as after it was \
+                 cleared. Turn it on again once unlocked."
+            }
+            Self::VaultChangedDuringTpmPin => "The vault changed while the PIN was asked.",
             Self::Other => "",
         }
     }
@@ -1226,7 +1261,7 @@ impl Rejection {
     }
 
     /// Every reason a daemon sends, which is every one but [`Rejection::Other`].
-    pub const KNOWN: [Self; 23] = [
+    pub const KNOWN: [Self; 28] = [
         Self::WrongPassphrase,
         Self::WrongMasterPassword,
         Self::WrongLoginSecret,
@@ -1240,6 +1275,8 @@ impl Rejection {
         Self::WrongPin,
         Self::PinNotText,
         Self::PinsDiffer,
+        Self::PinTooShort,
+        Self::TpmPinWrong,
         Self::QuickUnlockSpent,
         Self::SecretOwedAfterQuickUnlock,
         Self::HelloCancelled,
@@ -1250,6 +1287,9 @@ impl Rejection {
         Self::TouchIdCancelled,
         Self::TouchIdTurnedOff,
         Self::VaultChangedDuringTouchId,
+        Self::TpmPinCancelled,
+        Self::TpmPinTurnedOff,
+        Self::VaultChangedDuringTpmPin,
     ];
 }
 
@@ -3282,6 +3322,19 @@ mod tests {
                 "vault-changed-during-touch-id",
                 "The vault changed while Touch ID was open.",
             ),
+            (Rejection::TpmPinCancelled, "tpm-pin-cancelled", "The TPM PIN was not typed."),
+            (
+                Rejection::TpmPinTurnedOff,
+                "tpm-pin-turned-off",
+                "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked.",
+            ),
+            (
+                Rejection::VaultChangedDuringTpmPin,
+                "vault-changed-during-tpm-pin",
+                "The vault changed while the PIN was asked.",
+            ),
+            (Rejection::PinTooShort, "pin-too-short", "A PIN needs at least 6 characters."),
+            (Rejection::TpmPinWrong, "tpm-pin-wrong", "The TPM did not unlock: the PIN was wrong."),
         ] {
             let json = serde_json::json!({ "reason": name });
             assert_eq!(serde_json::to_value(reason).unwrap(), json, "(wire form of {reason:?})");

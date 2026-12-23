@@ -26,6 +26,9 @@ pub(super) const DIGEST_LENGTH: usize = 32;
 /// `TPMA_SESSION.decrypt`: the session decrypts the first parameter of the command.
 pub(super) const SESSION_DECRYPT: u8 = 0x20;
 
+/// The session attribute that has the TPM obfuscate the first parameter of its answer.
+pub(super) const SESSION_ENCRYPT: u8 = 0x40;
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// `HMAC-SHA256(key, parts…)`.
@@ -248,6 +251,18 @@ impl PendingResponse {
         }
         // A constant-time comparison.
         mac.verify_slice(proof).is_ok()
+    }
+
+    /// Undoes what [`SESSION_ENCRYPT`] did to the first parameter of the answer, whose
+    /// new TPM nonce is `nonce_tpm`. Only after [`Self::verifies`], which covers the
+    /// parameters as they were sent.
+    ///
+    /// # Errors
+    ///
+    /// The parameters do not start with a `TPM2B`, or the derivation failed.
+    pub(super) fn reveal(&self, parameters: &mut [u8], nonce_tpm: &[u8]) -> Result<(), String> {
+        // The mask of an answer's parameter: the newer nonce is the TPM's.
+        obfuscate_first_parameter(&self.hmac_key, nonce_tpm, &self.nonce_caller, parameters)
     }
 }
 
