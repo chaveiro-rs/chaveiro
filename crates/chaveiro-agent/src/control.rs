@@ -54,6 +54,7 @@ use crate::terminal::{Connection, ConnectionTerminal};
 use crate::tpm_keys;
 use crate::vault::approve_source;
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
+use crate::vault::transfer::import::{self, ImportRequest};
 use crate::vault::write::{Changes, NewItem};
 use crate::vault::{
     commands, empty_trash, folders, history, items, keepass_settings, login, move_item,
@@ -321,6 +322,17 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         }
         Request::VaultApproveSource => {
             answer(approve_source::approve(state, caller), Response::VaultSourceApproved)
+        }
+        Request::VaultImport { file, format, columns, duplicates, dry_run, prompt } => {
+            let request = ImportRequest {
+                file,
+                format: *format,
+                columns,
+                duplicates: *duplicates,
+                dry_run: *dry_run,
+                prompt: *prompt,
+            };
+            answer(import::import(state, caller, request), Response::VaultImport)
         }
         Request::VaultMove { item, to, into, picks } => answer(
             move_item::move_item(state, caller, item, to, into.as_deref(), picks),

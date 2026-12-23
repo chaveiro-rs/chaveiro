@@ -3095,6 +3095,10 @@ msgid "Empty the recycle bin of {item}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Import {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Create the database {item}"
 msgstr ""
 

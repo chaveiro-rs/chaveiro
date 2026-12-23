@@ -598,6 +598,7 @@ fn write_title(purpose: Option<&str>, item: &str) -> String {
         Some(WritePurpose::Delete) => tr!("Delete {item} for good", item = item),
         Some(WritePurpose::Restore) => tr!("Restore {item}", item = item),
         Some(WritePurpose::EmptyTrash) => tr!("Empty the recycle bin of {item}", item = item),
+        Some(WritePurpose::Import) => tr!("Import {item}", item = item),
         Some(WritePurpose::CreateDatabase) => tr!("Create the database {item}", item = item),
         Some(WritePurpose::ChangeMasterKey) => {
             tr!("Change the master key of {item}", item = item)

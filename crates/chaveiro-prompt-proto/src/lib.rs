@@ -933,6 +933,109 @@ pub enum Action {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this action fails to read the request, which counts as a denial.
     DeleteEnclaveKey,
+    /// Take the password of the protected export file in the subject, to read it. Nothing is
+    /// written by this: what the file holds is approved by [`Action::ImportItems`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    OpenImport,
+    /// Create every item of a file in the vault, in one write. The subject names the vault
+    /// as a whole. The prompter lists the counts and what is not carried, never a value.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    ImportItems {
+        /// The file the items are read from.
+        file: String,
+        /// What is created.
+        counts: ImportCounts,
+        /// What the vault does not get.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<ImportLeft>,
+    },
+}
+
+/// What an [`Action::ImportItems`] would create, counted.
+///
+/// Added in version 1 of the contract without a change of number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ImportCounts {
+    /// New logins.
+    pub logins: u32,
+    /// New secure notes.
+    pub notes: u32,
+    /// New cards.
+    pub cards: u32,
+    /// New identities.
+    pub identities: u32,
+    /// New SSH key items.
+    pub ssh_keys: u32,
+    /// Folders the vault does not have yet.
+    pub new_folders: u32,
+    /// Items left out because the vault has them already.
+    pub duplicates: u32,
+}
+
+impl ImportCounts {
+    /// How many items are created.
+    #[must_use]
+    pub const fn items(&self) -> u32 {
+        self.logins
+            .saturating_add(self.notes)
+            .saturating_add(self.cards)
+            .saturating_add(self.identities)
+            .saturating_add(self.ssh_keys)
+    }
+}
+
+/// Something of an imported file the vault does not get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportLoss {
+    /// Attached files.
+    Attachments,
+    /// Passkeys of a login.
+    Passkeys,
+    /// Earlier passwords of an item.
+    PasswordHistory,
+    /// The master password re-prompt of an item.
+    Reprompt,
+    /// A custom field linked to another field.
+    LinkedField,
+    /// A checkbox field, which arrives as the text `true` or `false`.
+    CheckboxAsText,
+    /// The favorite mark.
+    Favorite,
+    /// The match type of a URI.
+    UriMatch,
+    /// An item of an organization, which arrives as a personal one.
+    Organization,
+    /// An item in the trash of the exporting vault, which is not imported.
+    Trashed,
+    /// An item of a type chaveiro does not import.
+    UnsupportedType,
+    /// A column of a CSV file no field takes.
+    Column,
+    /// An item whose text the vault would read as a reference to another entry.
+    FieldReference,
+    /// An item the vault does not take.
+    Refused,
+    /// The `chaveiro.*` settings of an SSH key that would ask for less than the default.
+    LooserPolicy,
+    /// A kind from a newer daemon.
+    #[serde(other)]
+    Other,
+}
+
+/// How many items, or columns, one [`ImportLoss`] touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ImportLeft {
+    /// What is lost.
+    pub what: ImportLoss,
+    /// How many items or columns it touches.
+    pub count: u32,
 }
 
 /// Something of an item an [`Action::MoveItem`] does not carry to the other vault. It stays

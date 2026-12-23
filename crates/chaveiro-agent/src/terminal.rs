@@ -237,6 +237,8 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::ChangeMasterKey { .. } => TerminalAction::ChangeKey,
         prompt::Action::ApproveVaultSources { .. } => TerminalAction::ApproveSource,
         prompt::Action::MoveItem { .. } | prompt::Action::MoveFolder { .. } => TerminalAction::Move,
+        prompt::Action::ImportItems { .. } => TerminalAction::Import,
+        prompt::Action::OpenImport => TerminalAction::OpenImport,
         prompt::Action::TrashFolder { .. } => TerminalAction::Trash,
         prompt::Action::DeleteFolder { .. } => TerminalAction::Delete,
         prompt::Action::RestoreFolder { .. } => TerminalAction::Restore,
@@ -343,6 +345,14 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         }
         prompt::Action::ApproveVaultSources { sources } => approval_lines(sources),
         prompt::Action::MoveItem { .. } => move_lines(&request.action, request.vault.as_deref()),
+        prompt::Action::ImportItems { file, counts, left_out } => {
+            let mut lines = vec![
+                TerminalDetail::ImportFile { file: file.clone() },
+                TerminalDetail::ImportCreates { counts: *counts },
+            ];
+            lines.extend(left_out.iter().map(|left| TerminalDetail::ImportLeftOut { left: *left }));
+            lines
+        }
         prompt::Action::RenameFolder { .. }
         | prompt::Action::MoveFolder { .. }
         | prompt::Action::TrashFolder { .. }

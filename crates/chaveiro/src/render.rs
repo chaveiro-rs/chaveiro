@@ -19,13 +19,14 @@ use chaveiro_platform::local_time::UtcOffsets;
 use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
-    KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
-    Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SignSessionStatus, SshEnclaveAccess, SshKey,
-    SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
-    VaultHistory, VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved,
-    VaultQuickUnlock, VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus,
-    VaultTrashEmptied, VaultWritten, WslCompatibility, WslListener, local_time_words,
-    parse_rfc3339_utc, utc_time_words,
+    ImportCounts, ImportLoss, KeepassCreated, KeepassKeyChanged, KeepassSettings,
+    KeepassSettingsChanged, MachineNote, Problem, ProblemKind, SHORT_ITEM_ID_LENGTH,
+    SignSessionStatus, SshEnclaveAccess, SshKey, SshKeyCertificate, SshKeyCertificateState,
+    SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryWritten,
+    VaultImportReport, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
+    VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
+    VaultWritten, WslCompatibility, WslListener, local_time_words, parse_rfc3339_utc,
+    utc_time_words,
 };
 
 pub use crate::duration::human_duration;
@@ -1210,6 +1211,119 @@ pub fn vault_moved(answer: &VaultMoved) -> String {
     text.push('\n');
     push_sync_problem(&mut text, answer.sync_problem.as_deref());
     text
+}
+
+/// `chaveiro vault import`: what was created, or would be, and what the vault does not
+/// get.
+#[must_use]
+pub fn vault_import(report: &VaultImportReport) -> String {
+    if report.needs_password {
+        return tr!("The file is protected with a password.\n").to_owned();
+    }
+    let counts = &report.counts;
+    let mut text = if report.imported {
+        vault_imported(report)
+    } else {
+        tr!("Vault {vault}: an import would add:\n", vault = report.vault)
+    };
+    for line in import_count_lines(counts) {
+        let _ = writeln!(text, "  {line}");
+    }
+    if !report.folders.is_empty() {
+        let _ = writeln!(
+            text,
+            "  {}",
+            tr!("new folders: {folders}", folders = listed(&report.folders, counts.new_folders))
+        );
+    }
+    if counts.duplicates > 0 {
+        let _ = writeln!(
+            text,
+            "{}",
+            tr!(
+                "Left out, as the vault has them already ({count}): {names}. --duplicates adds \
+                 them as well.",
+                count = counts.duplicates,
+                names = listed(&report.duplicates, counts.duplicates)
+            )
+        );
+    }
+    for left in &report.left_out {
+        let _ = writeln!(
+            text,
+            "{}",
+            tr!(
+                "Not carried, {what} ({count}): {names}",
+                what = import_loss_words(left.what),
+                count = left.count,
+                names = listed(&left.names, left.count)
+            )
+        );
+    }
+    text
+}
+
+/// The first line of a finished import, and why this device may not show it yet.
+#[must_use]
+pub fn vault_imported(report: &VaultImportReport) -> String {
+    let items = report.counts.items();
+    let mut text = trn!(
+        "Imported {count} item into the vault {vault}.\n",
+        "Imported {count} items into the vault {vault}.\n",
+        u64::from(items),
+        count = items,
+        vault = report.vault
+    );
+    push_sync_problem(&mut text, report.sync_problem.as_deref());
+    text
+}
+
+/// A list of names, with how many more there are than it shows.
+fn listed(names: &[String], count: u32) -> String {
+    let mut text = names.join(", ");
+    let more = u64::from(count).saturating_sub(names.len() as u64);
+    if more > 0 {
+        text.push_str(&tr!(", and {more} more", more = more));
+    }
+    text
+}
+
+/// What an import creates, one line per kind that it has.
+pub(crate) fn import_count_lines(counts: &ImportCounts) -> Vec<String> {
+    [
+        (tr!("logins"), counts.logins),
+        (tr!("secure notes"), counts.notes),
+        (tr!("cards"), counts.cards),
+        (tr!("identities"), counts.identities),
+        (tr!("SSH keys"), counts.ssh_keys),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    // Counted after the name, which needs no plural form.
+    .map(|(kind, count)| format!("{kind}: {count}"))
+    .collect()
+}
+
+/// What an import does not carry, in words.
+pub(crate) fn import_loss_words(what: ImportLoss) -> &'static str {
+    match what {
+        ImportLoss::Attachments => tr!("attachments"),
+        ImportLoss::Passkeys => tr!("passkeys"),
+        ImportLoss::PasswordHistory => tr!("password history"),
+        ImportLoss::Reprompt => tr!("the master password re-prompt"),
+        ImportLoss::LinkedField => tr!("linked custom fields"),
+        ImportLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
+        ImportLoss::Favorite => tr!("the favorite mark"),
+        ImportLoss::UriMatch => tr!("URI match types"),
+        ImportLoss::Organization => tr!("organization ownership"),
+        ImportLoss::Trashed => tr!("items in the trash"),
+        ImportLoss::UnsupportedType => tr!("items of an unsupported type"),
+        ImportLoss::Column => tr!("CSV columns"),
+        ImportLoss::FieldReference => tr!("items holding a field reference"),
+        ImportLoss::Refused => tr!("items the vault does not take"),
+        ImportLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
+        ImportLoss::Other => tr!("something a newer agent names"),
+    }
 }
 
 /// `chaveiro ssh new` and `ssh import`: what was saved, then the public key alone on the
@@ -4733,6 +4847,36 @@ mod tests {
                 tag = language.tag()
             );
         }
+    }
+
+    #[test]
+    fn an_import_report_counts_what_it_creates_and_names_what_it_leaves_behind() {
+        let mut report = VaultImportReport {
+            vault: "home".into(),
+            counts: ImportCounts { logins: 2, duplicates: 1, ..ImportCounts::default() },
+            folders: Vec::new(),
+            duplicates: vec!["Mail".into()],
+            left_out: vec![chaveiro_proto::VaultImportOmission {
+                what: ImportLoss::Passkeys,
+                count: 3,
+                names: vec!["GitHub".into()],
+            }],
+            imported: false,
+            needs_password: false,
+            sync_problem: None,
+        };
+
+        let preview = vault_import(&report);
+        report.imported = true;
+        let done = vault_import(&report);
+
+        assert_eq!(
+            preview,
+            "Vault home: an import would add:\n  logins: 2\n\
+             Left out, as the vault has them already (1): Mail. --duplicates adds them as well.\n\
+             Not carried, passkeys (3): GitHub, and 2 more\n"
+        );
+        assert!(done.starts_with("Imported 2 items into the vault home.\n"), "{done}");
     }
 }
 

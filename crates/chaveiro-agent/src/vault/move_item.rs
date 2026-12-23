@@ -58,6 +58,7 @@ use zeroize::Zeroizing;
 
 use super::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
 use super::items::{Refusal, find_item, may_be_named, shown_name};
+use super::transfer::ItemContent;
 use super::write::{
     WRITTEN_TYPES, check_unlocked, expiry, folder_reason, identity_words, number_change_of,
     person_name, refusal_of, write_failure, write_question,
@@ -74,43 +75,11 @@ mod merge;
 /// The command line's name for a move, which its error messages start with.
 const OPERATION: &str = "vault move";
 
-/// What a move writes into the target vault. Wiped when dropped, as each item type is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum MovedContent {
-    /// A login, secure note, card or identity.
-    Item(EditableItem),
-    /// An SSH key item, its private key included.
-    SshKey(SshKeyItem),
-}
-
-impl MovedContent {
-    /// The create that writes it, for [`super::VaultService::check_create`].
-    fn create(&self) -> VaultWrite<'_> {
-        match self {
-            Self::Item(EditableItem::Login(item)) => VaultWrite::CreateLogin(item),
-            Self::Item(EditableItem::Note(item) | EditableItem::SshKey(item)) => {
-                VaultWrite::CreateNote(item)
-            }
-            Self::Item(EditableItem::Card(item)) => VaultWrite::CreateCard(item),
-            Self::Item(EditableItem::Identity(item)) => VaultWrite::CreateIdentity(item),
-            Self::SshKey(item) => VaultWrite::CreateSshKey(item),
-        }
-    }
-
-    /// The write that creates it in the target.
-    fn planned(&self) -> PlannedWrite<'_> {
-        match self {
-            Self::Item(item) => PlannedWrite::Create(item),
-            Self::SshKey(item) => PlannedWrite::CreateSshKey(item),
-        }
-    }
-}
-
 /// A move worked out before anything is written: what goes into the target, and what the
 /// dialog and the audit log say of it.
 struct Prepared {
     /// What the source holds, which a merge reads from and a new item is made of.
-    content: MovedContent,
+    content: ItemContent,
     /// What the dialog shows of the change: values only where they are not secret.
     changes: Vec<prompt::LoginChange>,
     /// What stays with the original.
@@ -419,7 +388,7 @@ pub(crate) fn move_item(
         }
         // An SSH key item's key is no part of its content: the original goes to the trash
         // only while it still holds the key the target keeps.
-        if merging && let MovedContent::Item(read) = &again.content {
+        if merging && let ItemContent::Item(read) = &again.content {
             check_same_ssh_key(source, &id, target, &to_id, read, "the original's key")
                 .map_err(|refusal| changed(refusal.error.message))?;
         }
@@ -833,7 +802,7 @@ fn prepare(route: &Route<'_>, picks: &[VaultMergePick]) -> Result<Prepared, Refu
 /// What a merge asks of the source's side again, once the target holds the merged item: the
 /// source alone, as [`prepare`] read it.
 struct SourceNow {
-    content: MovedContent,
+    content: ItemContent,
     left_behind: Vec<prompt::LeftBehind>,
     revision: Option<String>,
 }
@@ -844,7 +813,7 @@ fn reread_source(route: &Route<'_>, merging: bool) -> Result<SourceNow, Refusal>
     if merging {
         let read = read_source(route)?;
         return Ok(SourceNow {
-            content: MovedContent::Item(read.read),
+            content: ItemContent::Item(read.read),
             left_behind: merge_left_behind(read.left_behind),
             revision: read.revision,
         });
@@ -989,7 +958,7 @@ fn prepare_new(route: &Route<'_>, read: SourceRead) -> Result<Prepared, Refusal>
                 left_behind.push(prompt::LeftBehind::Folder { folder: folder.clone() });
             }
             let NoteItem { name, notes, fields, favorite, folder_id: _ } = parts;
-            MovedContent::SshKey(SshKeyItem {
+            ItemContent::SshKey(SshKeyItem {
                 name,
                 private_key,
                 public_key: public_key.clone(),
@@ -1024,7 +993,7 @@ fn prepare_new(route: &Route<'_>, read: SourceRead) -> Result<Prepared, Refusal>
                 None => None,
             };
             item.set_folder_id(folder.as_ref().map(|chosen| chosen.id.clone()));
-            MovedContent::Item(item)
+            ItemContent::Item(item)
         }
     };
     check_target_holds(route, content.create(), |error| {
@@ -1034,8 +1003,8 @@ fn prepare_new(route: &Route<'_>, read: SourceRead) -> Result<Prepared, Refusal>
         )
     })?;
     let folder_name = match &content {
-        MovedContent::Item(_) => found.folder.clone(),
-        MovedContent::SshKey(_) => None,
+        ItemContent::Item(_) => found.folder.clone(),
+        ItemContent::SshKey(_) => None,
     };
     let (changes, parts) = described(&content, folder_name);
     Ok(Prepared { content, changes, left_behind, parts, revision, merge: None })
@@ -1089,7 +1058,7 @@ fn prepare_merge(
         prompt::LeftBehind::Replaced { what: words, part: Some(part) }
     }));
     Ok(Prepared {
-        content: MovedContent::Item(read.read),
+        content: ItemContent::Item(read.read),
         changes,
         left_behind,
         parts,
@@ -1398,7 +1367,7 @@ fn named_part(words: &str, part: &prompt::ItemPart) -> prompt::LoginChange {
 /// the user name, the URIs, a card's brand, last digits and expiry, an identity's name and
 /// email, the folder; every secret and custom field by name only.
 fn described(
-    content: &MovedContent,
+    content: &ItemContent,
     folder: Option<String>,
 ) -> (Vec<prompt::LoginChange>, Vec<String>) {
     use prompt::ItemPart;
@@ -1408,7 +1377,7 @@ fn described(
         value.as_deref().filter(|value| !value.trim().is_empty()).map(str::to_owned)
     };
     let (notes, fields, favorite) = match content {
-        MovedContent::Item(EditableItem::Login(login)) => {
+        ItemContent::Item(EditableItem::Login(login)) => {
             if let Some(username) = text(&login.username) {
                 out.shown("user name", prompt::LoginChange::Username { username: Some(username) });
             }
@@ -1421,10 +1390,10 @@ fn described(
             out.named("TOTP", &ItemPart::Totp, set(&login.totp));
             (&login.notes, &login.fields, login.favorite)
         }
-        MovedContent::Item(EditableItem::Note(note) | EditableItem::SshKey(note)) => {
+        ItemContent::Item(EditableItem::Note(note) | EditableItem::SshKey(note)) => {
             (&note.notes, &note.fields, note.favorite)
         }
-        MovedContent::Item(EditableItem::Card(card)) => {
+        ItemContent::Item(EditableItem::Card(card)) => {
             if let Some(brand) = text(&card.brand) {
                 out.shown("brand", prompt::LoginChange::Brand { brand: Some(brand) });
             }
@@ -1443,7 +1412,7 @@ fn described(
             out.named("security code", &ItemPart::CardSecurityCode, set(&card.code));
             (&card.notes, &card.fields, card.favorite)
         }
-        MovedContent::Item(EditableItem::Identity(identity)) => {
+        ItemContent::Item(EditableItem::Identity(identity)) => {
             if let Some(person) = person_name(&[], Some(identity)) {
                 out.shown("person name", prompt::LoginChange::PersonName { name: Some(person) });
             }
@@ -1457,7 +1426,7 @@ fn described(
             }
             (&identity.notes, &identity.fields, identity.favorite)
         }
-        MovedContent::SshKey(key) => {
+        ItemContent::SshKey(key) => {
             out.named("private key", &ItemPart::PrivateKey, true);
             (&key.notes, &key.fields, key.favorite)
         }
@@ -1481,14 +1450,14 @@ fn described(
 ///
 /// # Errors
 /// What does not read back, by name and never by value.
-fn read_back(target: &OpenVault, to_id: &str, written: &MovedContent) -> Result<(), String> {
+fn read_back(target: &OpenVault, to_id: &str, written: &ItemContent) -> Result<(), String> {
     let read = target
         .service
         .editable_item(to_id)
         .map_err(|error| format!("it does not read: {error}"))?;
     match (written, read) {
-        (MovedContent::Item(written), read) => compared(written, read),
-        (MovedContent::SshKey(written), EditableItem::SshKey(read)) => {
+        (ItemContent::Item(written), read) => compared(written, read),
+        (ItemContent::SshKey(written), EditableItem::SshKey(read)) => {
             let parts = NoteItem {
                 name: written.name.clone(),
                 notes: written.notes.clone(),
@@ -1521,7 +1490,7 @@ fn read_back(target: &OpenVault, to_id: &str, written: &MovedContent) -> Result<
             }
             Ok(())
         }
-        (MovedContent::SshKey(_), other) => {
+        (ItemContent::SshKey(_), other) => {
             Err(format!("an item of another type: {:?}", other.item_type()))
         }
     }

@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Items as they travel in and out of a vault as a file (#502).
+//!
+//! An import is one write of many new items: see [`import`]. The daemon reads the file
+//! itself, so no value crosses the control channel, and every value it holds on the way is
+//! wiped when dropped.
+
+pub(crate) mod bitwarden_json;
+pub(crate) mod csv;
+pub(crate) mod import;
+#[cfg(test)]
+mod tests;
+
+use chaveiro_proto::ImportLoss;
+
+use super::{EditableItem, PlannedWrite, SshKeyItem, VaultWrite};
+
+/// The content of an item that is created, in the daemon's neutral form. Wiped when
+/// dropped, as each item type is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemContent {
+    /// A login, secure note, card or identity.
+    Item(EditableItem),
+    /// An SSH key item, its private key included.
+    SshKey(SshKeyItem),
+}
+
+impl ItemContent {
+    /// The create that writes it.
+    pub(crate) fn create(&self) -> VaultWrite<'_> {
+        match self {
+            Self::Item(EditableItem::Login(item)) => VaultWrite::CreateLogin(item),
+            Self::Item(EditableItem::Note(item) | EditableItem::SshKey(item)) => {
+                VaultWrite::CreateNote(item)
+            }
+            Self::Item(EditableItem::Card(item)) => VaultWrite::CreateCard(item),
+            Self::Item(EditableItem::Identity(item)) => VaultWrite::CreateIdentity(item),
+            Self::SshKey(item) => VaultWrite::CreateSshKey(item),
+        }
+    }
+
+    /// The write that creates it alone.
+    pub(crate) fn planned(&self) -> PlannedWrite<'_> {
+        match self {
+            Self::Item(item) => PlannedWrite::Create(item),
+            Self::SshKey(item) => PlannedWrite::CreateSshKey(item),
+        }
+    }
+
+    /// The item's name.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Item(EditableItem::Login(item)) => &item.name,
+            Self::Item(EditableItem::Note(item) | EditableItem::SshKey(item)) => &item.name,
+            Self::Item(EditableItem::Card(item)) => &item.name,
+            Self::Item(EditableItem::Identity(item)) => &item.name,
+            Self::SshKey(item) => &item.name,
+        }
+    }
+
+    /// Puts the item in folder `folder_id`, as the vault names it.
+    pub(crate) fn set_folder_id(&mut self, folder_id: Option<String>) {
+        match self {
+            Self::Item(item) => item.set_folder_id(folder_id),
+            Self::SshKey(item) => item.folder_id = folder_id,
+        }
+    }
+}
+
+/// One item of an import, as the vault is asked to create it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedItem {
+    /// Its content, with no folder id: `folder` names it.
+    pub content: ItemContent,
+    /// The folder it goes in, by name; a KeePass group path is written with `/`.
+    pub folder: Option<String>,
+    /// Whether it asks for the master password again before it shows a secret. A vault
+    /// that cannot keep it is told so before the user is asked.
+    pub reprompt: bool,
+}
+
+/// One item read from a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedItem {
+    pub(crate) item: ImportedItem,
+    /// What of it the file holds and an item here does not.
+    pub(crate) losses: Vec<ImportLoss>,
+}
+
+/// What a file holds, whichever vault it goes to.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedFile {
+    pub(crate) items: Vec<ParsedItem>,
+    /// Items that are not imported at all, by name.
+    pub(crate) skipped: Vec<(String, ImportLoss)>,
+    /// CSV columns no field takes, by header.
+    pub(crate) columns: Vec<String>,
+}

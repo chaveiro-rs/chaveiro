@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `vault import`: every item of a file, created in one write.
+//!
+//! The daemon reads the file, works out what would be created and what the vault cannot
+//! keep, and asks once, with the counts. Then one write stores all of it: a
+//! `POST /api/ciphers/import` to a server, one save of a KeePass database. An item the
+//! vault already has (same type, name, user name and URIs) is left out unless the request
+//! asks for duplicates, so running an import again creates nothing twice.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+use chaveiro_core::audit::WritePurpose;
+use chaveiro_core::policy::KeyPolicy;
+use chaveiro_core::policy_change::policy_changes;
+use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting};
+use chaveiro_prompt_proto as prompt;
+use chaveiro_proto::{
+    ControlError, ErrorCode, ImportCounts, ImportLeft, ImportLoss, MAX_IMPORT_NAMES,
+    VaultImportColumn, VaultImportFormat, VaultImportOmission, VaultImportReport, VaultKind,
+};
+use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_vault::model::{CustomField, CustomValue, ItemType, ssh_key_policy};
+use zeroize::Zeroizing;
+
+use super::bitwarden_json::{self, Export, OpenError};
+use super::csv;
+use super::{ImportedItem, ItemContent, ParsedFile};
+use crate::control::Caller;
+use crate::daemon::{DaemonState, OpenVault};
+use crate::vault::commands::{not_answered, open_vault};
+use crate::vault::items::Refusal;
+use crate::vault::write::{
+    Recheck, Target, WriteRecords, approve_about, check_unlocked, write_approved,
+};
+use crate::vault::{EditableItem, PlannedWrite, VaultItem, VaultState, database_subject};
+
+const OPERATION: &str = "vault import";
+
+/// The largest file read: an export holds no attachments, so it is small.
+const MAX_IMPORT_FILE: u64 = 10 * 1024 * 1024;
+
+/// The most items one import creates, and the most folders: under the official server's
+/// limits for one request.
+const MAX_IMPORT_ITEMS: usize = 5000;
+const MAX_IMPORT_FOLDERS: usize = 1000;
+
+/// The most characters of an item's name the report shows.
+const MAX_SHOWN_NAME: usize = 200;
+
+/// What `vault-import` asks for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ImportRequest<'a> {
+    pub(crate) file: &'a str,
+    pub(crate) format: VaultImportFormat,
+    pub(crate) columns: &'a [VaultImportColumn],
+    pub(crate) duplicates: bool,
+    pub(crate) dry_run: bool,
+    pub(crate) prompt: bool,
+}
+
+fn refused(reason: &str) -> ControlError {
+    ControlError::new(ErrorCode::Failed, format!("({OPERATION}): {reason}")).with_reason("refused")
+}
+
+/// The text of `file`, which must be a regular file of bounded size.
+fn read_file(file: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    let path = Path::new(file);
+    if !path.is_absolute() {
+        return Err(format!("(file {file}): expected an absolute path | received: a relative one"));
+    }
+    let unreadable = |error: std::io::Error| {
+        format!("(file {file}): expected a file that can be read | received: {error}")
+    };
+    // Looked at before it is opened: opening a named pipe would wait for a writer.
+    if !fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(format!("(file {file}): expected a regular file | received: something else"));
+    }
+    let opened = fs::File::open(path).map_err(unreadable)?;
+    let length = opened.metadata().map_err(unreadable)?.len();
+    let too_large = || {
+        format!(
+            "(file {file}): expected at most {MAX_IMPORT_FILE} bytes | received: more; split it"
+        )
+    };
+    if length > MAX_IMPORT_FILE {
+        return Err(too_large());
+    }
+    // Sized ahead, so the content is not copied into new buffers that stay unwiped.
+    let capacity = usize::try_from(length).map_err(|_| too_large())? + 1;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
+    opened.take(length + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    if bytes.len() > capacity - 1 {
+        return Err(format!(
+            "(file {file}): expected a file that stays as it is | received: one still being written"
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Asks for the password of a protected export until it opens the file.
+fn open_protected(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    vault: &OpenVault,
+    file: &str,
+    protected: &bitwarden_json::Protected,
+) -> Result<ParsedFile, ControlError> {
+    let question = Question {
+        ask: prompt::Ask::Passphrase,
+        burst_seconds: None,
+        subject: database_subject(file),
+        action: prompt::Action::OpenImport,
+        origin: prompt::Origin::Local,
+        process: caller.requester.process.clone(),
+        asker: caller.asker(),
+        code_source: None,
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
+        unapproved_source: None,
+    };
+    let mut opened = None;
+    let outcome =
+        state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
+            let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
+            match protected.open(password) {
+                Ok(parsed) => {
+                    opened = Some(parsed);
+                    Judgement::Accept
+                }
+                Err(OpenError::WrongPassword) => {
+                    Judgement::Retry(prompt::Rejection::WrongPassphrase.into())
+                }
+                Err(OpenError::Unreadable(reason)) => Judgement::Stop(reason),
+            }
+        });
+    match opened {
+        Some(parsed) if outcome == QuestionOutcome::Accepted => Ok(parsed),
+        _ => {
+            let asker = state.agent.prompter_with(caller.terminal);
+            Err(not_answered(OPERATION, "the file's password", outcome, asker))
+        }
+    }
+}
+
+/// What makes two items the same one to an import: their type, name, and for a login the
+/// user name and URIs, for an SSH key its fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Identity {
+    kind: i64,
+    name: String,
+    username: String,
+    addresses: Vec<String>,
+}
+
+impl Identity {
+    fn new(kind: ItemType, name: &str, username: Option<&str>, mut addresses: Vec<String>) -> Self {
+        addresses.sort();
+        Self {
+            kind: kind.wire_number(),
+            name: name.to_owned(),
+            username: username.unwrap_or_default().to_owned(),
+            addresses,
+        }
+    }
+
+    fn of_listed(item: &VaultItem) -> Self {
+        let (username, addresses) = match item.item_type {
+            ItemType::Login => (item.username.as_deref(), item.uris.clone()),
+            ItemType::SshKey => (None, item.fingerprint.clone().into_iter().collect()),
+            _ => (None, Vec::new()),
+        };
+        Self::new(item.item_type, &item.name, username, addresses)
+    }
+
+    fn of_content(content: &ItemContent) -> Self {
+        match content {
+            ItemContent::Item(EditableItem::Login(login)) => Self::new(
+                ItemType::Login,
+                &login.name,
+                login.username.as_deref(),
+                login.uris.iter().filter_map(|uri| uri.uri.clone()).collect(),
+            ),
+            ItemContent::SshKey(key) => {
+                Self::new(ItemType::SshKey, &key.name, None, vec![key.fingerprint.clone()])
+            }
+            ItemContent::Item(item) => {
+                Self::new(item.item_type(), content.name(), None, Vec::new())
+            }
+        }
+    }
+}
+
+/// Drops the `chaveiro.*` settings of an SSH key when they would ask for less than the
+/// default: a file must not decide that a key signs without being asked about, and the
+/// dialog does not show a key's policy. Stricter settings are kept.
+fn drop_looser_policy(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
+    let ItemContent::SshKey(key) = &mut item.content else {
+        return;
+    };
+    let is_policy = |field: &CustomField| {
+        field
+            .name
+            .as_deref()
+            .and_then(policy_setting)
+            .is_some_and(|setting| !is_certificate_setting(setting))
+    };
+    let settings: Vec<(String, String)> = key
+        .fields
+        .iter()
+        .filter(|field| is_policy(field))
+        .map(|field| {
+            let value = match &field.value {
+                CustomValue::Text(value) => value.clone(),
+                CustomValue::Hidden(value) => value.as_ref().map(|value| value.to_string()),
+                CustomValue::Boolean(value) => value.map(|value| value.to_string()),
+                CustomValue::Linked(_) => None,
+            };
+            (field.name.clone().unwrap_or_default(), value.unwrap_or_default())
+        })
+        .collect();
+    let (policy, _warnings) = ssh_key_policy(&settings);
+    if policy_changes(&KeyPolicy::vault_default(), &policy).iter().any(|change| change.loosens) {
+        key.fields.retain(|field| !is_policy(field));
+        losses.push(ImportLoss::LooserPolicy);
+    }
+}
+
+/// Drops from `item` what a KeePass database keeps no place for, naming each.
+fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
+    if std::mem::take(&mut item.reprompt) {
+        losses.push(ImportLoss::Reprompt);
+    }
+    // A group path: the empty parts of a name such as `a//b` or `/a` are none.
+    item.folder = item.folder.take().and_then(|folder| {
+        let parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+        (!parts.is_empty()).then(|| parts.join("/"))
+    });
+    let (favorite, fields) = match &mut item.content {
+        ItemContent::Item(EditableItem::Login(login)) => {
+            // Every URI loses its match type, so this must not stop at the first one.
+            if login.uris.iter_mut().filter_map(|uri| uri.match_type.take()).count() > 0 {
+                losses.push(ImportLoss::UriMatch);
+            }
+            (&mut login.favorite, &mut login.fields)
+        }
+        ItemContent::Item(EditableItem::Note(note) | EditableItem::SshKey(note)) => {
+            (&mut note.favorite, &mut note.fields)
+        }
+        ItemContent::Item(EditableItem::Card(card)) => (&mut card.favorite, &mut card.fields),
+        ItemContent::Item(EditableItem::Identity(identity)) => {
+            (&mut identity.favorite, &mut identity.fields)
+        }
+        ItemContent::SshKey(key) => (&mut key.favorite, &mut key.fields),
+    };
+    if std::mem::take(favorite) {
+        losses.push(ImportLoss::Favorite);
+    }
+    let count = fields.len();
+    fields.retain(|field| !matches!(field.value, CustomValue::Linked(_)));
+    if fields.len() < count {
+        losses.push(ImportLoss::LinkedField);
+    }
+    let mut checkbox = false;
+    for field in fields {
+        if let CustomValue::Boolean(value) = field.value {
+            checkbox = true;
+            field.value = CustomValue::Text(value.map(|value| value.to_string()));
+        }
+    }
+    if checkbox {
+        losses.push(ImportLoss::CheckboxAsText);
+    }
+}
+
+/// What an import of one file into one vault would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Plan {
+    /// What is created.
+    items: Vec<ImportedItem>,
+    /// The folders made for them.
+    folders: Vec<String>,
+    /// The names of the items the vault has already.
+    duplicates: Vec<String>,
+    /// What is lost, and the items or columns it touches.
+    left_out: BTreeMap<ImportLoss, Vec<String>>,
+}
+
+impl Plan {
+    fn counts(&self) -> ImportCounts {
+        let of = |kind: ItemType| {
+            count(
+                self.items
+                    .iter()
+                    .filter(|item| Identity::of_content(&item.content).kind == kind.wire_number())
+                    .count(),
+            )
+        };
+        ImportCounts {
+            logins: of(ItemType::Login),
+            notes: of(ItemType::SecureNote),
+            cards: of(ItemType::Card),
+            identities: of(ItemType::Identity),
+            ssh_keys: of(ItemType::SshKey),
+            new_folders: count(self.folders.len()),
+            duplicates: count(self.duplicates.len()),
+        }
+    }
+
+    fn left(&self) -> Vec<ImportLeft> {
+        self.left_out
+            .iter()
+            .map(|(what, names)| ImportLeft { what: *what, count: count(names.len()) })
+            .collect()
+    }
+
+    fn report(&self, vault: &str) -> VaultImportReport {
+        let shown = |names: &[String]| -> Vec<String> {
+            names
+                .iter()
+                .take(MAX_IMPORT_NAMES)
+                .map(|name| name.chars().take(MAX_SHOWN_NAME).collect())
+                .collect()
+        };
+        VaultImportReport {
+            vault: vault.to_owned(),
+            counts: self.counts(),
+            folders: shown(&self.folders),
+            duplicates: shown(&self.duplicates),
+            left_out: self
+                .left_out
+                .iter()
+                .map(|(what, names)| VaultImportOmission {
+                    what: *what,
+                    count: count(names.len()),
+                    names: shown(names),
+                })
+                .collect(),
+            ..VaultImportReport::default()
+        }
+    }
+}
+
+fn count(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
+}
+
+/// Works out what `parsed` would add to `vault`, as it is now.
+fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan, String> {
+    let existing: BTreeSet<Identity> = vault
+        .service
+        .items()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(Identity::of_listed)
+        .collect();
+    let mut plan = Plan {
+        items: Vec::new(),
+        folders: Vec::new(),
+        duplicates: Vec::new(),
+        left_out: BTreeMap::new(),
+    };
+    for (name, what) in &parsed.skipped {
+        plan.left_out.entry(*what).or_default().push(name.clone());
+    }
+    if !parsed.columns.is_empty() {
+        plan.left_out.insert(ImportLoss::Column, parsed.columns.clone());
+    }
+    let mut folders = BTreeSet::new();
+    for parsed in &parsed.items {
+        let mut item = parsed.item.clone();
+        let mut losses = parsed.losses.clone();
+        drop_looser_policy(&mut item, &mut losses);
+        if vault.kind == VaultKind::Keepass {
+            fit_keepass(&mut item, &mut losses);
+        }
+        let name = item.content.name().to_owned();
+        if !duplicates && existing.contains(&Identity::of_content(&item.content)) {
+            plan.duplicates.push(name);
+            continue;
+        }
+        if vault.service.check_import(&item).is_err() {
+            let what = if vault
+                .service
+                .field_references_in(item.content.create())
+                .is_ok_and(|references| !references.is_empty())
+            {
+                ImportLoss::FieldReference
+            } else {
+                ImportLoss::Refused
+            };
+            plan.left_out.entry(what).or_default().push(name);
+            continue;
+        }
+        for what in losses {
+            plan.left_out.entry(what).or_default().push(name.clone());
+        }
+        if let Some(folder) = &item.folder
+            && !vault.service.has_folder(folder)
+        {
+            folders.insert(folder.clone());
+        }
+        plan.items.push(item);
+    }
+    plan.folders = folders.into_iter().collect();
+    if plan.items.len() > MAX_IMPORT_ITEMS || plan.folders.len() > MAX_IMPORT_FOLDERS {
+        return Err(format!(
+            "expected at most {MAX_IMPORT_ITEMS} items and {MAX_IMPORT_FOLDERS} new folders \
+             in one import | received: {} items and {} folders; split the file",
+            plan.items.len(),
+            plan.folders.len()
+        ));
+    }
+    Ok(plan)
+}
+
+/// The subject of the approval: the vault as a whole.
+fn vault_subject(vault: &OpenVault) -> prompt::Subject {
+    match vault.service.state() {
+        VaultState::Unlocked { email, .. } | VaultState::Locked { email, .. }
+            if vault.kind == VaultKind::Bitwarden =>
+        {
+            vault.dialog_subject(&email)
+        }
+        _ => database_subject(&vault.source),
+    }
+}
+
+/// Answers `vault-import`.
+pub(crate) fn import(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    request: ImportRequest<'_>,
+) -> Result<VaultImportReport, ControlError> {
+    let vault = open_vault(state, caller)?;
+    check_unlocked(vault).map_err(Refusal::into_error)?;
+    let bytes = read_file(request.file).map_err(|reason| refused(&reason))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        refused(&format!("(file {}): expected UTF-8 text | received: other bytes", request.file))
+    })?;
+    let parsed = match request.format {
+        VaultImportFormat::Csv => csv::parse(text, request.columns).map_err(|e| refused(&e))?,
+        VaultImportFormat::BitwardenJson => {
+            match bitwarden_json::parse(text).map_err(|e| refused(&e))? {
+                Export::Plain(parsed) => parsed,
+                Export::Protected(_) if request.dry_run && !request.prompt => {
+                    return Ok(VaultImportReport {
+                        vault: vault.name.clone(),
+                        needs_password: true,
+                        ..VaultImportReport::default()
+                    });
+                }
+                Export::Protected(protected) => {
+                    open_protected(state, caller, vault, request.file, &protected)?
+                }
+            }
+        }
+    };
+    let planned = plan(vault, &parsed, request.duplicates).map_err(|reason| refused(&reason))?;
+    let mut report = planned.report(&vault.name);
+    if request.dry_run || planned.items.is_empty() {
+        return Ok(report);
+    }
+
+    let records = WriteRecords { state, caller };
+    let target = Target {
+        name: request.file.to_owned(),
+        id: None,
+        purpose: WritePurpose::Import.to_string(),
+        // The file is named, not an item: the dialog asks as the gate does.
+        reprompt: false,
+    };
+    let action = prompt::Action::ImportItems {
+        file: request.file.to_owned(),
+        counts: planned.counts(),
+        left_out: planned.left(),
+    };
+    let approval =
+        approve_about(state, vault, caller, OPERATION, action, vault_subject(vault), &target)?;
+    // Under the sync turn: an item another device added meanwhile would be a duplicate the
+    // dialog did not count.
+    let unchanged = || {
+        if plan(vault, &parsed, request.duplicates)? == planned {
+            return Ok(());
+        }
+        Err(format!(
+            "({OPERATION}): expected the vault as it was when the dialog asked | received: one \
+             changed meanwhile; nothing was written, run the command again"
+        ))
+    };
+    let written = write_approved(
+        vault,
+        &PlannedWrite::Import(&planned.items),
+        Recheck::Unchanged(&unchanged),
+    );
+    let written = records.settled(vault, OPERATION, &target, approval, written)?;
+    records.allowed(&target, approval);
+    report.imported = true;
+    report.sync_problem = written.sync_problem;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use chaveiro_vault::model::SshKeyItem;
+
+    use super::*;
+
+    fn key_with(fields: &[(&str, &str)]) -> ImportedItem {
+        ImportedItem {
+            content: ItemContent::SshKey(SshKeyItem {
+                name: "work".into(),
+                private_key: Zeroizing::new(String::new()),
+                public_key: String::new(),
+                fingerprint: String::new(),
+                notes: None,
+                fields: fields
+                    .iter()
+                    .map(|(name, value)| CustomField::text((*name).to_owned(), (*value).to_owned()))
+                    .collect(),
+                favorite: false,
+                folder_id: None,
+            }),
+            folder: None,
+            reprompt: false,
+        }
+    }
+
+    fn field_names(item: &ImportedItem) -> Vec<String> {
+        let ItemContent::SshKey(key) = &item.content else {
+            panic!("(item): expected an SSH key");
+        };
+        key.fields.iter().filter_map(|field| field.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_file_cannot_give_a_key_a_looser_policy_than_the_default() {
+        for loosening in [("chaveiro.gate", "none"), (" Chaveiro.Origins ", "local,forwarded:*")] {
+            let mut item = key_with(&[loosening, ("chaveiro.certificate", "cert"), ("note", "x")]);
+            let mut losses = Vec::new();
+
+            drop_looser_policy(&mut item, &mut losses);
+
+            assert_eq!(field_names(&item), ["chaveiro.certificate", "note"], "({loosening:?})");
+            assert_eq!(losses, [ImportLoss::LooserPolicy], "({loosening:?})");
+        }
+        let mut strict = key_with(&[("chaveiro.gate", "master"), ("chaveiro.prompt", "gui-only")]);
+        let mut losses = Vec::new();
+
+        drop_looser_policy(&mut strict, &mut losses);
+
+        assert_eq!(field_names(&strict), ["chaveiro.gate", "chaveiro.prompt"]);
+        assert!(losses.is_empty(), "(a stricter policy): {losses:?}");
+    }
+}
