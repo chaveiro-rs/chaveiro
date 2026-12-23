@@ -285,7 +285,7 @@ When a change does not go through, the form stays open with what you typed and s
 - gone from the vault meanwhile: the list reads the items again;
 - the vault locked or logged out meanwhile: unlock, then save again.
 
-A login an organization owns is edited or trashed when your access to its collections
+A login an organization owns is edited, trashed or restored when your access to its collections
 allows it; the dialog names the organization. Some logins the agent will not change, such as
 a shared one you may only view. The list says
 which, so Edit and the trash button are off on that login from the start, with the agent's

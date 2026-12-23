@@ -1236,23 +1236,45 @@ fn organization_items_are_edited_and_trashed_as_far_as_the_member_may() {
             }
         }
 
-        // Where the member may delete, the item goes to the trash and the owner brings it
-        // back for the next member.
+        // Where the member may delete, the item goes to the trash and comes back.
         let answer = control.call(&Request::VaultTrash { item: plain.clone() });
-        let deleted = seed::field(&owner.cipher(&plain), "deletedDate").is_string();
+        let deleted = || seed::field(&owner.cipher(&plain), "deletedDate").is_string();
         assert_eq!(
-            (matches!(answer, Ok(Response::VaultWritten(_))), deleted),
+            (matches!(answer, Ok(Response::VaultWritten(_))), deleted()),
             (trashes, trashes),
             "({who} trashes): expected allowed = {trashes} | received: {answer:?}"
         );
-        if deleted {
-            seed::call_ok(
-                &url,
-                Method::Put,
-                &format!("/api/ciphers/{plain}/restore"),
-                Some(&owner.access_token),
-                &Value::Null,
+        if trashes {
+            let answer = control.call(&Request::VaultRestore { item: plain.clone() });
+            assert!(
+                matches!(answer, Ok(Response::VaultWritten(_))) && !deleted(),
+                "({who} restores): expected the item back | received: {answer:?}"
             );
         }
     }
+
+    // A reader brings nothing back from the trash.
+    let reader = seed::register(&url);
+    organization.add_member(&owner, &reader, true, false);
+    seed::call_ok(
+        &url,
+        Method::Put,
+        &format!("/api/ciphers/{plain}/delete"),
+        Some(&owner.access_token),
+        &Value::Null,
+    );
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", reader.email);
+    let sandbox = Sandbox::new(&config);
+    let user = TypesTheMasterPassword(reader.password.clone());
+    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let mut control = sandbox.control();
+    vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+    let answer = control.call(&Request::VaultRestore { item: plain.clone() });
+    assert!(
+        matches!(answer, Err(CallError::Refused(ref error))
+            if error.message.contains(&organization.id)),
+        "(reader restores): expected a refusal | received: {answer:?}"
+    );
+    assert!(seed::field(&owner.cipher(&plain), "deletedDate").is_string(), "(reader restores)");
 }
