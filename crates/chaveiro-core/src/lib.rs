@@ -55,6 +55,7 @@ pub mod secret;
 pub mod server_host;
 pub mod server_url_shape;
 pub mod settings_edit;
+pub mod shortcut;
 pub mod sign_session;
 pub mod source_words;
 pub mod synced_policy;

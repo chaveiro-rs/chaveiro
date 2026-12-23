@@ -3807,3 +3807,17 @@ fn the_setup_form_of_an_agent_without_a_vault_goes_on_to_the_login() {
 
     window.settle("login", |app| app.get_screen() == ui::Screen::LoggedOut).or_panic();
 }
+
+#[test]
+fn the_shortcut_leaves_the_keyboard_in_the_search() {
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    window.window.global::<Actions>().invoke_show_section(ui::Section::Keys);
+    display.render(1000, HEIGHT).map(drop).or_panic();
+
+    window.shell.apply(Event::ShortcutPressed);
+    slint::platform::update_timers_and_animations();
+    display.render(1000, HEIGHT).map(drop).or_panic();
+    window.type_text("fastmail");
+    window.settle("the search", |app| app.get_visible_count() == 1).or_panic();
+}

@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use chaveiro_core::shortcut::Shortcut;
 use chaveiro_proto::{ControlError, ErrorCode, PasswordRules, Request, VaultItemType};
 
 use super::*;
@@ -2174,6 +2175,11 @@ fn settle(
             Effect::OpenAddress(address) => {
                 panic!("(settle): expected no address opened | received: {address:?}")
             }
+            Effect::SetShortcut(None) | Effect::FocusSearch => {}
+            Effect::SetShortcut(Some(shortcut)) => {
+                panic!("(settle): expected no shortcut asked for | received: {shortcut}")
+            }
+
             Effect::RunInVault { vault, job } => {
                 panic!(
                     "(settle): expected no job in another vault of a one-vault fixture | received: {job:?} in {vault:?}"
@@ -3559,4 +3565,70 @@ fn an_agent_older_than_the_setup_keeps_the_words_to_edit_the_file() {
     assert!(!view.setup_offered, "(older agent): expected no form");
     assert_eq!(view.heading, "No vault configured");
     assert!(model.set_up_vault(0, "https://v.example", "").is_empty());
+}
+
+/// A poll of the `vault` fixture by an agent whose configuration names `shortcut`.
+fn poll_with_shortcut(daemon: &FixtureDaemon, shortcut: Option<&str>) -> Event {
+    let mut event = poll_once(daemon);
+    if let Event::Polled { status, .. } = &mut event {
+        status.window_shortcut = shortcut.map(str::to_owned);
+    }
+    event
+}
+
+/// The shortcuts `effects` ask the system for.
+fn shortcuts_asked(effects: &[Effect]) -> Vec<Option<String>> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::SetShortcut(wanted) => Some(wanted.map(|shortcut| shortcut.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_agents_window_asks_for_the_shortcut_and_asks_again_while_another_holds_it() {
+    let daemon = fixture("vault");
+    let poll = || poll_with_shortcut(&daemon, Some("ctrl+alt+k"));
+    let (mut model, _, now) = new_model();
+    let asked = shortcuts_asked(&model.apply(poll(), now));
+    assert!(asked.is_empty(), "(a window the agent did not start): received: {asked:?}");
+
+    model.apply(Event::Watching { window: true }, now);
+    let shortcut: Shortcut = "Ctrl+Alt+K".parse().unwrap();
+    let asked = shortcuts_asked(&model.apply(poll(), now));
+    assert!(asked.is_empty(), "(asked once already): received: {asked:?}");
+
+    model.apply(Event::ShortcutHeld { shortcut, outcome: Err(ShortcutError::Taken) }, now);
+    let asked = shortcuts_asked(&model.apply(poll(), now));
+    assert_eq!(asked, [Some("Ctrl+Alt+K".to_owned())], "(held by another): asked again");
+
+    model.apply(Event::ShortcutHeld { shortcut, outcome: Ok(()) }, now);
+    let asked = shortcuts_asked(&model.apply(poll(), now));
+    assert!(asked.is_empty(), "(held): received: {asked:?}");
+
+    let asked = shortcuts_asked(&model.apply(poll_with_shortcut(&daemon, None), now));
+    assert_eq!(asked, [None], "(turned off): expected it let go");
+}
+
+#[test]
+fn the_agents_window_asks_for_the_shortcut_as_it_learns_what_it_is() {
+    let daemon = fixture("vault");
+    let (mut model, _, now) = new_model();
+    model.apply(Event::Watching { window: true }, now);
+    let effects = model.apply(poll_with_shortcut(&daemon, Some("Alt+F5")), now);
+    assert_eq!(shortcuts_asked(&effects), [Some("Alt+F5".to_owned())]);
+}
+
+#[test]
+fn the_shortcut_brings_the_window_to_the_search() {
+    let (mut model, _, now) = unlocked_model();
+    model.select_section(Section::SshKeys);
+    let effects = model.apply(Event::ShortcutPressed, now);
+    assert_eq!(model.view(now).section, Section::Vault);
+    assert!(
+        effects.ends_with(&[Effect::Raise, Effect::FocusSearch]),
+        "(shortcut): expected the window raised on the search | received: {effects:?}"
+    );
 }

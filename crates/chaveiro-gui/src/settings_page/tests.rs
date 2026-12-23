@@ -40,7 +40,7 @@ fn settings() -> ConfigSettings {
             allow_screen_capture: false,
             prompter: None,
         },
-        window: SettingsWindow { tray: true, start_in_tray: false },
+        window: SettingsWindow { tray: true, start_in_tray: false, shortcut: None },
         update: Some(SettingsUpdate {
             check: true,
             channel: None,
@@ -197,6 +197,7 @@ fn every_change_between_valid_values_is_marked_by_whether_it_loosens() {
         typed("vault.sync_interval", &[("1m", 0), ("1h", 0)]),
         toggle("window.tray", 0, 0),
         toggle("window.start_in_tray", 0, 0),
+        typed("window.shortcut", &[("", 0), ("Ctrl+Alt+K", 0)]),
     ];
     // An event locks the vault: taking it off is what loosens.
     for event in VAULT_EVENTS {

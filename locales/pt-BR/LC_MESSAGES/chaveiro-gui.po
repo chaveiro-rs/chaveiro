@@ -462,6 +462,12 @@ msgctxt "changed field"
 msgid "custom field order"
 msgstr "ordem dos campos personalizados"
 
+msgid "Open chaveiro on its search field"
+msgstr "Abrir o chaveiro na busca"
+
+msgid "the desktop did not bind it"
+msgstr "o ambiente de trabalho não associou o atalho"
+
 msgid "{item} has no earlier versions."
 msgstr "{item} não tem versões anteriores."
 
@@ -1450,6 +1456,15 @@ msgstr "sincronização falhou"
 msgid "Checking again every few seconds"
 msgstr "Verificando de novo a cada poucos segundos"
 
+msgid "Another program holds {shortcut}"
+msgstr "Outro programa está com {shortcut}"
+
+msgid "This desktop has no system-wide shortcuts"
+msgstr "Este ambiente de trabalho não tem atalhos globais"
+
+msgid "Could not take {shortcut}: {message}"
+msgstr "Não foi possível registrar {shortcut}: {message}"
+
 msgid "Not loaded"
 msgstr "Não carregado"
 
@@ -1673,6 +1688,12 @@ msgstr "Iniciar na bandeja"
 msgid "The agent starts its window hidden in the tray. Read when the agent starts."
 msgstr "O agente abre a janela escondida na bandeja. Lido quando o agente inicia."
 
+msgid "Global shortcut"
+msgstr "Atalho global"
+
+msgid "Opens the window on its search while the window runs, the tray included. Such as Ctrl+Alt+K; empty is off."
+msgstr "Abre a janela na busca enquanto a janela está em execução, inclusive na bandeja. Por exemplo, Ctrl+Alt+K; vazio desliga."
+
 msgid "Start at login"
 msgstr "Iniciar ao entrar"
 
@@ -1684,6 +1705,9 @@ msgstr "Programa de aprovação"
 
 msgid "Change it in the configuration file: a program that answers the agent's questions is approved on its own."
 msgstr "Mude-o no arquivo de configuração: um programa que responde às perguntas do agente é aprovado à parte."
+
+msgid "The shortcut"
+msgstr "O atalho"
 
 msgid "Vault {name}"
 msgstr "Cofre {name}"

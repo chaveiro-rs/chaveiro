@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::vault_setup::NewDatabase;
+use chaveiro_core::shortcut::Shortcut;
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, NewVaultSource, PasswordRules,
     QUICK_ANSWER_WAIT, Request, RequestScope, Response, SecretText, SettingEdit, SshKey,
@@ -26,6 +27,7 @@ use chaveiro_proto::{
 
 use crate::activity::REQUESTED_RECORDS;
 use crate::daemon::{Daemon, DaemonError, Withdrawal};
+use crate::global_shortcut::ShortcutError;
 
 /// Where results go. Called from worker threads.
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
@@ -605,6 +607,15 @@ pub enum Event {
     AddressNotOpened {
         /// What it said.
         message: String,
+    },
+    /// The system-wide shortcut was pressed.
+    ShortcutPressed,
+    /// Whether the system gave the window the shortcut it asked for.
+    ShortcutHeld {
+        /// What was asked for.
+        shortcut: Shortcut,
+        /// Why not, when it did not.
+        outcome: Result<(), ShortcutError>,
     },
     /// The daemon answered a poll. `keys` is `None` when the key list could not be read.
     Polled {

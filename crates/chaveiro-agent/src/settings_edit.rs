@@ -63,6 +63,7 @@ pub(crate) fn settings_of(state: &DaemonState) -> ConfigSettings {
         window: SettingsWindow {
             tray: config.window.tray,
             start_in_tray: config.window.start_in_tray,
+            shortcut: config.window.shortcut.map(|shortcut| shortcut.to_string()),
         },
         update: Some(SettingsUpdate {
             check: config.update.check,
@@ -439,6 +440,10 @@ fn changes_between(old: &Config, new: &Config) -> Vec<String> {
         old.window.start_in_tray.to_string(),
         new.window.start_in_tray.to_string(),
     );
+    let shortcut = |config: &Config| {
+        config.window.shortcut.map_or_else(|| "off".to_owned(), |shortcut| shortcut.to_string())
+    };
+    push("window.shortcut".to_owned(), shortcut(old), shortcut(new));
     for vault in &new.vaults {
         if let Some(before) = old.vault(&vault.name) {
             push(

@@ -78,6 +78,9 @@ crypto-bigint = { version = "0.7.12", default-features = false }
 # Reads the gzip layer of a release archive in chaveiro-update. Already in the lockfile, and
 # with the same pure-Rust backend as the KDBX payload.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# The window's system-wide shortcut: RegisterHotKey, an X11 key grab and Carbon's
+# RegisterEventHotKey. Its other crates but `xkeysym` were already in the lockfile.
+global-hotkey = { version = "0.11.0", default-features = false }
 getrandom = { version = "0.4.4", default-features = false }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
