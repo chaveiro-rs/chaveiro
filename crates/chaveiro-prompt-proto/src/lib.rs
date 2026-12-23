@@ -549,6 +549,16 @@ pub enum Action {
         /// The words searched for.
         words: String,
     },
+    /// Give Git the password of the login in the subject, which `chaveiro git-credential`
+    /// asked for on behalf of a server.
+    ///
+    /// Added in version 1 of the contract without a change of number: the daemon sends it
+    /// only to the prompter shipped with it, and any other gets [`Action::Reveal`].
+    RevealForGit {
+        /// The protocol and host the command was asked about, such as
+        /// `https://forge.example`.
+        address: String,
+    },
     /// Unlock for later use, with no single operation behind it.
     Unlock,
     /// Log in to the account on this device: the vault is downloaded and unlocked.

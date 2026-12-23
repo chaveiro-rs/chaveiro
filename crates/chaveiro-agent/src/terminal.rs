@@ -224,7 +224,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
     let action = match request.action {
         prompt::Action::Unlock => TerminalAction::Unlock,
         prompt::Action::Login => TerminalAction::Login,
-        prompt::Action::Reveal => TerminalAction::Reveal,
+        prompt::Action::Reveal | prompt::Action::RevealForGit { .. } => TerminalAction::Reveal,
         prompt::Action::SearchSecrets { .. } => TerminalAction::Search,
         prompt::Action::SaveLogin { .. } => TerminalAction::Save,
         prompt::Action::SaveSshKey { .. } => TerminalAction::SaveSshKey,

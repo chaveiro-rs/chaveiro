@@ -169,8 +169,8 @@ impl ProcessApprover {
 
     /// `request` as this prompter can be sent it.
     ///
-    /// The working directory of the requesting process and the certificate of a login are
-    /// fields that prompters from before they were added refuse, and a refused request is a
+    /// The working directory of the requesting process, the certificate of a login and the
+    /// action of a password asked for Git are parts that prompters from before they were added refuse, and a refused request is a
     /// denial. The bundled prompter is built with this daemon, so it knows them; a program
     /// the user named is not known to (it may be a replacement written for the contract as
     /// it was), so it gets the request without them and shows what it always showed.
@@ -179,7 +179,8 @@ impl ProcessApprover {
             request.process.as_ref().is_some_and(|process| process.working_directory.is_some());
         let carries_certificate =
             matches!(request.action, proto::Action::SshLogin { certificate: Some(_), .. });
-        if self.bundled || !(carries_directory || carries_certificate) {
+        let for_git = matches!(request.action, proto::Action::RevealForGit { .. });
+        if self.bundled || !(carries_directory || carries_certificate || for_git) {
             return Cow::Borrowed(request);
         }
         let mut withheld = request.clone();
@@ -188,6 +189,9 @@ impl ProcessApprover {
         }
         if let proto::Action::SshLogin { certificate, .. } = &mut withheld.action {
             *certificate = None;
+        }
+        if for_git {
+            withheld.action = proto::Action::Reveal;
         }
         Cow::Owned(withheld)
     }
@@ -948,6 +952,24 @@ mod tests {
             matches!(&request.action, Action::SshLogin { certificate: Some(_), .. }),
             "(the request itself): expected it to keep the certificate"
         );
+    }
+
+    #[test]
+    fn only_the_bundled_prompter_is_told_that_git_asks() {
+        let mut request = signature_request_in_a_folder();
+        request.process.as_mut().unwrap().working_directory = None;
+        request.action = Action::RevealForGit { address: "https://forge.example".to_owned() };
+
+        let program = || {
+            ProcessApprover::with_display(
+                scripted_prompter(),
+                Box::new(|| DisplayEnvironment::Inherited),
+            )
+        };
+
+        let bundled = program().bundled();
+        assert!(matches!(bundled.request_for_program(&request), Cow::Borrowed(_)));
+        assert_eq!(program().request_for_program(&request).action, Action::Reveal);
     }
 
     #[test]
