@@ -43,7 +43,7 @@ pub(crate) struct EditLimits {
 impl EditLimits {
     /// The limits as the vaults stand now.
     pub(crate) fn of(state: &DaemonState) -> Self {
-        let unlocked = state.vaults.iter().filter(|vault| is_unlocked(vault));
+        let unlocked = state.vaults().iter().filter(|vault| is_unlocked(vault));
         let carried = unlocked
             .flat_map(|vault| vault.service.ssh_keys())
             .filter_map(|item| {
@@ -52,7 +52,7 @@ impl EditLimits {
             })
             .collect();
         let some_vault_locked =
-            state.vaults.is_empty() || state.vaults.iter().any(|vault| !is_unlocked(vault));
+            state.vaults().is_empty() || state.vaults().iter().any(|vault| !is_unlocked(vault));
         Self { carried, some_vault_locked }
     }
 

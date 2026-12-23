@@ -84,6 +84,16 @@ version and the command to run in a terminal, `chaveiro update check`, which say
 install is updated ([Updates](command-line.md#updates)). It is not in the problems
 list either. The window installs nothing itself.
 
+**Setting up a vault.** An agent with no vault shows a form instead: **A server** (its
+address, and the account's email if you want the configuration to name it), **An existing
+KeePass file** (its path, and its key file if it has one) or **A new KeePass database**. A
+path is absolute or starts with `~/`. For a new database the agent first asks for its
+master password in its own dialog. It then asks you to approve the new vault, writes
+`[vault]` at the end of the configuration file and opens the vault without a restart, and
+the same screen goes on to the login or the unlock. Only the first vault is set up this
+way ([Setting up the first vault](security.md#setting-up-the-first-vault)). An agent
+older than the form gets the words to edit the file instead.
+
 **Vault.** Depending on the vault, one of:
 
 - a **Log in** button. With an `email` under `[vault]` in the configuration the agent uses

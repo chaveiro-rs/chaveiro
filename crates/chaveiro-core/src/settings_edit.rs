@@ -128,6 +128,8 @@ pub enum SettingsEditError {
     },
     /// The vault table the setting names is not in the file.
     NoSuchVault(String),
+    /// A first vault was asked for and the file already names one.
+    VaultAlreadyNamed,
     /// The file would not load with the new values.
     InvalidAfter(ConfigErrors),
 }
@@ -152,6 +154,10 @@ impl fmt::Display for SettingsEditError {
             Self::NoSuchVault(table) => write!(
                 f,
                 "({table}): expected a vault table of the file | received: none by that name"
+            ),
+            Self::VaultAlreadyNamed => f.write_str(
+                "(vault): expected a configuration without a vault | received: one that names \
+                 a vault; change it in the file",
             ),
             Self::InvalidAfter(errors) => write!(f, "{errors}"),
         }
@@ -190,6 +196,77 @@ impl Address {
     const fn is_vault(&self) -> bool {
         !matches!(self.table.as_bytes(), b"agent" | b"window" | b"update")
     }
+}
+
+/// The source of the first vault of a file: what the window's setup form and `vault keepass
+/// create --save` add as `[vault]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstVault {
+    /// An account on a server that speaks the Bitwarden client API.
+    Bitwarden {
+        /// The server's address.
+        server: String,
+        /// The account, when the file should name it.
+        email: Option<String>,
+    },
+    /// A KeePass database.
+    Keepass {
+        /// The database, absolute or under `~/`.
+        path: String,
+        /// The key file it also needs.
+        key_file: Option<String>,
+    },
+}
+
+/// Adds `[vault]` for `vault` at the end of `text`, which names no vault yet. The rest of the
+/// file stays as it is.
+///
+/// # Errors
+///
+/// [`SettingsEditError::VaultAlreadyNamed`] when the file names a vault, else the errors of
+/// [`rewrite_settings`]: the result is validated by the parser the agent loads it with.
+pub fn add_first_vault(
+    text: &str,
+    vault: &FirstVault,
+) -> Result<SettingsRewrite, SettingsEditError> {
+    let before: Config = text.parse().map_err(SettingsEditError::InvalidBefore)?;
+    if !before.vaults.is_empty() {
+        return Err(SettingsEditError::VaultAlreadyNamed);
+    }
+    let mut table = Table::new();
+    let mut set = |key: &str, value: &str| {
+        table.insert(key, Item::Value(Value::from(value)));
+    };
+    match vault {
+        FirstVault::Bitwarden { server, email } => {
+            set("server", server);
+            if let Some(email) = email {
+                set("email", email);
+            }
+        }
+        FirstVault::Keepass { path, key_file } => {
+            set("kind", "keepass");
+            set("path", path);
+            if let Some(key_file) = key_file {
+                set("key_file", key_file);
+            }
+        }
+    }
+    let mut added = DocumentMut::new();
+    added.insert("vault", Item::Table(table));
+    // Appended as text: inserted into the file's own document, the table would come before
+    // the comments that close the file, all of them in a file that holds nothing else.
+    let mut whole = text.to_owned();
+    if !whole.is_empty() {
+        if !whole.ends_with('\n') {
+            whole.push('\n');
+        }
+        whole.push('\n');
+    }
+    whole.push_str(&added.to_string());
+    let rewritten = with_line_endings_of(text, &whole);
+    let config: Config = rewritten.parse().map_err(SettingsEditError::InvalidAfter)?;
+    Ok(SettingsRewrite { text: rewritten, config })
 }
 
 /// Rewrites `text` so that each setting of `edits` takes its value. Later edits of the same

@@ -1200,6 +1200,12 @@ msgstr "Responda ao diálogo do agente antes de escolher outro cofre."
 msgid "Type the account's email first."
 msgstr "Digite primeiro o e-mail da conta."
 
+msgid "set up the vault"
+msgstr "configurar o cofre"
+
+msgid "The new database was made: add it as an existing KeePass file."
+msgstr "O novo banco de dados foi criado: adicione-o como um arquivo KeePass existente."
+
 msgid "No {label} on this item"
 msgstr "Sem {label} neste item"
 
@@ -1269,6 +1275,12 @@ msgstr "O keyring do sistema não estava em uso quando o agente iniciou, então 
 msgid "The server wants a new login before it syncs again."
 msgstr "O servidor quer um novo login antes de sincronizar de novo."
 
+msgid "Set up your vault"
+msgstr "Configure o seu cofre"
+
+msgid "The agent adds it to {config_file} after you approve it in its dialog. It takes master passwords there too; this window never sees them."
+msgstr "O agente o adiciona a {config_file} depois que você aprova no diálogo dele. É lá que ele também recebe as senhas mestras; esta janela nunca as vê."
+
 msgid "Add a [vault] section with the server's address to {config_file}, then restart the agent."
 msgstr "Adicione uma seção [vault] com o endereço do servidor em {config_file} e reinicie o agente."
 
@@ -1304,6 +1316,12 @@ msgstr "Confirme com o Windows Hello no diálogo do chaveiro."
 
 msgid "Type the master password in the chaveiro dialog."
 msgstr "Digite a senha mestra no diálogo do chaveiro."
+
+msgid "Type the new database's master password in the chaveiro dialog."
+msgstr "Digite a senha mestra do novo banco de dados no diálogo do chaveiro."
+
+msgid "Approve the new vault in the chaveiro dialog."
+msgstr "Aprove o novo cofre no diálogo do chaveiro."
 
 msgid "Syncing with the server…"
 msgstr "Sincronizando com o servidor…"
@@ -1816,6 +1834,15 @@ msgstr "Ainda não conferida"
 
 msgid "{setting}: {from} → {to}"
 msgstr "{setting}: {from} → {to}"
+
+msgid "Type the server's address first."
+msgstr "Digite primeiro o endereço do servidor."
+
+msgid "Type the database's path first."
+msgstr "Digite primeiro o caminho do banco de dados."
+
+msgid "Type a full path, or one that starts with ~/, not {path}."
+msgstr "Digite um caminho completo, ou um que comece com ~/, e não {path}."
 
 msgid "synced just now"
 msgstr "sincronizado agora há pouco"
@@ -3036,6 +3063,48 @@ msgstr "O que afrouxa é perguntado antes no diálogo do agente."
 msgid "Revert"
 msgstr "Desfazer"
 
+msgid "A server"
+msgstr "Um servidor"
+
+msgid "An existing KeePass file"
+msgstr "Um arquivo KeePass existente"
+
+msgid "A new KeePass database"
+msgstr "Um novo banco de dados KeePass"
+
+msgid "Kind of vault"
+msgstr "Tipo de cofre"
+
+msgid "Server address, such as https://vault.example.com"
+msgstr "Endereço do servidor, como https://vault.example.com"
+
+msgid "Database path, such as ~/vault.kdbx"
+msgstr "Caminho do banco de dados, como ~/vault.kdbx"
+
+msgid "Server address"
+msgstr "Endereço do servidor"
+
+msgid "Database path"
+msgstr "Caminho do banco de dados"
+
+msgid "Account email (optional)"
+msgstr "Email da conta (opcional)"
+
+msgid "Key file (optional)"
+msgstr "Arquivo-chave (opcional)"
+
+msgid "Account email"
+msgstr "E-mail da conta"
+
+msgid "Key file"
+msgstr "Arquivo-chave"
+
+msgid "Create and set up"
+msgstr "Criar e configurar"
+
+msgid "Set up"
+msgstr "Configurar"
+
 msgid "chaveiro · {}"
 msgstr "chaveiro · {}"
 
@@ -3182,9 +3251,6 @@ msgstr "Lendo o cofre…"
 
 msgid "Looking for the agent…"
 msgstr "Procurando o agente…"
-
-msgid "Account email"
-msgstr "E-mail da conta"
 
 msgid "{seconds}s"
 msgstr "{seconds}s"

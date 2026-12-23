@@ -1988,6 +1988,28 @@ logged in, no key with a passphrase), a save that would approve a source is refu
 any dialog with the reason `sources-unapproved`: unlock or log in to the vault first, or
 approve the source with `chaveiro reload`, which shows the whole file.
 
+### Setting up the first vault
+
+The window's setup form and `chaveiro vault keepass create --save` ask the agent to add the
+first vault. The agent does it only when the configuration it loaded names none and it
+holds none. It adds `[vault]` at the end of the file it loaded, refusing a file edited
+since, and opens the dialog of a reload that adds a vault, which names the server or the
+database. Nothing is written unless you approve. With no vault to log in to there is no
+master password to prove it with, so the dialog takes a click, as `chaveiro reload` does
+for the same change. Approving it approves the source: the login that follows does not warn
+about it. A server or path you did not type is therefore one to deny. The agent then opens
+the vault without a restart; any later change of vaults still takes one.
+
+A program running as you can send this request, as it can write the file and restart the
+agent. Either way you are asked before the agent trusts the source. The request needs the
+dialog: no terminal can answer it.
+
+A [baseline](#restarting) left by an earlier vault is not replaced by the setup. Until a key
+has checked it, the agent takes the new file as a start would: it serves the stricter of
+the two, checks the baseline at the first unlock of the same vault and asks about what the
+file loosens. For another vault the baseline is never checked, and `chaveiro status` says
+to run `chaveiro reload`.
+
 ### Restarting
 
 A restart has no running configuration to compare the file with, so the agent keeps one: a

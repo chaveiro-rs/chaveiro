@@ -137,7 +137,8 @@ pub(crate) fn approve(
             ));
         }
     };
-    let Some(sealing_vault) = state.vaults.iter().find(|vault| vault.name == sealing.vault) else {
+    let Some(sealing_vault) = state.vaults().iter().find(|vault| vault.name == sealing.vault)
+    else {
         return Err(refuse(
             state,
             caller,
@@ -267,7 +268,7 @@ fn candidates<'state>(
         None => None,
     };
     Ok(state
-        .vaults
+        .vaults()
         .iter()
         .filter(|vault| named.is_none_or(|named| std::ptr::eq(named, *vault)))
         .filter(|vault| !state.baseline.trusts(&vault.name, &vault.configured_source))

@@ -93,7 +93,8 @@ fn eventually(what: &str, holds: impl Fn() -> bool) {
 fn each_vault_of_the_file_is_opened_with_its_keys_in_the_order_of_the_file() {
     let sandbox = Sandbox::new("vaults-open", &format!("{}{TWO_VAULTS}", config_with_key("file")));
     let daemon = start_two(&sandbox, &ScriptedDialog::default());
-    let names: Vec<&str> = daemon.state().vaults.iter().map(|vault| vault.name.as_str()).collect();
+    let names: Vec<&str> =
+        daemon.state().vaults().iter().map(|vault| vault.name.as_str()).collect();
     assert_eq!(names, ["home", "work"], "(vaults): expected the order of the file");
     let served: Vec<String> = daemon.agent().statuses().into_iter().map(|key| key.name).collect();
     assert_eq!(served, ["file", "deploy", "build"], "(served keys): expected each vault's");
@@ -408,7 +409,8 @@ lock_after = \"never\"
         ..Replacements::default()
     };
     let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let names: Vec<&str> = daemon.state().vaults.iter().map(|vault| vault.name.as_str()).collect();
+    let names: Vec<&str> =
+        daemon.state().vaults().iter().map(|vault| vault.name.as_str()).collect();
     assert_eq!(names, ["work"], "(vaults opened): expected work alone");
 
     let refused = call(&daemon, None, &Request::VaultUnlock);
@@ -540,7 +542,8 @@ fn a_database_two_vaults_name_two_ways_opens_once() {
     accounts.insert("b".into(), Box::new(FakeVaultAccount::locked()));
     let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
     let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let names: Vec<&str> = daemon.state().vaults.iter().map(|vault| vault.name.as_str()).collect();
+    let names: Vec<&str> =
+        daemon.state().vaults().iter().map(|vault| vault.name.as_str()).collect();
     assert_eq!(names, ["a"], "(vaults opened): expected the first alone");
     let error = daemon.state().vault_for(Some("b")).err().unwrap();
     assert!(

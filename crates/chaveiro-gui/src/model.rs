@@ -18,10 +18,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::web_address::WebAddress;
 use chaveiro_proto::{
-    DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
-    SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultFolderWritten,
-    VaultHistoryWritten, VaultItem, VaultItemType, VaultMergeKeep, VaultMoved, VaultQuickUnlock,
-    VaultRow, VaultState, VaultStatus, VaultTrashEmptied, VaultWritten, capability,
+    DaemonStatus, ErrorCode, Event as DaemonEvent, NewVaultSource, PasswordRules, Response,
+    SecretText, SshKey, SshKeySource, SshKeyState, VaultChange, VaultFieldValue,
+    VaultFolderWritten, VaultHistoryWritten, VaultItem, VaultItemType, VaultMergeKeep, VaultMoved,
+    VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultTrashEmptied, VaultWritten,
+    capability,
 };
 
 use crate::activity::{ActivityFilter, ActivityLog};
@@ -40,6 +41,7 @@ use crate::merge_panel::{MergeCandidate, MergeGates, MergePanel, MergeSource, ca
 use crate::offers::{VaultOffers, source_line};
 use crate::policy_editor::{EditorPhase, PolicyEdit, PolicyEditor};
 use crate::settings_page::{SettingsInput, SettingsPage};
+use crate::vault_setup::{self, SetupKind};
 use crate::view::{
     ActivityRowView, ConnectionView, DetailView, FieldView, FooterLine, FooterView, KeyView,
     KeysView, MergeView, QuickUnlockView, Tone, TrayView, VaultEntryView, VaultScreen, VaultView,
@@ -133,6 +135,9 @@ pub enum VaultAction {
     Sync,
     /// Turning quick unlock on (`true`), which waits for the daemon's dialog, or off.
     QuickUnlock(bool),
+    /// Setting up the first vault, in the daemon's dialogs: `true` while the new
+    /// database is being made.
+    SetUp(bool),
 }
 
 /// Quick unlock on this device, as the agent last told it.
@@ -1167,6 +1172,11 @@ impl AppModel {
             Job::EmptyTrash { write } => self.trash_emptied(write, outcome, now),
             // Lock all holds no action slot: its answer only asks how things are now.
             Job::LockVaults => self.vaults_locked(outcome, now),
+            Job::CreateDatabase { then, .. } => self.database_created(then, outcome),
+            Job::SetUpVault { created, .. } => {
+                self.setup_finished(created, outcome);
+                vec![Effect::PollNow]
+            }
             Job::Login { .. } | Job::Unlock | Job::Lock | Job::Sync => {
                 self.vault_finished(&job, outcome, now)
             }
@@ -4412,6 +4422,80 @@ impl AppModel {
         self.start_vault_action(VaultAction::Login, Job::Login { email })
     }
 
+    /// The user submitted the form that sets up the first vault: see [`vault_setup::plan`].
+    pub fn set_up_vault(&mut self, kind: usize, location: &str, extra: &str) -> Vec<Effect> {
+        if !self.offers_setup() {
+            return Vec::new();
+        }
+        let home = std::env::home_dir();
+        let plan = match vault_setup::plan(SetupKind::at(kind), location, extra, home.as_deref()) {
+            Ok(plan) => plan,
+            Err(problem) => {
+                self.vault_notice = Some(Notice::lasting(Tone::Caution, problem));
+                return Vec::new();
+            }
+        };
+        match plan.create {
+            Some(database) => self.start_vault_action(
+                VaultAction::SetUp(true),
+                Job::CreateDatabase { database, then: plan.source },
+            ),
+            None => self.start_vault_action(
+                VaultAction::SetUp(false),
+                Job::SetUpVault { source: plan.source, created: false },
+            ),
+        }
+    }
+
+    /// Whether the screen of an agent without a vault has the form to set one up: an agent
+    /// older than the request has none.
+    fn offers_setup(&self) -> bool {
+        self.connection == Connection::Up
+            && self.status.is_some()
+            && self.vault().is_none()
+            && self.capable("vault-setup") == Some(true)
+    }
+
+    fn database_created(
+        &mut self,
+        then: NewVaultSource,
+        outcome: Result<Response, DaemonError>,
+    ) -> Vec<Effect> {
+        match outcome {
+            Ok(Response::KeepassCreated(_)) => {
+                self.vault_action = Some(VaultAction::SetUp(false));
+                return vec![Effect::Run(Job::SetUpVault { source: then, created: true })];
+            }
+            outcome => self.setup_finished(false, outcome),
+        }
+        vec![Effect::PollNow]
+    }
+
+    /// The end of a setup: the next status shows the new vault, and its login or unlock.
+    fn setup_finished(&mut self, created: bool, outcome: Result<Response, DaemonError>) {
+        self.vault_action = None;
+        self.vault_notice = match outcome {
+            Ok(Response::VaultSetUp { .. }) => None,
+            Ok(_) => Some(answered_otherwise_notice()),
+            Err(error) => {
+                let tone = match &error {
+                    DaemonError::Refused(refusal) if refusal.code == ErrorCode::NotApproved => {
+                        Tone::Neutral
+                    }
+                    _ => Tone::Danger,
+                };
+                let mut words = words::refusal_words(tr!("set up the vault"), &error);
+                if created {
+                    words.push(' ');
+                    words.push_str(tr!(
+                        "The new database was made: add it as an existing KeePass file."
+                    ));
+                }
+                Some(Notice::lasting(tone, words))
+            }
+        };
+    }
+
     /// Unlocks the vault.
     pub fn unlock(&mut self) -> Vec<Effect> {
         if self.vault_state() != Some(VaultState::Locked) {
@@ -4856,7 +4940,15 @@ impl AppModel {
         };
         let config_file =
             self.status.as_ref().map(|status| status.config_file.clone()).unwrap_or_default();
+        let setup_offered = screen == VaultScreen::NoVault && self.offers_setup();
         let (heading, explanation) = match screen {
+            VaultScreen::NoVault if setup_offered => (
+                tr!("Set up your vault").to_owned(),
+                tr!(
+                    "The agent adds it to {config_file} after you approve it in its dialog. It takes master passwords there too; this window never sees them.",
+                    config_file = config_file
+                ),
+            ),
             VaultScreen::NoVault => (
                 tr!("No vault configured").to_owned(),
                 tr!(
@@ -4909,6 +5001,12 @@ impl AppModel {
             }
             Some(VaultAction::Login | VaultAction::Unlock) => {
                 tr!("Type the master password in the chaveiro dialog.").to_owned()
+            }
+            Some(VaultAction::SetUp(true)) => {
+                tr!("Type the new database's master password in the chaveiro dialog.").to_owned()
+            }
+            Some(VaultAction::SetUp(false)) => {
+                tr!("Approve the new vault in the chaveiro dialog.").to_owned()
             }
             Some(VaultAction::Sync) => tr!("Syncing with the server…").to_owned(),
             Some(VaultAction::Lock) => tr!("Locking…").to_owned(),
@@ -4987,6 +5085,7 @@ impl AppModel {
         let writes = self.writes_view();
         let merge = self.merge_view(&writes);
         VaultView {
+            setup_offered,
             screen,
             heading,
             explanation,

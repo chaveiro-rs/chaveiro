@@ -180,6 +180,8 @@ pub struct DetailView {
 pub struct VaultView {
     /// Which screen.
     pub screen: VaultScreen,
+    /// The screen of an agent without a vault has the form that sets one up.
+    pub setup_offered: bool,
     /// The headline of a screen without items.
     pub heading: String,
     /// The line under it.

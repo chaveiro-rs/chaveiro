@@ -15,11 +15,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
+use crate::vault_setup::NewDatabase;
 use chaveiro_proto::{
-    DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, QUICK_ANSWER_WAIT, Request,
-    RequestScope, Response, SecretText, SettingEdit, SshKey, SshKeyMaterial, SshKeyPolicy,
-    VaultCard, VaultCardChanges, VaultIdentity, VaultIdentityChanges, VaultLogin,
-    VaultLoginChanges, VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges,
+    DaemonStatus, ErrorCode, Event as DaemonEvent, NewVaultSource, PasswordRules,
+    QUICK_ANSWER_WAIT, Request, RequestScope, Response, SecretText, SettingEdit, SshKey,
+    SshKeyMaterial, SshKeyPolicy, VaultCard, VaultCardChanges, VaultIdentity, VaultIdentityChanges,
+    VaultLogin, VaultLoginChanges, VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges,
     VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 
@@ -52,6 +53,21 @@ pub enum Job {
     },
     /// An unlock; the daemon asks for the master password in its dialog.
     Unlock,
+    /// Makes a new KeePass database for the first vault; the daemon asks for its master
+    /// password.
+    CreateDatabase {
+        /// The file to make.
+        database: NewDatabase,
+        /// The vault to set up once it is made.
+        then: NewVaultSource,
+    },
+    /// Sets up the first vault; the daemon asks in its dialog.
+    SetUpVault {
+        /// What it reads.
+        source: NewVaultSource,
+        /// Whether its database was just made for it.
+        created: bool,
+    },
     /// Locks the vault.
     Lock,
     /// Locks every vault of an agent that serves several: a lock that names none.
@@ -463,6 +479,11 @@ impl Job {
                 Request::VaultLogin { email: email.clone(), accept_kdf_change: false }
             }
             Self::Unlock => Request::VaultUnlock,
+            Self::CreateDatabase { database, .. } => Request::VaultKeepassCreate {
+                path: database.path.clone(),
+                key_file: database.key_file.clone(),
+            },
+            Self::SetUpVault { source, .. } => Request::VaultSetup { source: source.clone() },
             Self::Lock | Self::LockVaults => Request::VaultLock,
             Self::Sync => Request::VaultSync,
             Self::FetchQuickUnlock => Request::VaultQuickUnlockStatus,

@@ -3789,3 +3789,21 @@ fn control_o_opens_the_address_of_a_login_or_the_one_chosen_of_several() {
         "(the second choice): expected it opened | received: {received:?}"
     );
 }
+
+#[test]
+fn the_setup_form_of_an_agent_without_a_vault_goes_on_to_the_login() {
+    let display = HeadlessDisplay::install().or_panic();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("no-vault");
+    let window = FixtureWindow::open(&display, &directory).or_panic();
+    window.settle("the form", |app| app.get_setup_offered()).or_panic();
+    let failures = window.render_widths("setup form");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    window.window.global::<Actions>().invoke_set_up_vault(
+        0,
+        "https://vault.example.com".into(),
+        "".into(),
+    );
+
+    window.settle("login", |app| app.get_screen() == ui::Screen::LoggedOut).or_panic();
+}

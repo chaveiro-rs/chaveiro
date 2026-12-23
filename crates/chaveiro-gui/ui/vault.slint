@@ -8,6 +8,7 @@ import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, FieldRow, ItemRow, Look, Screen, Tone } from "globals.slint";
 import { PaneDivider, Badge, FlatButton, Icons, PopupCard, RowHighlight, StatePanel, Tones } from "widgets.slint";
 import { LoginForm } from "login.slint";
+import { VaultSetupForm } from "setup.slint";
 import { ItemForm } from "item.slint";
 import { FoldersPanel } from "folders.slint";
 import { HistoryPanel } from "history.slint";
@@ -1509,6 +1510,8 @@ export component VaultPane inherits Rectangle {
         icon: Icons.vault;
         heading: App.heading;
         explanation: App.explanation;
+
+        if App.setup-offered: VaultSetupForm { }
     }
 
     if App.screen == Screen.locked: StatePanel {

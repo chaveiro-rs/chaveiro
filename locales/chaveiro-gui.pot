@@ -1572,6 +1572,14 @@ msgid "Type the account's email first."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "set up the vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "The new database was made: add it as an existing KeePass file."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "No {label} on this item"
 msgstr ""
 
@@ -1664,6 +1672,14 @@ msgid "The server wants a new login before it syncs again."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Set up your vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "The agent adds it to {config_file} after you approve it in its dialog. It takes master passwords there too; this window never sees them."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Add a [vault] section with the server's address to {config_file}, then restart the agent."
 msgstr ""
 
@@ -1709,6 +1725,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Type the master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Type the new database's master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Approve the new vault in the chaveiro dialog."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
@@ -2388,6 +2412,18 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
 msgid "{setting}: {from} → {to}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/vault_setup.rs
+msgid "Type the server's address first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/vault_setup.rs
+msgid "Type the database's path first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/vault_setup.rs
+msgid "Type a full path, or one that starts with ~/, not {path}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
@@ -3642,7 +3678,7 @@ msgstr ""
 msgid "Lock {}"
 msgstr ""
 
-#: crates/chaveiro-gui/ui/keys.slint crates/chaveiro-gui/ui/vault.slint
+#: crates/chaveiro-gui/ui/keys.slint crates/chaveiro-gui/ui/setup.slint crates/chaveiro-gui/ui/vault.slint
 msgid "Waiting for the dialog…"
 msgstr ""
 
@@ -4013,6 +4049,62 @@ msgstr ""
 msgid "Revert"
 msgstr ""
 
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "A server"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "An existing KeePass file"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "A new KeePass database"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Kind of vault"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Server address, such as https://vault.example.com"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Database path, such as ~/vault.kdbx"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Server address"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Database path"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Account email (optional)"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Key file (optional)"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint crates/chaveiro-gui/ui/vault.slint
+msgid "Account email"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Key file"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Create and set up"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/setup.slint
+msgid "Set up"
+msgstr ""
+
 #: crates/chaveiro-gui/ui/tray.slint
 msgid "chaveiro · {}"
 msgstr ""
@@ -4205,10 +4297,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Looking for the agent…"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/vault.slint
-msgid "Account email"
 msgstr ""
 
 #: shared/window-and-cli/duration.rs

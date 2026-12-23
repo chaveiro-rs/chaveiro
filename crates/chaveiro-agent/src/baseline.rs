@@ -1176,12 +1176,24 @@ impl ConfigBaseline {
         can_authenticate: bool,
     ) -> Self {
         let started_prompter = config.agent.prompter.clone();
+        let inner = Self::read(&*file, &audit, config, can_authenticate);
+        let on_approved_warning = Mutex::new(None);
+        Self { file, audit, started_prompter, inner: Mutex::new(inner), on_approved_warning }
+    }
+
+    /// The state an agent that starts with `config` takes from the baseline `file` holds.
+    fn read(
+        file: &dyn BaselineFile,
+        audit: &Arc<dyn AuditSink>,
+        config: &Config,
+        can_authenticate: bool,
+    ) -> Inner {
         let mut inner = Inner {
             floor: None,
             stored: None,
             standing: Standing::NoBaseline,
             keys: BTreeMap::new(),
-            approved_prompter: started_prompter.clone(),
+            approved_prompter: config.agent.prompter.clone(),
             held_back: false,
             unwritten: false,
             first_run: false,
@@ -1198,7 +1210,6 @@ impl ConfigBaseline {
                 .collect(),
             sources_unwritten: false,
         };
-        let on_approved_warning = Mutex::new(None);
         let read = file
             .read()
             .map_err(|error| {
@@ -1243,7 +1254,7 @@ impl ConfigBaseline {
                 inner.standing = Standing::Unusable(why);
             }
         }
-        Self { file, audit, started_prompter, inner: Mutex::new(inner), on_approved_warning }
+        inner
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -1318,6 +1329,31 @@ impl ConfigBaseline {
                 inner.approved_prompter = None;
             }
         }
+    }
+
+    /// The daemon takes `vault`, the first of a file that named none, while it runs, in
+    /// `config`. True when no key has checked a baseline yet: it is then read again as
+    /// [`ConfigBaseline::start`] reads it for that file, and the caller applies the file as
+    /// a start does, so that the next unlock finds what it would find after a restart. What
+    /// was approved in a dialog of this run stays approved.
+    pub(crate) fn first_vault_added(&self, config: &Config, vault: &VaultConfig) -> bool {
+        let mut inner = self.inner();
+        if matches!(
+            inner.standing,
+            Standing::NothingToVerifyWith | Standing::NoKeyForBaseline | Standing::Waiting { .. }
+        ) {
+            let mut read = Self::read(&*self.file, &self.audit, config, true);
+            read.keys = std::mem::take(&mut inner.keys);
+            read.approved_sources = std::mem::take(&mut inner.approved_sources);
+            *inner = read;
+            return true;
+        }
+        // A baseline of this run, checked or written with a key file: the vault joins it.
+        inner.configured_sources.insert(vault.name.clone(), vault.source.identity());
+        let key_id = MacKey::id_of_vault(vault.source.label());
+        inner.expected_keys.get_or_insert_default().insert(key_id.clone());
+        inner.checking_vault = Some((vault.name.clone(), key_id));
+        false
     }
 
     /// Whether this is a first run: no baseline, and no trace of an earlier one.
