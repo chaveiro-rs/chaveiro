@@ -114,6 +114,13 @@ pub fn usage() -> String {
                  remove the entry of a Secure Enclave key or a key file"),
         ),
         ("  ssh setup", tr!("How to point ssh at the agent")),
+        (
+            "  ssh setup --apply",
+            tr!("Write those settings, after showing them and asking once;\n\
+                 --signing-key <name> picks the key git signs with and --yes\n\
+                 does not ask"),
+        ),
+        ("  ssh setup --undo", tr!("Put back what ssh setup --apply replaced")),
         ("  vault", tr!("How the vault is doing: account, state, keys")),
         ("  vault status", tr!("The same as vault")),
         ("  vault unlock", tr!("Unlock the vault; the agent asks for the master password")),
@@ -698,6 +705,18 @@ pub enum Command {
     },
     /// `chaveiro ssh setup`.
     SshSetup,
+    /// `chaveiro ssh setup --apply`.
+    SshSetupApply {
+        /// Do not ask.
+        yes: bool,
+        /// `--signing-key`: the served key git signs with.
+        signing_key: Option<String>,
+    },
+    /// `chaveiro ssh setup --undo`.
+    SshSetupUndo {
+        /// Do not ask.
+        yes: bool,
+    },
     /// `chaveiro vault`.
     VaultStatus,
     /// `chaveiro vault unlock`.
@@ -1453,6 +1472,28 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         autostart [enable | disable] | \
                         wsl install [<distribution>] | wsl status [<distribution>] | \
                         wsl uninstall [<distribution>] | update check | update stage | update apply";
+
+/// `ssh setup` with `--apply`, `--undo` or neither.
+fn ssh_setup_command(
+    apply: bool,
+    undo: bool,
+    yes: bool,
+    signing_key: Option<String>,
+) -> Result<Command, String> {
+    match (apply, undo) {
+        (true, true) => Err("(--apply, --undo): expected one of them | received: both".to_owned()),
+        (true, false) => Ok(Command::SshSetupApply { yes, signing_key }),
+        (false, _) if signing_key.is_some() => {
+            Err("(--signing-key): expected it with ssh setup --apply | received: it without"
+                .to_owned())
+        }
+        (false, true) => Ok(Command::SshSetupUndo { yes }),
+        (false, false) if yes => {
+            Err("(--yes): expected it with --apply or --undo | received: it without".to_owned())
+        }
+        (false, false) => Ok(Command::SshSetup),
+    }
+}
 
 /// The number of a history version in `word`, counted from 1 as `vault history` lists them.
 fn version_number(command: &str, word: &str) -> Result<u32, String> {
@@ -2799,6 +2840,8 @@ pub fn parse_invocation(
     let mut last_bare_secret: Option<AskedSecret> = None;
     let mut trash = false;
     let mut yes = false;
+    let (mut apply, mut undo) = (false, false);
+    let mut signing_key: Option<String> = None;
     let (mut copy, mut show) = (false, false);
     let mut env: Vec<String> = Vec::new();
     let mut env_files: Vec<String> = Vec::new();
@@ -2872,6 +2915,12 @@ pub fn parse_invocation(
             Long("ansi-code-page") => ansi_code_page = true,
             Long("trash") => trash = true,
             Long("yes") => yes = true,
+            Long("apply") => apply = true,
+            Long("undo") => undo = true,
+            Long("signing-key") => {
+                signing_key =
+                    Some(option_value(&mut parser, "--signing-key", "a served key's name")?);
+            }
             Long("copy") => copy = true,
             Long("env") => {
                 let spec = option_value(&mut parser, "--env", "NAME=<item>/<field>")?;
@@ -2982,7 +3031,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --apply | --undo | --signing-key <name> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -3042,7 +3091,7 @@ pub fn parse_invocation(
             &words_borrowed,
             &words,
         )?,
-        ["ssh", "setup"] => Command::SshSetup,
+        ["ssh", "setup"] => ssh_setup_command(apply, undo, yes, signing_key.take())?,
         ["vault"] | ["vault", "status"] => Command::VaultStatus,
         ["vault", "unlock"] => Command::VaultUnlock,
         ["vault", "lock"] => Command::VaultLock,
@@ -3329,12 +3378,15 @@ pub fn parse_invocation(
         command,
         Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })
             | Command::Update { action: UpdateAction::Apply { .. } }
+            | Command::SshSetupApply { .. }
+            | Command::SshSetupUndo { .. }
     );
+    let sets_up = matches!(command, Command::SshSetupApply { .. } | Command::SshSetupUndo { .. });
     // Each option the command does not take, with where it belongs. The first one is
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 33] = [
+    let misplaced: [Option<(&str, &str)>; 36] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
@@ -3393,7 +3445,13 @@ pub fn parse_invocation(
             .then_some(("--for", "ssh unlock")),
         (force && !force_stops).then_some(("--force", "stop")),
         (ansi_code_page && !force_stops).then_some(("--ansi-code-page", "stop --force")),
-        (yes && !takes_yes).then_some(("--yes", "vault quick-unlock enable or update apply")),
+        (yes && !takes_yes).then_some((
+            "--yes",
+            "vault quick-unlock enable, update apply, or ssh setup --apply or --undo",
+        )),
+        (apply && !sets_up).then_some(("--apply", "ssh setup")),
+        (undo && !sets_up).then_some(("--undo", "ssh setup")),
+        signing_key.is_some().then_some(("--signing-key", "ssh setup --apply")),
         (copy && !matches!(command, Command::VaultGet { .. })).then_some(("--copy", "vault get")),
         (show && !matches!(command, Command::VaultGet { .. })).then_some(("--show", "vault get")),
         (!env.is_empty()).then_some(("--env", "run")),
@@ -3652,7 +3710,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&str, Command); 59] = [
+        let cases: [(&str, Command); 62] = [
             ("stop --force", Command::ForceStop { ansi_code_page: false }),
             ("--force stop", Command::ForceStop { ansi_code_page: false }),
             ("stop --force --ansi-code-page", Command::ForceStop { ansi_code_page: true }),
@@ -3754,6 +3812,12 @@ mod tests {
                     allow_unencrypted: true,
                 }),
             ),
+            ("ssh setup --apply", Command::SshSetupApply { yes: false, signing_key: None }),
+            (
+                "ssh setup --apply --yes --signing-key work",
+                Command::SshSetupApply { yes: true, signing_key: Some("work".into()) },
+            ),
+            ("ssh setup --undo --yes", Command::SshSetupUndo { yes: true }),
             ("log", Command::Log { lines: DEFAULT_LOG_LINES }),
             ("reload", Command::Reload),
             ("stop", Command::Stop),
@@ -4190,8 +4254,8 @@ mod tests {
         assert!(parse_line("stop --force --json").unwrap_err().starts_with("(--json)"));
         assert_eq!(
             parse_line("vault quick-unlock disable --yes").unwrap_err(),
-            "(--yes): expected it with vault quick-unlock enable or update apply | received: it with vault \
-             quick-unlock"
+            "(--yes): expected it with vault quick-unlock enable, update apply, or ssh setup --apply \
+             or --undo | received: it with vault quick-unlock"
         );
         assert!(
             parse_line("vault quick-unlock enable --json").unwrap_err().starts_with("(--json)")

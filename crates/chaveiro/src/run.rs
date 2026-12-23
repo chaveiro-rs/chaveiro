@@ -1935,6 +1935,8 @@ pub fn execute<S: Read + Write + Sync>(
         Command::Help
         | Command::Version
         | Command::SshSetup
+        | Command::SshSetupApply { .. }
+        | Command::SshSetupUndo { .. }
         | Command::Autostart(_)
         | Command::Wsl(_)
         | Command::Update { .. }

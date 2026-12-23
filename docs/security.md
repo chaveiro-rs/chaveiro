@@ -906,6 +906,15 @@ One thing stays open. On Linux a process that is not dumpable hides its `/proc/<
 and working directory from the rest of your programs, the agent included: the dialog and
 the audit record then name the command by its process name, without its path.
 
+`chaveiro ssh setup --apply` changes files and settings outside chaveiro: `~/.ssh/config`,
+git's global settings and, on Windows, your `SSH_AUTH_SOCK`. It writes nothing before it has
+shown every value it would set and replace and you answered yes at the controlling
+terminal; only `--yes` skips the question. Its `Host *` block comes first in
+`~/.ssh/config`, so it also overrides an `IdentityAgent` you set for one host: the preview
+lists each such line of that file, not of the files it includes. It needs no privilege and gives a program running
+as you nothing it could not write itself. `--undo` restores only the settings that still hold
+what `--apply` wrote.
+
 ## Keys a device keeps
 
 A FIDO security key (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`)
