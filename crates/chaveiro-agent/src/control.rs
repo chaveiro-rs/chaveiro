@@ -3004,6 +3004,83 @@ mod tests {
     }
 
     #[test]
+    fn a_release_of_an_earlier_password_is_never_remembered_nor_covered_by_a_custom_field() {
+        let sandbox = Sandbox::new("control-remember-history", &vault_config());
+        let mut mail = login_item("item-7", "Forge");
+        mail.custom_fields =
+            vec![FieldSummary { name: "previous password 1".into(), kind: FieldKind::Hidden }];
+        let account = account_with_items()
+            .with_item_of(mail, &[(SecretField::CustomField(0), "custom")])
+            .with_password_history("item-7", &["0ld-one"])
+            .with_password_history("item-2", &["0ld-two"])
+            .already_unlocked();
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve+burst"), account);
+        let mut control = sandbox.control();
+        let previous = |item: &str, prompt| Request::VaultHistoryPassword {
+            item: item.into(),
+            number: 1,
+            prompt,
+        };
+
+        // Numbers move when the password changes: an entry is asked for each time.
+        field_of(control.call(&previous("item-2", true)));
+        let refused = refusal(control.call(&previous("item-2", false)));
+        assert_eq!(refused.reason.as_deref(), Some("not-asked"), "(history): {refused}");
+
+        field_of(control.call(&get("item-7", "previous password 1")));
+        let refused = refusal(control.call(&previous("item-7", false)));
+        assert_eq!(refused.reason.as_deref(), Some("not-asked"), "(custom field): {refused}");
+    }
+
+    #[test]
+    fn listing_a_history_or_being_refused_an_entry_does_not_count_as_use() {
+        let sandbox = Sandbox::new("control-history-unused", &vault_config());
+        let account =
+            account_with_items().with_password_history("item-2", &["0ld-one"]).already_unlocked();
+        let daemon = start_with_vault(&sandbox, &script_confirming_with("deny"), account);
+        let mut control = sandbox.control();
+        let used = || daemon.state().vaults()[0].service.last_used();
+        let before = used();
+
+        let listing = Request::VaultHistory { item: "item-2".into(), prompt: false };
+        assert!(matches!(control.call(&listing), Ok(Response::VaultHistory(_))));
+        assert_eq!(used(), before, "(listing): expected no use, as for a list of items");
+        let release =
+            Request::VaultHistoryPassword { item: "item-2".into(), number: 1, prompt: true };
+        refusal(control.call(&release));
+        assert_eq!(used(), before, "(denied): expected no use");
+    }
+
+    #[test]
+    fn a_hidden_password_does_not_make_an_address_ambiguous() {
+        let sandbox = Sandbox::new("control-credential-hidden", &vault_config());
+        let login = |id: &str, host: &str, hidden: bool| {
+            let mut item = login_item(id, id);
+            item.uris = vec![format!("https://{host}")];
+            item.password_hidden = hidden;
+            item
+        };
+        let password = [(SecretField::Password, "5ecret")];
+        let account = account_with_items()
+            .with_item_of(login("item-6", "both.example", true), &password)
+            .with_item_of(login("item-7", "both.example", false), &password)
+            .with_item_of(login("item-8", "hidden.example", true), &password)
+            .with_item_of(login("item-9", "hidden.example", true), &password)
+            .already_unlocked();
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+
+        let answer = control.call(&credential_for("https", "both.example", None));
+        let Ok(Response::VaultCredential(credential)) = answer else {
+            panic!("(one visible login): expected it | received: {answer:?}");
+        };
+        assert_eq!(credential.item_id, "item-7");
+
+        let error = refusal(control.call(&credential_for("https", "hidden.example", None)));
+        assert_eq!(error.reason.as_deref(), Some("password-hidden"), "received: {error}");
+    }
+
+    #[test]
     fn a_plain_approval_and_a_protected_item_are_not_remembered() {
         for (name, answer, item) in
             [("plain", "approve", "item-2"), ("protected", "approve+burst", "item-5")]
