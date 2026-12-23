@@ -29,7 +29,7 @@ fn emptying_the_bin_deletes_what_it_holds_and_the_dialog_counted_it_first() {
     let done = emptied(running.call(&Request::VaultTrashEmpty));
 
     // `late` is in the bin itself, `stale` in its folder `Old`.
-    assert_eq!(done, VaultTrashEmptied { items: 2, folders: 1, sync_problem: None });
+    assert_eq!(done, VaultTrashEmptied { items: 2, folders: 1, left: 0, sync_problem: None });
     let asked = only_question(&running.dialog);
     assert_eq!(
         (asked.ask, asked.action),

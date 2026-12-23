@@ -143,8 +143,11 @@ msgstr "Remove uma pasta; o agente pergunta antes. Uma conta Bitwarden mantém\n
 msgid "Bring a folder back from the recycle bin; the agent asks first"
 msgstr "Restaura uma pasta da lixeira; o agente pergunta antes"
 
-msgid "Delete everything in a KeePass database's recycle bin for good; the\nagent asks first, saying how many items and folders go"
-msgstr "Exclui de vez tudo o que há na lixeira de um banco de dados KeePass; o\nagente pergunta antes, dizendo quantos itens e pastas serão excluídos"
+msgid "Delete everything in the trash for good; the agent asks first, saying\nhow much goes. An organization's items stay"
+msgstr "Exclui em definitivo tudo o que está na lixeira; o agente pede\nantes, dizendo quanto vai. Os itens de uma organização ficam"
+
+msgid "Delete a trashed item of a Bitwarden account for good; the agent\nasks first"
+msgstr "Exclui em definitivo um item da lixeira de uma conta Bitwarden;\no agente pede antes"
 
 msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffers in; never their values"
 msgstr "Lista as versões anteriores de uma entrada KeePass, com os campos em que\ncada uma difere; nunca os valores"
@@ -1035,8 +1038,16 @@ msgid_plural "{count} folders"
 msgstr[0] "{count} pasta"
 msgstr[1] "{count} pastas"
 
+msgid "Deleted {items} from the trash for good; nothing can restore them."
+msgstr "{items} excluídos da lixeira em definitivo; nada os restaura."
+
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
 msgstr "Lixeira esvaziada. Excluído de vez: {items} e {folders}; nada pode restaurá-los."
+
+msgid "{count} item that cannot be deleted from here stays in the trash."
+msgid_plural "{count} items that cannot be deleted from here stay in the trash."
+msgstr[0] "{count} item que não pode ser excluído daqui continua na lixeira."
+msgstr[1] "{count} itens que não podem ser excluídos daqui continuam na lixeira."
 
 msgid "Merged {item} into the item {to_id} of the vault {to}."
 msgstr "{item} mesclado no item {to_id} do cofre {to}."

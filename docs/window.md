@@ -447,15 +447,20 @@ to the vault's items and selects the item. SSH key items come back the same way;
 asks nothing of its own. New items and edits are off while the trash is shown. An agent
 that does not list `vault-trashed` and `vault-restore` leaves Trash out of the filter.
 
-In a [KeePass database](#what-it-shows) the toolbar also has **Empty the recycle bin** while
-the trash is shown, as `chaveiro vault trash empty` does: it deletes everything in the bin
-for good, the folders in it too, and records the deletions in the file as KeePassXC does,
-so a program that syncs the file deletes them as well. The agent's dialog says how many
+While the trash is shown the toolbar also has **Empty the recycle bin**, as `chaveiro vault
+trash empty` does: it deletes what the trash holds for good. In a
+[KeePass database](#what-it-shows) the folders in the bin go too, and the deletions are
+recorded in the file as KeePassXC does, so a program that syncs the file deletes them as
+well. In a Bitwarden account an organization's items stay. The agent's dialog says how many
 items and folders go, starts on the answer that keeps them, and waits with **Withdraw** in
 the button's place. Once it went through, the window reads the trash again and says how many
-items and folders were deleted. The button is absent for a Bitwarden account, for a database
-an older agent only reads, and for an agent that does not list `vault-trash-empty`; it is
-off while another write waits.
+were deleted.
+
+A trashed item of a Bitwarden account also has **Delete for good** beside **Restore**
+(or the Delete key), as `chaveiro vault trash delete` does. The agent's dialog is the
+confirmation and starts on Deny. Both are absent for a source that is only read and for an
+agent that does not list `vault-trash-empty` and, for a Bitwarden account, `vault-delete`,
+and are off while another write waits.
 
 ## Folders
 

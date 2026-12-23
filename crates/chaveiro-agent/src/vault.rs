@@ -1193,6 +1193,11 @@ pub enum PlannedWrite<'a> {
         /// The item.
         id: &'a str,
     },
+    /// Delete these items of a server account, already in the trash, for good.
+    Delete {
+        /// The items.
+        ids: &'a [String],
+    },
     /// Change a folder.
     Folder(FolderWrite<'a>),
     /// Delete everything in the trash for good.
@@ -2687,6 +2692,7 @@ impl VaultService {
                 }
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
+                PlannedWrite::Delete { ids } => writer.start_write(VaultWrite::Delete { ids })?,
                 PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
                 PlannedWrite::EmptyTrash => {
                     database_writing(account.as_mut(), &TRASH_EMPTYING)?.start_empty_trash()?
@@ -4879,8 +4885,8 @@ pub(crate) mod tests {
             *self.extras_from_fetch.lock().unwrap() = Some((fetch, extras));
         }
 
-        /// Takes item `id` off the list from fetch number `fetch` on, as a trash on another
-        /// device would.
+        /// Takes item `id` off the list, the trash's too, from fetch number `fetch` on, as
+        /// a trash or a restore on another device would.
         pub(crate) fn remove_at_fetch(&self, fetch: u32, id: &str) {
             *self.gone_from_fetch.lock().unwrap() = Some((fetch, id.to_owned()));
         }
@@ -4981,6 +4987,7 @@ pub(crate) mod tests {
         Import { items: Vec<transfer::ImportedItem> },
         Trash { id: String },
         Restore { id: String },
+        Delete { ids: Vec<String> },
     }
 
     /// What the network half of the fake's write brings back.
@@ -5496,9 +5503,7 @@ pub(crate) mod tests {
                 .filter(|other| other.trashed == trashed)
                 .map(FakeSecretItem::listed);
             let gone = self.server.gone_from_fetch.lock().unwrap().clone();
-            let gone = gone
-                .filter(|(fetch, _)| !trashed && self.server.fetches() >= *fetch)
-                .map(|(_, id)| id);
+            let gone = gone.filter(|(fetch, _)| self.server.fetches() >= *fetch).map(|(_, id)| id);
             Ok(ssh_keys
                 .chain(others)
                 .filter(|item| gone.as_deref() != Some(item.id.as_str()))
@@ -6028,6 +6033,10 @@ pub(crate) mod tests {
                         writes.push(format!("restore {id}"));
                         id.clone()
                     }
+                    FakeWriteRequest::Delete { ids } => {
+                        writes.push(format!("delete {}", ids.join(" ")));
+                        ids[0].clone()
+                    }
                     FakeWriteRequest::Import { items } => {
                         let names: Vec<&str> =
                             items.iter().map(|item| item.content.name()).collect();
@@ -6055,6 +6064,7 @@ pub(crate) mod tests {
                     }
                     FakeWriteRequest::Trash { .. }
                     | FakeWriteRequest::Restore { .. }
+                    | FakeWriteRequest::Delete { .. }
                     | FakeWriteRequest::Import { .. } => {}
                 }
                 server.fetches.fetch_add(1, Ordering::Relaxed);
@@ -6294,6 +6304,14 @@ pub(crate) mod tests {
                 VaultWrite::Restore { id } if in_trash(id) => {
                     FakeWriteRequest::Restore { id: id.to_owned() }
                 }
+                VaultWrite::Delete { ids } if ids.iter().all(|id| in_trash(id)) => {
+                    FakeWriteRequest::Delete { ids: ids.to_vec() }
+                }
+                VaultWrite::Delete { ids } => {
+                    return Err(WriteError::Refused(format!(
+                        "(vault write): expected items in the trash | received: {ids:?}"
+                    )));
+                }
                 // As the real account does, an SSH key item edit is refused.
                 VaultWrite::UpdateLogin { id, .. }
                 | VaultWrite::UpdateLoginWithEarlierPassword { id, .. }
@@ -6388,6 +6406,10 @@ pub(crate) mod tests {
                         for kept in self.items.iter_mut().filter(|kept| kept.key.id == id) {
                             kept.trashed = true;
                         }
+                    }
+                    FakeWriteRequest::Delete { ids } => {
+                        self.other_items.retain(|other| !ids.contains(&other.item.id));
+                        self.items.retain(|kept| !ids.contains(&kept.key.id));
                     }
                     FakeWriteRequest::Restore { id } => {
                         for other in self.other_items.iter_mut().filter(|other| other.item.id == id)

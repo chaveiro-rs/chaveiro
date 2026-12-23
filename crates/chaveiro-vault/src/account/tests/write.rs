@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::account::MAX_DELETED_AT_ONCE;
 use crate::api::{ApiError, TransportError};
 use crate::crypto::cipher::decrypt_field;
 use crate::crypto::test_support::encrypt_to_test_private_key;
@@ -960,6 +961,72 @@ fn restore_wants_an_item_in_the_trash_that_the_account_may_bring_back() {
         assert!(error.contains(expected), "({id}): expected {expected:?} | received: {error}");
     }
     assert_eq!(harness.server.requests().len(), 3, "nothing sent after the login");
+}
+
+#[test]
+fn a_permanent_delete_sends_the_ids_with_delete_and_syncs() {
+    let harness = Harness::new("write-delete");
+    let (mut trashed, _) = stored_login(&mut harness.remote.borrow_mut(), None);
+    trashed["deletedDate"] = json!("2026-12-05T09:00:00Z");
+    let mut account = logged_in_with(&harness, std::slice::from_ref(&trashed));
+    harness.server.expect(Method::Delete, CIPHERS, 200, "").expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync_with(&harness.remote(), &[]),
+    );
+
+    let ids = [LOGIN_ID.to_owned()];
+    account.write(VaultWrite::Delete { ids: &ids }).unwrap();
+
+    let request = harness.server.requests()[3].clone();
+    assert_eq!((request.method, request.path.as_str()), (Method::Delete, CIPHERS));
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body, json!({"ids": [LOGIN_ID]}));
+    assert!(account.vault().unwrap().item(LOGIN_ID).is_none());
+}
+
+#[test]
+fn a_permanent_delete_wants_personal_items_in_the_trash_and_no_more_than_the_server_takes() {
+    let harness = Harness::new("write-delete-refused");
+    let (active, _) = stored_login(&mut harness.remote.borrow_mut(), None);
+    let mut account = logged_in_with(&harness, std::slice::from_ref(&active));
+    let too_many = vec![LOGIN_ID.to_owned(); MAX_DELETED_AT_ONCE + 1];
+    let cases = [
+        (vec![LOGIN_ID.to_owned()], "expected an item in the trash"),
+        (Vec::new(), "expected from 1 to 500 items to delete | received: 0"),
+        (too_many, "expected from 1 to 500 items to delete | received: 501"),
+    ];
+    for (ids, expected) in cases {
+        let error = account.write(VaultWrite::Delete { ids: &ids }).unwrap_err().to_string();
+        assert!(error.contains(expected), "(delete): expected {expected:?} | received: {error}");
+    }
+    assert_eq!(harness.server.requests().len(), 3, "nothing sent after the login");
+}
+
+/// A member who may trash and restore an organization's item still cannot erase it for all.
+#[test]
+fn an_organization_item_is_never_deleted_for_good() {
+    let harness = Harness::new("write-delete-shared");
+    let may = json!({
+        "edit": true,
+        "viewPassword": true,
+        "permissions": {"delete": true, "restore": true},
+        "deletedDate": REVISION,
+    });
+    let (sync, _) = shared_login(&mut harness.remote.borrow_mut(), &may);
+    let mut account = logged_in_to(&harness, &sync);
+    check_restorable(account.vault().unwrap(), LOGIN_ID).unwrap();
+    let sent = harness.server.requests().len();
+
+    let ids = [LOGIN_ID.to_owned()];
+    let error = account.write(VaultWrite::Delete { ids: &ids }).unwrap_err().to_string();
+
+    assert!(
+        error.contains("expected a personal item | received: an item of organization org-1"),
+        "(delete): received: {error}"
+    );
+    assert_eq!(harness.server.requests().len(), sent, "(delete): expected nothing sent");
 }
 
 const IDENTITY_ID: &str = "0a1b2c3d-identity-0001";

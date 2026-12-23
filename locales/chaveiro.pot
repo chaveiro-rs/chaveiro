@@ -188,7 +188,11 @@ msgid "Bring a folder back from the recycle bin; the agent asks first"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Delete everything in a KeePass database's recycle bin for good; the\nagent asks first, saying how many items and folders go"
+msgid "Delete everything in the trash for good; the agent asks first, saying\nhow much goes. An organization's items stay"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Delete a trashed item of a Bitwarden account for good; the agent\nasks first"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1356,8 +1360,18 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
+msgid "Deleted {items} from the trash for good; nothing can restore them."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
 msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "{count} item that cannot be deleted from here stays in the trash."
+msgid_plural "{count} items that cannot be deleted from here stay in the trash."
+msgstr[0] ""
+msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
 msgid "Merged {item} into the item {to_id} of the vault {to}."

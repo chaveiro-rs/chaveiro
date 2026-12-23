@@ -1078,8 +1078,16 @@ msgid_plural "{count} folders"
 msgstr[0] "{count} pasta"
 msgstr[1] "{count} pastas"
 
+msgid "Deleted {items} from the trash for good; nothing can restore them."
+msgstr "{items} excluídos da lixeira em definitivo; nada os restaura."
+
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
 msgstr "Lixeira esvaziada: {items} e {folders} excluídos de vez; nada pode restaurá-los."
+
+msgid "{count} item that cannot be deleted from here stays in the trash."
+msgid_plural "{count} items that cannot be deleted from here stay in the trash."
+msgstr[0] "{count} item que não pode ser excluído daqui continua na lixeira."
+msgstr[1] "{count} itens que não podem ser excluídos daqui continuam na lixeira."
 
 msgid "Save or cancel the open form first: it holds a folder name that a change to the folders would leave behind."
 msgstr "Salve ou cancele antes o formulário aberto: ele guarda o nome de uma pasta que uma mudança nas pastas deixaria para trás."
@@ -3279,6 +3287,9 @@ msgstr "{} · {}"
 msgid "Restore {} from the trash"
 msgstr "Restaurar {} da lixeira"
 
+msgid "Delete {} for good"
+msgstr "Apagar {} de vez"
+
 msgid "History"
 msgstr "Histórico"
 
@@ -3290,9 +3301,6 @@ msgstr "Editar"
 
 msgid "Edit {}"
 msgstr "Editar {}"
-
-msgid "Delete {} for good"
-msgstr "Apagar {} de vez"
 
 msgid "Move {} to the trash"
 msgstr "Mover {} para a lixeira"

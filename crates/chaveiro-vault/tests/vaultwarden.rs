@@ -44,8 +44,8 @@ use zeroize::Zeroizing;
 mod seed;
 
 use seed::{
-    ITERATIONS, Seeded, call_ok, field, hidden, random_hex, register, register_with_iterations,
-    server_url, text,
+    ITERATIONS, Seeded, call, call_ok, field, hidden, random_hex, register,
+    register_with_iterations, server_url, text,
 };
 
 const TOTP_SEED: &str = "JBSWY3DPEHPK3PXP";
@@ -883,6 +883,37 @@ fn attachments_uploaded_to_the_server_download_whole() {
         let downloaded = download_attachment(&mut account, &id, &name);
         assert!(downloaded == content, "({name}): expected it as uploaded");
     }
+}
+
+/// A permanent delete takes the listed items off the server, and nothing else.
+#[test]
+fn trashed_items_are_deleted_for_good_on_the_server() {
+    let Some(url) = server_url() else { return };
+    let seeded = register(&url);
+    let dir = TempDir::new();
+    let mut account = fresh_login(&seeded, &dir);
+    let ids: Vec<String> = (0..3)
+        .map(|_| account.write(VaultWrite::CreateNote(&written_note())).unwrap().item_id)
+        .collect();
+    for id in &ids[..2] {
+        account.write(VaultWrite::Trash { id }).unwrap().synced.unwrap();
+    }
+
+    let deleted = account.write(VaultWrite::Delete { ids: &ids[..2] }).unwrap();
+    deleted.synced.as_ref().unwrap();
+
+    for id in &ids[..2] {
+        let (status, _) = call(
+            &url,
+            Method::Get,
+            &format!("/api/ciphers/{id}"),
+            Some(&seeded.access_token),
+            None,
+        );
+        assert!(status >= 400, "({id}): expected it gone | received: {status}");
+        assert!(account.vault().unwrap().item(id).is_none());
+    }
+    assert!(account.vault().unwrap().item(&ids[2]).is_some());
 }
 
 /// The command that runs the official Bitwarden CLI (`tests/vaultwarden/bw.sh`), or `None`

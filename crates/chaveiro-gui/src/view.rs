@@ -489,6 +489,10 @@ pub struct WritesView {
     pub deletes_for_good: bool,
     /// The selected item of the trash may be restored.
     pub can_restore: bool,
+    /// Whether "Delete for good" is shown on a trashed item.
+    pub delete_offered: bool,
+    /// Whether it may go now.
+    pub can_delete: bool,
     /// The trash of a database is shown, and the agent deletes it for good: the toolbar has
     /// "Empty the recycle bin".
     pub empty_trash_offered: bool,

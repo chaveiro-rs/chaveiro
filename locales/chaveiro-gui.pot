@@ -1410,8 +1410,18 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Deleted {items} from the trash for good; nothing can restore them."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
 msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "{count} item that cannot be deleted from here stays in the trash."
+msgid_plural "{count} items that cannot be deleted from here stay in the trash."
+msgstr[0] ""
+msgstr[1] ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Save or cancel the open form first: it holds a folder name that a change to the folders would leave behind."
@@ -4336,6 +4346,10 @@ msgid "Restore {} from the trash"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
+msgid "Delete {} for good"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
 msgid "History"
 msgstr ""
 
@@ -4349,10 +4363,6 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Edit {}"
-msgstr ""
-
-#: crates/chaveiro-gui/ui/vault.slint
-msgid "Delete {} for good"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

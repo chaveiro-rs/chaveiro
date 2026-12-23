@@ -2391,6 +2391,38 @@ impl AppModel {
         vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Restore { item_id } })]
     }
 
+    /// Whether the window offers "Delete for good" on a trashed item: an unlocked server
+    /// account that takes writes, whose agent deletes one item.
+    fn delete_offered(&self) -> bool {
+        self.unlocked()
+            && self.offers().write()
+            && !self.offers().is_database()
+            && self.capable("vault-delete") == Some(true)
+    }
+
+    /// Deletes the selected trashed item for good. The daemon's dialog says there is no way
+    /// back and is the confirmation: the window asks nothing of its own.
+    pub fn delete_selected(&mut self) -> Vec<Effect> {
+        if self.trash.is_none() || self.write_waiting() || !self.delete_offered() {
+            return Vec::new();
+        }
+        let Some(item) = self.selected_item() else { return Vec::new() };
+        let item_id = item.id.clone();
+        let then_select = self.select_after_leaving();
+        let write = self.next_request();
+        self.moving = Some(Moving {
+            write,
+            item_id: item_id.clone(),
+            then_select,
+            restore: false,
+            for_good: true,
+            to: None,
+            into: None,
+        });
+        self.vault_notice = None;
+        vec![Effect::Run(Job::WriteItem { write, what: ItemWrite::Delete { item_id } })]
+    }
+
     /// Moves the selected item to the trash. The daemon's dialog is the confirmation: the
     /// window asks nothing of its own.
     pub fn trash_selected(&mut self) -> Vec<Effect> {
@@ -2923,15 +2955,15 @@ impl AppModel {
         )
     }
 
-    // Emptying the recycle bin of a KeePass database.
+    // Emptying the trash: a database's recycle bin, or a server account's own items.
 
-    /// Whether the window offers "Empty the recycle bin" for the vault: an unlocked
-    /// database that takes writes, whose agent deletes the bin for good.
+    /// Whether the window offers "Empty the recycle bin" for the vault: an unlocked vault
+    /// that takes writes, whose agent deletes what the trash holds for good.
     fn empty_trash_offered(&self) -> bool {
         self.unlocked()
             && self.offers().write()
-            && self.offers().is_database()
             && self.capable("vault-trash-empty") == Some(true)
+            && (self.offers().is_database() || self.capable("vault-delete") == Some(true))
     }
 
     /// Whether "Empty the recycle bin" may go now: the trash is shown and read, and nothing
@@ -3004,7 +3036,7 @@ impl AppModel {
         effects
     }
 
-    /// What the vault line says after the recycle bin was emptied.
+    /// What the vault line says after the trash was emptied.
     fn trash_emptied_notice(emptied: &VaultTrashEmptied, now: Instant) -> Notice {
         if let Some(problem) = &emptied.sync_problem {
             return Notice::lasting(
@@ -3024,16 +3056,26 @@ impl AppModel {
             u64::from(emptied.folders),
             count = emptied.folders
         );
-        Notice::passing(
-            Tone::Good,
+        let text = if emptied.folders == 0 {
+            tr!("Deleted {items} from the trash for good; nothing can restore them.", items = items)
+        } else {
             tr!(
                 "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can \
                  restore them.",
                 items = items,
                 folders = folders
-            ),
-            now,
-        )
+            )
+        };
+        if emptied.left == 0 {
+            return Notice::passing(Tone::Good, text, now);
+        }
+        let left = trn!(
+            "{count} item that cannot be deleted from here stays in the trash.",
+            "{count} items that cannot be deleted from here stay in the trash.",
+            u64::from(emptied.left),
+            count = emptied.left
+        );
+        Notice::lasting(Tone::Caution, format!("{text} {left}"))
     }
 
     /// Opens the folders panel in the detail's place, with the folder the list is filtered
@@ -3334,6 +3376,7 @@ impl AppModel {
             ItemWrite::Trash { .. } if asked_to_delete => WriteKind::Delete,
             ItemWrite::Trash { .. } => WriteKind::Trash,
             ItemWrite::Restore { .. } => WriteKind::Restore,
+            ItemWrite::Delete { .. } => WriteKind::Delete,
             ItemWrite::MoveTo { .. } | ItemWrite::MergeInto { .. } => WriteKind::Move,
             _ => WriteKind::Save,
         };
@@ -3410,7 +3453,10 @@ impl AppModel {
                         // A restore is not learned: the trash view lists no refusals, and
                         // the item is still in the trash to try again.
                         Some("refused" | "not-a-login" | "wrong-type")
-                            if kind != WriteKind::Restore =>
+                            if !matches!(
+                                what,
+                                ItemWrite::Restore { .. } | ItemWrite::Delete { .. }
+                            ) =>
                         {
                             if let Some(id) = item_id {
                                 self.write_refusals.insert(id.to_owned(), refusal.message.clone());
@@ -3674,6 +3720,8 @@ impl AppModel {
                 Vec::new()
             },
             can_restore: item_free && self.trash.is_some(),
+            delete_offered: self.trash.is_some() && self.delete_offered(),
+            can_delete: item_free && self.trash.is_some() && self.delete_offered(),
             empty_trash_offered: self.trash.is_some() && self.empty_trash_offered(),
             can_empty_trash: unlocked && !waiting && !self.form_open() && self.can_empty_trash(),
             emptying: self.emptying.is_some(),
