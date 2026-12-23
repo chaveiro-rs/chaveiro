@@ -174,6 +174,18 @@ pub struct NewEntry {
     pub tags: Vec<String>,
     /// Its attachments.
     pub attachments: Vec<NewAttachment>,
+    /// Earlier passwords, oldest first, each a history item that is the new entry with
+    /// that password: what an entry brought from another vault remembers.
+    pub history: Vec<EarlierVersion>,
+}
+
+/// A history item of a [`NewEntry`].
+#[derive(Debug, Clone)]
+pub struct EarlierVersion {
+    /// The password it held, a [`NewField`] of key `Password`.
+    pub password: NewField,
+    /// When it was saved, in Unix seconds; `None` for now.
+    pub saved: Option<i64>,
 }
 
 /// What an edit sets and removes, by name. Everything else the entry holds stays as it is.
@@ -1007,6 +1019,17 @@ impl Editor {
         auto_type.push(Element::leaf("DataTransferObfuscation", "0"));
         auto_type.push(Element::leaf("DefaultSequence", ""));
         entry.push(auto_type);
+        if !new.history.is_empty() {
+            let mut history = Element::new("History");
+            for earlier in &new.history {
+                let mut item = entry.clone();
+                set_string(&mut item, &earlier.password, self.default_protection("Password"));
+                touch_modified(&mut item, &self.stamp(earlier.saved.unwrap_or(context.now)));
+                history.push(item);
+            }
+            self.trim_history(&mut history);
+            entry.push(history);
+        }
         let group = self.element_at_mut(&group_path).ok_or_else(|| {
             EditError::NotFound("(group): expected the group just found | received: none".into())
         })?;

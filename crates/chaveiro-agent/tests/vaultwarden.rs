@@ -1056,6 +1056,60 @@ fn an_imported_file_is_stored_by_the_server_and_not_stored_again() {
     assert_no_secret_in_audit(&audit, &["correct horse", "pw-4729", seeded.password.as_str()]);
 }
 
+#[test]
+fn an_imported_password_history_is_stored_by_the_server_and_read_back() {
+    let Some(url) = seed::server_url() else { return };
+    let seeded = seed::register(&url);
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
+    let sandbox = Sandbox::new(&config);
+    let user = TypesTheMasterPassword(seeded.password.clone());
+    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let mut control = sandbox.control();
+    vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+    let file = sandbox.options.paths.audit_log().with_file_name("history.json");
+    let history = json!([
+        {"password": "newer-one", "lastUsedDate": "2026-05-01T00:00:00.000Z"},
+        {"password": "older-one", "lastUsedDate": "2026-01-01T00:00:00.000Z"}
+    ]);
+    let export = json!({"encrypted": false, "items": [{
+        "type": 1, "name": "Mail", "login": {"password": "current"}, "passwordHistory": history
+    }]});
+    fs::write(&file, export.to_string()).unwrap();
+    let imported = control.call(&Request::VaultImport {
+        file: file.to_string_lossy().into_owned(),
+        format: VaultImportFormat::BitwardenJson,
+        columns: Vec::new(),
+        duplicates: false,
+        dry_run: false,
+        prompt: false,
+    });
+    assert!(
+        matches!(&imported, Ok(Response::VaultImport(report)) if report.imported),
+        "(vault-import): expected it imported | received: {imported:?}"
+    );
+
+    let out = file.with_file_name("again.json");
+    let exported = control.call(&Request::VaultExport {
+        file: out.to_string_lossy().into_owned(),
+        format: VaultExportFormat::BitwardenJson,
+        unencrypted: true,
+    });
+    assert!(matches!(exported, Ok(Response::VaultExport(_))), "received: {exported:?}");
+    let written: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    // The server writes the dates with microseconds.
+    let stored: Vec<(&str, &str)> = written["items"][0]["passwordHistory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|past| {
+            let used = &past["lastUsedDate"].as_str().unwrap()[..10];
+            (past["password"].as_str().unwrap(), used)
+        })
+        .collect();
+    assert_eq!(stored, [("newer-one", "2026-05-01"), ("older-one", "2026-01-01")]);
+}
+
 /// The CBOR of a byte string under 256 bytes.
 fn cbor_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = vec![0x58, u8::try_from(bytes.len()).unwrap()];

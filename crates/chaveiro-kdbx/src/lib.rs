@@ -118,9 +118,9 @@ mod mutation_tests;
 pub mod test_support;
 
 pub use editor::{
-    Applied, Change, Context, DatabaseSettings, Difference, EditError, Editor, EntryEdit,
-    EntrySettings, GroupEdit, GroupSummary, HistoryDifferences, NewAttachment, NewDatabase,
-    NewEntry, NewField, NewGroup, SettingsEdit,
+    Applied, Change, Context, DatabaseSettings, Difference, EarlierVersion, EditError, Editor,
+    EntryEdit, EntrySettings, GroupEdit, GroupSummary, HistoryDifferences, NewAttachment,
+    NewDatabase, NewEntry, NewField, NewGroup, SettingsEdit,
 };
 pub use error::KdbxError;
 pub use header::{Cipher, Compression, Header, Version};

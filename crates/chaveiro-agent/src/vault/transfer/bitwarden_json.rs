@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_prompt_proto::wiped_line;
 use chaveiro_proto::TransferLoss;
 use chaveiro_vault::crypto::export_file::{ExportFileError, open_export};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::{ImportedItem, ItemContent, ParsedFile, ParsedItem};
+use super::{EarlierPassword, ImportedItem, ItemContent, ParsedFile, ParsedItem};
 use crate::vault::{CardItem, EditableItem, IdentityItem, LoginItem, NoteItem, SshKeyItem};
 
 type Secret = Option<Zeroizing<String>>;
@@ -84,9 +85,27 @@ struct Item {
     identity: Option<Identity>,
     ssh_key: Option<SshKey>,
     #[serde(default, deserialize_with = "list")]
-    password_history: Vec<Value>,
+    password_history: Vec<Past>,
     #[serde(default, deserialize_with = "list")]
     attachments: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Past {
+    #[serde(default, deserialize_with = "secret")]
+    password: Secret,
+    /// Whatever the file holds: [`date_of`] says whether it is a date.
+    last_used_date: Option<Value>,
+}
+
+/// `value` when it is a time as the servers write one. Another tool's word or number is
+/// no date: the server could refuse the whole import over it.
+fn date_of(value: Option<Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) => parse_rfc3339_utc(&text).is_some().then_some(text),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -253,7 +272,7 @@ fn plain(text: &str) -> Result<ParsedFile, String> {
         .filter(|(_, name)| !name.is_empty())
         .collect();
     let mut parsed = ParsedFile::default();
-    for item in export.items {
+    for mut item in export.items {
         let name = item.name.clone().unwrap_or_default();
         if item.deleted_date.is_some() {
             parsed.skipped.push((name, TransferLoss::Trashed));
@@ -266,7 +285,20 @@ fn plain(text: &str) -> Result<ParsedFile, String> {
             }
         };
         lost(!item.attachments.is_empty(), TransferLoss::Attachments);
-        lost(!item.password_history.is_empty(), TransferLoss::PasswordHistory);
+        // The file holds the newest first. An entry with no password is nothing to keep.
+        let kept = std::mem::take(&mut item.password_history);
+        let listed = kept.len();
+        let history: Vec<EarlierPassword> = kept
+            .into_iter()
+            .rev()
+            .filter_map(|past| {
+                Some(EarlierPassword {
+                    password: past.password?,
+                    used: date_of(past.last_used_date),
+                })
+            })
+            .collect();
+        lost(history.len() < listed, TransferLoss::PasswordHistory);
         lost(item.organization_id.is_some(), TransferLoss::Organization);
         lost(
             item.login.as_ref().is_some_and(|login| !login.fido2_credentials.is_empty()),
@@ -278,7 +310,8 @@ fn plain(text: &str) -> Result<ParsedFile, String> {
             parsed.skipped.push((name, TransferLoss::UnsupportedType));
             continue;
         };
-        parsed.items.push(ParsedItem { item: ImportedItem { content, folder, reprompt }, losses });
+        let item = ImportedItem { content, folder, reprompt, history };
+        parsed.items.push(ParsedItem { item, losses });
     }
     Ok(parsed)
 }
@@ -442,6 +475,8 @@ struct WrittenItem<'a> {
     notes: Option<&'a str>,
     favorite: bool,
     fields: Vec<WrittenField<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    password_history: Vec<WrittenPast<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     login: Option<WrittenLogin<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -452,6 +487,14 @@ struct WrittenItem<'a> {
     identity: Option<BTreeMap<&'static str, Option<&'a str>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ssh_key: Option<WrittenSshKey<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrittenPast<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_used_date: Option<&'a str>,
+    password: &'a str,
 }
 
 #[derive(Serialize)]
@@ -532,6 +575,15 @@ fn written(item: &ImportedItem, folder_id: impl Fn(&str) -> Option<String>) -> W
         notes: None,
         favorite: false,
         fields: Vec::new(),
+        password_history: item
+            .history
+            .iter()
+            .rev()
+            .map(|past| WrittenPast {
+                last_used_date: past.used.as_deref(),
+                password: &past.password,
+            })
+            .collect(),
         login: None,
         secure_note: None,
         card: None,
@@ -604,7 +656,8 @@ mod tests {
                    "fido2Credentials": [{}]},
          "fields": [{"name": "pin", "value": "1234", "type": 1},
                     {"name": "on", "value": "true", "type": 2}],
-         "passwordHistory": [{"password": "old"}]},
+         "passwordHistory": [{"password": "newer", "lastUsedDate": "2026-05-01T00:00:00.000Z"},
+                             {"password": "old"}, {}]},
         {"type": 2, "name": "Note", "notes": "text", "secureNote": {"type": 0}},
         {"type": 3, "name": "Visa", "card": {"number": "4111111111111111", "code": "123"}},
         {"type": 4, "name": "Me", "identity": {"firstName": "Ana", "ssn": "000"}},
@@ -630,7 +683,15 @@ mod tests {
         let first = &parsed.items[0];
         assert_eq!(first.item.folder.as_deref(), Some("Work/Bank"));
         assert!(first.item.reprompt);
+        // One entry has no password to keep.
         assert_eq!(first.losses, [TransferLoss::PasswordHistory, TransferLoss::Passkeys]);
+        let history: Vec<(&str, Option<&str>)> = first
+            .item
+            .history
+            .iter()
+            .map(|past| (past.password.as_str(), past.used.as_deref()))
+            .collect();
+        assert_eq!(history, [("old", None), ("newer", Some("2026-05-01T00:00:00.000Z"))]);
         let ItemContent::Item(EditableItem::Login(login)) = &first.item.content else {
             panic!("(item 0): expected a login | received: {:?}", first.item.content);
         };
@@ -645,6 +706,23 @@ mod tests {
                 ("New kind".to_owned(), TransferLoss::UnsupportedType)
             ]
         );
+    }
+
+    #[test]
+    fn a_history_date_that_is_no_time_is_no_date() {
+        let parsed = plain_of(
+            r#"{"items": [{"type": 1, "name": "Mail", "login": {}, "passwordHistory": [
+                {"password": "word", "lastUsedDate": "yesterday"},
+                {"password": "number", "lastUsedDate": 1767225600},
+                {"password": "null", "lastUsedDate": null}
+            ]}]}"#,
+        );
+
+        let history = &parsed.items[0].item.history;
+        let read: Vec<(&str, Option<&str>)> =
+            history.iter().map(|past| (past.password.as_str(), past.used.as_deref())).collect();
+        assert_eq!(read, [("null", None), ("number", None), ("word", None)]);
+        assert!(parsed.items[0].losses.is_empty(), "{:?}", parsed.items[0].losses);
     }
 
     #[test]

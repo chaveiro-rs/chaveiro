@@ -1952,7 +1952,7 @@ field.
 
 What an import does not carry:
 
-- From any export: attachments, passkeys, password history, items in the trash and items
+- From any export: attachments, passkeys, items in the trash and items
   of a type chaveiro does not know. An organization's item becomes your own, in no
   organization.
 - The `chaveiro.*` settings of an SSH key when they ask for less than the default, such as
@@ -1963,6 +1963,10 @@ What an import does not carry:
   item whose text holds a field reference (`{REF:...}`) is left out.
 - A Bitwarden export restricted to its account cannot be read: export with a password, or
   unencrypted.
+
+Each item's password history is carried over. An account takes the five newest entries;
+a KeePass database takes ten, as history items of the entry, and none that holds a field
+reference (`{REF:...}`).
 
 An item is one the vault already has when its type and name match, and for a login its
 user name and URIs, for an SSH key its fingerprint. Such items are left out, so running an
@@ -2007,8 +2011,10 @@ that reads nothing else, and delete the file afterwards.
 As the official clients do, an export holds your own items outside the trash, the ones with
 the master password re-prompt among them, with the re-prompt kept in a JSON export.
 Organization items stay out: they belong to the organization, and this also keeps out the
-passwords a collection hides from you. Also not carried: attachments, passkeys, password
-history, and items of a kind chaveiro does not read. A KeePass database also loses the
+passwords a collection hides from you. An account's password history is carried; the
+history of a KeePass database's entries, which are whole earlier versions, is not. Also not
+carried: attachments, passkeys and items of a kind chaveiro does not read. A KeePass
+database also loses the
 re-prompt, favorites, URI match types and linked custom fields, keeps checkbox fields as
 text, and leaves out an entry holding a field reference (`{REF:...}`).
 

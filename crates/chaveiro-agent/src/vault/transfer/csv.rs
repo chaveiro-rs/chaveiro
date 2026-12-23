@@ -198,7 +198,12 @@ pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedF
             })
         };
         parsed.items.push(ParsedItem {
-            item: ImportedItem { content: ItemContent::Item(content), folder, reprompt },
+            item: ImportedItem {
+                content: ItemContent::Item(content),
+                folder,
+                reprompt,
+                history: Vec::new(),
+            },
             losses: Vec::new(),
         });
     }
