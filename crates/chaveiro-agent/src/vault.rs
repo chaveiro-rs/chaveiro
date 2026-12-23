@@ -900,6 +900,13 @@ pub enum LoginError {
     /// for the account, or other ones. Nothing was sent. The text says which; a login
     /// told to accept the change goes through.
     KdfChanged(String),
+    /// The account takes no password login: it has to use single sign-on.
+    SsoRequired {
+        /// The refusal, with the server's words.
+        reason: String,
+        /// What `vault login --sso` needs after it here, if anything.
+        argument: Option<String>,
+    },
     /// Anything else, in words that name what was expected and what was found.
     Unavailable(String),
 }
@@ -910,7 +917,9 @@ impl fmt::Display for LoginError {
             Self::WrongCredentials => f.write_str("wrong email or master password"),
             Self::CodeRequired(request) => write!(f, "a code is required: {request:?}"),
             Self::WrongCode => f.write_str("the code was refused"),
-            Self::KdfChanged(reason) | Self::Unavailable(reason) => f.write_str(reason),
+            Self::KdfChanged(reason)
+            | Self::SsoRequired { reason, .. }
+            | Self::Unavailable(reason) => f.write_str(reason),
         }
     }
 }
@@ -4278,6 +4287,8 @@ pub(crate) mod tests {
         second_step: Option<CodeRequest>,
         /// The server offers other key derivation settings than the device knows.
         kdf_changed: bool,
+        /// The server takes no password login for this account.
+        requires_sso: bool,
         /// How many logouts the account had when the login started.
         logouts: u32,
     }
@@ -4298,6 +4309,14 @@ pub(crate) mod tests {
             }
             if email != self.email || password != MASTER_PASSWORD {
                 return Err(LoginError::WrongCredentials);
+            }
+            if self.requires_sso {
+                return Err(LoginError::SsoRequired {
+                    reason: "(server): expected success | received: HTTP 400: Sso authentication \
+                             is required."
+                        .to_owned(),
+                    argument: Some("acme".to_owned()),
+                });
             }
             Ok(())
         }
@@ -4513,6 +4532,7 @@ pub(crate) mod tests {
         second_step: Option<CodeRequest>,
         /// The server offers other key derivation settings than the device knows.
         kdf_changed: bool,
+        requires_sso: bool,
         /// The account's PBKDF2 iterations, when below the recommended count: every
         /// unlock, login and sync then warns of it.
         weak_kdf: Option<u32>,
@@ -5145,6 +5165,7 @@ pub(crate) mod tests {
                 password_histories: std::collections::HashMap::new(),
                 attachments: Vec::new(),
                 kdf_changed: false,
+                requires_sso: false,
                 weak_kdf: None,
                 emails_sent: Arc::new(AtomicU32::new(0)),
                 login_required: false,
@@ -5321,6 +5342,12 @@ pub(crate) mod tests {
             self
         }
 
+        /// Makes the server refuse the password because the account uses single sign-on.
+        pub(crate) fn requiring_sso(mut self) -> Self {
+            self.requires_sso = true;
+            self
+        }
+
         /// Makes the server offer key derivation settings the device refuses by default.
         pub(crate) fn with_changed_kdf(mut self) -> Self {
             self.kdf_changed = true;
@@ -5353,6 +5380,7 @@ pub(crate) mod tests {
                 email: self.email.clone(),
                 second_step: self.second_step.clone(),
                 kdf_changed: self.kdf_changed,
+                requires_sso: self.requires_sso,
                 logouts: self.logouts,
             }
         }

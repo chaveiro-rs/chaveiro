@@ -999,6 +999,11 @@ mod tests {
                 "The vault changed while the PIN was asked.",
                 "O cofre mudou enquanto o PIN era pedido.",
             ),
+            (
+                Rejection::SingleSignOnRequired,
+                "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one.",
+                "Esta conta precisa usar o login \u{fa}nico (SSO). Feche esta janela e execute `chaveiro vault login --sso`, com o identificador da sua organiza\u{e7}\u{e3}o se o servidor precisar.",
+            ),
         ]
     }
 

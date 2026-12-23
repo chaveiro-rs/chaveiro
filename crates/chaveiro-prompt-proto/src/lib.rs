@@ -1379,6 +1379,8 @@ pub enum Rejection {
     TpmPinTurnedOff,
     /// The vault changed while the TPM PIN was being asked.
     VaultChangedDuringTpmPin,
+    /// The server takes no password for this account: it has to use single sign-on.
+    SingleSignOnRequired,
     /// A reason from a newer daemon. Its words are in the `message` beside it.
     #[serde(other)]
     Other,
@@ -1428,6 +1430,11 @@ impl Rejection {
                  cleared. Turn it on again once unlocked."
             }
             Self::VaultChangedDuringTpmPin => "The vault changed while the PIN was asked.",
+            Self::SingleSignOnRequired => {
+                "This account must use single sign-on. Close this dialog and run \
+                 `chaveiro vault login --sso`, with your organization's identifier if the \
+                 server needs one."
+            }
             Self::Other => "",
         }
     }
@@ -1445,7 +1452,7 @@ impl Rejection {
     }
 
     /// Every reason a daemon sends, which is every one but [`Rejection::Other`].
-    pub const KNOWN: [Self; 28] = [
+    pub const KNOWN: [Self; 29] = [
         Self::WrongPassphrase,
         Self::WrongMasterPassword,
         Self::WrongLoginSecret,
@@ -1474,6 +1481,7 @@ impl Rejection {
         Self::TpmPinCancelled,
         Self::TpmPinTurnedOff,
         Self::VaultChangedDuringTpmPin,
+        Self::SingleSignOnRequired,
     ];
 }
 
@@ -3525,6 +3533,11 @@ mod tests {
             ),
             (Rejection::PinTooShort, "pin-too-short", "A PIN needs at least 6 characters."),
             (Rejection::TpmPinWrong, "tpm-pin-wrong", "The TPM did not unlock: the PIN was wrong."),
+            (
+                Rejection::SingleSignOnRequired,
+                "single-sign-on-required",
+                "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one.",
+            ),
         ] {
             let json = serde_json::json!({ "reason": name });
             assert_eq!(serde_json::to_value(reason).unwrap(), json, "(wire form of {reason:?})");

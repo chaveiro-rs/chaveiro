@@ -1581,6 +1581,9 @@ msgstr "Depois, com SSH_AUTH_SOCK definida, `ssh-add -l` lista as chaves que o a
 msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `chaveiro vault login --accept-kdf-change`; if you did not, the server may not be the one you think it is."
 msgstr "{refusal}\nNada foi enviado ao servidor. Se a sua conta usa essas configurações porque você as definiu no cofre web, execute `chaveiro vault login --accept-kdf-change`; se não foi você, o servidor pode não ser o que você pensa."
 
+msgid "{refusal}\nThis account signs in with single sign-on. Run `{command}`."
+msgstr "{refusal}\nEsta conta entra com login único (SSO). Execute `{command}`."
+
 msgid "{refusal}\nThe agent is older than this chaveiro. Restart it to use this command: `chaveiro stop`, then start `chaveiro-agent` again."
 msgstr "{refusal}\nO agente é mais antigo que este chaveiro. Reinicie-o para usar este comando: `chaveiro stop`, depois inicie `chaveiro-agent` de novo."
 
@@ -2378,6 +2381,9 @@ msgstr "O PIN precisa de pelo menos 6 caracteres."
 
 msgid "The TPM did not unlock: the PIN was wrong."
 msgstr "O TPM não desbloqueou: o PIN estava errado."
+
+msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
+msgstr "Esta conta precisa usar o login único (SSO). Feche esta janela e execute `chaveiro vault login --sso`, com o identificador da sua organização se o servidor precisar."
 
 msgid "{seconds}s"
 msgstr "{seconds}s"

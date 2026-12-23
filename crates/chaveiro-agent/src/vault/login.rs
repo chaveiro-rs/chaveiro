@@ -16,14 +16,14 @@
 //!
 //! [`sso_callback`]: crate::vault::sso_callback
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, PoisonError, mpsc};
 use std::thread;
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_platform::web_address::WebAddress;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, ErrorCode, VaultStatus};
+use chaveiro_proto::{ControlError, ErrorCode, VaultStatus, sso_required_reason};
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use zeroize::Zeroizing;
 
@@ -125,6 +125,8 @@ struct Ended {
     approval: &'static str,
     /// The server offered key derivation settings the login refused.
     kdf_changed: bool,
+    /// The account has to use single sign-on: the reason that tells a client so.
+    sso_required: Option<String>,
 }
 
 /// Records how the login of `email` ended and answers it.
@@ -153,6 +155,9 @@ fn finish_login(
     let mut error = not_answered("vault login", ended.wanted, ended.outcome, asker);
     if ended.kdf_changed {
         error.code = ErrorCode::KdfChanged;
+    }
+    if let Some(reason) = ended.sso_required {
+        error = error.with_reason(reason);
     }
     Err(error)
 }
@@ -185,10 +190,30 @@ fn converse(
         state.agent.ask_question(question, caller.terminal, caller.hung_up, judge)
     };
     let kdf_changed = Cell::new(false);
+    // Set while the server's last answer is that the account has to use single sign-on:
+    // the refusal, and the reason for the client.
+    let sso_refusal: RefCell<Option<(String, String)>> = RefCell::new(None);
     // What any step can end with, whatever it asked for.
     let stop = |error: LoginError| {
         kdf_changed.set(matches!(error, LoginError::KdfChanged(_)));
+        if let LoginError::SsoRequired { reason, argument } = error {
+            let client_reason = sso_required_reason(argument.as_deref());
+            sso_refusal.replace(Some((reason, client_reason)));
+            // The dialog stays open so that it can be read; closing it ends the login.
+            return Judgement::Retry(prompt::Rejection::SingleSignOnRequired.into());
+        }
         Judgement::Stop(error.to_string())
+    };
+    // A dialog closed on that refusal failed for it, not because the user said no.
+    let ended = |outcome, wanted, approval| {
+        let refusal = sso_refusal.take().filter(|_| outcome != QuestionOutcome::Accepted);
+        let (outcome, sso_required) = match refusal {
+            Some((reason, client_reason)) => {
+                (QuestionOutcome::Stopped(reason), Some(client_reason))
+            }
+            None => (outcome, None),
+        };
+        Ended { outcome, wanted, approval, kdf_changed: kdf_changed.get(), sso_required }
     };
 
     // The password is needed again with the code, so it outlives its dialog.
@@ -196,6 +221,7 @@ fn converse(
     let mut second_step: Option<CodeRequest> = None;
     let outcome = ask(prompt::Ask::MasterPassword, None, &mut |response| {
         let attempt = typed(response, false);
+        sso_refusal.take();
         match vault.service.login(email, &attempt, None, accept_kdf_change) {
             Ok(()) => Judgement::Accept,
             Err(LoginError::CodeRequired(request)) => {
@@ -210,36 +236,36 @@ fn converse(
         }
     });
     let Some(request) = second_step.filter(|_| outcome == QuestionOutcome::Accepted) else {
-        return Ended {
-            outcome,
-            wanted: "the master password",
-            approval: "master-password",
-            kdf_changed: kdf_changed.get(),
-        };
+        return ended(outcome, "the master password", "master-password");
     };
 
     if let CodeRequest::SecurityKey(challenge) = &request {
-        return Ended {
-            outcome: security_key_step(state, caller, &ask, challenge, &stop, &mut |code| {
-                vault.service.login(email, &password, Some(&code), accept_kdf_change)
-            }),
-            wanted: "the security key",
-            approval: "master-password+security-key",
-            kdf_changed: kdf_changed.get(),
-        };
+        let outcome = security_key_step(state, caller, &ask, challenge, &stop, &mut |code| {
+            sso_refusal.take();
+            vault.service.login(email, &password, Some(&code), accept_kdf_change)
+        });
+        return ended(outcome, "the security key", "master-password+security-key");
     }
     if matches!(request, CodeRequest::Email { .. })
         && let Err(error) = vault.service.send_login_email(email, &password, accept_kdf_change)
     {
+        let sso_required = match &error {
+            LoginError::SsoRequired { argument, .. } => {
+                Some(sso_required_reason(argument.as_deref()))
+            }
+            _ => None,
+        };
         return Ended {
             outcome: QuestionOutcome::Stopped(error.to_string()),
             wanted: "the emailed code",
             approval: "master-password",
             kdf_changed: kdf_changed.get(),
+            sso_required,
         };
     }
     let outcome = ask(prompt::Ask::Code, Some(code_source(&request)), &mut |response| {
         let code = LoginCode { request: request.clone(), code: typed(response, true).to_string() };
+        sso_refusal.take();
         match vault.service.login(email, &password, Some(&code), accept_kdf_change) {
             Ok(()) => Judgement::Accept,
             Err(LoginError::WrongCode) => {
@@ -253,12 +279,7 @@ fn converse(
             Err(error) => stop(error),
         }
     });
-    Ended {
-        outcome,
-        wanted: "the code",
-        approval: "master-password+code",
-        kdf_changed: kdf_changed.get(),
-    }
+    ended(outcome, "the code", "master-password+code")
 }
 
 /// How long the user is given to touch the security key of a login.
@@ -486,8 +507,13 @@ fn unlock_downloaded(
                 }
             }
         });
-    let ended =
-        Ended { outcome, wanted: "the master password", approval, kdf_changed: kdf_changed.get() };
+    let ended = Ended {
+        outcome,
+        wanted: "the master password",
+        approval,
+        kdf_changed: kdf_changed.get(),
+        sso_required: None,
+    };
     finish_login(state, vault, caller, &email, ended)
 }
 
@@ -709,7 +735,7 @@ pub(crate) fn login_with_sso(
             unlock_downloaded(state, vault, caller, &pending, accept_kdf_change, approval)
         }
         None => {
-            let ended = Ended { outcome, wanted, approval, kdf_changed: false };
+            let ended = Ended { outcome, wanted, approval, kdf_changed: false, sso_required: None };
             finish_login(state, vault, caller, &known_account(state, vault), ended)
         }
     }
@@ -757,6 +783,7 @@ mod tests {
             wanted: "the code",
             approval: "master-password+code",
             kdf_changed: true,
+            sso_required: None,
         };
 
         let error = finish_login(state, vault, &caller, "ana@example.com", ended).unwrap_err();

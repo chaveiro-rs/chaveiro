@@ -2566,6 +2566,25 @@ mod tests {
     }
 
     #[test]
+    fn a_login_refused_for_single_sign_on_says_so_and_names_it_to_the_client() {
+        let sandbox = Sandbox::new("control-login-sso-required", &vault_config());
+        let account = FakeVaultAccount::logged_out().requiring_sso();
+        let script = format!("secret:{MASTER_PASSWORD},deny");
+        let _daemon = start_with_vault(&sandbox, &script, account);
+        let mut control = sandbox.control();
+
+        let error = refusal(control.call(&login_as("ana@example.com")));
+
+        assert_eq!(
+            error.message,
+            "(vault login): expected the master password in the dialog | received: (server): \
+             expected success | received: HTTP 400: Sso authentication is required."
+        );
+        assert_eq!(error.reason.as_deref(), Some("sso-required acme"));
+        assert_eq!(vault_of(control.call(&Request::VaultStatus)).state, VaultState::LoggedOut);
+    }
+
+    #[test]
     fn a_login_refuses_changed_key_derivation_until_told_to_accept_it() {
         let sandbox = Sandbox::new("control-login-kdf", &vault_config());
         let script = format!("secret:{MASTER_PASSWORD}");

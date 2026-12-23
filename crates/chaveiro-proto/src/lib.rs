@@ -1084,6 +1084,28 @@ pub const QUICK_ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// `reload`, approves the source with a stronger proof.
 pub const SOURCES_UNAPPROVED_REASON: &str = "sources-unapproved";
 
+/// The start of the [`ControlError::reason`] of a password login refused because the
+/// account has to use single sign-on. See [`sso_required_reason`].
+const SSO_REQUIRED_REASON: &str = "sso-required";
+
+/// The reason of such a refusal. `argument` is what `vault login --sso` needs after it on
+/// this server, if anything.
+#[must_use]
+pub fn sso_required_reason(argument: Option<&str>) -> String {
+    match argument {
+        Some(argument) => format!("{SSO_REQUIRED_REASON} {argument}"),
+        None => SSO_REQUIRED_REASON.to_owned(),
+    }
+}
+
+/// The command to run after a refusal with `reason`, when it is one of
+/// [`sso_required_reason`].
+#[must_use]
+pub fn sso_login_command(reason: Option<&str>) -> Option<String> {
+    let rest = reason?.strip_prefix(SSO_REQUIRED_REASON)?;
+    (rest.is_empty() || rest.starts_with(' ')).then(|| format!("chaveiro vault login --sso{rest}"))
+}
+
 /// How long [`Request::VaultSync`] may take. It waits for a sync in progress, then runs
 /// its own; each renews the session in up to two exchanges with the server and downloads
 /// the vault in a third, and the daemon gives up on an exchange after 195 seconds (15 to
@@ -4871,6 +4893,21 @@ mod tests {
     use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome};
 
     use super::*;
+
+    #[test]
+    fn a_single_sign_on_reason_names_the_command_to_run() {
+        for (argument, command) in [
+            (None, "chaveiro vault login --sso"),
+            (Some("acme"), "chaveiro vault login --sso acme"),
+            (Some("<identifier>"), "chaveiro vault login --sso <identifier>"),
+        ] {
+            let reason = sso_required_reason(argument);
+            assert_eq!(sso_login_command(Some(&reason)).as_deref(), Some(command));
+        }
+        for reason in [None, Some("cancelled"), Some("sso-requirement")] {
+            assert_eq!(sso_login_command(reason), None, "(reason): received: {reason:?}");
+        }
+    }
 
     fn every_request() -> Vec<Request> {
         vec![
