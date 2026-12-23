@@ -1795,6 +1795,8 @@ pub struct KeyChanged {
     /// unlocked again while the file was saved, or another program saved right after.
     /// The next unlock takes the new key.
     pub locked: bool,
+    /// Where the copies of the database from before are, which open with the old key.
+    pub old_copies: Option<PathBuf>,
 }
 
 /// Why a master key change failed, and whether that proves the database file was left

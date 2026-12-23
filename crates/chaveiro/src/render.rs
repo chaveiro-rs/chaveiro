@@ -766,6 +766,13 @@ pub fn keepass_key_changed(changed: &KeepassKeyChanged) -> String {
             "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
         ));
     }
+    if let Some(directory) = &changed.old_copies {
+        text.push_str(&tr!(
+            "The copies of the database from before still open with the old key. Delete them if \
+             somebody else may have it: {directory}\n",
+            directory = directory
+        ));
+    }
     text
 }
 
@@ -4424,6 +4431,7 @@ mod tests {
             key_file_created: false,
             quick_unlock_turned_off: true,
             vault_locked: true,
+            old_copies: Some("/state/copies".into()),
         };
         assert_eq!(
             keepass_key_changed(&changed),
@@ -4432,13 +4440,16 @@ mod tests {
              the configuration before the agent next starts: it opens the database with the \
              old key file until then.\nQuick unlock is off: it held the old key. `chaveiro \
              vault quick-unlock enable` turns it on again.\nThe vault is locked: `chaveiro \
-             vault unlock` opens it with the new key.\n"
+             vault unlock` opens it with the new key.\nThe copies of the database from before \
+             still open with the old key. Delete them if somebody else may have it: \
+             /state/copies\n"
         );
         let removed = KeepassKeyChanged {
             password_changed: false,
             key_file: None,
             quick_unlock_turned_off: false,
             vault_locked: false,
+            old_copies: None,
             ..changed.clone()
         };
         assert_eq!(
@@ -4458,9 +4469,11 @@ mod tests {
             !text.contains("key_file") && !text.contains("Quick unlock"),
             "(password only): expected no configuration advice | received:\n{text}"
         );
-        assert_translated_around("keepass key changed", &["vault.kdbx", "new.keyx"], || {
-            keepass_key_changed(&changed)
-        });
+        assert_translated_around(
+            "keepass key changed",
+            &["vault.kdbx", "new.keyx", "copies"],
+            || keepass_key_changed(&changed),
+        );
     }
 
     #[test]

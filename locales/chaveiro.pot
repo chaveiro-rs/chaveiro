@@ -1093,6 +1093,10 @@ msgid "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
 msgstr ""
 

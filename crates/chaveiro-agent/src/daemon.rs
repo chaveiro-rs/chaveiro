@@ -58,7 +58,7 @@ use crate::prompter::{DisplayFinder, ProcessApprover};
 use crate::server::serve;
 use crate::update_check::{self, ScheduleSource, UpdateCheckPlan};
 use crate::vault::client::{ClientAccount, CredentialTokenStore};
-use crate::vault::keepass::{KeePassAccount, KeePassLocation};
+use crate::vault::keepass::{Backups, KeePassAccount, KeePassLocation};
 use crate::vault::quick_unlock::QuickUnlockSettings;
 use crate::vault::{
     QuickUnlockSystem, VaultAccount, VaultChange, VaultKeyQuickUnlock, VaultScope, VaultService,
@@ -1368,7 +1368,7 @@ fn open_vault(
                 })
                 .map_err(|error| error.to_string())
         }
-        (None, VaultSource::KeePass { path, key_file, accept_weak_kdf }) => {
+        (None, VaultSource::KeePass { path, key_file, accept_weak_kdf, backups }) => {
             // Only the quick unlock envelope goes through the store; the database and its
             // key file are the user's own files.
             let selected = credentials::select_store(
@@ -1377,14 +1377,17 @@ fn open_vault(
             );
             credential_store = Some(selected.description);
             credential_store_in_files = selected.in_files;
+            let database = expand_home(path, &options.home);
+            let backups = Backups::of(&database, &options.paths.state_dir, *backups);
             let account = KeePassAccount::open(
                 KeePassLocation {
-                    database: expand_home(path, &options.home),
+                    database,
                     key_file: key_file.as_deref().map(|file| expand_home(file, &options.home)),
                     accept_weak_kdf: *accept_weak_kdf,
                 },
                 &cache,
             )
+            .with_backups(backups)
             // Entries of its own, so a database never reads the envelope an account left
             // in the same store.
             .with_quick_unlock(
