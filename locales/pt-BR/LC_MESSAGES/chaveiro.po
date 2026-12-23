@@ -215,6 +215,9 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
+msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
+msgstr "Auxiliar de credenciais do Git: get entrega ao Git o login que corresponde\nao endereço; store e erase não fazem nada"
+
 msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 msgstr "Imprimir JSON para programas (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 

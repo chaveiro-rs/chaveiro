@@ -27,7 +27,9 @@ use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::terminal_prompt::TerminalPrompter;
-use chaveiro::{autostart, force_stop, hardening, program_launch, run, ssh_add, update, wsl};
+use chaveiro::{
+    autostart, force_stop, git_credential, hardening, program_launch, run, ssh_add, update, wsl,
+};
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
@@ -434,6 +436,23 @@ fn main() -> ExitCode {
         };
     }
 
+    // Git's lines are read before the agent is asked, and by every operation: Git writes
+    // them to `store` and `erase` too, which keep nothing.
+    let credential_query = match &command {
+        Command::GitCredential { operation } => match git_credential::read_query(
+            operation,
+            chaveiro::standard_input::unbuffered_standard_input(),
+        ) {
+            Ok(Some(query)) => Some(query),
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("chaveiro: {message}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => None,
+    };
+
     // What `run` asks for and which file it starts are settled before the agent is asked.
     let launch_of = match &command {
         Command::Run { env, env_files, program } => {
@@ -586,6 +605,23 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("chaveiro: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(query) = credential_query {
+        let fetched = run::fetch_git_credential(query, &mut client, &mut notice, terminal);
+        return match fetched {
+            Ok(None) => ExitCode::SUCCESS,
+            Ok(Some(credential)) => match git_credential::answer(&credential) {
+                Ok(lines) => print(&lines),
+                Err(message) => {
+                    eprintln!("chaveiro: {message}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(failure) => {
+                eprintln!("chaveiro: {failure}");
                 ExitCode::FAILURE
             }
         };

@@ -284,6 +284,10 @@ msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 msgstr ""
 

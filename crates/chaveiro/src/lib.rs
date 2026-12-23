@@ -41,6 +41,7 @@ pub mod copy;
 #[path = "../../../shared/window-and-cli/duration.rs"]
 mod duration;
 pub mod force_stop;
+pub mod git_credential;
 pub mod hardening;
 #[path = "../../../shared/window-and-cli/history_field.rs"]
 mod history_field;

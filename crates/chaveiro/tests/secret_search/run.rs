@@ -116,6 +116,10 @@ impl Approver for FileScriptedApprover {
             });
             prompt::Secret::new(typed)
         });
+        // Kept beside the answer, for a test that counts the questions.
+        let asked = self.answer_file.with_file_name("asked");
+        let mut log = fs::OpenOptions::new().create(true).append(true).open(asked).unwrap();
+        writeln!(log, "{:?}", request.ask).unwrap();
         let response = prompt::PromptResponse {
             id: request.id.clone(),
             decision: prompt::Decision::Approve,
@@ -235,6 +239,40 @@ impl SecretSearchRun {
         fs::write(answer_file(&self.directory), secret).unwrap();
     }
 
+    /// What the dialog was asked, one line per question.
+    pub(crate) fn questions(&self) -> Vec<String> {
+        let asked = answer_file(&self.directory).with_file_name("asked");
+        let lines = fs::read_to_string(asked).unwrap_or_default();
+        lines.lines().map(str::to_owned).collect()
+    }
+
+    /// Whether the sandbox's home directory holds `name`.
+    pub(crate) fn in_the_home_directory(&self, name: &str) -> bool {
+        self.directory.join("home").join(name).exists()
+    }
+
+    /// Runs `git` in the sandbox with `config` as its only configuration and the built
+    /// `chaveiro` first in `PATH`.
+    pub(crate) fn git(&mut self, config: &Path, arguments: &[&str]) -> Output {
+        let mut command = Command::new("git");
+        command.args(arguments).current_dir(self.directory.join("home"));
+        self.sandbox_environment(&mut command);
+        let built = Path::new(env!("CARGO_BIN_EXE_chaveiro")).parent().unwrap();
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::iter::once(built.to_path_buf()).chain(std::env::split_paths(&inherited));
+        command
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("GIT_CONFIG_GLOBAL", config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1");
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_COUNT", "GIT_DIR"] {
+            command.env_remove(name);
+        }
+        self.finish(command, format!("`git {}`", arguments.join(" ")), None, &[])
+    }
+
     /// The variables that point a program at this sandbox and nowhere else.
     fn sandbox_environment(&self, command: &mut Command) {
         let text = |name: &str| self.directory.join(name).display().to_string().replace('\\', "/");
@@ -325,12 +363,23 @@ impl SecretSearchRun {
     ) -> Output {
         let name = format!("`chaveiro {}`", arguments.join(" "));
         let mut command = Command::new(env!("CARGO_BIN_EXE_chaveiro"));
+        command.args(arguments);
+        self.sandbox_environment(&mut command);
+        self.finish(command, name, stdin, prints)
+    }
+
+    /// Runs `command` to its end within [`DEADLINE`], and keeps what it wrote.
+    fn finish(
+        &mut self,
+        mut command: Command,
+        name: String,
+        stdin: Option<&str>,
+        prints: &[&'static str],
+    ) -> Output {
         command
-            .args(arguments)
             .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.sandbox_environment(&mut command);
         let mut child = command.spawn().unwrap();
         if let Some(text) = stdin {
             child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();

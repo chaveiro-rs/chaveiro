@@ -1180,3 +1180,17 @@ fn the_password_history_counts_from_the_oldest_and_opens_one_entry_at_a_time() {
         );
     }
 }
+
+#[test]
+fn a_listed_login_carries_the_match_setting_of_each_uri() {
+    let mut fixture = Fixture::new(false);
+    let known = fixture.field_item("known", 1, editable_login(json!(3)), false);
+    let unknown = fixture.field_item("unknown", 1, editable_login(json!(9)), false);
+    let vault = fixture.vault(vec![known, unknown]);
+
+    for (id, expected) in [("known", UriMatch::Exact), ("unknown", UriMatch::Never)] {
+        let summary = vault.items().find(|item| item.id == id).unwrap();
+        assert_eq!(summary.uris.len(), 2, "({id})");
+        assert_eq!(summary.uri_matches, [Some(expected), None], "({id})");
+    }
+}

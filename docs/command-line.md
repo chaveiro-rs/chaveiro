@@ -178,6 +178,9 @@ chaveiro vault get <item> [<field>]
                              Print one field of an item: password unless named. A secret
                              goes to a pipe or a file, and to a terminal only with --show;
                              --copy puts it on the clipboard instead
+chaveiro git-credential get|store|erase
+                             Git's credential helper: get hands Git the login that matches
+                             the address; store and erase do nothing
 chaveiro vault add <name>    Save a new login, or with --type a note, card or identity;
                              the agent asks you to approve it
 chaveiro vault edit <item>   Change the fields given and keep the rest
@@ -1373,6 +1376,49 @@ Variables that change which code a program loads or which command it runs are re
 `PATH`, `LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `GIT_SSH_COMMAND`,
 `GIT_CONFIG_*`, `EDITOR`, `PAGER` and the like
 ([why](security.md#the-chaveiro-command)).
+
+##### Giving Git a token
+
+`chaveiro git-credential` is a [credential helper](https://git-scm.com/docs/gitcredentials):
+Git over HTTPS asks it for the user name and password of an address, and it answers with a
+login of the vault. Configure it with `git config --global --edit`:
+
+```ini
+[credential]
+    helper =
+    helper = !chaveiro git-credential
+```
+
+The empty line drops the helpers configured before this one, such as Git Credential Manager
+or `store`. Keep it: after a successful request Git hands the password to every helper in the
+list to save, and those would write it down. `!chaveiro git-credential --vault work` picks a
+vault, and a `[credential "https://forge.example"]` section limits the helper to one server.
+
+`get` looks for a login with a password whose URI has the protocol, host and port Git asks
+for. Nothing is matched as text, so `github.com.example.net` is not `github.com`:
+
+- A URI without a protocol counts as `https`. Plain `http` gets a password only from an item
+  whose URI says `http://`.
+- A subdomain is another host. A base domain match setting is read as a host match, "starts
+  with" and "exact" also compare the path (which Git sends only with
+  `credential.useHttpPath`), and a regular expression or "never" matches nothing.
+- With several matches, the user name Git already has picks one, from the address
+  (`https://ana@github.com/...`) or `credential.username`. Otherwise the helper answers
+  nothing and lists the candidates.
+
+The release is approved as for `vault get`: `cli_gate` applies, the dialog can allow the
+program for a while, a re-prompt item asks for the master password, and a locked vault is
+unlocked by the same dialog. The audit log records it. `store` and `erase` do nothing, so a
+token the server rejects has to be changed in the item. With no match, Git goes on to ask
+you as it would without a helper.
+
+For GitHub, make a login with the URI `https://github.com`, your user name, and a
+[personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+as the password; the account's password does not work over Git. The `gh` command does not
+use Git's helpers for its own requests: give it the same token with
+`chaveiro run --env GH_TOKEN=GitHub/password -- gh pr list`. `gh auth setup-git` and
+`gh auth login` can configure `gh` as the helper for `github.com`; remove those
+`[credential "https://github.com"]` sections for Git to ask chaveiro.
 
 ##### Copying to the clipboard
 

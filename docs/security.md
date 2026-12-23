@@ -892,6 +892,16 @@ values it holds once the program has its environment, but not the copies the Rus
 standard library makes to build it; on Linux and macOS the program replaces the process,
 and on Windows those copies stay in the hardened process until the program ends.
 
+`chaveiro git-credential get` releases a password to Git, which sends it to the server it
+asked for. The address is what the command was told: a program of yours can ask for any
+host, as it can with `vault get`, and the approval is what stands in its way. The dialog
+names the item, not the address, so read the process line: it shows what ran Git. A login is
+chosen by comparing protocol, host and port, never by text, and a password goes to `http`
+only when the item's URI says `http`. A base domain match setting is narrowed to the host and
+a regular expression matches nothing. A value with a control character is not handed over,
+since a line end would add lines of its own to Git's input. Nothing is saved: keep other
+credential helpers out of the list, or Git passes them the password to save.
+
 One thing stays open. On Linux a process that is not dumpable hides its `/proc/<pid>/exe`
 and working directory from the rest of your programs, the agent included: the dialog and
 the audit record then name the command by its process name, without its path.

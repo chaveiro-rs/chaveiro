@@ -13,11 +13,12 @@ use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_passgen as generator;
 use chaveiro_proto::{
-    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, NewVaultSource,
-    PasswordRules, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
-    TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder,
-    VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey,
-    VaultQuickUnlock, VaultRunField, VaultState, capability,
+    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, NO_LOGIN_REASON,
+    NewVaultSource, PasswordRules, Request, Response, SecretText, SshKeyMaterial, SshKeyState,
+    TerminalAnswer, TerminalAsk, VaultCard, VaultCardChanges, VaultCredential,
+    VaultCredentialQuery, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
+    VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey, VaultQuickUnlock,
+    VaultRunField, VaultState, capability,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -295,6 +296,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultList { .. }
             | Command::VaultGet { .. }
             | Command::Run { .. }
+            | Command::GitCredential { .. }
             | Command::VaultAdd { .. }
             | Command::VaultEdit { .. }
             | Command::VaultAddItem { .. }
@@ -751,6 +753,38 @@ pub fn fetch_fields_for_program<S: Read + Write + Sync>(
     match send(client, &request, terminal)? {
         Response::VaultRun { fields } => Ok(fields),
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
+    }
+}
+
+/// Asks the agent for the credential Git wants, unlocking a locked vault as `vault get`
+/// does. `None` when no login matches, so that Git goes on to what it tries next.
+///
+/// # Errors
+/// As [`execute`].
+pub fn fetch_git_credential<S: Read + Write + Sync>(
+    query: VaultCredentialQuery,
+    client: &mut Client<S>,
+    notice: &mut dyn FnMut(&str),
+    terminal: Option<TerminalAnswerer<'_, S>>,
+) -> Result<Option<VaultCredential>, Failure> {
+    let offers_terminal = terminal.is_some();
+    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
+        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
+    };
+    if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
+        notice(unlock_notice());
+    }
+    let request = Request::VaultCredential { query };
+    match send(client, &request, terminal) {
+        Ok(Response::VaultCredential(credential)) => Ok(Some(credential)),
+        Ok(_) => Err(Failure::UnexpectedAnswer { request: request.name() }),
+        Err(Failure::Call(CallError::Refused(refusal)))
+            if refusal.reason.as_deref() == Some(NO_LOGIN_REASON) =>
+        {
+            notice(&refusal.message);
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
     }
 }
 
@@ -1737,7 +1771,9 @@ pub fn execute<S: Read + Write + Sync>(
         }
         // The field goes to the clipboard, not to the text this returns: see
         // `fetch_field_to_copy`.
-        Command::VaultGet { copy: true, .. } | Command::Run { .. } => {
+        Command::VaultGet { copy: true, .. }
+        | Command::Run { .. }
+        | Command::GitCredential { .. } => {
             return Err(Failure::NotForTheDaemon);
         }
         Command::VaultGet { item, field, previous, .. } => {

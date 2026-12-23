@@ -361,6 +361,13 @@ pub enum Request {
         /// What it is to get.
         fields: Vec<VaultRunField>,
     },
+    /// The user name and password of the one login whose URI matches a protocol and host,
+    /// for a Git credential helper. The password is released as [`Request::VaultGet`]
+    /// releases one; a locked vault asks for the master password.
+    VaultCredential {
+        /// What the login has to match.
+        query: VaultCredentialQuery,
+    },
     /// One field of one item. A secret field is released as `[vault].cli_gate` says; a
     /// locked vault asks for the master password instead, and typing it is the approval.
     VaultGet {
@@ -834,6 +841,7 @@ requests! {
     VaultItems => "vault-items", Vault;
     VaultGet => "vault-get", Vault;
     VaultRun => "vault-run", Vault;
+    VaultCredential => "vault-credential", Vault;
     VaultCreateLogin => "vault-create-login", Vault;
     VaultEditLogin => "vault-edit-login", Vault;
     VaultTrash => "vault-trash", Vault;
@@ -928,6 +936,7 @@ impl Request {
             | Self::VaultKeepassSettings { prompt: true }
             | Self::VaultGet { prompt: true, .. }
             | Self::VaultRun { .. }
+            | Self::VaultCredential { .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
             | Self::VaultEditLogin { .. }
@@ -1114,6 +1123,8 @@ pub enum Response {
     },
     /// Answer to [`Request::VaultGet`].
     VaultField(VaultFieldValue),
+    /// Answer to [`Request::VaultCredential`].
+    VaultCredential(VaultCredential),
     /// Answer to [`Request::VaultRun`].
     VaultRun {
         /// The values, in the order they were asked for.
@@ -2220,6 +2231,38 @@ pub enum VaultItemType {
     #[serde(other)]
     Other,
 }
+
+/// What Git says about the credential it wants, for [`Request::VaultCredential`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultCredentialQuery {
+    /// `https`, `http`, `smtp` and the like.
+    pub protocol: String,
+    /// The host, with `:port` when the address named one.
+    pub host: String,
+    /// The path, when Git is configured to send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The user name, when the address or the configuration already has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
+/// A login's credential, as [`Request::VaultCredential`] released it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultCredential {
+    /// The item's name.
+    pub item: String,
+    /// The item's id.
+    pub item_id: String,
+    /// The login's user name, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The password.
+    pub password: SecretText,
+}
+
+/// The [`ControlError::reason`] of a [`Request::VaultCredential`] no login matches.
+pub const NO_LOGIN_REASON: &str = "no-login";
 
 /// The most fields one [`Request::VaultRun`] may name: more would not be read in a dialog.
 pub const MAX_RUN_FIELDS: usize = 32;
@@ -4668,6 +4711,14 @@ mod tests {
             Request::VaultItems { search: None, prompt: false },
             Request::VaultGet { item: "GitHub".into(), field: "totp".into(), prompt: true },
             Request::VaultGet { item: "GitHub".into(), field: "totp".into(), prompt: false },
+            Request::VaultCredential {
+                query: VaultCredentialQuery {
+                    protocol: "https".into(),
+                    host: "github.com".into(),
+                    path: None,
+                    username: Some("ana".into()),
+                },
+            },
             Request::VaultRun {
                 program: "/usr/bin/gh".into(),
                 fields: vec![VaultRunField {
@@ -7535,6 +7586,7 @@ mod tests {
             ("vault-items", Vault),
             ("vault-get", Vault),
             ("vault-run", Vault),
+            ("vault-credential", Vault),
             ("vault-create-login", Vault),
             ("vault-edit-login", Vault),
             ("vault-trash", Vault),
@@ -7884,6 +7936,7 @@ mod tests {
                 | "vault-quick-unlock-enable"
                 | "vault-login"
                 | "vault-run"
+                | "vault-credential"
                 | "vault-login-api-key"
                 | "vault-create-login"
                 | "vault-edit-login"
