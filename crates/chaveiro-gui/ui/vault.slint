@@ -616,6 +616,21 @@ component DetailPane inherits Rectangle {
                         }
                     }
 
+                    // The passwords the server item had before. Its panel takes this pane's place
+                    // and closes itself.
+                    if App.history-offered && App.history-server: VerticalLayout {
+                        alignment: center;
+                        FlatButton {
+                            icon: Icons.restore;
+                            label: @tr("History");
+                            show-label: false;
+                            tip: @tr("The passwords this item had before");
+                            clicked => {
+                                Actions.history-open(true);
+                            }
+                        }
+                    }
+
                     // Edit and Trash. The agent's dialog confirms a trash: no second question here.
                     // A source that is only read shows neither.
                     if !App.trash-shown && App.writes-offered: VerticalLayout {
@@ -1156,8 +1171,10 @@ component UnlockedVault inherits VerticalLayout {
             }
         }
 
-        // The history of the selected KeePass entry. The icon alone, as for the folders.
-        if App.history-offered: VerticalLayout {
+        // The history of the selected KeePass entry. The icon alone, as for the folders. A
+        // server item has its button beside its name: this toolbar has no room for one more
+        // beside sync and quick unlock.
+        if App.history-offered && !App.history-server: VerticalLayout {
             alignment: center;
             FlatButton {
                 icon: Icons.restore;

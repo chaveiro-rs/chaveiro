@@ -394,6 +394,9 @@ fn connect_login_actions(actions: &Actions<'_>) {
     actions.on_history_select(|index| {
         act(|model| model.select_history_version(usize::try_from(index).unwrap_or(usize::MAX)));
     });
+    actions.on_history_copy(|| {
+        act(AppModel::copy_history_password);
+    });
     actions.on_history_restore(|| {
         act(AppModel::restore_history_version);
     });
@@ -1876,6 +1879,8 @@ impl HistoryRows {
         app.set_history_restore_offered(view.restore_offered);
         app.set_history_can_restore(view.can_restore);
         app.set_history_restore_note(view.restore_note.as_str().into());
+        app.set_history_server(view.server);
+        app.set_history_can_copy(view.can_copy);
     }
 }
 

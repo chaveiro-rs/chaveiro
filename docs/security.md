@@ -2618,7 +2618,10 @@ What it does not cover:
   process, as the official clients do. An edit keeps the item's key and carries over what
   chaveiro does not show, such as passkeys. Like the official clients, an edit that
   changes or removes the password or a hidden field puts the old value, encrypted under
-  the item key, in the item's password history, which keeps the five newest. Each write
+  the item key, in the item's password history, which keeps the five newest. An entry of
+  that history is released only by `vault history show` and the window's **Copy
+  password**, gated and recorded as the item's password is; listing it decrypts nothing
+  and gives dates only. Each write
   names your user id (`encryptedFor`), so the server can refuse one encrypted for someone
   else, and an edit names the revision it started from: if the item changed on the
   server since (by more than the servers' one second of slack), the edit is refused and

@@ -95,6 +95,21 @@ component HistoryRestoreLine inherits HorizontalLayout {
     }
 }
 
+// The button that copies the selected earlier password of a server item.
+component HistoryCopyLine inherits HorizontalLayout {
+    alignment: start;
+
+    FlatButton {
+        icon: Icons.copy;
+        label: @tr("Copy password");
+        emphasized: App.history-can-copy;
+        enabled: App.history-can-copy;
+        clicked => {
+            Actions.history-copy();
+        }
+    }
+}
+
 export component HistoryPanel inherits SidePanel {
     title: @tr("History of {}", App.history-item-name);
     close => {
@@ -102,7 +117,9 @@ export component HistoryPanel inherits SidePanel {
     }
 
     Text {
-        text: @tr("The earlier versions of this entry, oldest first. They show which fields differ from the entry now, never what those fields held.");
+        text: App.history-server
+            ? @tr("The passwords this item had before, oldest first, with when each was replaced. A value of a hidden field that was replaced is listed too.")
+            : @tr("The earlier versions of this entry, oldest first. They show which fields differ from the entry now, never what those fields held.");
         color: Theme.muted;
         font-size: Theme.caption;
         wrap: word-wrap;
@@ -169,4 +186,6 @@ export component HistoryPanel inherits SidePanel {
         note: App.history-restore-note;
         HistoryRestoreLine { }
     }
+
+    if App.history-selected >= 0 && App.history-server: HistoryCopyLine { }
 }

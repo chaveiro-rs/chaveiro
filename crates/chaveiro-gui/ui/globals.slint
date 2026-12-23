@@ -212,7 +212,7 @@ export struct FolderRow {
     trashed: bool,
 }
 
-// One earlier version of a KeePass entry, in the history panel.
+// One earlier version of an item, in the history panel.
 export struct HistoryRow {
     // "Version 2".
     label: string,
@@ -391,6 +391,9 @@ export global App {
     in property <bool> history-restore-offered;
     in property <bool> history-can-restore;
     in property <string> history-restore-note;
+    // The vault is on a server: the entries are earlier passwords, which Copy releases.
+    in property <bool> history-server;
+    in property <bool> history-can-copy;
 
     // The merge panel, in the detail's place while it is open: the moved item goes into an
     // item of another vault. `merge-offered` puts "Into an item…" in the Move to menu, and
@@ -652,6 +655,7 @@ export global Actions {
     callback history-open(bool);
     callback history-select(int);
     callback history-restore();
+    callback history-copy();
     // The merge panel: open it for the vault of this name, close it, select the item at an
     // index of `App.merge-candidates`, read the comparison with it, go back to the picker,
     // pick for the row at an index of `App.merge-rows` (0 the moved item's, 1 the target's,

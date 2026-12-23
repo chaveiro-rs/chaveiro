@@ -184,6 +184,11 @@ pub fn usage() -> String {
                  differs in; never their values"),
         ),
         (
+            "  vault history show <item> <number>",
+            tr!("Release a password an item of a server vault had before, as vault get\n\
+                 releases one; takes --copy and --show"),
+        ),
+        (
             "  vault history restore <item> <number>",
             tr!("Bring an earlier version back; the item as it is now goes into its\n\
                  history, and the agent asks first"),
@@ -680,6 +685,9 @@ pub enum Command {
         copy: bool,
         /// `--show`: print a secret field although standard output is a terminal.
         show: bool,
+        /// `chaveiro vault history show <item> <number>`: the entry of the password
+        /// history to release instead of the field.
+        previous: Option<u32>,
     },
     /// `chaveiro vault add <name>`.
     VaultAdd {
@@ -1377,7 +1385,7 @@ fn command_words(words: &[String]) -> (String, usize) {
         (Some("keepass"), Some("create" | "change-key" | "settings"))
         | (Some("folder"), Some("list" | "rename" | "move" | "remove" | "restore"))
         | (Some("trash"), Some("empty"))
-        | (Some("history"), Some("restore" | "remove"))
+        | (Some("history"), Some("show" | "restore" | "remove"))
             if words.first().is_some_and(|word| word == "vault") =>
         {
             3
@@ -1409,7 +1417,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         }
         "vault trash" => Some("empty"),
         "vault history" => Some("one item"),
-        "vault history restore" => Some("one item and a version number"),
+        "vault history show" | "vault history restore" => Some("one item and a version number"),
         "vault history remove" => Some("one item and at most one version number"),
         "vault folder rename" => Some("one folder and its new name"),
         "vault folder move" | "vault folder remove" | "vault folder restore" => Some("one folder"),
@@ -2879,7 +2887,10 @@ pub fn parse_invocation(
             number: Some(version_number("vault history remove", number)?),
         },
         // An item named like one of the words above is given by its id.
-        ["vault", "history", item] if !matches!(*item, "restore" | "remove") => {
+        ["vault", "history", "show", item, number] => {
+            vault_history_show(item, number, json, copy, show)?
+        }
+        ["vault", "history", item] if !matches!(*item, "restore" | "remove" | "show") => {
             Command::VaultHistory { item: (*item).to_owned() }
         }
         ["gui"] => Command::Gui,
@@ -3034,7 +3045,26 @@ fn vault_get(
             if json { "--json" } else { "--show" }
         ));
     }
-    Ok(Command::VaultGet { item: item.to_owned(), field: field.to_owned(), copy, show })
+    let (item, field) = (item.to_owned(), field.to_owned());
+    Ok(Command::VaultGet { item, field, copy, show, previous: None })
+}
+
+/// `vault history show`: one entry of the password history, released as `vault get`
+/// releases a password.
+fn vault_history_show(
+    item: &str,
+    number: &str,
+    json: bool,
+    copy: bool,
+    show: bool,
+) -> Result<Command, String> {
+    let number = version_number("vault history show", number)?;
+    let Command::VaultGet { item, field, copy, show, .. } =
+        vault_get(item, DEFAULT_VAULT_FIELD, json, copy, show)?
+    else {
+        unreachable!("vault_get makes a VaultGet");
+    };
+    Ok(Command::VaultGet { item, field, copy, show, previous: Some(number) })
 }
 
 /// `vault keepass change-key` with its options: a key file or none, and whether the
@@ -3189,6 +3219,7 @@ mod tests {
             field: field.into(),
             copy: false,
             show: false,
+            previous: None,
         };
         let unlock = |keep_for: Option<&str>| Command::SshUnlock {
             key: "work".into(),
@@ -3490,6 +3521,7 @@ mod tests {
             field: "password".into(),
             copy,
             show,
+            previous: None,
         };
         assert_eq!(parse_line("vault get GitHub --copy"), Ok(get(true, false)));
         assert_eq!(parse_line("vault get --show GitHub"), Ok(get(false, true)));
@@ -4336,6 +4368,23 @@ mod tests {
             parse_line("vault history GitHub --json"),
             Ok(Command::VaultHistory { item: "GitHub".into() })
         );
+        for (line, copy, show) in [
+            ("vault history show GitHub 2", false, false),
+            ("vault history show GitHub 2 --copy", true, false),
+            ("vault history show GitHub 2 --show", false, true),
+        ] {
+            assert_eq!(
+                parse_line(line),
+                Ok(Command::VaultGet {
+                    item: "GitHub".into(),
+                    field: DEFAULT_VAULT_FIELD.into(),
+                    copy,
+                    show,
+                    previous: Some(2),
+                }),
+                "({line})"
+            );
+        }
         assert_eq!(
             parse_line("vault history restore GitHub 2"),
             Ok(Command::VaultHistoryRestore { item: "GitHub".into(), number: 2 })

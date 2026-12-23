@@ -153,6 +153,14 @@ pub enum Job {
         /// The full id of the item of `to` it would merge into.
         into: String,
     },
+    /// One entry of the password history of an item of a server vault, to put on the
+    /// clipboard. The agent asks as for a password.
+    CopyHistoryPassword {
+        /// The item's full id.
+        item_id: String,
+        /// The entry of its password history, 1 for the oldest.
+        number: u32,
+    },
     /// Brings an earlier version of a KeePass entry back; the daemon asks in its dialog
     /// first.
     WriteHistory {
@@ -487,6 +495,11 @@ impl Job {
                 item: item_id.clone(),
                 to: to.clone(),
                 into: into.clone(),
+            },
+            Self::CopyHistoryPassword { item_id, number } => Request::VaultHistoryPassword {
+                item: item_id.clone(),
+                number: *number,
+                prompt: true,
             },
             Self::WriteHistory { item_id, number, .. } => {
                 Request::VaultHistoryRestore { item: item_id.clone(), number: *number }
@@ -1343,6 +1356,7 @@ mod tests {
         );
         for job in [
             Job::FetchHistory { item_id: "1".into() },
+            Job::CopyHistoryPassword { item_id: "1".into(), number: 1 },
             Job::FetchMergePreview { item_id: "1".into(), to: "home".into(), into: "2".into() },
             Job::WriteHistory { write: 3, item_id: "1".into(), number: 1 },
             Job::EmptyTrash { write: 4 },
@@ -1752,6 +1766,7 @@ mod tests {
             ),
             (Job::FetchFolders, "vault-folders"),
             (Job::FetchHistory { item_id: "1".into() }, "vault-history"),
+            (Job::CopyHistoryPassword { item_id: "1".into(), number: 2 }, "vault-history-password"),
             (
                 Job::FetchMergePreview { item_id: "1".into(), to: "home".into(), into: "2".into() },
                 "vault-merge-preview",

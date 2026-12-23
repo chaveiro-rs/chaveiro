@@ -20,8 +20,9 @@ use std::collections::HashMap;
 
 use chaveiro_core::audit::WritePurpose;
 use chaveiro_proto::{
-    AuditAction, AuditEvent, AuditOutcome, ErrorCode, Response, VaultHistory, VaultHistoryField,
-    VaultHistoryVersion, VaultHistoryWritten, VaultKind, VaultState, VaultTrashEmptied,
+    AuditAction, AuditEvent, AuditOutcome, ErrorCode, Response, SecretText, VaultFieldValue,
+    VaultHistory, VaultHistoryField, VaultHistoryVersion, VaultHistoryWritten, VaultKind,
+    VaultState, VaultTrashEmptied,
 };
 use serde::Deserialize;
 
@@ -71,10 +72,38 @@ impl FixtureDaemon {
         ))
     }
 
+    /// Answers `vault-history-password`: a made-up value that names the item and the
+    /// entry.
+    pub(super) fn history_password(
+        &self,
+        asked: &str,
+        number: u32,
+    ) -> Result<Response, DaemonError> {
+        let operation = "vault history show";
+        self.require_state(VaultState::Unlocked, "release an entry of its history")?;
+        let item = self.find_written(asked, operation, false)?;
+        let kept = self.state().histories.get(&item.id).map_or(0, Vec::len);
+        if number == 0 || usize::try_from(number).is_ok_and(|entry| entry > kept) {
+            return Err(failed(
+                "unknown-version",
+                format!(
+                    "({operation}): expected a history entry from 1 to {kept} | received: \
+                     {number}"
+                ),
+            ));
+        }
+        Ok(Response::VaultField(VaultFieldValue {
+            value: SecretText::new(format!("previous-password-{number}-of-{}", item.name)),
+            field: format!("previous password {number}"),
+            item: item.name,
+            item_id: item.id,
+            seconds_remaining: None,
+        }))
+    }
+
     /// Answers `vault-history`.
     pub(super) fn list_history(&self, asked: &str) -> Result<Response, DaemonError> {
         let operation = "vault history";
-        self.require_keepass_for(operation, "its history is an entry's")?;
         self.require_state(VaultState::Unlocked, "list its history")?;
         let item = self.find_written(asked, operation, false)?;
         let state = self.state();
@@ -335,7 +364,7 @@ mod tests {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vault"),
         )
         .unwrap_or_else(|message| panic!("(fixture vault): expected it to open | {message}"));
-        for request in [history("GitHub"), restore("GitHub", 1), Request::VaultTrashEmpty] {
+        for request in [restore("GitHub", 1), Request::VaultTrashEmpty] {
             assert_eq!(
                 refused_with(&daemon, &request),
                 "not-a-keepass-database",

@@ -1017,6 +1017,12 @@ msgstr "Retirado: nenhuma pasta foi restaurada."
 msgid "list the trash"
 msgstr "listar a lixeira"
 
+msgid "earlier password"
+msgstr "senha anterior"
+
+msgid "copy the earlier password"
+msgstr "copiar a senha anterior"
+
 msgid "list the earlier versions"
 msgstr "listar as versões anteriores"
 
@@ -2693,8 +2699,14 @@ msgstr "Um campo que o item já tem mantém o nome e o tipo; digite um valor, ou
 msgid "Add a field"
 msgstr "Adicionar um campo"
 
+msgid "Copy password"
+msgstr "Copiar senha"
+
 msgid "History of {}"
 msgstr "Histórico de {}"
+
+msgid "The passwords this item had before, oldest first, with when each was replaced. A value of a hidden field that was replaced is listed too."
+msgstr "As senhas que este item já teve, da mais antiga à mais recente, com quando cada uma foi substituída. Um valor de campo oculto que foi substituído também aparece."
 
 msgid "The earlier versions of this entry, oldest first. They show which fields differ from the entry now, never what those fields held."
 msgstr "As versões anteriores desta entrada, da mais antiga à mais recente. Mostram quais campos diferem da entrada agora, nunca o que esses campos continham."
@@ -3065,6 +3077,12 @@ msgstr "{} · {}"
 msgid "Restore {} from the trash"
 msgstr "Restaurar {} da lixeira"
 
+msgid "History"
+msgstr "Histórico"
+
+msgid "The passwords this item had before"
+msgstr "As senhas que este item já teve"
+
 msgid "Edit"
 msgstr "Editar"
 
@@ -3115,9 +3133,6 @@ msgstr "Buscar no cofre"
 
 msgid "Rename, move, remove and restore the database's folders"
 msgstr "Renomear, mover, remover e restaurar as pastas do banco de dados"
-
-msgid "History"
-msgstr "Histórico"
 
 msgid "Earlier versions of this entry, and restoring one"
 msgstr "Versões anteriores desta entrada e restauração de uma delas"

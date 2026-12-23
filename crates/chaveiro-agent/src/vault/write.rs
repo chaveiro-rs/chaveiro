@@ -4781,7 +4781,6 @@ mod tests {
             let item = || "GitHub".to_owned();
 
             for request in [
-                Request::VaultHistory { item: item(), prompt: false },
                 Request::VaultHistoryRestore { item: item(), number: 1 },
                 Request::VaultHistoryRemove { item: item(), number: None },
             ] {
@@ -4799,7 +4798,7 @@ mod tests {
             }
             assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
             assert_eq!(running.server.writes(), Vec::<String>::new());
-            // The two writes are audited as refused; the read is no write.
+            // Both writes are audited as refused.
             assert_eq!(running.writes_audited().len(), 2, "(audit)");
         }
 

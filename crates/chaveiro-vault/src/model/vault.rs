@@ -24,7 +24,7 @@ use super::summary::{
 use super::wire::{BlobCipher, CipherWire, FieldText, FieldWire, SyncResponse, TypeFields};
 use crate::api::camel_case_keys;
 use crate::crypto::CryptoError;
-use crate::crypto::cipher::{ItemKey, item_key, open_sealed_blob, owner_key};
+use crate::crypto::cipher::{ItemKey, decrypt_field, item_key, open_sealed_blob, owner_key};
 use crate::crypto::keys::SymmetricKey;
 use crate::crypto::totp::Totp;
 use crate::crypto::unlock::{SealedAccountKeys, UnlockedAccount, decrypt_organization_key};
@@ -276,6 +276,52 @@ impl Vault {
             Some(Ok(text)) => Ok(text),
             Some(Err(error)) => Err(unreadable(error)),
         }
+    }
+
+    /// The dates of the earlier secrets the item keeps (`passwordHistory`), oldest first,
+    /// so that number 1 of [`Vault::previous_password`] is the oldest. `None` for an entry
+    /// without a date. Nothing is decrypted.
+    ///
+    /// # Errors
+    /// [`VaultError::ItemNotFound`].
+    pub fn password_history_dates(&self, id: &str) -> Result<Vec<Option<String>>, VaultError> {
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        Ok(history_oldest_first(&item.raw)
+            .map(|entry| entry.get("lastUsedDate").and_then(Value::as_str).map(str::to_owned))
+            .collect())
+    }
+
+    /// Entry `number` of the item's password history, counted from 1 for the oldest. It is
+    /// an earlier password, or the earlier value of a hidden custom field, which clients
+    /// write as `name: value`.
+    ///
+    /// # Errors
+    /// [`VaultError::ItemNotFound`]; [`VaultError::Unreadable`] when there is no such
+    /// entry, or its value or the item's keys do not decrypt.
+    pub fn previous_password(
+        &self,
+        id: &str,
+        number: u32,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        let unreadable = |reason: String| VaultError::Unreadable { id: id.to_owned(), reason };
+        let wire =
+            item.wire.as_ref().ok_or_else(|| unreadable(unsupported_reason(&item.summary)))?;
+        let sealed = number
+            .checked_sub(1)
+            .and_then(|index| history_oldest_first(&item.raw).nth(index as usize))
+            .and_then(|entry| entry.get("password"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                unreadable(format!(
+                    "(password history): expected an entry numbered 1 to {} | received: {number}",
+                    history_oldest_first(&item.raw).count()
+                ))
+            })?;
+        let owner = self.owner_key_of(wire).map_err(|error| unreadable(error.to_string()))?;
+        let key =
+            item_key(&owner, wire.key.as_deref()).map_err(|error| unreadable(error.to_string()))?;
+        decrypt_field(&key, sealed).map_err(|error| unreadable(error.to_string()))
     }
 
     /// The current TOTP code of login `id`, for the Unix time `unix_seconds`.
@@ -805,6 +851,12 @@ fn unmodelled_of(raw: &Value) -> Vec<String> {
         unmodelled_keys(Some(field), &format!("fields[{index}]"), &FIELD_KEYS, &mut out);
     }
     out
+}
+
+/// The entries of an item's password history as it is stored, oldest first: servers and
+/// clients keep the newest one first.
+fn history_oldest_first(raw: &Value) -> impl Iterator<Item = &Value> {
+    raw.get("passwordHistory").and_then(Value::as_array).into_iter().flatten().rev()
 }
 
 impl ItemExtras {
