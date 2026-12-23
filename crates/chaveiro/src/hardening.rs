@@ -46,7 +46,11 @@ pub fn harden_for(command: &Command) -> Option<Hardening> {
     if !holds_secrets(command) {
         return None;
     }
-    let hardening = harden_process(HardeningScope::Leaf);
+    let scope = match command {
+        Command::Run { .. } => HardeningScope::Launcher,
+        _ => HardeningScope::Leaf,
+    };
+    let hardening = harden_process(scope);
     chaveiro_core::secret::set_memory_guard(&LOCKED_MEMORY);
     Some(hardening)
 }

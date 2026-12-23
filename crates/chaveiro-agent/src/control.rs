@@ -282,6 +282,11 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::VaultGet { item, field, prompt } => {
             answer(items::get(state, caller, item, field, *prompt), Response::VaultField)
         }
+        Request::VaultRun { program, fields } => {
+            answer(items::run(state, caller, program, fields), |fields| Response::VaultRun {
+                fields,
+            })
+        }
         Request::VaultCreateLogin { login } => written(vault_write::create(state, caller, login)),
         Request::VaultEditLogin { item, changes } => {
             written(vault_write::edit(state, caller, item, changes))
@@ -923,7 +928,7 @@ mod tests {
 
     use chaveiro_core::policy::{Gate, KeyPolicy};
     use chaveiro_proto::{
-        VaultFieldValue, VaultItemType, VaultLoginMethod, VaultState, VaultStatus,
+        VaultFieldValue, VaultItemType, VaultLoginMethod, VaultRunField, VaultState, VaultStatus,
     };
     use chaveiro_ssh::certificate::testing::{CertificateSpec, certificate_line_for_blob};
     use chaveiro_vault::model::{FieldKind, FieldSummary, SecretField};
@@ -2744,6 +2749,113 @@ mod tests {
 
     fn get(item: &str, field: &str) -> Request {
         Request::VaultGet { item: item.into(), field: field.into(), prompt: true }
+    }
+
+    fn run_program(fields: &[(&str, &str)]) -> Request {
+        Request::VaultRun {
+            program: "/usr/bin/gh".into(),
+            fields: fields
+                .iter()
+                .enumerate()
+                .map(|(index, (item, field))| VaultRunField {
+                    item: (*item).into(),
+                    field: (*field).into(),
+                    variable: format!("V{index}"),
+                })
+                .collect(),
+        }
+    }
+
+    fn run_values(response: Result<Response, CallError>) -> Vec<String> {
+        match response {
+            Ok(Response::VaultRun { fields }) => {
+                fields.iter().map(|field| field.value.expose().to_owned()).collect()
+            }
+            other => panic!("(vault run): expected values | received: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_approval_gives_a_program_every_field_and_records_each() {
+        let sandbox = Sandbox::new("control-run", &vault_config());
+        let _daemon =
+            start_with_vault(&sandbox, &script_confirming_with("approve"), account_with_items());
+        let mut control = sandbox.control();
+
+        // Locked: the master password dialog is the one approval.
+        let request = run_program(&[("item-2", "password"), ("item-2", "Recovery")]);
+        assert_eq!(run_values(control.call(&request)), ["hunter2", "4729-1180"]);
+        // Unlocked: one click.
+        let request = run_program(&[("item-2", "password"), ("item-3", "password")]);
+        assert_eq!(run_values(control.call(&request)), ["hunter2", "work password"]);
+
+        let reveals: Vec<String> = audit_lines(&sandbox)
+            .into_iter()
+            .filter(|line| line.contains(r#""action":"reveal""#))
+            .collect();
+        assert_eq!(reveals.len(), 4, "(one record per field): received: {reveals:?}");
+        for line in &reveals {
+            assert!(
+                line.contains(r#""program":"/usr/bin/gh""#)
+                    && line.contains(r#""outcome":"allowed""#)
+                    && !line.contains("hunter2")
+                    && !line.contains("4729-1180"),
+                "received: {line}"
+            );
+        }
+        assert!(reveals[0].contains(r#""approval":"master-password""#), "received: {reveals:?}");
+        assert!(reveals[3].contains(r#""approval":"confirm""#), "received: {reveals:?}");
+    }
+
+    #[test]
+    fn a_run_releases_every_field_or_none() {
+        let sandbox = Sandbox::new("control-run-refused", &vault_config());
+        let _daemon =
+            start_with_vault(&sandbox, &script_confirming_with("deny"), account_with_items());
+        let mut control = sandbox.control();
+
+        let absent =
+            refusal(control.call(&run_program(&[("item-2", "password"), ("item-4", "password")])));
+        assert_eq!(absent.reason.as_deref(), Some("field-absent"), "received: {absent}");
+        let cases = [
+            (vec![("item-2", "password"), ("nothing", "password")], "unknown-item"),
+            (vec![("item-2", "password"), ("item-2", "pin")], "unknown-field"),
+            (vec![("item-1", "private-key")], "ssh-private-key"),
+        ];
+        for (fields, reason) in cases {
+            let refused = refusal(control.call(&run_program(&fields)));
+            assert_eq!(refused.reason.as_deref(), Some(reason), "received: {refused}");
+        }
+        let denied = refusal(control.call(&run_program(&[("item-2", "password")])));
+        assert_eq!(denied.code, ErrorCode::NotApproved, "received: {denied}");
+
+        let none = refusal(control.call(&run_program(&[])));
+        assert!(none.message.contains("1 to 32 fields"), "received: {none}");
+        assert!(
+            audit_lines(&sandbox).iter().all(|line| !line.contains(r#""outcome":"allowed","#)
+                || !line.contains(r#""action":"reveal""#)),
+            "received: {:?}",
+            audit_lines(&sandbox)
+        );
+    }
+
+    #[test]
+    fn a_run_with_a_protected_item_takes_the_master_password_for_all_of_it() {
+        let sandbox = Sandbox::new(
+            "control-run-reprompt",
+            &format!("{}cli_gate = \"none\"\n", vault_config()),
+        );
+        let _daemon = start_with_vault(
+            &sandbox,
+            "master-password=deny;confirm=allow",
+            account_with_a_protected_item(),
+        );
+        let mut control = sandbox.control();
+
+        let denied = refusal(control.call(&run_program(&[("item-5", "password")])));
+        assert_eq!(denied.code, ErrorCode::NotApproved, "received: {denied}");
+        // A field that is no secret asks nothing, protected or not.
+        assert_eq!(run_values(control.call(&run_program(&[("item-5", "username")]))).len(), 1);
     }
 
     /// The master password for the master password dialogs; the approval dialogs follow

@@ -106,6 +106,7 @@ dialog:
 ```sh
 chaveiro vault list git
 chaveiro vault get GitHub totp --copy
+chaveiro run --env GH_TOKEN=GitHub/password -- gh pr list
 ```
 
 or in a window, with search as you type, new and edited logins, and the SSH keys beside

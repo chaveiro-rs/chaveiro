@@ -518,9 +518,17 @@ pub fn activity_title(event: &AuditEvent) -> String {
     match (event.action, subject) {
         (AuditAction::Sign, Some(key)) => tr!("Sign with {key}", key = key),
         (AuditAction::Sign, None) => tr!("Sign").to_owned(),
-        (AuditAction::Reveal, Some(item)) => match event.purpose.as_deref() {
-            Some(field) => tr!("{field} of {item}", field = field_words(field), item = item),
-            None => tr!("Reveal {item}", item = item),
+        (AuditAction::Reveal, Some(item)) => match (event.purpose.as_deref(), &event.program) {
+            (Some(field), Some(program)) => tr!(
+                "{field} of {item}, given to {program}",
+                field = field_words(field),
+                item = item,
+                program = program
+            ),
+            (Some(field), None) => {
+                tr!("{field} of {item}", field = field_words(field), item = item)
+            }
+            (None, _) => tr!("Reveal {item}", item = item),
         },
         (AuditAction::Reveal, None) => tr!("Reveal a field").to_owned(),
         (AuditAction::Unlock, Some(name)) => tr!("Unlock {name}", name = name),
@@ -2363,6 +2371,12 @@ mod tests {
                 ..event_of(AuditAction::Reveal, AuditOutcome::Allowed)
             };
             assert_eq!(activity_title(&revealed), "Código de uso único de GitHub");
+            let given = AuditEvent { program: Some("/usr/bin/gh".into()), ..revealed.clone() };
+            assert!(
+                activity_title(&given).ends_with("/usr/bin/gh"),
+                "received: {}",
+                activity_title(&given)
+            );
             assert_eq!(
                 origin_words("forwarded:bastion.example.com"),
                 "Encaminhado de bastion.example.com"

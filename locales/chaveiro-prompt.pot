@@ -244,6 +244,14 @@ msgid "Folder"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Value"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "{field} of “{item}” as {variable}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Changes"
 msgstr ""
 
@@ -317,6 +325,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Reveal"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs crates/chaveiro-prompt/ui/prompt.slint
+msgid "Allow"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -481,6 +493,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Change a policy?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Start {program} with these values from the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Start a program with values from the vault?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1907,10 +1927,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "{word} · {seconds} s"
-msgstr ""
-
-#: crates/chaveiro-prompt/ui/prompt.slint
-msgid "Allow"
 msgstr ""
 
 #: crates/chaveiro-prompt/ui/prompt.slint

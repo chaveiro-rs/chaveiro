@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 // The catalog `tr!` reads: it names `crate::CATALOG`, which in this executable is the
@@ -25,7 +27,7 @@ use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::terminal_prompt::TerminalPrompter;
-use chaveiro::{autostart, force_stop, hardening, run, ssh_add, update, wsl};
+use chaveiro::{autostart, force_stop, hardening, program_launch, run, ssh_add, update, wsl};
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
@@ -34,7 +36,8 @@ use chaveiro_platform::terminal::{self, ControllingTerminal};
 use chaveiro_platform::termination::on_termination;
 use chaveiro_platform::text_encoding;
 use chaveiro_proto::{
-    AnswerDeadline, Client, DaemonGaveUp, SecretText, TerminalAnswer, TerminalAsk, VaultQuickUnlock,
+    AnswerDeadline, Client, DaemonGaveUp, SecretText, TerminalAnswer, TerminalAsk, VaultFieldValue,
+    VaultQuickUnlock, VaultRunField,
 };
 
 /// Exit status for a command line that was not understood.
@@ -43,6 +46,52 @@ const EXIT_USAGE: u8 = 2;
 const EXIT_NOT_RUNNING: u8 = 3;
 /// Exit status after Ctrl+C or another request to end, as shells report `SIGINT`.
 const EXIT_INTERRUPTED: u8 = 130;
+
+/// What `run` starts, settled before the agent is asked for anything.
+struct Launch {
+    path: PathBuf,
+    typed: OsString,
+    arguments: Vec<OsString>,
+    fields: Vec<VaultRunField>,
+}
+
+impl Launch {
+    /// The error is the message and the exit status: 2 for a request that makes no sense,
+    /// 127 for a program that is not there, as shells report it.
+    fn resolve(
+        env: &[String],
+        env_files: &[String],
+        program: &[OsString],
+    ) -> Result<Self, (String, u8)> {
+        let fields = program_launch::requested_fields(env, env_files)
+            .map_err(|message| (message, EXIT_USAGE))?;
+        let (typed, arguments) = program
+            .split_first()
+            .ok_or_else(|| ("(run): expected a program after -- | received: none".into(), 2))?;
+        let current_directory = std::env::current_dir().map_err(|error| {
+            (format!("(current directory): expected to read it | received: {error}"), 1)
+        })?;
+        let path = program_launch::find_program(
+            typed,
+            std::env::var_os("PATH").as_deref(),
+            &current_directory,
+        )
+        .map_err(|message| (message, 127))?;
+        Ok(Self { path, typed: typed.clone(), arguments: arguments.to_vec(), fields })
+    }
+
+    fn start(self, values: Vec<VaultFieldValue>) -> ExitCode {
+        match program_launch::launch(&self.path, &self.typed, &self.arguments, &self.fields, values)
+        {
+            // Windows statuses are 32 bits wide, such as the one Ctrl+C ends a program with.
+            Ok(status) => std::process::exit(status),
+            Err(failed) => {
+                eprintln!("chaveiro: {}", failed.message);
+                ExitCode::from(u8::try_from(failed.status).unwrap_or(1))
+            }
+        }
+    }
+}
 
 /// Ends the program on Ctrl+C and the other requests to end, after what it has to put back:
 /// the terminal's echo, which a prompt may have turned off, and the clipboard, which a
@@ -53,6 +102,9 @@ const EXIT_INTERRUPTED: u8 = 130;
 /// The system refused the listener, or one is registered already.
 fn end_cleanly_on_termination(copied: CopyGuard) -> io::Result<()> {
     on_termination(move |_| {
+        if program_launch::program_is_running() {
+            return;
+        }
         terminal::restore_after_termination();
         match copied.clear_now() {
             ClearOutcome::Failed(message) => eprintln!("\nchaveiro: {message}"),
@@ -382,6 +434,20 @@ fn main() -> ExitCode {
         };
     }
 
+    // What `run` asks for and which file it starts are settled before the agent is asked.
+    let launch_of = match &command {
+        Command::Run { env, env_files, program } => {
+            match Launch::resolve(env, env_files, program) {
+                Ok(launch) => Some(launch),
+                Err((message, status)) => {
+                    eprintln!("chaveiro: {message}");
+                    return ExitCode::from(status);
+                }
+            }
+        }
+        _ => None,
+    };
+
     let stream = match Stream::connect(&paths.control) {
         Ok(stream) => stream,
         Err(error)
@@ -436,7 +502,8 @@ fn main() -> ExitCode {
     // the terminal is not used at all, and a copy is not made.
     let copying = matches!(command, Command::VaultGet { copy: true, .. });
     let copied = CopyGuard::new(Box::new(SystemClipboard::new()));
-    if prompter.is_some() || copying {
+    // On Windows `run` stays while the program runs, and Ctrl+C is the program's.
+    if prompter.is_some() || copying || (cfg!(windows) && launch_of.is_some()) {
         let listening = end_cleanly_on_termination(copied.clone());
         if let Err(error) = listening {
             if copying {
@@ -519,6 +586,24 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("chaveiro: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(launch) = launch_of {
+        let fetched = run::fetch_fields_for_program(
+            launch.path.to_string_lossy().into_owned(),
+            launch.fields.clone(),
+            &mut client,
+            &mut notice,
+            terminal,
+        );
+        // The program may run for hours, and the agent serves few connections at once.
+        drop(client);
+        return match fetched {
+            Ok(values) => launch.start(values),
+            Err(failure) => {
+                eprintln!("chaveiro: {failure}");
                 ExitCode::FAILURE
             }
         };

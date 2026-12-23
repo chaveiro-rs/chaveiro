@@ -64,12 +64,18 @@ pub(super) fn unpin_pages(start: usize, length: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// Both scopes get the same measures: nothing here changes what new objects are born with.
-pub(super) fn harden_process(_scope: HardeningScope) -> Hardening {
+/// The daemon and its helpers get the same measures: nothing here changes what new objects
+/// are born with. A launcher gets only the one `execve` undoes, as the rest is inherited.
+pub(super) fn harden_process(scope: HardeningScope) -> Hardening {
+    let inherited = scope != HardeningScope::Launcher;
     Hardening {
         not_dumpable: clear_dumpable(),
-        core_size_zeroed: zero_core_size(),
-        no_new_privileges: forbid_new_privileges(),
+        core_size_zeroed: if inherited { zero_core_size() } else { MeasureOutcome::Unsupported },
+        no_new_privileges: if inherited {
+            forbid_new_privileges()
+        } else {
+            MeasureOutcome::Unsupported
+        },
         ..Hardening::unsupported()
     }
 }
@@ -220,6 +226,27 @@ mod tests {
             hardening.not_dumpable
         );
         assert!(!hardening.working_set_raised.is_applied());
+    }
+
+    #[test]
+    fn a_hardened_launcher_leaves_its_program_the_core_limit_and_new_privileges() {
+        if !is_hardened_child() {
+            let output = hardened_child_command(
+                module_path!(),
+                "a_hardened_launcher_leaves_its_program_the_core_limit_and_new_privileges",
+            )
+            .output()
+            .unwrap();
+            assert_child_test_passed(&output);
+            return;
+        }
+
+        let before = core_limit();
+        let hardening = crate::memory::harden_process(HardeningScope::Launcher);
+        assert!(!hardening.core_size_zeroed.is_applied());
+        assert!(!hardening.no_new_privileges.is_applied());
+        assert_eq!(core_limit(), before, "(RLIMIT_CORE): expected it untouched");
+        assert!(hardening.not_dumpable.is_applied(), "received: {}", hardening.not_dumpable);
     }
 
     #[test]

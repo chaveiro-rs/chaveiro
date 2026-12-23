@@ -2951,6 +2951,10 @@ msgid "Sign"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "{field} of {item}, given to {program}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "{field} of {item}"
 msgstr ""
 

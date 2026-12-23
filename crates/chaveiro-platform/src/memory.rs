@@ -158,6 +158,12 @@ pub enum HardeningScope {
     /// default list, so this is what restricts it, from `main` on; it also sweeps the
     /// threads that exist by then.
     Leaf,
+    /// A command that ends by starting a program of the user's (`chaveiro run`). Nothing is
+    /// applied that the program would inherit: on Linux and macOS the core dump limit stays
+    /// and new privileges stay allowed, so `sudo` still works under it, and on Windows the
+    /// child is started inside [`crate::process::with_default_access`], as the daemon's
+    /// pipes are made.
+    Launcher,
 }
 
 /// Applies the process-wide hardening of this system for `scope`, best effort, and

@@ -2237,6 +2237,9 @@ msgstr "Assinar com {key}"
 msgid "Sign"
 msgstr "Assinar"
 
+msgid "{field} of {item}, given to {program}"
+msgstr "{field} de {item}, entregue a {program}"
+
 msgid "{field} of {item}"
 msgstr "{field} de {item}"
 

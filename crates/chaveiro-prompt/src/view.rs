@@ -556,6 +556,20 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             }
             facts
         }
+        // Each field, and the variable its value arrives in.
+        Action::RunProgram { fields } => fields
+            .iter()
+            .map(|field| Fact {
+                label: tr!("Value"),
+                value: tr!(
+                    "{field} of \u{201c}{item}\u{201d} as {variable}",
+                    field = field_words(&field.field).bare,
+                    item = field.item,
+                    variable = field.variable
+                ),
+                caution: false,
+            })
+            .collect(),
         Action::RestoreSshKey { algorithm, fingerprint, policy } => {
             ssh_key_facts(algorithm, Some(fingerprint), policy)
         }
@@ -708,6 +722,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::Unlock => tr!("Unlock"),
             Action::Login => tr!("Log in"),
             Action::Reveal => tr!("Reveal"),
+            Action::RunProgram { .. } => tr!("Allow"),
             Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => tr!("Save"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
             Action::ApproveVaultSources { .. } => tr!("Approve"),
@@ -875,6 +890,13 @@ fn headline(action: &Action, subject: &Subject) -> String {
         Action::ChangePolicy { .. } => match ssh_key_name(subject) {
             Some(name) => tr!("Change the policy of {name}?", name = name),
             None => tr!("Change a policy?").into(),
+        },
+        Action::RunProgram { .. } => match subject {
+            Subject::Program { program } => tr!(
+                "Start {program} with these values from the vault?",
+                program = file_name_of(program)
+            ),
+            _ => tr!("Start a program with values from the vault?").into(),
         },
         Action::SaveLogin { new, .. } => save_headline(SavedKind::Login, *new, subject),
         Action::SaveItem { kind, new, .. } => save_headline(SavedKind::of(*kind), *new, subject),
@@ -1993,6 +2015,7 @@ fn subject_line(subject: &Subject) -> String {
         Subject::Vault { account, server } => format!("{account} \u{b7} {server}"),
         Subject::Configuration { path } | Subject::Database { path } => path.clone(),
         Subject::VaultFolder { folder } => tr!("{folder} \u{b7} folder", folder = folder),
+        Subject::Program { program } => program.clone(),
     }
 }
 
@@ -2591,6 +2614,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }
             | Subject::VaultFolder { .. }
+            | Subject::Program { .. }
             | Subject::Configuration { .. } => tr!("Master password").to_owned(),
         }),
         Ask::Code => Some(match &request.code_source {
@@ -2682,7 +2706,9 @@ pub fn label_changes_in(left: Duration) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use chaveiro_prompt_proto::{PROTOCOL_VERSION, RetentionChoices, VaultSourceApproval};
+    use chaveiro_prompt_proto::{
+        PROTOCOL_VERSION, ProgramField, RetentionChoices, VaultSourceApproval,
+    };
 
     use super::*;
 
@@ -3327,6 +3353,41 @@ mod tests {
             burst_seconds: None,
             ..login_request()
         }
+    }
+
+    #[test]
+    fn starting_a_program_names_it_and_every_field_it_gets() {
+        let action = Action::RunProgram {
+            fields: vec![
+                ProgramField {
+                    variable: "GH_TOKEN".into(),
+                    item: "GitHub".into(),
+                    field: "password".into(),
+                },
+                ProgramField {
+                    variable: "OTP".into(),
+                    item: "AWS".into(),
+                    field: "TOTP code".into(),
+                },
+            ],
+        };
+        let request = PromptRequest {
+            subject: Subject::Program { program: "/usr/bin/gh".into() },
+            ..vault_write_request(Ask::Confirm, action.clone())
+        };
+        let view = describe(&request);
+        assert_eq!(view.headline, "Start gh with these values from the vault?");
+        assert_eq!(view.subject, "/usr/bin/gh");
+        assert_eq!((view.approve_label, view.decline_label), ("Allow", "Deny"));
+        assert_eq!(
+            change_lines(&view),
+            [
+                ("Value", "password of \u{201c}GitHub\u{201d} as GH_TOKEN"),
+                ("Value", "TOTP code of \u{201c}AWS\u{201d} as OTP"),
+            ]
+        );
+        let typed = describe(&PromptRequest { ask: Ask::MasterPassword, ..request });
+        assert_eq!(typed.secret_label.as_deref(), Some("Master password"));
     }
 
     /// The facts of `view` before who asked, as (label, value) pairs.
