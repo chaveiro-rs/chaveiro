@@ -512,6 +512,7 @@ fn ask_about_edit(
     item: Option<&EditedItem<'_>>,
 ) -> QuestionOutcome {
     let question = Question {
+        burst_seconds: None,
         ask,
         subject: prompt::Subject::SshKey {
             name: key.name.clone(),

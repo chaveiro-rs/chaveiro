@@ -2858,6 +2858,64 @@ mod tests {
         assert_eq!(run_values(control.call(&run_program(&[("item-5", "username")]))).len(), 1);
     }
 
+    fn get_quietly(item: &str, field: &str) -> Request {
+        Request::VaultGet { item: item.into(), field: field.into(), prompt: false }
+    }
+
+    #[test]
+    fn an_approval_that_says_so_covers_the_same_field_until_the_vault_locks() {
+        let sandbox = Sandbox::new("control-remember", &vault_config());
+        let _daemon = start_with_vault(
+            &sandbox,
+            &script_confirming_with("approve+burst"),
+            account_with_items(),
+        );
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let refused = refusal(control.call(&get_quietly("item-2", "password")));
+        assert_eq!(refused.reason.as_deref(), Some("not-asked"), "received: {refused}");
+        field_of(control.call(&get("item-2", "password")));
+        // No dialog: a request that may not open one is answered.
+        let again = field_of(control.call(&get_quietly("item-2", "password")));
+        assert_eq!(again.value.expose(), "hunter2");
+        let line = last_audit_line(&sandbox);
+        assert!(line.contains(r#""approval":"burst""#), "received: {line}");
+
+        // No other field of the item, and no other item.
+        for (item, field) in [("item-2", "totp"), ("item-3", "password")] {
+            let refused = refusal(control.call(&get_quietly(item, field)));
+            assert_eq!(refused.reason.as_deref(), Some("not-asked"), "({item} {field})");
+        }
+
+        vault_of(control.call(&Request::VaultLock));
+        vault_of(control.call(&Request::VaultUnlock));
+        let refused = refusal(control.call(&get_quietly("item-2", "password")));
+        assert_eq!(refused.reason.as_deref(), Some("not-asked"), "(after a lock): {refused}");
+    }
+
+    #[test]
+    fn a_plain_approval_and_a_protected_item_are_not_remembered() {
+        for (name, answer, item) in
+            [("plain", "approve", "item-2"), ("protected", "approve+burst", "item-5")]
+        {
+            let sandbox = Sandbox::new(&format!("control-remember-{name}"), &vault_config());
+            let _daemon = start_with_vault(
+                &sandbox,
+                &script_confirming_with(answer),
+                if item == "item-5" {
+                    account_with_a_protected_item()
+                } else {
+                    account_with_items()
+                },
+            );
+            let mut control = sandbox.control();
+            field_of(control.call(&get(item, "password")));
+            let refused = refusal(control.call(&get_quietly(item, "password")));
+            assert_eq!(refused.reason.as_deref(), Some("not-asked"), "({name}): {refused}");
+        }
+    }
+
     /// The master password for the master password dialogs; the approval dialogs follow
     /// `confirm`.
     fn script_confirming_with(confirm: &str) -> String {

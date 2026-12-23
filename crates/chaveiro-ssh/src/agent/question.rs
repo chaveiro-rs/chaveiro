@@ -51,6 +51,9 @@ pub struct Question {
     /// Sent to every prompter, unlike the check: one that cannot show it refuses the
     /// request, and the secret is not typed into a dialog that does not warn.
     pub unapproved_source: Option<proto::UnapprovedVaultSource>,
+    /// Offers "allow this process for N seconds" beside an approval. The judge reads
+    /// whether it was chosen from the response, and keeps the grant.
+    pub burst_seconds: Option<u32>,
 }
 
 /// What the user reads when an answer is not taken: the agent's English sentence and, for
@@ -214,7 +217,7 @@ impl Agent {
             origin: question.origin,
             process: question.process,
             retention: None,
-            burst_seconds: None,
+            burst_seconds: question.burst_seconds,
             code_source: question.code_source,
             quick_unlock,
             quick_unlock_notice: question.quick_unlock_notice,

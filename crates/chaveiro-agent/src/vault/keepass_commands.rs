@@ -70,6 +70,7 @@ pub(crate) fn create(
     check_new_database(&new).map_err(|reason| refused(OPERATION, &reason))?;
     let key_file_new = new.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
     let question = Question {
+        burst_seconds: None,
         ask: prompt::Ask::NewPassword,
         subject: crate::vault::database_subject(path),
         action: prompt::Action::CreateDatabase {
@@ -199,6 +200,7 @@ pub(crate) fn change_key(
     let path = vault.source.clone();
     let key_file_new = request.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
     let question = |ask| Question {
+        burst_seconds: None,
         ask,
         subject: crate::vault::database_subject(&path),
         action: prompt::Action::ChangeMasterKey {

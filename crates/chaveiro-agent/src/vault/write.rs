@@ -2512,6 +2512,7 @@ pub(super) fn approve_about(
         (ask, approval) = (prompt::Ask::MasterPassword, "master-password");
     }
     let question = Question {
+        burst_seconds: None,
         ask,
         subject,
         action,

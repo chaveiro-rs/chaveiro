@@ -381,6 +381,7 @@ pub(crate) fn ask_in_dialog(
     judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement,
 ) -> QuestionOutcome {
     let question = Question {
+        burst_seconds: None,
         ask,
         subject: subject.clone(),
         action,

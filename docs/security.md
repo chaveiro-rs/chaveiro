@@ -2526,6 +2526,13 @@ What it does not cover:
 - A field of an item leaves the agent through `chaveiro vault get` only, one at a time, as
   `cli_gate` allows: one click by default, the master password if you ask for it. A list
   of the items carries no secret. Each read is in the audit log, without its value.
+- The dialog of a `cli_gate = "confirm"` read offers to allow it again for `[agent] burst`.
+  The grant is for one field of one item of one vault and for the same process family a
+  key's burst covers: the process itself, its process group, or what runs under its parent.
+  Run `chaveiro` from a shell and the parent is the shell, so every command of that shell
+  can read that field until the time ends. It ends when the vault locks, is kept in memory
+  only, is never offered or used for a re-prompt item or under `cli_gate = "master"`, and
+  each read it allows is in the audit log with the approval `burst`.
 - An item with Bitwarden's **master password re-prompt** asks for the master password itself,
   whatever `cli_gate` says:
   - every read of a secret field, one-time codes included, from the command line, the

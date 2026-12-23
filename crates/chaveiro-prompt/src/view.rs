@@ -776,13 +776,17 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
 fn burst_label(request: &PromptRequest) -> Option<String> {
     request.burst_seconds.map(|seconds| {
         let span = human_span(u64::from(seconds), "s");
-        match &request.process {
-            Some(process) => {
-                tr!(
-                    "Allow {program} for {span}",
-                    program = program_name(&process.name),
-                    span = span
-                )
+        // A field is read by `chaveiro`, and what the allowance covers is what runs under
+        // the program that started it.
+        let allowed = request.process.as_ref().map(|process| {
+            match (&request.action, process.ancestors.first()) {
+                (Action::Reveal, Some(parent)) => parent,
+                _ => &process.name,
+            }
+        });
+        match allowed {
+            Some(name) => {
+                tr!("Allow {program} for {span}", program = program_name(name), span = span)
             }
             None => tr!("Allow for {span}", span = span),
         }
@@ -5411,6 +5415,19 @@ mod tests {
 
         request.process = None;
         assert_eq!(describe(&request).burst_label.as_deref(), Some("Allow for 30 s"));
+    }
+
+    /// A field is read by `chaveiro`; what the allowance covers runs under its parent.
+    #[test]
+    fn the_burst_button_of_a_field_names_the_program_that_runs_chaveiro() {
+        let mut request = login_request();
+        request.action = Action::Reveal;
+        request.subject = Subject::VaultField { item: "GitHub".into(), field: "password".into() };
+        request.burst_seconds = Some(30);
+        let process = request.process.as_mut().unwrap();
+        process.name = "chaveiro".into();
+        process.ancestors = vec!["deploy.sh".into(), "bash".into()];
+        assert_eq!(describe(&request).burst_label.as_deref(), Some("Allow deploy.sh for 30 s"));
     }
 
     /// The burst button says it uses Windows Hello only in the dialog of a key whose vault
