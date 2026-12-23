@@ -77,6 +77,9 @@ pub struct AgentConfig {
     /// Lets screenshots and screen sharing capture the dialog and the window. Off, they
     /// are left out of every capture where the system allows it (Windows and macOS).
     pub allow_screen_capture: bool,
+    /// Also serves the pipe OpenSSH's agent has, `\\.\pipe\openssh-ssh-agent`, for the
+    /// Windows programs that look for no other. Nothing on other systems.
+    pub openssh_pipe: bool,
 }
 
 impl AgentConfig {
@@ -95,6 +98,7 @@ impl Default for AgentConfig {
             prompter: None,
             language: None,
             allow_screen_capture: false,
+            openssh_pipe: false,
         }
     }
 }
@@ -605,6 +609,7 @@ struct RawAgent {
     prompter: Option<String>,
     language: Option<String>,
     allow_screen_capture: Option<bool>,
+    openssh_pipe: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -768,6 +773,7 @@ fn validate_agent(raw: RawAgent, problems: &mut Problems) -> AgentConfig {
         }
     }
     agent.allow_screen_capture = raw.allow_screen_capture.unwrap_or(false);
+    agent.openssh_pipe = raw.openssh_pipe.unwrap_or(false);
     agent
 }
 
@@ -3038,6 +3044,18 @@ prompt = "tty"
         assert!(
             "[agent]\nallow_screen_capture = \"yes\"\n".parse::<Config>().is_err(),
             "(allow_screen_capture = \"yes\"): expected a boolean to be required"
+        );
+    }
+
+    #[test]
+    fn the_openssh_pipe_is_off_unless_asked_for() {
+        let default: Config = "".parse().unwrap();
+        assert!(!default.agent.openssh_pipe, "(no openssh_pipe): expected it off");
+        let set: Config = "[agent]\nopenssh_pipe = true\n".parse().unwrap();
+        assert!(set.agent.openssh_pipe, "(openssh_pipe = true): expected it on");
+        assert!(
+            "[agent]\nopenssh_pipe = \"yes\"\n".parse::<Config>().is_err(),
+            "(openssh_pipe = \"yes\"): expected a boolean to be required"
         );
     }
 

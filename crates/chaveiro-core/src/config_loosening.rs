@@ -27,6 +27,10 @@
 //! | `….quick_unlock_after_restart` | it goes from `false` to `true`                     |
 //! | `….quick_unlock_login_password` | it goes from `false` to `true`: the Mac's login password then opens the vault |
 //!
+//! `agent.openssh_pipe` is not compared. It serves the same keys under the same policies and
+//! the same access list on a second name, so it asks for no less and keeps no secret
+//! longer: a program that can open that pipe can open the agent's own.
+//!
 //! A setting the file leaves out counts at its default, so removing a vault's table from
 //! the file is read as each of its settings going back to its default, and a vault added
 //! has its settings compared with the defaults besides being a loosening of its own.
@@ -590,6 +594,13 @@ mod tests {
 
     fn row(setting: &str, from: &str, to: &str, loosens: bool) -> (String, String, String, bool) {
         (setting.to_owned(), from.to_owned(), to.to_owned(), loosens)
+    }
+
+    #[test]
+    fn serving_the_openssh_pipe_too_loosens_nothing() {
+        let old: Config = "[agent]\nopenssh_pipe = false\n".parse().unwrap();
+        let new: Config = "[agent]\nopenssh_pipe = true\n".parse().unwrap();
+        assert_eq!(setting_changes(&old, &new), [], "(openssh_pipe turned on): expected none");
     }
 
     #[test]

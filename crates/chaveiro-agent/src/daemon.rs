@@ -55,6 +55,7 @@ use crate::keys::{
     KeyProblem, LoadedKeys, forwarded_host_candidates, in_configured_order, known_hosts_paths,
     load_keys_with_devices,
 };
+use crate::openssh_pipe::OpensshPipe;
 use crate::prompter::{DisplayFinder, ProcessApprover};
 use crate::server::serve;
 use crate::update_check::{self, ScheduleSource, UpdateCheckPlan};
@@ -364,6 +365,8 @@ pub(crate) struct DaemonState {
     pub(crate) executable: ExecutableWatch,
     /// The WSL listeners that connected, and the version held against theirs.
     pub(crate) wsl_listeners: Arc<WslListeners>,
+    /// The second name of the agent pipe, served when the configuration asks.
+    pub(crate) openssh: OpensshPipe,
     /// The language the dialog and the window are told to speak: `[agent] language`, or the
     /// system's. Followed from the configuration in effect, so a reload changes it for the
     /// next dialog.
@@ -948,10 +951,14 @@ impl DaemonState {
             burst: config.agent.burst,
         });
         self.hosts.set_extra_candidates(forwarded_host_candidates(&config));
+        let openssh_pipe = config.agent.openssh_pipe;
         let mut in_effect = self.config.lock().unwrap_or_else(PoisonError::into_inner);
         *in_effect = config;
         let loaded = loaded.unwrap_or_else(|| self.keys_of(&in_effect));
-        self.serve_keys(&in_effect, loaded, serving)
+        let served = self.serve_keys(&in_effect, loaded, serving);
+        // After the keys: a client of a pipe just opened finds them.
+        self.openssh.follow(openssh_pipe, &self.agent, &self.wsl_listeners);
+        served
     }
 
     /// Builds the key list again from the configuration in effect, after the vault was
@@ -1675,10 +1682,10 @@ pub struct Daemon {
 }
 
 /// A listener and the thread that accepts on it.
-struct ServedListener {
-    name: &'static str,
-    listener: Arc<Listener>,
-    thread: thread::JoinHandle<()>,
+pub(crate) struct ServedListener {
+    pub(crate) name: &'static str,
+    pub(crate) listener: Arc<Listener>,
+    pub(crate) thread: thread::JoinHandle<()>,
 }
 
 impl fmt::Debug for Daemon {
@@ -2112,6 +2119,7 @@ impl Daemon {
             stop: Mutex::new(stop),
             events,
             window,
+            openssh: OpensshPipe::new(options.paths.openssh.clone()),
             helper_guards,
             executable: executable.unwrap_or_else(ExecutableWatch::of_this_process),
             wsl_listeners: Arc::new(WslListeners::new(
@@ -2272,7 +2280,8 @@ impl Daemon {
         // has the socket to remove and the endpoint's lock to release. A daemon started
         // right after this returns would otherwise find that lock held, "already running".
         let mut threads = Vec::new();
-        for served in self.listeners {
+        let openssh = self.state.openssh.stop();
+        for served in self.listeners.into_iter().chain(openssh) {
             let listener = Arc::clone(&served.listener);
             if let Ok(closing) = thread::Builder::new()
                 .name(format!("{}-close", served.name))
@@ -3804,6 +3813,103 @@ pub(crate) mod tests {
                 )
             );
         }
+    }
+
+    #[cfg(windows)]
+    fn config_with_openssh_pipe(on: bool) -> String {
+        config_with_key("work").replace("[agent]\n", &format!("[agent]\nopenssh_pipe = {on}\n"))
+    }
+
+    /// The keys listed to a client of `endpoint`, or why it cannot be reached.
+    #[cfg(windows)]
+    fn keys_listed_on(endpoint: &Endpoint) -> io::Result<Vec<String>> {
+        let mut stream = Stream::connect(endpoint)?;
+        let mut frame = Vec::new();
+        Writer::new(&mut frame).string(&[11]);
+        stream.write_all(&frame)?;
+        let mut length = [0_u8; 4];
+        stream.read_exact(&mut length)?;
+        let mut reply = vec![0_u8; u32::from_be_bytes(length) as usize];
+        stream.read_exact(&mut reply)?;
+        Ok(listed_keys(&reply).into_iter().map(|(_, comment)| comment).collect())
+    }
+
+    #[cfg(windows)]
+    fn openssh_problem(sandbox: &Sandbox) -> Option<String> {
+        let response = sandbox.control().call(&chaveiro_proto::Request::Status).unwrap();
+        let chaveiro_proto::Response::Status(status) = response else {
+            panic!("(status): expected a status | received: {response:?}");
+        };
+        let found = status.problems.into_iter().find(|p| p.subject == "agent.openssh_pipe");
+        found.map(|problem| problem.message)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_openssh_pipe_is_served_as_the_configuration_says_at_every_load() {
+        let sandbox = Sandbox::new("openssh", &config_with_openssh_pipe(false));
+        let openssh = sandbox.options.paths.openssh.clone().unwrap();
+        assert!(
+            openssh.to_string().ends_with("-openssh-ssh-agent")
+                && openssh.to_string() != r"\\.\pipe\openssh-ssh-agent",
+            "(sandbox endpoint): expected a name of its own | received: {openssh}"
+        );
+        let daemon = Daemon::start(&sandbox.options).unwrap();
+        let off = keys_listed_on(&openssh).unwrap_err();
+        assert_eq!(off.kind(), io::ErrorKind::NotFound, "(off by default): received: {off}");
+
+        let reload = |on: bool| {
+            sandbox.write_config(&config_with_openssh_pipe(on));
+            sandbox.control().call(&chaveiro_proto::Request::Reload).unwrap()
+        };
+        reload(true);
+        let own = keys_listed_on(&sandbox.options.paths.agent).unwrap();
+        assert_eq!(keys_listed_on(&openssh).unwrap(), own, "(keys on the second name)");
+        assert!(!own.is_empty());
+        assert_eq!(openssh_problem(&sandbox), None);
+
+        reload(false);
+        let gone = keys_listed_on(&openssh).unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound, "(turned off): received: {gone}");
+        assert_eq!(keys_listed_on(&sandbox.options.paths.agent).unwrap(), own);
+
+        reload(true);
+        daemon.stopper().stop(StopReason::Requested);
+        let _ = daemon.wait();
+        // The name is free again: another listener takes it.
+        Listener::bind(&openssh).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_openssh_pipe_another_program_holds_is_a_problem_until_a_reload_finds_it_free() {
+        let sandbox = Sandbox::new("openssh-held", &config_with_openssh_pipe(true));
+        let openssh = sandbox.options.paths.openssh.clone().unwrap();
+        let holder = Listener::bind(&openssh).unwrap();
+
+        let _daemon = Daemon::start(&sandbox.options).unwrap();
+
+        assert!(!keys_listed_on(&sandbox.options.paths.agent).unwrap().is_empty());
+        let problem = openssh_problem(&sandbox).unwrap();
+        let held = format!("(PID {})", std::process::id());
+        assert!(
+            problem.contains("expected it to be free | received: held by ")
+                && problem.contains(&held),
+            "(problem): expected the holder named | received: {problem}"
+        );
+        let reload = || sandbox.control().call(&chaveiro_proto::Request::Reload).unwrap();
+        let chaveiro_proto::Response::Reloaded { problems, .. } = reload() else {
+            panic!("(reload): expected it to load");
+        };
+        assert!(
+            problems.iter().any(|p| p.subject == "agent.openssh_pipe"),
+            "(reload problems): expected the pipe | received: {problems:?}"
+        );
+
+        drop(holder);
+        reload();
+        assert_eq!(openssh_problem(&sandbox), None);
+        assert!(!keys_listed_on(&openssh).unwrap().is_empty());
     }
 
     #[test]

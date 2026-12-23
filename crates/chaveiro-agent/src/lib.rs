@@ -47,6 +47,7 @@ pub mod hardening;
 pub mod helpers;
 pub mod keys;
 pub mod machine_notes;
+mod openssh_pipe;
 mod policy_edit;
 pub mod prompter;
 mod reload_approval;

@@ -597,6 +597,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
     let baseline = state.baseline.report();
     let mut key_problems = state.problems();
     key_problems.extend(baseline.problem);
+    key_problems.extend(state.openssh.problem());
     DaemonStatus {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         pid: std::process::id(),

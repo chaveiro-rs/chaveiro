@@ -500,6 +500,16 @@ Some copies remain out of reach:
 
 - The sockets live in a directory only you can enter and are created for you alone. On
   Windows the pipes admit your account only and reject remote clients.
+- With [`[agent] openssh_pipe`](configuration.md#agent), off by default, the agent also
+  serves `\\.\pipe\openssh-ssh-agent` on Windows. The pipe has the same access list, and
+  its requests are judged and logged like those of the agent's own pipe. Turning it on is
+  not a [loosening](#reloading-the-configuration) and asks nothing: no key asks for less,
+  and any program that can open this pipe could already open the other. What changes is who
+  finds the agent without being told. A program that only knows OpenSSH's name can now ask
+  for signatures, a key whose `gate` is `none` signs for it, and an `ssh` with
+  `ForwardAgent` on may forward the agent to a server although you never pointed it at
+  chaveiro. Whoever creates a pipe first owns its name, so a program that started before
+  the agent can hold this one and answer in its place; `chaveiro status` then names it.
 - The agent identifies the program on the other end from the kernel (`SO_PEERCRED` and a
   pidfd on Linux, the pipe's client process on Windows) and guards against a recycled
   process id.
