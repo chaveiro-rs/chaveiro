@@ -91,6 +91,8 @@ pub enum ApiError {
         /// For the email provider: the address the code goes to, partly hidden by the
         /// server (`j***@example.com`).
         email_hint: Option<String>,
+        /// For the WebAuthn provider: what a security key is to sign.
+        security_key: Option<Box<super::SecurityKeyChallenge>>,
     },
     /// The server wants the code it just emailed to confirm this new device. Log in again
     /// with [`super::SecondFactor::NewDeviceCode`]. The official server does this;
@@ -186,7 +188,7 @@ impl fmt::Display for ApiError {
                 "(login): expected credentials the server accepts | received: a refusal \
                  (wrong email, password or API key)",
             ),
-            Self::TwoFactorRequired { providers, email_hint } => {
+            Self::TwoFactorRequired { providers, email_hint, .. } => {
                 let ids: Vec<String> =
                     providers.iter().map(|provider| provider.id().to_string()).collect();
                 write!(
@@ -287,6 +289,7 @@ mod tests {
                 ApiError::TwoFactorRequired {
                     providers: vec![TwoFactorProvider::Authenticator, TwoFactorProvider::Email],
                     email_hint: Some("j***@example.com".into()),
+                    security_key: None,
                 },
                 "(login): expected a second factor | received: a request for one of providers [0, 1] (email code goes to j***@example.com)",
             ),

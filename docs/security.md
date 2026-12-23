@@ -2526,6 +2526,11 @@ What it does not cover:
   - A program running as you can run the same sign-in and use the session your browser
     holds at the provider. It gets tokens, not the master password.
   - The code and the tokens reach no log and no audit record.
+- A security key as the second step signs a WebAuthn challenge of the server. A browser
+  vouches for the origin in what the key signs; here chaveiro does, and it names the web
+  vault of the server in the configuration. It refuses a challenge whose relying party is not
+  that server's host, so a server cannot get a signature that another site would take. The
+  dialog names the relying party before the key is asked, and the key has to be touched.
 - A [personal API key](command-line.md#logging-in-with-a-personal-api-key) is kept in the
   same place as the tokens, so the agent can open a new session when the old one ends.
   It is typed into `chaveiro` or piped to it, never a command argument, and crosses the

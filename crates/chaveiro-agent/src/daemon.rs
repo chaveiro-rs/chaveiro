@@ -1183,6 +1183,11 @@ impl DaemonState {
         enclave_of(self.enclave_replacement.as_ref())
     }
 
+    /// What signs with a security key on this machine.
+    pub(crate) fn security_key_authenticator(&self) -> Result<Arc<dyn Authenticator>, String> {
+        authenticator_of(self.authenticator_replacement.as_ref())
+    }
+
     /// The keys `config` names and the ones the vault holds, as they stand now, without
     /// serving them.
     pub(crate) fn keys_of(&self, config: &Config) -> LoadedKeys {

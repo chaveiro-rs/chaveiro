@@ -668,6 +668,16 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         },
         _ => Vec::new(),
     };
+    if let Some(CodeSource::SecurityKey { relying_party }) = &request.code_source {
+        facts.push(Fact {
+            label: tr!("Security key"),
+            value: tr!(
+                "after Log in, touch it: it signs in to {relying_party}",
+                relying_party = relying_party
+            ),
+            caution: false,
+        });
+    }
     // Beside several vaults the daemon names the one meant: first, since the rest of the
     // dialog is about something in it.
     if let Some(vault) = &request.vault {
@@ -2763,7 +2773,8 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             Some(CodeSource::Email { address: None }) => tr!("Code sent to your email").to_owned(),
             Some(CodeSource::NewDevice) => tr!("Code from the email about a new device").to_owned(),
             Some(CodeSource::YubiKey) => tr!("Touch your YubiKey to type its code").to_owned(),
-            None => tr!("Code").to_owned(),
+            // Asked with a button, never with a field.
+            Some(CodeSource::SecurityKey { .. }) | None => tr!("Code").to_owned(),
         }),
     }
 }
@@ -3456,6 +3467,18 @@ mod tests {
             assert!(view.secret_shown, "(code): expected it shown as it is typed");
             assert_eq!(view.headline, "Log in to vault.example.com?");
         }
+    }
+
+    #[test]
+    fn a_security_key_login_says_to_touch_the_key_and_names_the_relying_party() {
+        let source = CodeSource::SecurityKey { relying_party: "vault.example.com".into() };
+
+        let view = describe(&vault_login_request(Ask::Confirm, Some(source)));
+
+        assert_eq!(view.approve_label, "Log in");
+        assert_eq!(view.secret_label, None);
+        let fact = view.facts.iter().find(|fact| fact.label == "Security key").unwrap();
+        assert_eq!(fact.value, "after Log in, touch it: it signs in to vault.example.com");
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub struct AssertionCall {
     pub client_data: Vec<u8>,
     /// The credential ID: the key handle of the `id_*_sk` file.
     pub credential_id: Vec<u8>,
+    /// Other credentials that do as well: the device signs with whichever it holds.
+    pub more_credential_ids: Vec<Vec<u8>>,
     /// Whether the PIN or biometric check is required, rather than discouraged.
     pub user_verification: bool,
     /// How long Windows waits for the touch.
@@ -57,6 +59,8 @@ pub struct RawAssertion {
     pub authenticator_data: Vec<u8>,
     /// The device's signature: 64 bytes for Ed25519, DER for ECDSA.
     pub signature: Vec<u8>,
+    /// The id of the credential that signed.
+    pub credential_id: Vec<u8>,
 }
 
 /// Names one request in flight, so that another thread can cancel it. A Windows GUID.
@@ -198,6 +202,7 @@ mod tests {
     #[test]
     fn a_call_shows_its_lengths_and_never_its_data_or_handle() {
         let call = AssertionCall {
+            more_credential_ids: Vec::new(),
             rp_id: "ssh:".into(),
             client_data: b"the data a client asked to sign".to_vec(),
             credential_id: b"a key handle".to_vec(),

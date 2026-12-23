@@ -36,6 +36,7 @@ pub use chaveiro_vault::account::{
     QuickUnlockLimits, QuickUnlockStatus,
 };
 pub use chaveiro_vault::api::ApiKey;
+pub use chaveiro_vault::api::SecurityKeyChallenge;
 pub use chaveiro_vault::model::{CardItem, IdentityItem, LoginItem, NoteItem, SshKeyItem};
 use chaveiro_vault::model::{FieldSummary, ItemType, SecretField, UriMatch};
 use zeroize::Zeroizing;
@@ -844,6 +845,9 @@ pub enum CodeRequest {
     NewDevice,
     /// The one-time password a YubiKey types when touched.
     YubiKey,
+    /// A security key's signature over the server's challenge. The code of the answer is
+    /// [`SecurityKeyChallenge::answer`].
+    SecurityKey(Box<SecurityKeyChallenge>),
 }
 
 /// A code the user typed for a [`CodeRequest`].
@@ -4228,6 +4232,13 @@ pub(crate) mod tests {
         fn check_code(&self, code: Option<&LoginCode>) -> Result<(), LoginError> {
             match (&self.second_step, code) {
                 (Some(request), None) => Err(LoginError::CodeRequired(request.clone())),
+                // A security key's answer is a signature, not a code to compare.
+                (Some(request @ CodeRequest::SecurityKey(_)), Some(code))
+                    if code.request != *request || !code.code.contains("\"signature\"") =>
+                {
+                    Err(LoginError::WrongCode)
+                }
+                (Some(CodeRequest::SecurityKey(_)), Some(_)) => Ok(()),
                 (Some(request), Some(code))
                     if code.request != *request || code.code != LOGIN_CODE =>
                 {

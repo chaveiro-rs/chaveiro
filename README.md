@@ -183,8 +183,9 @@ is written and tested against fakes and a test certificate, and has not run on a
 has only run on CI runners so far, not on a Mac in daily use.
 
 The vault client is tested against Vaultwarden. Logins use the master password, with an
-authenticator code, an emailed code or a YubiKey one-time password as the second step. The
-YubiKey step has not been tried with a real key.
+authenticator code, an emailed code, a YubiKey one-time password or a security key (WebAuthn)
+as the second step. Neither the YubiKey nor the security key step has been tried with a real
+key.
 
 On Windows, `ssh` is the one that ships with the system (OpenSSH for Windows). Git for
 Windows brings its own, which cannot reach an agent on a named pipe; `chaveiro ssh setup`

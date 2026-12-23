@@ -97,6 +97,7 @@ fn call_for(request: &AssertionRequest<'_>) -> AssertionCall {
         // Windows hashes this with SHA-256 into the client data hash, as OpenSSH does.
         client_data: request.client_data.to_vec(),
         credential_id: request.key_handle.to_vec(),
+        more_credential_ids: Vec::new(),
         user_verification: request.user_verification,
         timeout: request.timeout,
     }
@@ -123,6 +124,34 @@ impl Authenticator for WebAuthnAuthenticator {
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Assertion, AuthenticatorError> {
+        self.ask_service(call_for(request), cancelled).map(assertion_from)
+    }
+
+    // One call with all of them: Windows shows one prompt, for whichever key is at hand.
+    fn get_assertion_of_any(
+        &self,
+        request: &AssertionRequest<'_>,
+        others: &[Vec<u8>],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<u8>, Assertion), AuthenticatorError> {
+        let call = AssertionCall { more_credential_ids: others.to_vec(), ..call_for(request) };
+        let raw = self.ask_service(call, cancelled)?;
+        let signed_with = if raw.credential_id.is_empty() && others.is_empty() {
+            request.key_handle.to_vec()
+        } else {
+            raw.credential_id.clone()
+        };
+        Ok((signed_with, assertion_from(raw)))
+    }
+}
+
+impl WebAuthnAuthenticator {
+    /// Makes `call` on the service, watching the client and the clock.
+    fn ask_service(
+        &self,
+        call: AssertionCall,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<RawAssertion, AuthenticatorError> {
         // A cancel can only end a call the service has begun: one sent before that is lost,
         // and the prompt would stay up for nobody. A client already gone starts nothing.
         if cancelled() {
@@ -133,7 +162,7 @@ impl Authenticator for WebAuthnAuthenticator {
         let Some(open) = OpenRequest::take(&self.in_flight) else {
             return Err(OpenRequest::refusal());
         };
-        let call = call_for(request);
+        let timeout = call.timeout;
         let id = self.api.new_cancellation_id().map_err(|failure| error_for(&failure))?;
         let (sender, receiver) = mpsc::channel();
         let worker_api = Arc::clone(&self.api);
@@ -169,10 +198,10 @@ impl Authenticator for WebAuthnAuthenticator {
             })?;
 
         let started = Instant::now();
-        let deadline = request.timeout + self.timeout_grace;
+        let deadline = timeout + self.timeout_grace;
         loop {
             match receiver.recv_timeout(self.poll) {
-                Ok(Ok(raw)) => return Ok(assertion_from(raw)),
+                Ok(Ok(raw)) => return Ok(raw),
                 Ok(Err(failure)) => return Err(error_for(&failure)),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(AuthenticatorError::Failed(
@@ -408,12 +437,35 @@ mod tests {
                     panic!("(scripted device): expected a signature | {error:?}")
                 });
             Ok(RawAssertion {
+                credential_id: Vec::new(),
                 authenticator_data: assertion.authenticator_data,
                 signature: assertion.signature,
             })
         }
 
         fn cancel(&self, _cancellation: &CancellationId) {}
+    }
+
+    #[test]
+    fn several_credentials_go_to_the_service_in_one_call_and_the_signer_is_named() {
+        let api = ScriptedWebAuthn::new();
+        api.next(Script::Answers(Ok(RawAssertion {
+            authenticator_data: vec![1],
+            signature: vec![2],
+            credential_id: b"second".to_vec(),
+        })));
+        let others = [b"second".to_vec()];
+
+        let (signed_with, assertion) = quick(&api)
+            .get_assertion_of_any(&request(b"first", b"data", false), &others, &|| false)
+            .unwrap();
+
+        assert_eq!(signed_with, b"second");
+        assert_eq!(assertion.signature, [2]);
+        let calls = api.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "(calls): received: {calls:?}");
+        assert_eq!(calls[0].credential_id, b"first");
+        assert_eq!(calls[0].more_credential_ids, others);
     }
 
     fn request<'a>(
@@ -477,7 +529,11 @@ mod tests {
     }
 
     fn raw() -> RawAssertion {
-        RawAssertion { authenticator_data: vec![1, 2, 3], signature: vec![4, 5, 6] }
+        RawAssertion {
+            authenticator_data: vec![1, 2, 3],
+            signature: vec![4, 5, 6],
+            credential_id: Vec::new(),
+        }
     }
 
     #[test]
@@ -499,6 +555,7 @@ mod tests {
         assert_eq!(
             *calls,
             [AssertionCall {
+                more_credential_ids: Vec::new(),
                 rp_id: "ssh:".into(),
                 // Raw, not hashed: Windows hashes it, so the device signs OpenSSH's hash.
                 client_data: b"data to sign".to_vec(),
