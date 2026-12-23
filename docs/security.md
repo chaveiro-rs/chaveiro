@@ -1929,7 +1929,9 @@ the item chose that address, whoever shares it with you included, so it opens on
 
 No shell reads it. Windows gets it as the file of `ShellExecute`'s `open` verb, Linux as an
 argument of the desktop portal or, without one, of `xdg-open`, and macOS as an argument of
-`open`. Opening an address asks the agent nothing and sends no secret.
+`open`. `xdg-open` is taken from `/usr/bin`, `/bin`, `/usr/local/bin` or the system profile of
+NixOS or Guix System, never from a `PATH`: the agent starts its window without one, as it names
+where programs come from. Opening an address asks the agent nothing and sends no secret.
 
 ## Editing a policy
 
