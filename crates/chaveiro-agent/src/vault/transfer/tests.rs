@@ -7,12 +7,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chaveiro_kdbx::CompositeKey;
-use chaveiro_kdbx::test_support::{Kdbx4Writer, TestGroup, database_xml};
+use chaveiro_kdbx::test_support::{Kdbx4Writer, TestEntry, TestField, TestGroup, database_xml};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ImportLoss, Request, Response, VaultImportColumn, VaultImportFormat, VaultImportReport,
+    Request, Response, TransferLoss, VaultExportFormat, VaultExportReport, VaultImportColumn,
+    VaultImportFormat, VaultImportReport,
 };
 use chaveiro_ssh::agent::Requester;
+use zeroize::Zeroizing;
 
 use crate::control::Caller;
 use crate::daemon::tests::Sandbox;
@@ -20,7 +22,7 @@ use crate::daemon::{Daemon, Replacements};
 use crate::test_support::freed_memory::unwiped_copies_freed;
 use crate::test_support::{DialogAnswer, ScratchDirectory, ScriptedDialog, client_caller};
 use crate::vault::keepass::{Backups, KeePassAccount, KeePassLocation};
-use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
+use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
 use crate::vault::{EditableItem, VaultAccount, VaultWriting};
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -143,7 +145,7 @@ fn error(response: Response) -> String {
     }
 }
 
-fn left(report: &VaultImportReport, what: ImportLoss) -> u32 {
+fn left(report: &VaultImportReport, what: TransferLoss) -> u32 {
     report.left_out.iter().find(|left| left.what == what).map_or(0, |left| left.count)
 }
 
@@ -158,7 +160,7 @@ fn a_csv_file_lands_in_a_keepass_database_once_however_often_it_is_imported() {
     assert!(first.imported, "(first run): expected it written | received: {first:?}");
     assert_eq!((first.counts.logins, first.counts.new_folders), (3, 1));
     assert_eq!(first.folders, ["Work/Mail"]);
-    assert_eq!(left(&first, ImportLoss::Favorite), 1);
+    assert_eq!(left(&first, TransferLoss::Favorite), 1);
     assert!(!second.imported, "(second run): expected nothing written | received: {second:?}");
     assert_eq!(second.counts.duplicates, 3);
     assert_eq!(second.counts.logins, 0);
@@ -330,7 +332,7 @@ fn an_account_is_sent_every_item_in_one_write_with_a_master_password_for_ssh_key
     let imported = importing.import(&file, VaultImportFormat::BitwardenJson);
 
     assert!(imported.imported, "{imported:?}");
-    assert_eq!(left(&imported, ImportLoss::Refused), 1);
+    assert_eq!(left(&imported, TransferLoss::Refused), 1);
     assert_eq!(server.writes(), ["import Mail, Key"]);
     let shown = importing.shown();
     assert_eq!(shown[0].ask, prompt::Ask::MasterPassword, "(an SSH key among the items)");
@@ -369,4 +371,267 @@ fn a_file_that_cannot_be_imported_is_refused_before_anything_is_asked() {
     assert!(too_big.contains("expected at most 10485760 bytes"), "{too_big}");
     assert!(no_column.contains("expected a column with that header"), "{no_column}");
     assert!(importing.shown().is_empty());
+}
+
+const EVERYTHING: &str = r#"{"encrypted":false,
+  "folders":[{"id":"a","name":"Work/Mail"}],
+  "items":[
+    {"type":1,"name":"Mail","folderId":"a","notes":"main box",
+     "login":{"username":"ana","password":"correct horse battery staple",
+              "totp":"JBSWY3DPEHPK3PXP","uris":[{"uri":"https://mail.example"}]},
+     "fields":[{"name":"pin","value":"4729","type":1},{"name":"host","value":"mx","type":0}]},
+    {"type":2,"name":"Wifi","notes":"the key is under the mat"},
+    {"type":3,"name":"Visa","card":{"cardholderName":"Ana","brand":"Visa",
+     "number":"4111111111111111","expMonth":"4","expYear":"2031","code":"123"}},
+    {"type":4,"name":"Ana","identity":{"firstName":"Ana","ssn":"078-05-1120"}}
+  ]}"#;
+
+fn export_request(file: &Path, format: VaultExportFormat, unencrypted: bool) -> Request {
+    Request::VaultExport { file: file.to_string_lossy().into_owned(), format, unencrypted }
+}
+
+fn exported(response: Response) -> VaultExportReport {
+    match response {
+        Response::VaultExport(report) => report,
+        other => panic!("(vault export): expected a report | received: {other:?}"),
+    }
+}
+
+/// Every item of the database at `path` with its content and folder, sorted by name.
+fn contents_of(path: &Path) -> Vec<(String, Option<String>, EditableItem)> {
+    let mut account = account_over(path);
+    account.unlock(MASTER_PASSWORD).unwrap();
+    let mut contents: Vec<_> = account
+        .items()
+        .unwrap()
+        .into_iter()
+        .map(|item| {
+            let mut content = account.editable_item(&item.id).unwrap();
+            content.set_folder_id(None);
+            (item.name, item.folder, content)
+        })
+        .collect();
+    contents.sort_by(|a, b| a.0.cmp(&b.0));
+    contents
+}
+
+/// A KeePass vault holding [`EVERYTHING`], whose dialog then answers `answers`.
+fn holding_everything(
+    label: &str,
+    answers: &[DialogAnswer],
+) -> (Importing, PathBuf, ScratchDirectory) {
+    let mut script = vec![DialogAnswer::Approve];
+    script.extend_from_slice(answers);
+    let (vault, path, files) = Importing::keepass(label, &script);
+    let file = vault.file("everything.json", EVERYTHING);
+    assert!(vault.import(&file, VaultImportFormat::BitwardenJson).imported);
+    (vault, path, files)
+}
+
+#[test]
+fn a_protected_export_imports_into_an_empty_vault_as_it_was() {
+    let (source, source_path, _source_files) = holding_everything(
+        "export-source",
+        &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Secret("file password")],
+    );
+    let (target, target_path, _target_files) = Importing::keepass(
+        "export-target",
+        &[DialogAnswer::Secret("file password"), DialogAnswer::Approve],
+    );
+    let out = source.scratch.path().join("out.json");
+
+    let report =
+        exported(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, false)));
+    let imported = target.import(&out.to_string_lossy(), VaultImportFormat::BitwardenJson);
+
+    assert_eq!(
+        (report.counts.logins, report.counts.notes, report.counts.cards),
+        (1, 1, 1),
+        "{report:?}"
+    );
+    assert!(imported.imported && imported.counts.items() == 4, "{imported:?}");
+    let written = fs::read_to_string(&out).unwrap();
+    assert!(
+        written.contains("\"passwordProtected\":true") && !written.contains(PASSWORD),
+        "(file): expected it encrypted | received: {written}"
+    );
+    let shown = source.shown();
+    let asked: Vec<_> = shown.iter().skip(1).map(|request| request.ask).collect();
+    assert_eq!(asked, [prompt::Ask::MasterPassword, prompt::Ask::NewPassword]);
+    let audit = source.audit();
+    assert!(
+        audit.contains("\"export\"") && !audit.contains(PASSWORD),
+        "(audit log): expected an export and no value | received: {audit}"
+    );
+    drop((source, target));
+    assert_eq!(contents_of(&target_path), contents_of(&source_path));
+}
+
+#[test]
+fn an_export_to_a_new_keepass_database_holds_every_item() {
+    let (source, source_path, files) = holding_everything(
+        "export-keepass",
+        &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    // Beside the database, which outlives the daemon.
+    let out = files.path().join("out.kdbx");
+
+    let report = exported(source.call(&export_request(&out, VaultExportFormat::Keepass, false)));
+
+    assert_eq!(report.counts.items(), 4, "{report:?}");
+    drop(source);
+    assert_eq!(contents_of(&out), contents_of(&source_path));
+}
+
+#[test]
+fn an_unencrypted_export_is_plain_and_the_dialog_says_so() {
+    let (source, _path, _files) =
+        holding_everything("export-plain", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let out = source.scratch.path().join("out.json");
+
+    exported(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert!(fs::read_to_string(&out).unwrap().contains(PASSWORD));
+    let shown = source.shown();
+    assert!(
+        matches!(
+            shown.last().unwrap().action,
+            prompt::Action::ExportItems { unencrypted: true, .. }
+        ),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn an_export_refuses_a_taken_path_before_asking_and_writes_nothing_when_denied() {
+    let (source, _path, _files) = holding_everything("export-refused", &[DialogAnswer::Deny]);
+    let taken = source.scratch.path().join("taken.json");
+    fs::write(&taken, "mine").unwrap();
+    let out = source.scratch.path().join("out.json");
+
+    let existing =
+        error(source.call(&export_request(&taken, VaultExportFormat::BitwardenJson, false)));
+    let asked_for_a_taken_path = source.shown().len();
+    let plain_keepass = error(source.call(&export_request(&out, VaultExportFormat::Keepass, true)));
+    let denied = error(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, false)));
+
+    assert!(existing.contains("an export replaces none"), "{existing}");
+    // The one dialog of the import that filled the vault.
+    assert_eq!(asked_for_a_taken_path, 1);
+    assert!(plain_keepass.contains("always encrypted"), "{plain_keepass}");
+    assert!(denied.contains("vault export"), "{denied}");
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "mine");
+    assert!(!out.exists(), "(denied export): expected no file");
+}
+
+#[test]
+fn organization_items_stay_out_of_an_export() {
+    let organizations = chaveiro_vault::model::LoginItem {
+        name: "Shared".into(),
+        password: Some(Zeroizing::new("hidden-from-me".into())),
+        notes: None,
+        username: None,
+        totp: None,
+        uris: Vec::new(),
+        fields: Vec::new(),
+        favorite: false,
+        folder_id: None,
+    };
+    let account = FakeVaultAccount::locked()
+        .with_content(
+            "own",
+            &EditableItem::Login(chaveiro_vault::model::LoginItem {
+                name: "Own".into(),
+                ..organizations.clone()
+            }),
+        )
+        .with_content("shared", &EditableItem::Login(organizations))
+        .with_organization("shared");
+    let exporting = Importing::start(
+        "export-organization",
+        "[vaults.main]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n\
+         cli_gate = \"none\"\n",
+        Box::new(account),
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    let out = exporting.scratch.path().join("out.json");
+
+    let report =
+        exported(exporting.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert_eq!(report.counts.logins, 1, "{report:?}");
+    assert_eq!(report.left_out[0].what, TransferLoss::OrganizationItem);
+    assert_eq!(report.left_out[0].names, ["Shared"]);
+    assert!(!fs::read_to_string(&out).unwrap().contains("Shared"));
+    // A gate that asks nothing for a write still asks for the master password here.
+    assert_eq!(exporting.shown()[0].ask, prompt::Ask::MasterPassword);
+}
+
+#[test]
+fn an_ssh_key_leaves_in_an_export_and_comes_back() {
+    let key = fixture("id_ed25519_plain");
+    let export = serde_json::json!({"encrypted": false, "items": [{
+        "type": 5, "name": "Deploy", "sshKey": {
+            "privateKey": key, "publicKey": "", "keyFingerprint": ""
+        }
+    }]});
+    let (vault, _path, _files) = Importing::keepass(
+        "export-ssh",
+        &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    let file = vault.file("key.json", &export.to_string());
+    assert!(vault.import(&file, VaultImportFormat::BitwardenJson).imported);
+    let out = vault.scratch.path().join("out.json");
+
+    let report =
+        exported(vault.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert_eq!(report.counts.ssh_keys, 1, "{report:?}");
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let ssh = &written["items"][0]["sshKey"];
+    assert!(
+        ssh["privateKey"].as_str().unwrap().starts_with("-----BEGIN OPENSSH PRIVATE KEY")
+            && ssh["keyFingerprint"].as_str().unwrap().starts_with("SHA256:"),
+        "{ssh}"
+    );
+}
+
+#[test]
+fn an_export_reports_the_history_and_passkeys_a_file_does_not_get() {
+    let (vault, path, _files) =
+        Importing::keepass("export-losses", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    drop(vault);
+    let writer = Kdbx4Writer::new();
+    let mut entry = TestEntry::login(7, "GitHub", "octo", PASSWORD);
+    entry.fields.push(TestField {
+        key: "KPEX_PASSKEY_USERNAME".into(),
+        value: "octo".into(),
+        protected: false,
+    });
+    entry.history.push(TestEntry::login(7, "GitHub", "octo", "an older one"));
+    let root =
+        TestGroup { uuid: [1; 16], name: "Root".into(), entries: vec![entry], groups: Vec::new() };
+    let xml = database_xml("Imported", None, &root, &mut writer.protector());
+    let key = CompositeKey::new(Some(MASTER_PASSWORD), None).unwrap();
+    fs::write(&path, writer.write(&key, &xml)).unwrap();
+    let config = format!(
+        "[vaults.main]\nkind = \"keepass\"\npath = \"{}\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n",
+        path.to_string_lossy().replace('\\', "/")
+    );
+    let exporting = Importing::start(
+        "export-losses-again",
+        &config,
+        Box::new(account_over(&path)),
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    let out = exporting.scratch.path().join("out.json");
+
+    let report =
+        exported(exporting.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    let left: Vec<TransferLoss> = report.left_out.iter().map(|left| left.what).collect();
+    assert_eq!(left, [TransferLoss::Passkeys, TransferLoss::PasswordHistory], "{report:?}");
+    assert!(!fs::read_to_string(&out).unwrap().contains("an older one"));
 }

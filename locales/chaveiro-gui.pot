@@ -3099,6 +3099,10 @@ msgid "Import {item}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Export to {item}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Create the database {item}"
 msgstr ""
 

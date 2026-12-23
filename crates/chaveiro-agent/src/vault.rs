@@ -1691,6 +1691,13 @@ pub trait VaultWriting {
     /// so it refuses or names it before the user approves. Needs an unlocked vault.
     fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError>;
 
+    /// The attachments, passkeys, earlier versions and re-prompt of each of `item_ids`, in
+    /// that order: what an export reports. A source that reads its file for
+    /// [`VaultWriting::item_extras`] reads it once here.
+    fn extras_of(&self, item_ids: &[&str]) -> Result<Vec<ItemExtras>, VaultError> {
+        item_ids.iter().map(|id| self.item_extras(id)).collect()
+    }
+
     /// Refuses, without writing anything, a create or an update this vault would refuse or
     /// would store less of than it was given: what a move or a merge checks before the user
     /// is asked. The default takes everything, for a vault that stores every part of an
@@ -3431,6 +3438,16 @@ impl VaultService {
         writing(self.account().as_mut())
             .map_err(|error| VaultError::Unavailable(error.to_string()))?
             .item_extras(item_id)
+    }
+
+    /// What each of `item_ids` holds beyond its content, as [`VaultWriting::extras_of`].
+    ///
+    /// # Errors
+    /// A vault that is not written, and the source's own errors.
+    pub(crate) fn extras_of(&self, item_ids: &[&str]) -> Result<Vec<ItemExtras>, VaultError> {
+        writing(self.account().as_mut())
+            .map_err(|error| VaultError::Unavailable(error.to_string()))?
+            .extras_of(item_ids)
     }
 
     /// Refuses a create of `write` this vault would refuse or store less of, as
@@ -5289,6 +5306,14 @@ pub(crate) mod tests {
         /// Adds item `id` holding `content`, a secure note, card or identity.
         pub(crate) fn with_content(mut self, id: &str, content: &EditableItem) -> Self {
             self.other_items.push(fake_item(id, content));
+            self
+        }
+
+        /// Gives item `id`, added before and not an SSH key, to an organization.
+        pub(crate) fn with_organization(mut self, id: &str) -> Self {
+            for kept in self.other_items.iter_mut().filter(|kept| kept.item.id == id) {
+                kept.item.organization_id = Some("acme".to_owned());
+            }
             self
         }
 

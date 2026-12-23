@@ -6,7 +6,7 @@
 //! it, or from the column with one of the usual headers. An error names a row and a field,
 //! never what a cell holds: a file with no header row would otherwise show a password.
 
-use chaveiro_proto::{ImportLoss, VaultImportColumn};
+use chaveiro_proto::{TransferLoss, VaultImportColumn};
 use zeroize::Zeroizing;
 
 use super::{ImportedItem, ItemContent, ParsedFile, ParsedItem};
@@ -172,7 +172,7 @@ pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedF
             Some("login") => false,
             None => !login,
             Some(_) => {
-                parsed.skipped.push((name, ImportLoss::UnsupportedType));
+                parsed.skipped.push((name, TransferLoss::UnsupportedType));
                 continue;
             }
         };
@@ -272,7 +272,7 @@ mod tests {
         let parsed = parse("name,notes,type\nWiFi,door code,\nOther,x,card\n", &[]).unwrap();
 
         assert!(matches!(parsed.items[0].item.content, ItemContent::Item(EditableItem::Note(_))));
-        assert_eq!(parsed.skipped, [("Other".to_owned(), ImportLoss::UnsupportedType)]);
+        assert_eq!(parsed.skipped, [("Other".to_owned(), TransferLoss::UnsupportedType)]);
     }
 
     /// A file without a header row must not have its first row, a credential, printed.

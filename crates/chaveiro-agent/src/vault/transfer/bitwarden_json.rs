@@ -7,13 +7,14 @@
 //! is not read. A parse error names a line and a column and never what is there: the
 //! file is all secrets.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use chaveiro_proto::ImportLoss;
+use chaveiro_prompt_proto::wiped_line;
+use chaveiro_proto::TransferLoss;
 use chaveiro_vault::crypto::export_file::{ExportFileError, open_export};
 use chaveiro_vault::crypto::kdf::Kdf;
-use chaveiro_vault::model::{CustomField, CustomValue, LoginUri, UriMatch};
-use serde::{Deserialize, Deserializer};
+use chaveiro_vault::model::{CustomField, CustomValue, ItemType, LoginUri, UriMatch};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -255,7 +256,7 @@ fn plain(text: &str) -> Result<ParsedFile, String> {
     for item in export.items {
         let name = item.name.clone().unwrap_or_default();
         if item.deleted_date.is_some() {
-            parsed.skipped.push((name, ImportLoss::Trashed));
+            parsed.skipped.push((name, TransferLoss::Trashed));
             continue;
         }
         let mut losses = Vec::new();
@@ -264,17 +265,17 @@ fn plain(text: &str) -> Result<ParsedFile, String> {
                 losses.push(what);
             }
         };
-        lost(!item.attachments.is_empty(), ImportLoss::Attachments);
-        lost(!item.password_history.is_empty(), ImportLoss::PasswordHistory);
-        lost(item.organization_id.is_some(), ImportLoss::Organization);
+        lost(!item.attachments.is_empty(), TransferLoss::Attachments);
+        lost(!item.password_history.is_empty(), TransferLoss::PasswordHistory);
+        lost(item.organization_id.is_some(), TransferLoss::Organization);
         lost(
             item.login.as_ref().is_some_and(|login| !login.fido2_credentials.is_empty()),
-            ImportLoss::Passkeys,
+            TransferLoss::Passkeys,
         );
         let folder = item.folder_id.as_ref().and_then(|id| folders.get(id)).cloned();
         let reprompt = item.reprompt.is_some_and(|reprompt| reprompt != 0);
         let Some(content) = content(item) else {
-            parsed.skipped.push((name, ImportLoss::UnsupportedType));
+            parsed.skipped.push((name, TransferLoss::UnsupportedType));
             continue;
         };
         parsed.items.push(ParsedItem { item: ImportedItem { content, folder, reprompt }, losses });
@@ -386,6 +387,209 @@ fn content(item: Item) -> Option<ItemContent> {
     Some(ItemContent::Item(editable))
 }
 
+/// The unencrypted export that holds `items`, laid out as the official clients write it,
+/// in a buffer wiped when it is dropped.
+pub(crate) fn write(items: &[ImportedItem]) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut folders: Vec<&str> = items.iter().filter_map(|item| item.folder.as_deref()).collect();
+    folders.sort_unstable();
+    folders.dedup();
+    let document = Written {
+        encrypted: false,
+        folders: folders
+            .iter()
+            .enumerate()
+            .map(|(index, name)| WrittenFolder { id: index.to_string(), name })
+            .collect(),
+        items: items
+            .iter()
+            .map(|item| {
+                written(item, |folder| {
+                    folders.binary_search(&folder).ok().map(|index| index.to_string())
+                })
+            })
+            .collect(),
+    };
+    wiped_line::serialize(&document, FIRST_EXPORT_BUFFER)
+        .map_err(|error| format!("(export): expected items that serialize | received: {error}"))
+}
+
+/// The room an export starts with; it grows without leaving copies behind.
+const FIRST_EXPORT_BUFFER: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct Written<'a> {
+    encrypted: bool,
+    folders: Vec<WrittenFolder<'a>>,
+    items: Vec<WrittenItem<'a>>,
+}
+
+#[derive(Serialize)]
+struct WrittenFolder<'a> {
+    id: String,
+    name: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrittenItem<'a> {
+    folder_id: Option<String>,
+    organization_id: Option<&'a str>,
+    collection_ids: Option<&'a str>,
+    #[serde(rename = "type")]
+    kind: i64,
+    reprompt: u8,
+    name: &'a str,
+    notes: Option<&'a str>,
+    favorite: bool,
+    fields: Vec<WrittenField<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<WrittenLogin<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secure_note: Option<WrittenNote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card: Option<WrittenCard<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<BTreeMap<&'static str, Option<&'a str>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssh_key: Option<WrittenSshKey<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrittenField<'a> {
+    name: Option<&'a str>,
+    value: Option<&'a str>,
+    #[serde(rename = "type")]
+    kind: u8,
+    linked_id: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct WrittenLogin<'a> {
+    uris: Vec<WrittenUri<'a>>,
+    username: Option<&'a str>,
+    password: Option<&'a str>,
+    totp: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct WrittenUri<'a> {
+    #[serde(rename = "match")]
+    match_type: Option<u8>,
+    uri: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct WrittenNote {
+    #[serde(rename = "type")]
+    kind: u8,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrittenCard<'a> {
+    cardholder_name: Option<&'a str>,
+    brand: Option<&'a str>,
+    number: Option<&'a str>,
+    exp_month: Option<&'a str>,
+    exp_year: Option<&'a str>,
+    code: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrittenSshKey<'a> {
+    private_key: &'a str,
+    public_key: &'a str,
+    key_fingerprint: &'a str,
+}
+
+fn text_of(value: &Option<Zeroizing<String>>) -> Option<&str> {
+    value.as_deref().map(String::as_str)
+}
+
+fn written_field(field: &CustomField) -> WrittenField<'_> {
+    let (kind, value, linked_id) = match &field.value {
+        CustomValue::Text(value) => (0, value.as_deref(), None),
+        CustomValue::Hidden(value) => (1, text_of(value), None),
+        CustomValue::Boolean(value) => {
+            (2, value.map(|value| if value { "true" } else { "false" }), None)
+        }
+        CustomValue::Linked(linked) => (3, None, *linked),
+    };
+    WrittenField { name: field.name.as_deref(), value, kind, linked_id }
+}
+
+/// One item as the file holds it.
+fn written(item: &ImportedItem, folder_id: impl Fn(&str) -> Option<String>) -> WrittenItem<'_> {
+    let mut entry = WrittenItem {
+        folder_id: item.folder.as_deref().and_then(folder_id),
+        organization_id: None,
+        collection_ids: None,
+        kind: 0,
+        reprompt: u8::from(item.reprompt),
+        name: item.content.name(),
+        notes: None,
+        favorite: false,
+        fields: Vec::new(),
+        login: None,
+        secure_note: None,
+        card: None,
+        identity: None,
+        ssh_key: None,
+    };
+    let (kind, notes, favorite, fields): (ItemType, _, _, &[CustomField]) = match &item.content {
+        ItemContent::Item(EditableItem::Login(login)) => {
+            entry.login = Some(WrittenLogin {
+                uris: login
+                    .uris
+                    .iter()
+                    .map(|uri| WrittenUri {
+                        match_type: uri.match_type.map(UriMatch::wire_number),
+                        uri: uri.uri.as_deref(),
+                    })
+                    .collect(),
+                username: login.username.as_deref(),
+                password: text_of(&login.password),
+                totp: text_of(&login.totp),
+            });
+            (ItemType::Login, &login.notes, login.favorite, &login.fields)
+        }
+        ItemContent::Item(EditableItem::Note(note) | EditableItem::SshKey(note)) => {
+            entry.secure_note = Some(WrittenNote { kind: 0 });
+            (ItemType::SecureNote, &note.notes, note.favorite, &note.fields)
+        }
+        ItemContent::Item(EditableItem::Card(card)) => {
+            entry.card = Some(WrittenCard {
+                cardholder_name: card.cardholder_name.as_deref(),
+                brand: card.brand.as_deref(),
+                number: text_of(&card.number),
+                exp_month: card.exp_month.as_deref(),
+                exp_year: card.exp_year.as_deref(),
+                code: text_of(&card.code),
+            });
+            (ItemType::Card, &card.notes, card.favorite, &card.fields)
+        }
+        ItemContent::Item(EditableItem::Identity(identity)) => {
+            entry.identity = Some(identity.wire_fields().into_iter().collect());
+            (ItemType::Identity, &identity.notes, identity.favorite, &identity.fields)
+        }
+        ItemContent::SshKey(key) => {
+            entry.ssh_key = Some(WrittenSshKey {
+                private_key: &key.private_key,
+                public_key: &key.public_key,
+                key_fingerprint: &key.fingerprint,
+            });
+            (ItemType::SshKey, &key.notes, key.favorite, &key.fields)
+        }
+    };
+    entry.kind = kind.wire_number();
+    entry.notes = text_of(notes);
+    entry.favorite = favorite;
+    entry.fields = fields.iter().map(written_field).collect();
+    entry
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,7 +630,7 @@ mod tests {
         let first = &parsed.items[0];
         assert_eq!(first.item.folder.as_deref(), Some("Work/Bank"));
         assert!(first.item.reprompt);
-        assert_eq!(first.losses, [ImportLoss::PasswordHistory, ImportLoss::Passkeys]);
+        assert_eq!(first.losses, [TransferLoss::PasswordHistory, TransferLoss::Passkeys]);
         let ItemContent::Item(EditableItem::Login(login)) = &first.item.content else {
             panic!("(item 0): expected a login | received: {:?}", first.item.content);
         };
@@ -437,8 +641,8 @@ mod tests {
         assert_eq!(
             parsed.skipped,
             [
-                ("Gone".to_owned(), ImportLoss::Trashed),
-                ("New kind".to_owned(), ImportLoss::UnsupportedType)
+                ("Gone".to_owned(), TransferLoss::Trashed),
+                ("New kind".to_owned(), TransferLoss::UnsupportedType)
             ]
         );
     }

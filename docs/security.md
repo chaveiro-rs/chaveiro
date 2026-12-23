@@ -2628,6 +2628,22 @@ What it does not cover:
   stricter ones are kept, and an error about a file never quotes its content. After you
   approve, the agent works the import out again and refuses it if the vault changed
   meanwhile.
+- `chaveiro vault export` writes the items of a vault to a new file. It is the one request
+  that takes every secret out of the vault, so it asks for the master password whatever
+  `cli_gate` says, and never offers to remember the answer. The dialog names the file, the
+  count of each kind, what stays out, and whether the file is encrypted; an unencrypted
+  one is marked with caution and starts on Deny. The password of a protected file or of
+  the new database is typed in the dialog, not given to the client. The agent reads and
+  writes: no value crosses the control channel, and its copies are wiped. The file is made
+  readable to your user alone (mode 0600, and on Windows an access list of its own rather
+  than the folder's) before a byte is written to it, and it never replaces a file. Encrypted
+  is the default; `--unencrypted` is the only way to a file in plain text. Organization
+  items are left out, as the official clients leave them out of a personal export, which
+  includes the passwords a collection marks as hidden. Items with the master password
+  re-prompt are included, since the export asked for that password. The audit log records
+  one `write` of the file's path with the purpose `export`, and never a value. What
+  protects the file afterwards is its password, and your user account: any program running
+  as you can read it.
 - `chaveiro vault move` moves an item to another vault as a new item there. The agent does
   all of it: no client holds the item's secrets on the way, and its own copies are wiped
   once written. It writes the target first and reads the new item back; only when it reads

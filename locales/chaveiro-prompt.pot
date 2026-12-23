@@ -308,6 +308,10 @@ msgid "Server key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The same password again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The new master password again"
 msgstr ""
 
@@ -404,6 +408,10 @@ msgid "Import"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Export"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Allow {program} for {span}"
 msgstr ""
 
@@ -437,6 +445,16 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Open the protected export file?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Export {count} item to a file?"
+msgid_plural "Export {count} items to a file?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Choose a password for the export file"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -806,6 +824,22 @@ msgid "Already there, left out"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "not encrypted"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "encrypted with a password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Protection"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Folders"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Not carried"
 msgstr ""
 
@@ -871,6 +905,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "SSH key settings looser than the default"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "items of an organization"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1884,6 +1922,10 @@ msgid "no expiry"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The file is not encrypted. Anyone and any program that can read it can read every password, key and card in it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Turn on quick unlock with Touch ID?"
 msgstr ""
 
@@ -1959,6 +2001,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Passphrase"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Password for the export file"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

@@ -125,6 +125,33 @@ impl VaultWriting for KeePassAccount {
         })
     }
 
+    fn extras_of(&self, item_ids: &[&str]) -> Result<Vec<ItemExtras>, VaultError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(VaultError::Unavailable(
+                "(vault items): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let editor =
+            unlocked.for_write().and_then(|read| read.open()).map_err(VaultError::Unavailable)?;
+        item_ids
+            .iter()
+            .map(|item_id| {
+                let (attachments, _) = unlocked.entries.attachments_and_tags(item_id)?;
+                let uuid = uuid_of_id(item_id)
+                    .map_err(|error| VaultError::Unavailable(error.to_string()))?;
+                let (_, entry) = unlocked.entries.typed_entry(item_id)?;
+                Ok(ItemExtras {
+                    attachments,
+                    passkeys: usize::from(
+                        entry.fields.iter().any(|field| is_passkey_string(&field.key)),
+                    ),
+                    history: editor.history_of(uuid).len(),
+                    ..ItemExtras::default()
+                })
+            })
+            .collect()
+    }
+
     /// Plans the create, or the update of an entry, as a write would, against the entries and
     /// groups as read, and refuses a URI with a match type, which an entry has no place for:
     /// the mapping keeps the address alone.
@@ -958,13 +985,52 @@ fn in_bin_folder(folder: &str) -> String {
     )
 }
 
-/// The change a write is, and the id of the item it is about.
-fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String), WriteError> {
+/// The change `write`, a create, makes, and the id of the entry it adds. A create reads
+/// nothing of the database, so a new one is filled with these too.
+fn plan_create(write: VaultWrite<'_>) -> Result<(Planned, String), WriteError> {
     let created = |entry: NewEntry, folder: Option<&str>| -> Result<_, WriteError> {
         let id = id_of_uuid(entry.uuid);
         let place = folder.map(|folder| Placement::of(Some(folder))).transpose()?;
         Ok((Planned { change: Change::Add(entry), place }, id))
     };
+    match write {
+        VaultWrite::CreateLogin(item) => {
+            created(new_login(random_uuid()?, item)?, item.folder_id.as_deref())
+        }
+        VaultWrite::CreateNote(item) => {
+            created(new_note(random_uuid()?, item)?, item.folder_id.as_deref())
+        }
+        VaultWrite::CreateSshKey(item) => {
+            created(new_ssh_key(random_uuid()?, item)?, item.folder_id.as_deref())
+        }
+        VaultWrite::CreateCard(item) => {
+            created(new_card(random_uuid()?, item)?, item.folder_id.as_deref())
+        }
+        VaultWrite::CreateIdentity(item) => {
+            created(new_identity(random_uuid()?, item)?, item.folder_id.as_deref())
+        }
+        _ => Err(refused("the write", "a create", "another write")),
+    }
+}
+
+/// Adds `items` to `editor`, a database being made, each in the group its folder names.
+pub(super) fn add_items(editor: &mut Editor, items: &[ImportedItem]) -> Result<(), String> {
+    let planned = items
+        .iter()
+        .map(|item| Ok(plan_create(in_group(item)?.create())?.0))
+        .collect::<Result<Vec<_>, WriteError>>()
+        .map_err(|error| error.to_string())?;
+    let context = Context {
+        now: unix_seconds(),
+        spare_uuid: random_uuid().map_err(|error| error.to_string())?,
+    };
+    let changes = changes_of(&planned, &editor.groups()).map_err(|error| error.to_string())?;
+    apply_all(editor, &changes, &context).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The change a write is, and the id of the item it is about.
+fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String), WriteError> {
     // The change an edit is, with a move when the item changes folder.
     let edited = |id: &str, edit: EntryEdit, old: Option<&str>, new: Option<&str>| {
         let place = (old != new).then(|| Placement::of(new)).transpose()?;
@@ -973,15 +1039,6 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
     };
     let only = |change: Change, id: &str| (Planned { change, place: None }, id.to_owned());
     Ok(match write {
-        VaultWrite::CreateLogin(item) => {
-            created(new_login(random_uuid()?, item)?, item.folder_id.as_deref())?
-        }
-        VaultWrite::CreateNote(item) => {
-            created(new_note(random_uuid()?, item)?, item.folder_id.as_deref())?
-        }
-        VaultWrite::CreateSshKey(item) => {
-            created(new_ssh_key(random_uuid()?, item)?, item.folder_id.as_deref())?
-        }
         VaultWrite::UpdateLogin { id, item }
         | VaultWrite::UpdateLoginWithEarlierPassword { id, item, .. } => {
             let (item_type, entry) = editable(entries, id)?;
@@ -1004,12 +1061,6 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
             let old = note_of(entry);
             let edit = note_edit(&old, item)?;
             edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
-        }
-        VaultWrite::CreateCard(item) => {
-            created(new_card(random_uuid()?, item)?, item.folder_id.as_deref())?
-        }
-        VaultWrite::CreateIdentity(item) => {
-            created(new_identity(random_uuid()?, item)?, item.folder_id.as_deref())?
         }
         VaultWrite::UpdateCard { id, item } => {
             let (item_type, entry) = editable(entries, id)?;
@@ -1041,6 +1092,11 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         }
         VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),
         VaultWrite::Restore { id } => only(Change::Restore { uuid: uuid_of_id(id)? }, id),
+        VaultWrite::CreateLogin(_)
+        | VaultWrite::CreateNote(_)
+        | VaultWrite::CreateSshKey(_)
+        | VaultWrite::CreateCard(_)
+        | VaultWrite::CreateIdentity(_) => return plan_create(write),
         // Planned item by item, by `start_import`.
         VaultWrite::Import { .. } => {
             return Err(refused("the import", "one write", "an import of many items"));

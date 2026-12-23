@@ -29,10 +29,10 @@ use chaveiro_platform::paths::Paths;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     CallError, Client, ErrorCode, Request, Response, SecretText, SshKeyMaterial, VaultCard,
-    VaultCardChanges, VaultCustomField, VaultFieldKind, VaultFieldSummary, VaultIdentity,
-    VaultIdentityChanges, VaultIdentityFields, VaultImportFormat, VaultItem, VaultItemType,
-    VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges, VaultLoginMethod,
-    VaultNewSshKey, VaultNote, VaultSshKeyPolicy, VaultState, VaultStatus,
+    VaultCardChanges, VaultCustomField, VaultExportFormat, VaultFieldKind, VaultFieldSummary,
+    VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultImportFormat, VaultItem,
+    VaultItemType, VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges,
+    VaultLoginMethod, VaultNewSshKey, VaultNote, VaultSshKeyPolicy, VaultState, VaultStatus,
 };
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
@@ -976,6 +976,19 @@ fn an_imported_file_is_stored_by_the_server_and_not_stored_again() {
         panic!("(Bank password): expected the field");
     };
     assert_eq!(password.value.expose(), "pw-4729");
+
+    let out = file.with_file_name("export.json");
+    let exported = control.call(&Request::VaultExport {
+        file: out.to_string_lossy().into_owned(),
+        format: VaultExportFormat::BitwardenJson,
+        unencrypted: true,
+    });
+    let Ok(Response::VaultExport(report)) = exported else {
+        panic!("(vault-export): expected a report | received: {exported:?}");
+    };
+    assert_eq!((report.counts.logins, report.counts.new_folders), (2, 1), "{report:?}");
+    let written = fs::read_to_string(&out).unwrap();
+    assert!(written.contains("pw-4729") && written.contains("Imported"), "(export): {written}");
     let audit = sandbox.audit();
     assert_no_secret_in_audit(&audit, &["correct horse", "pw-4729", seeded.password.as_str()]);
 }

@@ -2,17 +2,20 @@
 
 //! Items as they travel in and out of a vault as a file (#502).
 //!
-//! An import is one write of many new items: see [`import`]. The daemon reads the file
+//! An import is one write of many new items ([`import`]); an export writes a new file
+//! ([`export`]). The daemon reads and writes the file
 //! itself, so no value crosses the control channel, and every value it holds on the way is
 //! wiped when dropped.
 
 pub(crate) mod bitwarden_json;
 pub(crate) mod csv;
+pub(crate) mod export;
 pub(crate) mod import;
 #[cfg(test)]
 mod tests;
 
-use chaveiro_proto::ImportLoss;
+use chaveiro_proto::{TransferCounts, TransferLoss};
+use chaveiro_vault::model::ItemType;
 
 use super::{EditableItem, PlannedWrite, SshKeyItem, VaultWrite};
 
@@ -37,6 +40,16 @@ impl ItemContent {
             Self::Item(EditableItem::Card(item)) => VaultWrite::CreateCard(item),
             Self::Item(EditableItem::Identity(item)) => VaultWrite::CreateIdentity(item),
             Self::SshKey(item) => VaultWrite::CreateSshKey(item),
+        }
+    }
+
+    /// Its type.
+    fn item_type(&self) -> ItemType {
+        match self {
+            // The parts of an SSH key item without its key are created as a note.
+            Self::Item(EditableItem::SshKey(_)) => ItemType::SecureNote,
+            Self::Item(item) => item.item_type(),
+            Self::SshKey(_) => ItemType::SshKey,
         }
     }
 
@@ -80,12 +93,29 @@ pub struct ImportedItem {
     pub reprompt: bool,
 }
 
+/// What `items` in `folders` folders are, counted by kind.
+fn counts_of(items: &[ImportedItem], folders: usize) -> TransferCounts {
+    let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
+    let of = |kind: ItemType| {
+        count(items.iter().filter(|item| item.content.item_type() == kind).count())
+    };
+    TransferCounts {
+        logins: of(ItemType::Login),
+        notes: of(ItemType::SecureNote),
+        cards: of(ItemType::Card),
+        identities: of(ItemType::Identity),
+        ssh_keys: of(ItemType::SshKey),
+        new_folders: count(folders),
+        duplicates: 0,
+    }
+}
+
 /// One item read from a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedItem {
     pub(crate) item: ImportedItem,
     /// What of it the file holds and an item here does not.
-    pub(crate) losses: Vec<ImportLoss>,
+    pub(crate) losses: Vec<TransferLoss>,
 }
 
 /// What a file holds, whichever vault it goes to.
@@ -93,7 +123,7 @@ pub(crate) struct ParsedItem {
 pub(crate) struct ParsedFile {
     pub(crate) items: Vec<ParsedItem>,
     /// Items that are not imported at all, by name.
-    pub(crate) skipped: Vec<(String, ImportLoss)>,
+    pub(crate) skipped: Vec<(String, TransferLoss)>,
     /// CSV columns no field takes, by header.
     pub(crate) columns: Vec<String>,
 }
