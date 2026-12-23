@@ -35,6 +35,10 @@ use super::sso_callback::{CallbackError, CallbackListener};
 use super::{ApiKey, CodeRequest, LoginCode, LoginError, PendingLogin, VaultState};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
+use chaveiro_core::engine::Prompter;
+use chaveiro_ssh::security_key::{AssertionRequest, AuthenticatorError};
+use chaveiro_vault::api::SecurityKeyChallenge;
+use std::time::Duration;
 
 /// The account to log in to: the one the client named, else the one of the configuration,
 /// else the one this device holds. A device that holds another account keeps it until a
@@ -95,6 +99,9 @@ fn code_source(request: &CodeRequest) -> prompt::CodeSource {
         CodeRequest::Email { address } => prompt::CodeSource::Email { address: address.clone() },
         CodeRequest::NewDevice => prompt::CodeSource::NewDevice,
         CodeRequest::YubiKey => prompt::CodeSource::YubiKey,
+        CodeRequest::SecurityKey(challenge) => {
+            prompt::CodeSource::SecurityKey { relying_party: challenge.relying_party().to_owned() }
+        }
     }
 }
 
@@ -211,6 +218,16 @@ fn converse(
         };
     };
 
+    if let CodeRequest::SecurityKey(challenge) = &request {
+        return Ended {
+            outcome: security_key_step(state, caller, &ask, challenge, &stop, &mut |code| {
+                vault.service.login(email, &password, Some(&code), accept_kdf_change)
+            }),
+            wanted: "the security key",
+            approval: "master-password+security-key",
+            kdf_changed: kdf_changed.get(),
+        };
+    }
     if matches!(request, CodeRequest::Email { .. })
         && let Err(error) = vault.service.send_login_email(email, &password, accept_kdf_change)
     {
@@ -242,6 +259,94 @@ fn converse(
         approval: "master-password+code",
         kdf_changed: kdf_changed.get(),
     }
+}
+
+/// How long the user is given to touch the security key of a login.
+const SECURITY_KEY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The dialog of a login: what it asks, where a code comes from, and the check of the answer.
+type AskLogin<'a> = dyn Fn(
+        prompt::Ask,
+        Option<prompt::CodeSource>,
+        &mut dyn FnMut(&prompt::PromptResponse) -> Judgement,
+    ) -> QuestionOutcome
+    + 'a;
+
+/// The second step of a login with a security key: the dialog says to touch it and names the
+/// relying party, and once the user agrees the key signs the server's challenge.
+fn security_key_step(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    ask: &AskLogin<'_>,
+    challenge: &SecurityKeyChallenge,
+    stop: &dyn Fn(LoginError) -> Judgement,
+    log_in: &mut dyn FnMut(LoginCode) -> Result<(), LoginError>,
+) -> QuestionOutcome {
+    if state.agent.prompter_with(caller.terminal) == Prompter::Terminal {
+        return QuestionOutcome::Stopped(
+            "(security key): expected a display for the dialog that says to touch it | received: \
+             a terminal only; log in from a desktop session, or with an API key"
+                .to_owned(),
+        );
+    }
+    let client_data = match challenge.client_data() {
+        Ok(client_data) => client_data,
+        Err(refusal) => return QuestionOutcome::Stopped(refusal),
+    };
+    let authenticator = match state.security_key_authenticator() {
+        Ok(authenticator) => authenticator,
+        Err(reason) => return QuestionOutcome::Stopped(reason),
+    };
+    let step = CodeRequest::SecurityKey(Box::new(challenge.clone()));
+    ask(prompt::Ask::Confirm, Some(code_source(&step)), &mut |_| {
+        let Some((first, others)) = challenge.credential_ids().split_first() else {
+            return Judgement::Stop(
+                "(security key): expected a credential of the account | received: none".to_owned(),
+            );
+        };
+        let request = AssertionRequest {
+            application: challenge.relying_party(),
+            client_data: &client_data,
+            key_handle: first,
+            user_presence: true,
+            user_verification: false,
+            timeout: SECURITY_KEY_TIMEOUT,
+        };
+        match authenticator.get_assertion_of_any(&request, others, caller.hung_up) {
+            Ok((credential_id, assertion)) => {
+                let answer = SecurityKeyChallenge::answer(
+                    &credential_id,
+                    &client_data,
+                    &assertion.authenticator_data,
+                    &assertion.signature,
+                );
+                match log_in(LoginCode { request: step.clone(), code: answer }) {
+                    Ok(()) => Judgement::Accept,
+                    Err(LoginError::CodeRequired(_) | LoginError::WrongCode) => Judgement::Stop(
+                        "(login): expected the server to accept the security key | received: a \
+                         refusal"
+                            .to_owned(),
+                    ),
+                    Err(error) => stop(error),
+                }
+            }
+            Err(error) => Judgement::Stop(security_key_failure(&error)),
+        }
+    })
+}
+
+/// Why no security key signed the login.
+fn security_key_failure(error: &AuthenticatorError) -> String {
+    let received = match error {
+        AuthenticatorError::NoDevice => "none plugged in".to_owned(),
+        AuthenticatorError::CredentialNotFound => {
+            "none that is registered with the account".to_owned()
+        }
+        AuthenticatorError::Cancelled => "a cancelled request".to_owned(),
+        AuthenticatorError::TimedOut => "no touch in time".to_owned(),
+        other => format!("{other:?}"),
+    };
+    format!("(security key): expected a touch of a key of the account | received: {received}")
 }
 
 /// Answers `vault-login`: asks the user for the master password, and for the code when
@@ -465,6 +570,7 @@ fn failed_before_dialog(
 /// browser's sign-in, the master password opened the vault.
 const SSO_APPROVAL: &str = "sso+master-password";
 const SSO_CODE_APPROVAL: &str = "sso+master-password+code";
+const SSO_SECURITY_KEY_APPROVAL: &str = "sso+master-password+security-key";
 
 /// Answers `vault-login-sso`: opens the server's sign-in page in the browser, waits for
 /// it to come back, asks for the second step when the server wants one, then for the
@@ -540,62 +646,70 @@ pub(crate) fn login_with_sso(
             );
         }
         Err(LoginError::CodeRequired(
-            request @ (CodeRequest::Authenticator | CodeRequest::YubiKey),
+            request @ (CodeRequest::Authenticator
+            | CodeRequest::YubiKey
+            | CodeRequest::SecurityKey(_)),
         )) => request,
         // The server emails a code only to a password login, or to a client that holds
         // its own session token for it.
         Err(LoginError::CodeRequired(_)) => {
             return Err(failed(
                 "second-factor-unsupported",
-                "(vault login): expected a second step by authenticator app or YubiKey | \
-                 received: one by email, which single sign-on cannot use yet"
+                "(vault login): expected a second step by authenticator app, YubiKey or security \
+                 key | received: one by email, which single sign-on cannot use yet"
                     .to_owned(),
             ));
         }
         Err(error) => return Err(unavailable(&error)),
     };
 
-    let mut downloaded = None;
-    let question = Question {
-        ask: prompt::Ask::Code,
-        burst_seconds: None,
-        subject: vault.dialog_subject(&known_account(state, vault)),
-        action: prompt::Action::Login,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: Some(code_source(&request)),
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault.service.unapproved_source(),
+    let ask = |ask: prompt::Ask,
+               code_source: Option<prompt::CodeSource>,
+               judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement| {
+        let question = Question {
+            ask,
+            burst_seconds: None,
+            subject: vault.dialog_subject(&known_account(state, vault)),
+            action: prompt::Action::Login,
+            origin: prompt::Origin::Local,
+            process: caller.requester.process.clone(),
+            asker: caller.asker(),
+            code_source,
+            quick_unlock: None,
+            quick_unlock_notice: None,
+            vault: state.vault_name_for_dialog(vault),
+            unapproved_source: vault.service.unapproved_source(),
+        };
+        state.agent.ask_question(question, caller.terminal, caller.hung_up, judge)
     };
-    let outcome =
-        state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
-            let second =
-                LoginCode { request: request.clone(), code: typed(response, true).to_string() };
-            match sign_in.redeem(&code, Some(&second)) {
-                Ok(pending) => {
-                    downloaded = Some(pending);
-                    Judgement::Accept
-                }
+    // The browser's code is good for the second step too.
+    let mut downloaded = None;
+    let mut redeem = |second: LoginCode| {
+        sign_in.redeem(&code, Some(&second)).map(|pending| downloaded = Some(pending))
+    };
+    let (outcome, wanted, approval) = if let CodeRequest::SecurityKey(challenge) = &request {
+        let stop = |error: LoginError| Judgement::Stop(error.to_string());
+        let outcome = security_key_step(state, caller, &ask, challenge, &stop, &mut redeem);
+        (outcome, "the security key", SSO_SECURITY_KEY_APPROVAL)
+    } else {
+        let outcome = ask(prompt::Ask::Code, Some(code_source(&request)), &mut |response| {
+            let typed = typed(response, true).to_string();
+            match redeem(LoginCode { request: request.clone(), code: typed }) {
+                Ok(()) => Judgement::Accept,
                 Err(LoginError::WrongCode) => {
                     Judgement::Wrong(prompt::Rejection::CodeNotAccepted.into())
                 }
                 Err(error) => Judgement::Stop(error.to_string()),
             }
         });
+        (outcome, "the code", SSO_CODE_APPROVAL)
+    };
     match downloaded {
         Some(pending) => {
-            unlock_downloaded(state, vault, caller, &pending, accept_kdf_change, SSO_CODE_APPROVAL)
+            unlock_downloaded(state, vault, caller, &pending, accept_kdf_change, approval)
         }
         None => {
-            let ended = Ended {
-                outcome,
-                wanted: "the code",
-                approval: SSO_CODE_APPROVAL,
-                kdf_changed: false,
-            };
+            let ended = Ended { outcome, wanted, approval, kdf_changed: false };
             finish_login(state, vault, caller, &known_account(state, vault), ended)
         }
     }

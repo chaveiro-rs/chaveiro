@@ -736,7 +736,17 @@ is asked for in a dialog of its own: the code of an authenticator app, a code th
 emails, the one-time password of a YubiKey, or the code it emails to confirm a device it has
 not seen. For a YubiKey, touch the key while the dialog is up: it types the password and
 presses Enter. An account with several of these is asked for the first of them in that order.
-Other second factors (Duo, passkeys) are not supported yet.
+Duo is not supported.
+
+An account whose only second step is a security key (WebAuthn: FIDO2, or a key registered
+with `webauthn` in the web vault) logs in too. After the master password the dialog names
+the server's relying party and says to touch the key; press Log in and touch it. It needs a
+display, and a key that signs with a touch alone. chaveiro asks a key only for the host of
+the configured server, so a server behind another name than its web vault is refused. A key
+registered through the old U2F standard does not work: register it again. The web vault and
+the server have to be on the same origin, which they are with the official cloud and with
+Vaultwarden. With an authenticator app, an email code or a YubiKey password on the account as
+well, chaveiro asks for that instead.
 
 A login is refused before anything is sent when the server offers weaker key derivation
 settings than this device knows for the account: a server that lies about them would get
@@ -1271,7 +1281,7 @@ Logged in as ana@example.com: the vault is unlocked, 2 SSH keys at hand.
 - The browser runs where the agent runs, on the same desktop: there is no single sign-on
   over SSH. The ports are 8065 to 8070, the ones the server registers, so one of them has
   to be free.
-- A second step by authenticator app or YubiKey works; one by email does not yet.
+- A second step by authenticator app, YubiKey or security key works; one by email does not yet.
 - An account with no master password (trusted devices, Key Connector) cannot be opened.
 - When the session ends, log in again the same way. `chaveiro vault` shows
   `login  email and master password`.
@@ -2454,7 +2464,7 @@ programs you run cannot change it, and carries the hash of the line before it: s
 | `outcome` | `allowed`, `denied` (you said no or did not answer), `refused` (a rule said no before you were asked), `failed` |
 | `reason` | Why, for anything but a plain success: `origin-not-allowed`, `user-denied`, `recently-denied` (refused without a dialog because you said no to the same request from the same process a few seconds before; a loop of retries leaves one such record per refusal), `timeout`, `wrong-secret`, `sha1-refused`, `agent-is-read-only`, `ssh-private-key`, `unknown-item`, `ambiguous-item`, `unknown-field`, `field-absent`, `gate-tightened` (a sync made the key's gate ask for the master password after Windows Hello unlocked the vault for the signature), `not-asked` (a client read a field on its own, such as the window's next TOTP code, and the gate or a locked vault would have opened a dialog), `config-changed` (a policy edit found the configuration file edited since the agent loaded it), `beyond-item` (a policy edit would loosen what the vault item allows), `invalid-policy`, `sources-unapproved` (a save of the window's Settings page refused before its dialog: it would approve a vault source no configuration you approved names, and the only proof at hand was a click), `unapproved-source` (an allowed `unlock` of a vault whose source, its server and account or its database, no configuration you approved names, recorded once per run at the first unlock; or a refused `login` with an API key to such a source, refused before the key is sent), for a key a device keeps `device-missing`, `device-refused`, `device-timeout`, `device-failed`, `key-changed`, `key-unavailable`, `not-ssh-data` and `on-device` ([what they mean](security.md#keys-a-device-keeps)), ... A `lock` always says why: `user` (`chaveiro ssh lock`, `vault lock`, the window's Lock), `expired` (the time to stay unlocked ran out), `idle` (the vault went unused), `screen-lock`, `suspend`, `logout`, `agent-stopped`. One lock is one record: it names the key when it locked one, and no key when it locked several. A lock that found nothing unlocked is not recorded. |
 | `detail` | What lies behind `reason` when the identifier alone cannot say: the message of a device that did not sign, such as `(security key): expected a touch within 30 s \| received: none`. Absent from other entries. |
-| `approval` | `none`, `confirm`, `passphrase`, `master-password`, `master-password+code` (a login with a second step), `api-key+master-password` (a login with a personal API key), `sso+master-password` and `sso+master-password+code` (a single sign-on), `quick-unlock` (an unlock by [quick unlock](#quick-unlock): Windows Hello, Touch ID or the TPM's PIN), `burst`, `sign-session` (a file signature under a [signing session](security.md#signing-sessions)), `window` (a field read in the agent's own window, where the click was the confirmation) |
+| `approval` | `none`, `confirm`, `passphrase`, `master-password`, `master-password+code` (a login with a second step), `master-password+security-key` (one with a security key), `api-key+master-password` (a login with a personal API key), `sso+master-password`, `sso+master-password+code` and `sso+master-password+security-key` (a single sign-on), `quick-unlock` (an unlock by [quick unlock](#quick-unlock): Windows Hello, Touch ID or the TPM's PIN), `burst`, `sign-session` (a file signature under a [signing session](security.md#signing-sessions)), `window` (a field read in the agent's own window, where the click was the confirmation) |
 | `origin` | `local`, `wsl:<distribution>` (`wsl` from a relay that names none), `container:<runtime>-<id>` (the first 12 characters of the container id, as `container:docker-3f2a9c1d4e5b`; `container:user:[4026532456]` when the control group names no container, `container:unreadable` when the namespaces could not be read), `unknown`, `forwarded:<host>` |
 | `vault` | The vault an entry is about, by the name of its `[vaults.<name>]` table, when the file has [several vaults](configuration.md#several-vaults): entries of `chaveiro vault` commands and the window's vault actions, a vault locked on request, by a timer or by a session event, and a vault key's Windows Hello unlock. Entries about one SSH key, such as a signature or `chaveiro ssh unlock`, name the key and not its vault. Absent for the vault of a `[vault]` table, as in a log written before a file could name several. |
 

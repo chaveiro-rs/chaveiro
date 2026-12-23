@@ -294,6 +294,34 @@ pub trait Authenticator: Send + Sync {
     ) -> Result<Assertion, AuthenticatorError> {
         self.get_assertion(request, cancelled)
     }
+
+    /// An assertion by whichever credential a device holds: the one of `request` or one of
+    /// `others`. Returns the id of the credential that signed with it.
+    ///
+    /// The default asks for one after another, which suits a device that says it does not
+    /// hold a credential without a touch.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_assertion`]; [`AuthenticatorError::CredentialNotFound`] when no device
+    /// holds any of them.
+    fn get_assertion_of_any(
+        &self,
+        request: &AssertionRequest<'_>,
+        others: &[Vec<u8>],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<u8>, Assertion), AuthenticatorError> {
+        for key_handle in
+            std::iter::once(request.key_handle).chain(others.iter().map(Vec::as_slice))
+        {
+            let one = AssertionRequest { key_handle, ..request.clone() };
+            match self.get_assertion(&one, cancelled) {
+                Err(AuthenticatorError::CredentialNotFound) => {}
+                answered => return answered.map(|assertion| (key_handle.to_vec(), assertion)),
+            }
+        }
+        Err(AuthenticatorError::CredentialNotFound)
+    }
 }
 
 /// The SSH signature, in wire encoding, that `assertion` makes for the key of `file`.

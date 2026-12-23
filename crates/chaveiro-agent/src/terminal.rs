@@ -298,13 +298,17 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
             TerminalSubject::VaultFolder { folder: folder.clone() }
         }
     };
-    let code_source = request.code_source.as_ref().map(|source| match source {
-        prompt::CodeSource::Authenticator => TerminalCodeSource::Authenticator,
-        prompt::CodeSource::Email { address } => {
-            TerminalCodeSource::Email { address: address.clone() }
-        }
-        prompt::CodeSource::NewDevice => TerminalCodeSource::NewDevice,
-        prompt::CodeSource::YubiKey => TerminalCodeSource::YubiKey,
+    let code_source = request.code_source.as_ref().and_then(|source| {
+        Some(match source {
+            prompt::CodeSource::Authenticator => TerminalCodeSource::Authenticator,
+            prompt::CodeSource::Email { address } => {
+                TerminalCodeSource::Email { address: address.clone() }
+            }
+            prompt::CodeSource::NewDevice => TerminalCodeSource::NewDevice,
+            prompt::CodeSource::YubiKey => TerminalCodeSource::YubiKey,
+            // A terminal is never asked for a security key: the login refuses before that.
+            prompt::CodeSource::SecurityKey { .. } => return None,
+        })
     });
     let details = match &request.action {
         prompt::Action::SaveSshKey { policy, folder, .. } => {
