@@ -421,6 +421,14 @@ impl Vault {
             .map(|item| item.summary.id.as_str())
     }
 
+    /// Whether the organization that owns item `id` hides its passwords from this member:
+    /// the server's `viewPassword: false`, which it computes over every collection the
+    /// item is in. The key still opens them, so whoever releases a value has to ask.
+    #[must_use]
+    pub fn hides_password(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|item| item.raw.get("viewPassword") == Some(&Value::Bool(false)))
+    }
+
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
         let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;

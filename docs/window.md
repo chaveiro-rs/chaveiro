@@ -709,6 +709,9 @@ An item with the master password re-prompt has a lock beside its name, and its d
 it asks for the master password. Show, Copy, its one-time code and every save of it open
 that dialog, in this window too; its codes are not fetched again by themselves.
 
+A login whose organization hides its password says so on the password's row, which has no
+Show and no Copy, and the item has no **History** button.
+
 A shown value hides again:
 
 - after 20 seconds;

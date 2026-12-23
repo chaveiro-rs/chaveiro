@@ -368,6 +368,7 @@ fn the_items_of_the_vault_are_listed_and_read_one_field_at_a_time() {
             card: None,
             identity: None,
             reprompt: false,
+            password_hidden: false,
         }]
     );
 

@@ -1714,6 +1714,7 @@ fn small_helpers_read_as_expected() {
         card: None,
         identity: None,
         reprompt: false,
+        password_hidden: false,
     };
     assert_eq!(display_name(&unnamed), "(name could not be read)");
 }

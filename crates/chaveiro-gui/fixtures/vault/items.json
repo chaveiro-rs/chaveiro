@@ -24,7 +24,7 @@
   {"id": "1f0c2a15-7b3e-4c51-9a2d-0e6f5b8c4d15", "name": "Tailscale", "type": "login", "subtitle": "ana@work.example", "uris": ["https://login.tailscale.com"], "folder": "Work"},
   {"id": "1f0c2a16-7b3e-4c51-9a2d-0e6f5b8c4d16", "name": "Home router", "type": "login", "subtitle": "admin", "uris": ["http://192.168.1.1", "http://router.lan"], "folder": "Home"},
   {"id": "1f0c2a17-7b3e-4c51-9a2d-0e6f5b8c4d17", "name": "Itaú internet banking", "type": "login", "subtitle": "agência 0123 · conta 45678-9", "uris": ["https://www.itau.com.br"], "favorite": true, "folder": "Finance"},
-  {"id": "1f0c2a19-7b3e-4c51-9a2d-0e6f5b8c4d19", "name": "Acme shared admin", "type": "login", "subtitle": "admin@acme.example", "uris": ["https://admin.acme.example"], "folder": "Work"},
+  {"id": "1f0c2a19-7b3e-4c51-9a2d-0e6f5b8c4d19", "name": "Acme shared admin", "type": "login", "subtitle": "admin@acme.example", "uris": ["https://admin.acme.example"], "folder": "Work", "password_hidden": true},
   {"id": "1f0c2a18-7b3e-4c51-9a2d-0e6f5b8c4d18", "name": "A very long item name that goes on and on to see how the list and the detail elide it", "type": "login", "subtitle": "someone.with.a.really.long.address@subdomain.of.a.long.domain.example", "uris": ["https://a-rather-long-host-name.with.many.parts.example.com/and/a/path?with=query"]},
   {"id": "2a7c3b01-4d5e-4f60-8a71-9b82c3d4e501", "name": "Recovery codes: GitHub", "type": "secure-note"},
   {"id": "2a7c3b02-4d5e-4f60-8a71-9b82c3d4e502", "name": "Wi-Fi at home", "type": "secure-note", "folder": "Home", "custom_fields": [{"name": "Network", "kind": "text"}, {"name": "Guest password", "kind": "hidden"}]},
