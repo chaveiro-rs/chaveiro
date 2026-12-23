@@ -35,7 +35,7 @@ use super::commands::{
 };
 use super::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultItem, VaultState};
 use crate::control::Caller;
-use crate::daemon::{DaemonState, OpenVault};
+use crate::daemon::{DaemonState, OpenVault, RevealedField};
 use crate::unix_now;
 
 /// The name the private key of an SSH key item would be asked for by. It is refused
@@ -297,8 +297,15 @@ const fn gate_question(gate: Gate) -> (Option<prompt::Ask>, &'static str) {
     }
 }
 
+/// `[agent] burst` in the whole seconds the dialog offers.
+fn burst_seconds(state: &DaemonState) -> u32 {
+    u32::try_from(state.agent.settings().burst.as_secs()).unwrap_or(u32::MAX)
+}
+
 /// Asks the user, in the dialog, to let field `field_label` of `item` go to `caller`.
-/// A master password is checked against the vault, and unlocks a locked one.
+/// A master password is checked against the vault, and unlocks a locked one. With `offer`,
+/// the dialog also offers to allow it again for that many seconds; the second value says
+/// whether the user chose that.
 fn ask_about_reveal(
     state: &DaemonState,
     vault: &OpenVault,
@@ -306,8 +313,11 @@ fn ask_about_reveal(
     item: &str,
     field_label: &str,
     ask: prompt::Ask,
-) -> QuestionOutcome {
+    offer: Option<u32>,
+) -> (QuestionOutcome, bool) {
+    let mut remember = false;
     let question = Question {
+        burst_seconds: offer,
         ask,
         subject: prompt::Subject::VaultField {
             item: item.to_owned(),
@@ -327,10 +337,17 @@ fn ask_about_reveal(
             .unapproved_source_for_unlock()
             .filter(|_| ask == prompt::Ask::MasterPassword),
     };
-    state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| match ask {
-        prompt::Ask::MasterPassword => judge_master_password(vault, response),
-        _ => Judgement::Accept,
-    })
+    let outcome =
+        state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
+            match ask {
+                prompt::Ask::MasterPassword => judge_master_password(vault, response),
+                _ => {
+                    remember = response.burst && offer.is_some();
+                    Judgement::Accept
+                }
+            }
+        });
+    (outcome, remember)
 }
 
 /// A record of a reveal of `field` of `item` (its id when it is known) for `caller`.
@@ -462,7 +479,7 @@ fn release(
             // Nothing in the vault can be read yet, so the dialog shows the item and the
             // field as they were asked for. They are looked up once the password opened
             // the vault, and the dialog of one request is all it takes.
-            let outcome = ask_about_reveal(
+            let (outcome, _) = ask_about_reveal(
                 state,
                 vault,
                 caller,
@@ -472,6 +489,7 @@ fn release(
                     Released::Previous(_) => asked_field.to_owned(),
                 },
                 prompt::Ask::MasterPassword,
+                None,
             );
             if outcome != QuestionOutcome::Accepted {
                 if outcome.is_worth_recording() {
@@ -564,6 +582,21 @@ fn release(
             {
                 (ask, approval) = (Some(prompt::Ask::MasterPassword), "master-password");
             }
+            // Taken before any dialog, so a lock while it is open ends what it grants.
+            let remembered = RevealedField {
+                vault: vault.name.clone(),
+                times_closed: vault.service.times_closed(),
+                item_id: item.id.clone(),
+                field: field.name.clone(),
+            };
+            let lineage = caller.requester.lineage.as_ref();
+            // Only a click is remembered: a gate that wants the master password, and an
+            // item with the re-prompt, ask every time.
+            if ask == Some(prompt::Ask::Confirm)
+                && lineage.is_some_and(|lineage| state.may_read_again(&remembered, lineage))
+            {
+                (ask, approval) = (None, "burst");
+            }
             if ask.is_some() && !prompt {
                 state.audit.record(AuditEvent {
                     reason: Some(NOT_ASKED.to_owned()),
@@ -584,7 +617,13 @@ fn release(
                 .with_reason(NOT_ASKED));
             }
             if let Some(ask) = ask {
-                let outcome = ask_about_reveal(state, vault, caller, name, &field.label, ask);
+                let offer =
+                    lineage.filter(|_| ask == prompt::Ask::Confirm).map(|_| burst_seconds(state));
+                let (outcome, remember) =
+                    ask_about_reveal(state, vault, caller, name, &field.label, ask, offer);
+                if let (true, Some(lineage)) = (remember, lineage) {
+                    state.remember_reveal(remembered, lineage.clone());
+                }
                 if outcome != QuestionOutcome::Accepted {
                     if outcome.is_worth_recording() {
                         state.audit.record(AuditEvent {

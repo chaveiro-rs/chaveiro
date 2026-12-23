@@ -153,6 +153,7 @@ fn converse(
                code_source: Option<prompt::CodeSource>,
                judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement| {
         let question = Question {
+            burst_seconds: None,
             ask,
             subject: vault.dialog_subject(email),
             action: prompt::Action::Login,
@@ -370,6 +371,7 @@ pub(crate) fn login_with_api_key(
 
     let kdf_changed = Cell::new(false);
     let question = Question {
+        burst_seconds: None,
         ask: prompt::Ask::MasterPassword,
         subject: vault.dialog_subject(&email),
         action: prompt::Action::Login,

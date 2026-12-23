@@ -255,6 +255,7 @@ fn ask(
 ) -> QuestionOutcome {
     let question = Question {
         ask,
+        burst_seconds: None,
         subject: prompt::Subject::Program { program: program.to_owned() },
         action: prompt::Action::RunProgram { fields },
         origin: prompt::Origin::Local,

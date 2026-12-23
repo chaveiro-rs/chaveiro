@@ -406,6 +406,7 @@ fn ask_about_reload(
         loosens: change.loosens,
     };
     let question = Question {
+        burst_seconds: None,
         ask: proof.ask(),
         subject: prompt::Subject::Configuration {
             path: state.options.config_file.display().to_string(),

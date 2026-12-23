@@ -1307,7 +1307,11 @@ line. An unknown field is refused with the list of the fields the item has.
 
 `username`, `uri`, `public-key` and `fingerprint` are not secret and print as they are. The
 other fields follow [`cli_gate`](configuration.md#vault): `confirm` opens the dialog for
-each one, `master` asks for the master password each time, `none` prints them. A locked
+each one, `master` asks for the master password each time, `none` prints them. With
+`confirm`, the dialog also offers to allow the same field again for
+[`[agent] burst`](configuration.md#agent) (30 seconds unless changed): the button names the
+program that runs `chaveiro`, and what runs under it reads that field without a click until
+the time ends or the vault locks. A locked
 vault asks for the master password instead, once: typing it is the approval. That dialog
 names the item and the field as you typed them, since the vault is not open yet to look
 them up.

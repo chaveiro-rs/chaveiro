@@ -1329,6 +1329,7 @@ fn approve(
         (ask, approval) = (prompt::Ask::MasterPassword, "master-password");
     }
     let question = Question {
+        burst_seconds: None,
         ask,
         subject: prompt::Subject::VaultItem { item: shown_name(&route.found).to_owned() },
         action,

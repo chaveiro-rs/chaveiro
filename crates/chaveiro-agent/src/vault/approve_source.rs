@@ -198,6 +198,7 @@ pub(crate) fn approve(
     let purpose = purpose_of(&candidates);
 
     let question = Question {
+        burst_seconds: None,
         ask: prompt::Ask::MasterPassword,
         subject: sealing_vault.dialog_subject(&account),
         action: prompt::Action::ApproveVaultSources { sources },
