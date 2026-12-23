@@ -625,15 +625,17 @@ mod tests {
     #[test]
     fn the_server_of_a_pipe_is_found_without_sending_it_anything() {
         let endpoint = unique_endpoint("server");
-        let listener = Listener::bind(&endpoint).unwrap();
+        // One instance and no listener: the look hangs up before anything accepts it,
+        // and a listener would drop such a client and wait for another one.
+        let path = pipe_path(&endpoint).unwrap();
+        let instance = Shared::for_current_user(&path).unwrap().create_instance(true).unwrap();
 
         assert_eq!(server_process_id(&endpoint), Some(std::process::id()));
 
-        let mut accepted = listener.accept().unwrap();
-        let mut received = Vec::new();
-        // The client hung up: the read ends, with nothing or with a broken pipe.
-        let _ = accepted.pipe.read_to_end(&mut received);
-        assert!(received.is_empty(), "(bytes from the look): expected none | {received:?}");
+        // The end of the pipe, at once: a client came and left nothing to read. An instance
+        // no client reached would give an error.
+        let read = File::from(instance).read(&mut [0_u8; 1]);
+        assert!(matches!(read, Ok(0)), "(bytes from the look): expected none | {read:?}");
         assert_eq!(server_process_id(&unique_endpoint("nobody")), None);
     }
 }

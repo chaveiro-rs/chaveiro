@@ -440,9 +440,14 @@ struct PipeSquatter {
 #[cfg(windows)]
 impl PipeSquatter {
     fn hold(name: &str, instances: i32) -> Self {
+        // The wait starts before `ready`: a client that came and left before it would
+        // make it fail. Any failure ends the script, so a read of its output ends too.
         let script = format!(
-            "$pipe = [IO.Pipes.NamedPipeServerStream]::new('{name}', 'InOut', {instances}); \
-             'ready'; $pipe.WaitForConnection(); \
+            "$ErrorActionPreference = 'Stop'; \
+             $pipe = [IO.Pipes.NamedPipeServerStream]::new(\
+             '{name}', 'InOut', {instances}, 'Byte', 'Asynchronous'); \
+             $wait = $pipe.BeginWaitForConnection($null, $null); 'ready'; \
+             $pipe.EndWaitForConnection($wait); \
              $pipe.Read((New-Object byte[] 64), 0, 64); [void][Console]::In.ReadLine()"
         );
         let system = std::env::var_os("SystemRoot").unwrap();
