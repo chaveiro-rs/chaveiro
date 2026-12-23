@@ -2083,6 +2083,10 @@ msgid "with one line of `chaveiro ssh keys --public` instead of the example. `gi
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
 msgstr ""
 

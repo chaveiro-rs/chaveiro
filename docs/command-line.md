@@ -467,6 +467,21 @@ git commit -S
 
 Printing needs no agent, so it cannot fill in the key.
 
+To verify signatures, Git needs a file that says whose each key is. Without one,
+`git log --show-signature` prints "gpg.ssh.allowedSignersFile needs to be configured" and "No
+signature", for commits that are signed. Put one line per signer in it, the email address and
+then the public key, and name it:
+
+```sh
+# ~/.ssh/allowed_signers holds lines such as:
+# ana@example.com ssh-ed25519 AAAA...
+git config --global gpg.ssh.allowedSignersFile "~/.ssh/allowed_signers"
+git log --show-signature -1     # Good "git" signature for ana@example.com
+```
+
+The address is the one you trust the key for; Git shows it beside a good signature. `chaveiro
+ssh setup --apply` does not write this file or the setting.
+
 `chaveiro ssh setup --apply` shows what it would change, including every value it would
 replace, asks once at the terminal (`--yes` answers) and then writes:
 
