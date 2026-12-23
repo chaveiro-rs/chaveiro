@@ -211,11 +211,44 @@ component Sidebar inherits Rectangle {
         }
 
         if App.problems.length > 0: problems-button := Rectangle {
+            // The line of the list the keyboard is on.
+            property <int> current;
+            // So the keyboard can be handed back to the line as its list closes.
+            forward-focus: problems-button-keys;
             height: 30px;
             border-radius: 6px;
+            border-width: problems-button-keys.has-focus ? 2px : 0px;
+            border-color: Theme.focus-ring;
             background: problems-touch.has-hover ? Theme.caution-wash : transparent;
             accessible-role: button;
             accessible-label: @tr("Show what the agent reports as not working");
+            accessible-action-default => {
+                problems-button.open();
+            }
+
+            function open() {
+                problems-button.current = 0;
+                problems-popup.show();
+            }
+
+            function dismiss() {
+                problems-popup.close();
+                UiState.problem-line = -1;
+                self.focus();
+            }
+
+            problems-button-keys := FocusScope {
+                changed has-focus => {
+                    UiState.problems-focused = self.has-focus;
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        problems-button.open();
+                        return accept;
+                    }
+                    reject
+                }
+            }
 
             HorizontalLayout {
                 padding-left: 6px;
@@ -243,7 +276,7 @@ component Sidebar inherits Rectangle {
 
             problems-touch := TouchArea {
                 clicked => {
-                    problems-popup.show();
+                    problems-button.open();
                 }
             }
 
@@ -254,25 +287,59 @@ component Sidebar inherits Rectangle {
 
                 PopupCard {}
 
-                VerticalLayout {
-                    padding: Theme.gap-wide;
-                    spacing: Theme.gap-medium;
-
-                    for problem in App.problems: VerticalLayout {
-                        spacing: 2px;
-
-                        Text {
-                            text: problem.subject;
-                            color: Theme.caution;
-                            font-size: Theme.caption;
-                            font-weight: 600;
+                // The keys of the list: it takes the keyboard as it opens.
+                FocusScope {
+                    init => {
+                        self.focus();
+                        UiState.problem-line = problems-button.current;
+                    }
+                    key-pressed(event) => {
+                        if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                            problems-button.current = clamp(problems-button.current + (event.text == Key.DownArrow ? 1 : -1), 0, App.problems.length - 1);
+                            UiState.problem-line = problems-button.current;
+                            return accept;
                         }
+                        if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Return || event.text == " ") {
+                            problems-button.dismiss();
+                            return accept;
+                        }
+                        // Nothing else reaches the window while the list is open.
+                        accept
+                    }
 
-                        Text {
-                            text: problem.message;
-                            color: Theme.text;
-                            font-size: Theme.secondary;
-                            wrap: word-wrap;
+                    VerticalLayout {
+                        padding: Theme.gap;
+                        accessible-role: list;
+                        accessible-label: @tr("What the agent reports as not working");
+
+                        for problem[index] in App.problems: Rectangle {
+                            border-radius: 4px;
+                            background: index == problems-button.current ? Theme.hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: problem.subject;
+                            accessible-description: problem.message;
+                            accessible-item-selected: index == problems-button.current;
+
+                            VerticalLayout {
+                                padding: Theme.gap;
+                                spacing: 2px;
+
+                                Text {
+                                    text: problem.subject;
+                                    color: Theme.caution;
+                                    font-size: Theme.caption;
+                                    font-weight: 600;
+                                    accessible-role: none;
+                                }
+
+                                Text {
+                                    text: problem.message;
+                                    color: Theme.text;
+                                    font-size: Theme.secondary;
+                                    wrap: word-wrap;
+                                    accessible-role: none;
+                                }
+                            }
                         }
                     }
                 }

@@ -3586,6 +3586,10 @@ msgid_plural "{n} problems"
 msgstr[0] ""
 msgstr[1] ""
 
+#: crates/chaveiro-gui/ui/app.slint
+msgid "What the agent reports as not working"
+msgstr ""
+
 #: crates/chaveiro-gui/ui/folders.slint
 msgid "{}, in the recycle bin"
 msgstr ""

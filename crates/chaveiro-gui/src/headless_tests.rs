@@ -1125,6 +1125,73 @@ fn the_vault_toolbar_fits_its_pane(fixture: &str) {
     );
 }
 
+/// The window with two problems reported, and the keyboard brought to their line by Tab.
+fn window_on_the_problems_line(display: &HeadlessDisplay) -> FixtureWindow<'_> {
+    let window = unlocked_vault_window(display);
+    let problem = |subject: &str| ui::Problem {
+        subject: subject.into(),
+        message: "(key file): expected a readable file".into(),
+    };
+    window
+        .window
+        .global::<App>()
+        .set_problems(ModelRc::new(VecModel::from(vec![problem("old"), problem("work")])));
+    display.render(800, HEIGHT).or_panic();
+    let state = window.window.global::<ui::UiState>();
+    for _ in 0..60 {
+        if state.get_problems_focused() {
+            break;
+        }
+        window.press(slint::platform::Key::Tab);
+    }
+    assert!(
+        state.get_problems_focused(),
+        "(Tab): expected the keyboard on the line of problems | received: never there"
+    );
+    window
+}
+
+/// Presses `key` and draws, so what the key opened has taken the keyboard. Returns the line
+/// of the problems list the keyboard is on, and whether their sidebar line has it.
+fn press_on_problems(window: &FixtureWindow<'_>, key: slint::platform::Key) -> (i32, bool) {
+    window.press(key);
+    window.display.render(800, HEIGHT).or_panic();
+    slint::platform::update_timers_and_animations();
+    let state = window.window.global::<ui::UiState>();
+    (state.get_problem_line(), state.get_problems_focused())
+}
+
+#[test]
+fn the_list_of_problems_opens_from_the_keyboard() {
+    let display = HeadlessDisplay::install().or_panic();
+    let window = window_on_the_problems_line(&display);
+    let received = press_on_problems(&window, slint::platform::Key::Return);
+    assert_eq!(received, (0, false), "(Return): expected (first line, list has the keys)");
+}
+
+#[test]
+fn the_arrows_read_the_list_of_problems_line_by_line() {
+    use slint::platform::Key;
+    let display = HeadlessDisplay::install().or_panic();
+    let window = window_on_the_problems_line(&display);
+    press_on_problems(&window, Key::Return);
+    let lines: Vec<i32> = [Key::DownArrow, Key::DownArrow, Key::UpArrow, Key::UpArrow]
+        .into_iter()
+        .map(|key| press_on_problems(&window, key).0)
+        .collect();
+    assert_eq!(lines, [1, 1, 0, 0], "(arrows): expected the lines, stopping at each end");
+}
+
+#[test]
+fn escape_closes_the_list_of_problems_and_gives_the_keyboard_back() {
+    use slint::platform::Key;
+    let display = HeadlessDisplay::install().or_panic();
+    let window = window_on_the_problems_line(&display);
+    press_on_problems(&window, Key::Return);
+    let received = press_on_problems(&window, Key::Escape);
+    assert_eq!(received, (-1, true), "(Escape): expected (list closed, keys on its line)");
+}
+
 /// The window over the `vault` fixture, unlocked and listing its items, its quick unlock
 /// toggle up: a toggle that came up later would change the pictures a test compares.
 fn unlocked_vault_window(display: &HeadlessDisplay) -> FixtureWindow<'_> {
