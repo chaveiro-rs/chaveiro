@@ -2849,8 +2849,61 @@ fn the_merge_panel_shows_in_one_language() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The collections of an organization show on the new item form alone, where checking one
+/// marks it, and the form draws at every width with them.
+#[test]
+fn the_new_item_form_offers_the_collections_of_organizations() {
+    let display = HeadlessDisplay::install().or_panic();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+    let daemon = FixtureDaemon::with_scenario(&directory, |scenario| {
+        scenario.dialog_ms = 0;
+        scenario.collections = vec![chaveiro_proto::VaultCollection {
+            id: "col-1".into(),
+            name: "Shared".into(),
+            organization_id: "org-1".into(),
+            organization: "Acme".into(),
+        }];
+    })
+    .or_panic();
+    let window = FixtureWindow::open_over(&display, "vault".into(), Arc::new(daemon)).or_panic();
+    window
+        .settle("vault list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
+        })
+        .or_panic();
+    let actions = window.window.global::<Actions>();
+
+    actions.invoke_new_item("note".into());
+    window.settle("the collections", |app| app.get_form_places().row_count() == 1).or_panic();
+    actions.invoke_form_toggle("place".into(), 0, true);
+    window
+        .settle("a collection checked", |app| {
+            app.get_form_places()
+                .row_data(0)
+                .is_some_and(|place| place.selected && place.label == "Acme / Shared")
+        })
+        .or_panic();
+    let failures = window.render_widths("new item in a collection");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    actions.invoke_form_cancel();
+    window.settle("the form closed", |app| !app.get_form_open()).or_panic();
+    let app = window.window.global::<App>();
+    actions.invoke_select_row(first_login(&app));
+    window.settle("a login selected", |app| app.get_can_edit()).or_panic();
+    actions.invoke_edit_item();
+    window.settle("an edit", |app| app.get_form_open()).or_panic();
+    assert_eq!(
+        window.window.global::<App>().get_form_places().row_count(),
+        0,
+        "(edit): expected no collections offered"
+    );
+}
+
 /// What a KeePass database cannot do, as the requests that would ask for it.
-const DATABASE_REFUSES: [&str; 16] = [
+const DATABASE_REFUSES: [&str; 18] = [
+    "vault-collections",
+    "vault-create-in-collections",
     "vault-login",
     "vault-login-api-key",
     "vault-logout",

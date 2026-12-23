@@ -250,6 +250,9 @@ pub(crate) struct CollectionWire {
     /// When set, shown instead of the decrypted name.
     #[serde(default)]
     pub(crate) default_user_collection_email: Option<String>,
+    /// Whether this member may only read it. `None` when the server did not say.
+    #[serde(default)]
+    pub(crate) read_only: Option<bool>,
 }
 
 /// One item of the sync response.

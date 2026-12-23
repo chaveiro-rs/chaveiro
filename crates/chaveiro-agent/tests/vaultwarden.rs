@@ -36,7 +36,8 @@ use chaveiro_proto::{
     VaultCardChanges, VaultCustomField, VaultExportFormat, VaultFieldKind, VaultFieldSummary,
     VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultImportFormat, VaultItem,
     VaultItemType, VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges,
-    VaultLoginMethod, VaultNewSshKey, VaultNote, VaultSshKeyPolicy, VaultState, VaultStatus,
+    VaultLoginMethod, VaultNewItem, VaultNewSshKey, VaultNote, VaultSshKeyPolicy, VaultState,
+    VaultStatus,
 };
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
@@ -1369,4 +1370,90 @@ fn organization_items_are_edited_and_trashed_as_far_as_the_member_may() {
         "(reader restores): expected a refusal | received: {answer:?}"
     );
     assert!(seed::field(&owner.cipher(&plain), "deletedDate").is_string(), "(reader restores)");
+}
+
+/// The owner of an organization and a member who may edit its collection each create an item
+/// there, a member who may only read it is refused, and reads both items back.
+#[test]
+fn organization_items_are_created_by_those_who_may_and_read_by_the_others() {
+    let Some(url) = seed::server_url() else { return };
+    let owner = seed::register(&url);
+    let organization = seed_org::Organization::create(&owner, "Acme");
+    let editor = seed::register(&url);
+    organization.add_member(&owner, &editor, false, false);
+    let reader = seed::register(&url);
+    organization.add_member(&owner, &reader, true, false);
+
+    let start = |member: &seed::Seeded| {
+        let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", member.email);
+        let sandbox = Sandbox::new(&config);
+        let user = TypesTheMasterPassword(member.password.clone());
+        let replacements =
+            Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+        (sandbox, daemon, control)
+    };
+    let create = |item: VaultNewItem| Request::VaultCreateInCollections {
+        organization: "Acme".into(),
+        collections: vec!["Shared".into()],
+        item,
+    };
+    let login = VaultNewItem::Login(VaultLogin {
+        name: "By the owner".into(),
+        password: Some(SecretText::new("owner's password".into())),
+        ..VaultLogin::default()
+    });
+    let note = VaultNewItem::Note(VaultNote {
+        name: "By the editor".into(),
+        notes: Some(SecretText::new("editor's note".into())),
+        ..VaultNote::default()
+    });
+
+    for (who, member, item) in [("owner", &owner, login), ("editor", &editor, note)] {
+        let (_sandbox, _daemon, mut control) = start(member);
+        let answer = control.call(&create(item));
+        let Ok(Response::VaultWritten(written)) = answer else {
+            panic!("({who} creates): expected vault-written | received: {answer:?}")
+        };
+        assert_eq!(written.sync_problem, None, "({who} creates): expected the sync after it");
+        let stored = owner.cipher(&written.item_id);
+        assert_eq!(
+            seed::field(&stored, "organizationId").as_str(),
+            Some(organization.id.as_str()),
+            "({who} creates): expected the organization's item | received: {stored}"
+        );
+    }
+
+    let (_sandbox, _daemon, mut control) = start(&reader);
+    let listed = control.call(&Request::VaultCollections { prompt: true });
+    assert!(
+        matches!(listed, Ok(Response::VaultCollections { ref collections })
+            if collections.is_empty()),
+        "(reader's collections): expected none to add to | received: {listed:?}"
+    );
+    let refused = control.call(&create(VaultNewItem::Note(VaultNote {
+        name: "By the reader".into(),
+        ..VaultNote::default()
+    })));
+    assert!(
+        matches!(refused, Err(CallError::Refused(ref error))
+            if error.reason.as_deref() == Some("read-only-collection")),
+        "(reader creates): expected a refusal | received: {refused:?}"
+    );
+    for (item, field, value) in [
+        ("By the owner", "password", "owner's password"),
+        ("By the editor", "notes", "editor's note"),
+    ] {
+        let answer = control.call(&Request::VaultGet {
+            item: item.into(),
+            field: field.into(),
+            prompt: true,
+        });
+        let Ok(Response::VaultField(read)) = answer else {
+            panic!("(reader reads {item}): expected the field | received: {answer:?}")
+        };
+        assert_eq!(read.value.expose(), value, "(reader reads {item})");
+    }
 }

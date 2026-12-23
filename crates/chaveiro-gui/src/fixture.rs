@@ -70,12 +70,12 @@ use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event, NewVaultSource, PasswordRules, Request, Response, SecretText,
     SettingEdit, SettingValue, SettingsAgent, SettingsUpdate, SettingsVault, SettingsWindow,
     SshKey, SshKeyMaterial, SshKeyPolicy, SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultCard,
-    VaultCardChanges, VaultChange, VaultCustomField, VaultFieldKind, VaultFieldSummary,
-    VaultFieldValue, VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultItem,
-    VaultItemType, VaultKind, VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges,
-    VaultLoginMethod, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultQuickUnlock,
-    VaultSshKeyChanges, VaultSshKeyCreated, VaultSshKeyPolicy, VaultState, VaultStatus,
-    VaultWritten, parse_rfc3339_utc, rfc3339_utc,
+    VaultCardChanges, VaultChange, VaultCollection, VaultCustomField, VaultFieldKind,
+    VaultFieldSummary, VaultFieldValue, VaultIdentity, VaultIdentityChanges, VaultIdentityFields,
+    VaultItem, VaultItemType, VaultKind, VaultListedCard, VaultListedIdentity, VaultLogin,
+    VaultLoginChanges, VaultLoginMethod, VaultNewItem, VaultNewSshKey, VaultNote, VaultNoteChanges,
+    VaultQuickUnlock, VaultSshKeyChanges, VaultSshKeyCreated, VaultSshKeyPolicy, VaultState,
+    VaultStatus, VaultWritten, parse_rfc3339_utc, rfc3339_utc,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -98,6 +98,9 @@ pub struct Scenario {
     pub sync_problem: Option<String>,
     /// The email `[vault]` of the configuration names, used by a login that names none.
     pub configured_email: Option<String>,
+    /// The collections of the account's organizations that a new item may go in; none by
+    /// default.
+    pub collections: Vec<VaultCollection>,
     /// Make up this many items in place of `items.json`.
     pub generated_items: Option<usize>,
     /// Make up this many audit records in place of `audit.json`.
@@ -170,7 +173,7 @@ const QUICK_UNLOCK_REQUESTS: [&str; 3] =
 const QUICK_UNLOCK_MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
 
 /// The requests an agent of [`Scenario::without_item_types`] does not know.
-const ITEM_TYPE_REQUESTS: [&str; 8] = [
+const ITEM_TYPE_REQUESTS: [&str; 10] = [
     "vault-create-note",
     "vault-edit-note",
     "vault-create-card",
@@ -179,6 +182,8 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
     "vault-edit-identity",
     "vault-restore",
     "vault-trashed",
+    "vault-collections",
+    "vault-create-in-collections",
 ];
 
 /// The requests an agent older than the folders, the history and the emptied recycle bin of
@@ -2956,6 +2961,7 @@ impl FixtureDaemon {
             | Request::VaultEditIdentity { .. }
             | Request::VaultEditSshKey { .. }
             | Request::VaultRestore { .. }
+            | Request::VaultCreateInCollections { .. }
             | Request::VaultFolderCreate { .. }
             | Request::VaultFolderRename { .. }
             | Request::VaultFolderMove { .. }
@@ -3144,11 +3150,32 @@ impl FixtureDaemon {
             | Request::VaultEditSshKey { .. }
             | Request::VaultRestore { .. }
             | Request::VaultTrashed { .. }
+            | Request::VaultCollections { .. }
+            | Request::VaultCreateInCollections { .. }
                 if self.scenario.without_events || self.scenario.without_item_types =>
             {
                 Err(unknown_request(request.name()))
             }
             Request::VaultTrashed { search, .. } => self.items(search.as_deref(), true),
+            Request::VaultCollections { .. } => {
+                Ok(Response::VaultCollections { collections: self.scenario.collections.clone() })
+            }
+            // Saved as the user's own: the list does not tell the two apart.
+            Request::VaultCreateInCollections { item, .. } => {
+                let write = match item {
+                    VaultNewItem::Login(login) => FixtureWrite::Create(login),
+                    VaultNewItem::Note(note) => {
+                        FixtureWrite::CreateTyped(TypedWrite::of_note(note))
+                    }
+                    VaultNewItem::Card(card) => {
+                        FixtureWrite::CreateTyped(TypedWrite::of_card(card))
+                    }
+                    VaultNewItem::Identity(identity) => {
+                        FixtureWrite::CreateTyped(TypedWrite::of_identity(identity))
+                    }
+                };
+                self.write(&write, withdrawal)
+            }
             Request::VaultRestore { item } => {
                 self.write(&FixtureWrite::Restore { item }, withdrawal)
             }

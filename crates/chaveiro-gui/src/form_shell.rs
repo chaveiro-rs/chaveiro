@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::custom_fields::CustomFields;
 use crate::folder_draft::FolderDraft;
+use crate::place_draft::PlaceDraft;
 use crate::view::Tone;
 use crate::worker::ItemWrite;
 
@@ -101,6 +102,8 @@ pub(crate) struct FormShell {
     name_touched: bool,
     pub(crate) favorite: bool,
     pub(crate) folder: FolderDraft,
+    /// The collections a new item may go in; none offered for an edit.
+    pub(crate) place: PlaceDraft,
     pub(crate) custom: CustomFields,
     phase: Phase,
 }
@@ -125,6 +128,7 @@ impl FormShell {
             name_touched: false,
             favorite: false,
             folder: FolderDraft::default(),
+            place: PlaceDraft::default(),
             custom: CustomFields::default(),
             phase: Phase::Editing,
         }
@@ -216,7 +220,10 @@ impl FormShell {
         if self.waiting_write().is_some() {
             return None;
         }
-        let what = what?;
+        let what = match self.place.asked() {
+            Some((organization, collections)) => what?.placed_in(organization, collections),
+            None => what?,
+        };
         self.phase = Phase::Waiting { write };
         Some(what)
     }

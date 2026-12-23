@@ -216,6 +216,12 @@ msgid "The item belongs to an organization: the change reaches its other members
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Everybody with access to this collection will see the item."
+msgid_plural "Everybody with access to these collections will see the item."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
 msgstr ""
 
@@ -1613,6 +1619,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Also"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Collection"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Collections"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

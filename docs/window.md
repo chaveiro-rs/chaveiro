@@ -302,6 +302,12 @@ When a change does not go through, the form stays open with what you typed and s
 - gone from the vault meanwhile: the list reads the items again;
 - the vault locked or logged out meanwhile: unlock, then save again.
 
+When your account may add to a collection of an organization, the form of a new login, note,
+card or identity lists those collections under **Save in**. Check one or more of the same
+organization to save the item there instead of your own vault; everybody with access to them
+sees it, and the dialog says so. Checking a collection of another organization unchecks the
+rest.
+
 A login an organization owns is edited, trashed or restored when your access to its collections
 allows it; the dialog names the organization. Some logins the agent will not change, such as
 a shared one you may only view. The list says

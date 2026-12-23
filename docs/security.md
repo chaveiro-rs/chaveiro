@@ -2603,8 +2603,16 @@ What it does not cover:
   bring it back. A permission that was
   not sent counts as not given. The dialog names the organization and says the change reaches
   its other members. The edit is encrypted with the item's own key, or the organization's,
-  and the item stays in its collections. Creating an item in a collection and moving one out
-  are not done here. The server enforces its own rules as well.
+  and the item stays in its collections. Moving an item out of an organization is not done
+  here. The server enforces its own rules as well.
+- A **new item of an organization** goes into the collections named, only when the server said
+  this member may write to each (`readOnly` sent as false; a member whose passwords are
+  hidden may add, as in the official clients). One it did not say counts as not writable. The
+  check runs before any dialog and again when the request is built. The item is encrypted
+  with its own key, wrapped by the organization's. The dialog names the organization and the
+  collections and says that everybody with access to them will see the item. The audit log
+  records the write without values. A request of its own, `vault-create-in-collections`, means
+  an older agent refuses it rather than saving a personal item.
 - An **attachment** is released behind the gate of a password, re-prompt included, asked for
   each time (no approval of it is remembered), and only
   to `vault attachment get`, which writes it to the file you name with `--output`. Its name

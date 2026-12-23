@@ -2206,6 +2206,69 @@ fn writing_model(daemon: &FixtureDaemon) -> (AppModel, Instant) {
     (model, now)
 }
 
+/// Two collections of the organization Acme that the standard fixture may add to.
+pub(crate) fn acme_collections(scenario: &mut Scenario) {
+    scenario.collections = [("col-1", "Shared"), ("col-2", "Ops")]
+        .map(|(id, name)| chaveiro_proto::VaultCollection {
+            id: id.into(),
+            name: name.into(),
+            organization_id: "org-1".into(),
+            organization: "Acme".into(),
+        })
+        .into();
+}
+
+#[test]
+fn a_new_item_is_saved_in_the_collections_checked_on_its_form() {
+    let daemon = fixture_with(acme_collections);
+    let (mut model, now) = writing_model(&daemon);
+    let effects = model.open_new_item(ItemKind::Note);
+    assert_eq!(effects, [Effect::Run(Job::FetchCollections)]);
+    settle(&mut model, &daemon, effects, now);
+    let places = |model: &AppModel| {
+        let form = model.view(now).vault.item_editor.expect("(form): expected it open");
+        form.places.into_iter().map(|place| (place.label, place.chosen)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        places(&model),
+        [("Acme / Ops".to_owned(), false), ("Acme / Shared".to_owned(), false)]
+    );
+
+    model.form_text("name", -1, "Wifi".into());
+    model.form_toggle("place", 1, true);
+    assert!(places(&model)[1].1, "(checked): expected Shared");
+    let effects = model.save_form();
+
+    let [Effect::Run(Job::WriteItem { what: ItemWrite::CreateShared { .. }, .. })] = &effects[..]
+    else {
+        panic!("(save): expected an organization's item | received: {effects:?}")
+    };
+    let Some(Effect::Run(job)) = effects.first() else { unreachable!() };
+    let Request::VaultCreateInCollections { organization, collections, .. } =
+        job.request().unwrap()
+    else {
+        panic!("(request): expected a create in collections | received: {job:?}")
+    };
+    assert_eq!((organization.as_str(), collections), ("org-1", vec!["col-1".to_owned()]));
+    settle(&mut model, &daemon, effects, now);
+    assert!(model.view(now).vault.item_editor.is_none(), "(saved): expected the form closed");
+    assert_eq!(selected_name(&model, now), "Wifi");
+}
+
+#[test]
+fn a_new_item_form_offers_no_collection_without_an_agent_that_saves_there() {
+    let daemon = fixture_with(|scenario| {
+        acme_collections(scenario);
+        scenario.without_item_types = true;
+    });
+    let (mut model, now) = writing_model(&daemon);
+
+    let effects = model.open_new_login();
+
+    assert!(effects.is_empty(), "(older agent): expected nothing read | received: {effects:?}");
+    assert_eq!(editor(&model, now).places, []);
+}
+
 fn writes(model: &AppModel, now: Instant) -> WritesView {
     model.view(now).vault.writes
 }

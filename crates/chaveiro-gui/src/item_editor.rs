@@ -33,6 +33,7 @@ use zeroize::Zeroizing;
 
 use crate::custom_fields::{CustomEdit, CustomFieldView, CustomFields};
 use crate::form_shell::{FormShell, Listed, Secret, changes_words};
+use crate::place_draft::PlaceChoice;
 use crate::policy_editor::gate_words;
 use crate::view::Tone;
 use crate::worker::{ItemWrite, TypedChanges, TypedItem};
@@ -616,6 +617,8 @@ pub struct ItemEditorView {
     pub folder: String,
     /// The folder input shows.
     pub folder_shown: bool,
+    /// The collections of organizations a new item may go in.
+    pub places: Vec<PlaceChoice>,
     /// What the empty folder input says.
     pub folder_placeholder: String,
     /// The type's fields, in order.
@@ -1128,6 +1131,7 @@ impl ItemEditor {
                 .map(|(spec, value)| self.field_view(spec, value))
                 .collect(),
             custom: shell.custom.views(waiting),
+            places: shell.place.rows(),
             problems: self.problems().join("\n"),
             summary,
             can_save: write.is_some() && !waiting,

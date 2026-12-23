@@ -19,8 +19,8 @@ use chaveiro_proto::{
     NewVaultSource, PasswordRules, Request, Response, SecretText, SshKeyMaterial, SshKeyState,
     TerminalAnswer, TerminalAsk, VaultCard, VaultCardChanges, VaultCredential,
     VaultCredentialQuery, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
-    VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey, VaultQuickUnlock,
-    VaultRunField, VaultState, capability, sso_login_command,
+    VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewItem, VaultNewSshKey,
+    VaultQuickUnlock, VaultRunField, VaultState, capability, sso_login_command,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -29,7 +29,8 @@ use zeroize::Zeroizing;
 
 use crate::api_key_input::ApiKeyInput;
 use crate::cli::{
-    AskedSecret, Command, ItemChanges, KeysFormat, NewItem, PasswordSource, QuickUnlockAction,
+    AskedSecret, Command, ItemChanges, ItemPlace, KeysFormat, NewItem, PasswordSource,
+    QuickUnlockAction,
 };
 use crate::offers::VaultOffers;
 use crate::render::{self, Style};
@@ -1034,12 +1035,29 @@ fn set_login_secret<'a>(
     }
 }
 
-/// The request that saves `item`, with the secrets of `asked` typed in.
-fn new_item_request(
+/// The request that saves `item`: the user's own, or an organization's in `place`.
+fn create_request(item: VaultNewItem, place: Option<&ItemPlace>) -> Request {
+    if let Some(ItemPlace { organization, collections }) = place {
+        return Request::VaultCreateInCollections {
+            organization: organization.clone(),
+            collections: collections.clone(),
+            item,
+        };
+    }
+    match item {
+        VaultNewItem::Login(login) => Request::VaultCreateLogin { login },
+        VaultNewItem::Note(note) => Request::VaultCreateNote { note },
+        VaultNewItem::Card(card) => Request::VaultCreateCard { card },
+        VaultNewItem::Identity(identity) => Request::VaultCreateIdentity { identity },
+    }
+}
+
+/// `item` as it is sent, with the secrets of `asked` typed in.
+fn typed_new_item(
     item: &NewItem,
     asked: &[AskedSecret],
     read_hidden: ReadAskedSecret<'_>,
-) -> Result<Request, Failure> {
+) -> Result<VaultNewItem, Failure> {
     let name = item.name().to_owned();
     Ok(match item.clone() {
         NewItem::Note(mut note) => {
@@ -1049,7 +1067,7 @@ fn new_item_request(
                 read_hidden,
                 &mut set_login_secret(None, &mut note.notes, &mut note.fields),
             )?;
-            Request::VaultCreateNote { note }
+            VaultNewItem::Note(note)
         }
         NewItem::Card(mut card) => {
             let (mut number, mut code) = (card.number.take(), card.code.take());
@@ -1060,7 +1078,7 @@ fn new_item_request(
                 other => set_fields(other, value),
             })?;
             drop(set_fields);
-            Request::VaultCreateCard { card: VaultCard { number, code, ..card } }
+            VaultNewItem::Card(VaultCard { number, code, ..card })
         }
         NewItem::Identity(identity) => {
             let mut identity = *identity;
@@ -1071,9 +1089,7 @@ fn new_item_request(
                 other => set_fields(other, value),
             })?;
             drop(set_fields);
-            Request::VaultCreateIdentity {
-                identity: VaultIdentity { identity: fields, ..identity },
-            }
+            VaultNewItem::Identity(VaultIdentity { identity: fields, ..identity })
         }
     })
 }
@@ -1181,20 +1197,26 @@ fn check_new_key_takes_folders<S: Read + Write>(client: &mut Client<S>) -> Resul
     check_agent_lists(client, "--folder", capability::NEW_KEY_FOLDER, "the folder")
 }
 
-/// Refuses `vault edit --type ssh-key` before anything is typed when the agent does not list
-/// `vault-edit-ssh-key`: an older agent does not know the request.
-fn check_edits_ssh_keys<S: Read + Write>(client: &mut Client<S>) -> Result<(), Failure> {
+/// Refuses `option` before anything is typed when the agent does not list `request`: an
+/// agent older than `since` does not know it.
+fn check_knows_request<S: Read + Write>(
+    client: &mut Client<S>,
+    option: &str,
+    request: &str,
+    since: &str,
+) -> Result<(), Failure> {
     let Response::Status(status) = client.call(&Request::Status)? else {
         return Err(Failure::UnexpectedAnswer { request: "status" });
     };
-    if status.capabilities.unwrap_or_default().iter().any(|name| name == "vault-edit-ssh-key") {
+    if status.capabilities.unwrap_or_default().iter().any(|name| name == request) {
         return Ok(());
     }
     Err(Failure::OlderAgent(ControlError::new(
         ErrorCode::UnknownRequest,
-        "(--type ssh-key): expected an agent that lists vault-edit-ssh-key | received: one \
-         that does not, older than the SSH key edit; nothing was sent"
-            .to_owned(),
+        format!(
+            "({option}): expected an agent that lists {request} | received: one that does \
+             not, older than {since}; nothing was sent"
+        ),
     )))
 }
 
@@ -1490,13 +1512,20 @@ pub fn write_to_vault<S: Read + Write + Sync>(
     if names_folder {
         check_takes_folders(client)?;
     }
-    // Before anything is typed: an agent older than the SSH key edit would refuse it after.
+    // Before anything is typed: an agent older than the request would refuse it after.
     if matches!(command, Command::VaultEditItem { changes: ItemChanges::SshKey(_), .. }) {
-        check_edits_ssh_keys(client)?;
+        check_knows_request(client, "--type ssh-key", "vault-edit-ssh-key", "the SSH key edit")?;
+    }
+    if matches!(
+        command,
+        Command::VaultAdd { place: Some(_), .. } | Command::VaultAddItem { place: Some(_), .. }
+    ) {
+        let request = "vault-create-in-collections";
+        check_knows_request(client, "--collection", request, "the organization's new items")?;
     }
     let mut generated = false;
     let (request, written) = match command {
-        Command::VaultAdd { login, password, asked, .. } => {
+        Command::VaultAdd { login, password, asked, place, .. } => {
             let (password, made) = password_from(*password, &login.name, read_password)?;
             generated = made;
             let mut login = VaultLogin { password: Some(password), ..login.clone() };
@@ -1506,7 +1535,7 @@ pub fn write_to_vault<S: Read + Write + Sync>(
             read_asked(asked, &name, read_hidden, &mut set)?;
             drop(set);
             (
-                Request::VaultCreateLogin { login },
+                create_request(VaultNewItem::Login(login), place.as_ref()),
                 render::Written::Created(tr!("kind of item" => "login")),
             )
         }
@@ -1523,13 +1552,14 @@ pub fn write_to_vault<S: Read + Write + Sync>(
             drop(set);
             (Request::VaultEditLogin { item: item.clone(), changes }, render::Written::Edited)
         }
-        Command::VaultAddItem { item, asked, .. } => {
+        Command::VaultAddItem { item, asked, place, .. } => {
             let kind = match item {
                 NewItem::Note(_) => tr!("kind of item" => "secure note"),
                 NewItem::Card(_) => tr!("kind of item" => "card"),
                 NewItem::Identity(_) => tr!("kind of item" => "identity"),
             };
-            (new_item_request(item, asked, read_hidden)?, render::Written::Created(kind))
+            let item = typed_new_item(item, asked, read_hidden)?;
+            (create_request(item, place.as_ref()), render::Written::Created(kind))
         }
         Command::VaultEditItem { item, changes, asked, .. } => {
             (edit_item_request(item, changes, asked, read_hidden)?, render::Written::Edited)
@@ -5102,6 +5132,7 @@ mod tests {
                 AskedSecret::Totp,
             ],
             secrets_stdin: false,
+            place: None,
         };
         let mut prompts = Vec::new();
         let mut typed = ["4321", "JBSWY3DPEHPK3PXP"].into_iter();
@@ -5451,6 +5482,7 @@ mod tests {
             item: NewItem::Note(VaultNote { name: "Wifi".into(), ..VaultNote::default() }),
             asked: vec![AskedSecret::Notes],
             secrets_stdin: false,
+            place: None,
         };
 
         let (sent, prompts, result) =
@@ -5476,6 +5508,7 @@ mod tests {
             }),
             asked: vec![AskedSecret::CardNumber, AskedSecret::CardCode],
             secrets_stdin: false,
+            place: None,
         };
 
         let (sent, prompts, result) = write_typing(
@@ -5578,6 +5611,7 @@ mod tests {
             password,
             asked: Vec::new(),
             secrets_stdin: false,
+            place: None,
         }
     }
 
@@ -5671,6 +5705,38 @@ mod tests {
             converse_write(in_json(&json), &[unlocked, written("GitHub", None)]);
         let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(printed["item_id"], "3f1c2a9e-77aa-4c3e-9b0e-1d2c3b4a5f60");
+    }
+
+    #[test]
+    fn an_organization_item_is_sent_only_to_an_agent_that_knows_the_request() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let status = |capabilities| {
+            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
+        };
+        let command = Command::VaultAddItem {
+            item: NewItem::Note(VaultNote { name: "Wifi".into(), ..VaultNote::default() }),
+            asked: Vec::new(),
+            secrets_stdin: false,
+            place: Some(ItemPlace { organization: "Acme".into(), collections: vec!["Ops".into()] }),
+        };
+
+        let knows = status(Some(chaveiro_proto::capabilities()));
+        let responses = [unlocked.clone(), knows, written("Wifi", None)];
+        let (result, sent, _, _) = converse_write(&command, &responses);
+
+        assert!(result.is_ok(), "received: {result:?}");
+        let expected = "\"request\":\"vault-create-in-collections\",\"organization\":\"Acme\",\
+                        \"collections\":[\"Ops\"],\"item\":{\"type\":\"note\"";
+        assert!(sent.contains(expected), "(sent): expected {expected} | received: {sent}");
+
+        let older = chaveiro_proto::capabilities()
+            .into_iter()
+            .filter(|name| name != "vault-create-in-collections")
+            .collect();
+        let responses = [unlocked, status(Some(older))];
+        let (result, sent, _, _) = converse_write(&command, &responses);
+        assert!(matches!(result, Err(Failure::OlderAgent(_))), "received: {result:?}");
+        assert!(!sent.contains("Wifi"), "(older agent): expected no item sent | received: {sent}");
     }
 
     #[test]

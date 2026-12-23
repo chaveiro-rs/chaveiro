@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::custom_fields::{CustomEdit, CustomFieldView};
 use crate::form_shell::{FormShell, Listed, Secret, changes_words};
+use crate::place_draft::PlaceChoice;
 use crate::policy_editor::ChoiceView;
 use crate::view::Tone;
 use crate::worker::ItemWrite;
@@ -225,6 +226,8 @@ pub struct LoginEditorView {
     pub folder: String,
     /// The folder input shows.
     pub folder_shown: bool,
+    /// The collections of organizations a new login may go in.
+    pub places: Vec<PlaceChoice>,
     /// What the empty folder input says.
     pub folder_placeholder: String,
     /// What was typed or generated for each [`SecretSlot`], in its order.
@@ -584,6 +587,7 @@ impl LoginEditor {
                 .map(|slot| shell.holds(slot.field()) && *self.secret(slot) != Secret::Cleared),
             password_shown: self.password_shown,
             custom: shell.custom.views(waiting),
+            places: shell.place.rows(),
             generator_open: generator.is_some(),
             generator_length: rules.length,
             generator_classes: generator_classes()

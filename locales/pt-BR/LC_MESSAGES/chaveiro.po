@@ -326,6 +326,12 @@ msgstr "Marca o item como favorito, ou não (vault add, vault edit;\n--favorite 
 msgid "Put the item in a folder, or in none (vault add, vault edit,\nssh new, ssh import; --no-folder vault edit only). For a\nKeePass database the folder is a group path such as\nWork/Servers, its missing groups made. With vault list, list\nthe items of that folder and those under it, or with\n--no-folder those in none"
 msgstr "Põe o item numa pasta, ou em nenhuma (vault add, vault edit,\nssh new, ssh import; --no-folder só vault edit). Num banco de\ndados KeePass a pasta é um caminho de grupos como\nTrabalho/Servidores, e os grupos que faltam são criados. Com\nvault list, lista os itens dessa pasta e os abaixo dela, ou\ncom --no-folder os que estão fora de pastas"
 
+msgid "With --collection, save the new item in an organization\ninstead of your own vault (vault add); a name or an id"
+msgstr "Com --collection, salva o novo item numa organização\nem vez do seu cofre (vault add); um nome ou um id"
+
+msgid "A collection of --organization for the new item, one option\neach (vault add); everybody with access to it sees the item"
+msgstr "Uma coleção de --organization para o novo item, uma opção\npor coleção (vault add); todos com acesso a ela veem o item"
+
 msgid "Type a new password (vault edit; vault add asks unless told\notherwise)"
 msgstr "Digita uma nova senha (vault edit; vault add pergunta, a menos\nque se diga o contrário)"
 
@@ -2161,6 +2167,9 @@ msgstr "Senha mestra, para restaurar {item} de {organization} para todos os memb
 
 msgid "Master password, to save {item} of {organization} for all its members: "
 msgstr "Senha mestra, para salvar {item} de {organization} para todos os membros: "
+
+msgid "Master password, to save {item} of {organization} in {collections}, for everybody with access to see: "
+msgstr "Senha mestra, para salvar {item} de {organization} em {collections}, à vista de todos com acesso: "
 
 msgid "Master password, to save login {item}: "
 msgstr "Senha mestra, para salvar o login {item}: "

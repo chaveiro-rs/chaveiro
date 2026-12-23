@@ -35,6 +35,7 @@ use chaveiro_gui::key_creator::{KeyCreatorView, NewKeyEdit};
 use chaveiro_gui::login_editor::{LoginEdit, LoginEditorView, SecretSlot};
 use chaveiro_gui::minimized::{WindowSignal, minimized_after};
 use chaveiro_gui::model::{self, AppModel, Effect, Section};
+use chaveiro_gui::place_draft::PlaceChoice;
 use chaveiro_gui::policy_editor::{ChoiceView, PolicyEdit, PolicyEditorView};
 use chaveiro_gui::rows::FilteredRows;
 use chaveiro_gui::settings_page::{
@@ -343,9 +344,7 @@ fn connect_login_actions(actions: &Actions<'_>) {
     actions.on_new_login(|| act(AppModel::open_new_login));
     actions.on_new_item(|kind| {
         act(|model| {
-            if let Some(kind) = ItemKind::named(&kind) {
-                model.open_new_item(kind);
-            }
+            ItemKind::named(&kind).map(|kind| model.open_new_item(kind)).unwrap_or_default()
         })
     });
     actions.on_edit_item(|| act(AppModel::open_edit));
@@ -713,6 +712,9 @@ struct Shell {
     item_form: ItemFormRows,
     /// The custom fields of whichever form is open, kept for the same reason.
     custom_fields: CustomFieldRows,
+    /// The collections the new item form offers, kept from one frame to the next so that
+    /// the one with the keyboard keeps it.
+    places: Rc<VecModel<ui::Choice>>,
     /// The list of the new key's form, kept for the same reason.
     new_key: NewKeyRows,
     /// The rows of the Settings page, kept for the same reason.
@@ -782,6 +784,7 @@ impl Shell {
             login_form: LoginFormRows::default(),
             item_form: ItemFormRows::default(),
             custom_fields: CustomFieldRows::default(),
+            places: Rc::default(),
             new_key: NewKeyRows::default(),
             settings: SettingsRows::default(),
             folders: FolderRows::default(),
@@ -925,6 +928,9 @@ impl Shell {
         self.login_form.attach(&app);
         self.item_form.attach(&app);
         self.custom_fields.attach(&app);
+        app.set_form_places(ModelRc::from(
+            Rc::clone(&self.places) as Rc<dyn Model<Data = ui::Choice>>
+        ));
         self.new_key.attach(&app);
         self.settings.attach(&app);
         self.folders.attach(&app);
@@ -1361,6 +1367,12 @@ impl Shell {
         let login_fields = vault.editor.as_ref().map(|form| form.custom.as_slice());
         let item_fields = vault.item_editor.as_ref().map(|form| form.custom.as_slice());
         self.custom_fields.show(login_fields.or(item_fields).unwrap_or_default());
+        let login_places = vault.editor.as_ref().map(|form| (&form.places, form.waiting));
+        let item_places = vault.item_editor.as_ref().map(|form| (&form.places, form.waiting));
+        let places = login_places.or(item_places).map_or_else(Vec::new, |(places, waiting)| {
+            places.iter().map(|place| place_row(place, !waiting)).collect()
+        });
+        sync_rows(&self.places, places);
         app.set_form_open(vault.editor.is_some() || vault.item_editor.is_some());
 
         let keys = &view.keys;
@@ -1695,6 +1707,15 @@ form_shell_view_from!(LoginEditorView, ItemEditorView);
 fn write_back(shown: SharedString, wanted: &str, set: &dyn Fn(SharedString)) {
     if shown != wanted {
         set(wanted.into());
+    }
+}
+
+fn place_row(place: &PlaceChoice, enabled: bool) -> ui::Choice {
+    ui::Choice {
+        label: place.label.as_str().into(),
+        explanation: SharedString::new(),
+        selected: place.chosen,
+        enabled,
     }
 }
 

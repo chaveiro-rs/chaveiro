@@ -63,7 +63,7 @@ pub use token_store::{
     TokenStoreError,
 };
 pub use write::{
-    FetchedWrite, FolderChange, ImportCipher, MAX_DELETED_AT_ONCE, MAX_IMPORT_BODY,
+    FetchedWrite, FolderChange, ImportCipher, ItemContent, MAX_DELETED_AT_ONCE, MAX_IMPORT_BODY,
     PASSWORD_HISTORY_LIMIT, PastPassword, VaultWrite, WriteOutcome, WriteTicket, check_editable,
     check_new_item, check_restorable, check_trashable,
 };

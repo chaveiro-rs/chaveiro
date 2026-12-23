@@ -58,8 +58,8 @@ use crate::vault::transfer::export::{self, ExportRequest};
 use crate::vault::transfer::import::{self, ImportRequest};
 use crate::vault::write::{Changes, NewItem};
 use crate::vault::{
-    commands, empty_trash, folders, history, items, keepass_settings, login, move_item,
-    write as vault_write,
+    collections, commands, empty_trash, folders, history, items, keepass_settings, login,
+    move_item, write as vault_write,
 };
 use crate::vault_setup;
 
@@ -354,6 +354,14 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::VaultMergePreview { item, to, into } => answer(
             move_item::merge_preview(state, caller, item, to, into),
             Response::VaultMergePreview,
+        ),
+        Request::VaultCollections { prompt } => {
+            answer(collections::list(state, caller, *prompt), |collections| {
+                Response::VaultCollections { collections }
+            })
+        }
+        Request::VaultCreateInCollections { organization, collections, item } => written(
+            vault_write::create_in_collections(state, caller, item, organization, collections),
         ),
         Request::VaultFolders { prompt } => {
             answer(folders::list(state, caller, *prompt), |folders| Response::VaultFolders {

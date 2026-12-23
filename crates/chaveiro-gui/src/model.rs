@@ -981,6 +981,7 @@ impl AppModel {
             Job::GetField { .. }
             | Job::FetchTrash
             | Job::FetchFolders
+            | Job::FetchCollections
             | Job::FetchHistory { .. }
             | Job::SearchContent { .. }
             | Job::CopyHistoryPassword { .. }
@@ -1190,6 +1191,10 @@ impl AppModel {
             }
             Job::FetchFolders => {
                 self.folders_arrived(outcome);
+                Vec::new()
+            }
+            Job::FetchCollections => {
+                self.collections_arrived(outcome);
                 Vec::new()
             }
             Job::WriteFolder { write, what } => {
@@ -2046,21 +2051,55 @@ impl AppModel {
 
     /// Opens the form on a new login. Nothing happens while another form is open, the
     /// vault is out of reach, the trash is listed, or the agent does not write.
-    pub fn open_new_login(&mut self) {
-        if self.can_open_new() {
-            self.close_panels();
-            let offers = FormOffers { order: false, ..self.form_offers() };
-            self.open_form(OpenForm::Login(LoginEditor::new_login()), offers);
+    pub fn open_new_login(&mut self) -> Vec<Effect> {
+        if !self.can_open_new() {
+            return Vec::new();
         }
+        self.close_panels();
+        let offers = FormOffers { order: false, ..self.form_offers() };
+        self.open_form(OpenForm::Login(LoginEditor::new_login()), offers);
+        self.read_collections()
     }
 
     /// Opens the form on a new item of `kind`, as [`Self::open_new_login`] does, when the
     /// agent creates that kind.
-    pub fn open_new_item(&mut self, kind: ItemKind) {
-        if self.can_open_new() && self.creates(kind) {
-            self.close_panels();
-            let offers = FormOffers { order: false, ..self.form_offers() };
-            self.open_form(OpenForm::Item(ItemEditor::new_item(kind)), offers);
+    pub fn open_new_item(&mut self, kind: ItemKind) -> Vec<Effect> {
+        if !self.can_open_new() || !self.creates(kind) {
+            return Vec::new();
+        }
+        self.close_panels();
+        let offers = FormOffers { order: false, ..self.form_offers() };
+        self.open_form(OpenForm::Item(ItemEditor::new_item(kind)), offers);
+        self.read_collections()
+    }
+
+    /// Reads the collections a new item may go in, when the agent saves one there. A
+    /// KeePass database has none.
+    fn read_collections(&self) -> Vec<Effect> {
+        let saves = self.capable("vault-create-in-collections") == Some(true);
+        if saves && !self.offers().is_database() {
+            vec![Effect::Run(Job::FetchCollections)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Offers the collections on the new item form still open. A read that failed leaves
+    /// the form as it is, saving to the user's own vault.
+    fn collections_arrived(&mut self, outcome: Result<Response, DaemonError>) {
+        let Ok(Response::VaultCollections { collections }) = outcome else { return };
+        if let Some(form) = &mut self.form
+            && form.shell().original.is_none()
+        {
+            form.shell_mut().place.offer(collections);
+        }
+    }
+
+    /// Checks or unchecks the collection on row `index` of the new item form.
+    fn choose_place(&mut self, index: i32, on: bool) {
+        let (Some(form), Ok(index)) = (&mut self.form, usize::try_from(index)) else { return };
+        if form.shell_mut().accepts_change() {
+            form.shell_mut().place.choose(index, on);
         }
     }
 
@@ -2163,6 +2202,10 @@ impl AppModel {
     /// The window's `form-toggle(what, index, on)`: the favorite goes to whichever form is
     /// open, anything else to the login form.
     pub fn form_toggle(&mut self, what: &str, index: i32, on: bool) -> Vec<Effect> {
+        if what == "place" {
+            self.choose_place(index, on);
+            return Vec::new();
+        }
         if self.item_form_kind().is_some() {
             if what == "favorite" {
                 self.edit_item(ItemEdit::Favorite(on));

@@ -685,6 +685,35 @@ pub enum Request {
         /// The item of `to`, as for [`Request::VaultMove`].
         into: String,
     },
+    /// The collections of the account's organizations that this member may add items to,
+    /// answered with [`Response::VaultCollections`]; empty for an account in no
+    /// organization and for a KeePass database. A locked vault is unlocked first, unless
+    /// `prompt` is false, as for [`Request::VaultItems`].
+    ///
+    /// A daemon older than the organization items answers [`ErrorCode::UnknownRequest`], so
+    /// a client offers them only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-create-in-collections`.
+    VaultCollections {
+        /// As for [`Request::VaultItems`].
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
+    },
+    /// Creates an item of an organization in some of its collections, then syncs:
+    /// everybody with access to those collections gets it. Asked about as
+    /// [`Request::VaultCreateLogin`] is; the dialog names the organization and the
+    /// collections. Answered with [`Response::VaultWritten`].
+    ///
+    /// A collection the server did not say this member may write to is refused before any
+    /// dialog. A daemon older than this request answers [`ErrorCode::UnknownRequest`] and
+    /// saves nothing, so the item is never saved as a personal one instead.
+    VaultCreateInCollections {
+        /// The organization, by name or id.
+        organization: String,
+        /// Its collections the item goes in, by name or id; at least one.
+        collections: Vec<String>,
+        /// The new item. Its folder and favorite mark are this member's own.
+        item: VaultNewItem,
+    },
     /// The folders of a vault, empty ones and the ones in a KeePass recycle bin
     /// included, answered with [`Response::VaultFolders`]. A locked vault is unlocked
     /// first, unless `prompt` is false, as for [`Request::VaultItems`]. An account on a
@@ -991,6 +1020,8 @@ requests! {
     VaultKeepassSettings => "vault-keepass-settings", Vault;
     VaultKeepassSettingsSet => "vault-keepass-settings-set", Vault;
     VaultDelete => "vault-delete", Vault;
+    VaultCollections => "vault-collections", Vault;
+    VaultCreateInCollections => "vault-create-in-collections", Vault;
     Stop => "stop", Agent;
     Watch => "watch", Agent;
     OpenWindow => "open-window", Agent;
@@ -1020,6 +1051,7 @@ impl Request {
             | Self::VaultTrashed { prompt: false, .. }
             | Self::VaultSearch { prompt: false, .. }
             | Self::VaultFolders { prompt: false }
+            | Self::VaultCollections { prompt: false }
             | Self::VaultHistory { prompt: false, .. }
             | Self::VaultHistoryPassword { prompt: false, .. }
             | Self::VaultAttachmentGet { prompt: false, .. }
@@ -1056,6 +1088,7 @@ impl Request {
             | Self::VaultTrashed { prompt: true, .. }
             | Self::VaultSearch { prompt: true, .. }
             | Self::VaultFolders { prompt: true }
+            | Self::VaultCollections { prompt: true }
             | Self::VaultHistory { prompt: true, .. }
             | Self::VaultHistoryPassword { prompt: true, .. }
             | Self::VaultAttachmentGet { prompt: true, .. }
@@ -1065,6 +1098,7 @@ impl Request {
             | Self::VaultCredential { .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
+            | Self::VaultCreateInCollections { .. }
             | Self::VaultEditLogin { .. }
             | Self::VaultTrash { .. }
             | Self::VaultCreateSshKey { .. }
@@ -1296,6 +1330,11 @@ pub enum Response {
     VaultMoved(VaultMoved),
     /// Answer to [`Request::VaultMergePreview`].
     VaultMergePreview(VaultMergePreview),
+    /// Answer to [`Request::VaultCollections`].
+    VaultCollections {
+        /// The collections this member may add items to.
+        collections: Vec<VaultCollection>,
+    },
     /// Answer to [`Request::VaultFolders`].
     VaultFolders {
         /// The folders: the ones outside the recycle bin in document order, parents before
@@ -3218,6 +3257,37 @@ impl VaultMergeField {
     }
 }
 
+/// A new item of an organization, for [`Request::VaultCreateInCollections`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a request holds it inline, as `VaultCreateIdentity` holds its identity"
+)]
+pub enum VaultNewItem {
+    /// A login.
+    Login(VaultLogin),
+    /// A secure note.
+    Note(VaultNote),
+    /// A card.
+    Card(VaultCard),
+    /// An identity.
+    Identity(VaultIdentity),
+}
+
+/// A collection of an organization, for [`Response::VaultCollections`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultCollection {
+    /// Its id.
+    pub id: String,
+    /// Its name; empty when it did not decrypt.
+    pub name: String,
+    /// Its organization's id.
+    pub organization_id: String,
+    /// Its organization's name, as the server sends it.
+    pub organization: String,
+}
+
 /// A folder of a vault, for [`Response::VaultFolders`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultFolder {
@@ -4216,6 +4286,16 @@ pub enum TerminalSubject {
         /// The organization's name.
         organization: String,
     },
+    /// A new item of an organization. A client older than it reads
+    /// [`TerminalSubject::Other`].
+    NewOrganizationItem {
+        /// The item's name.
+        item: String,
+        /// The organization's name.
+        organization: String,
+        /// The names of the collections it goes in.
+        collections: Vec<String>,
+    },
     /// A KeePass database file. A client older than it reads [`TerminalSubject::Other`].
     Database {
         /// The file.
@@ -5126,6 +5206,13 @@ mod tests {
             },
             Request::VaultFolders { prompt: true },
             Request::VaultFolders { prompt: false },
+            Request::VaultCollections { prompt: true },
+            Request::VaultCollections { prompt: false },
+            Request::VaultCreateInCollections {
+                organization: "Acme".into(),
+                collections: vec!["Shared".into()],
+                item: VaultNewItem::Login(sample_login()),
+            },
             Request::VaultFolderCreate { name: "Bank".into(), parent: None },
             Request::VaultFolderCreate { name: "Bank".into(), parent: Some("Work".into()) },
             Request::VaultFolderRename { folder: "Work/Bank".into(), name: "Money".into() },
@@ -7452,6 +7539,21 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_create_names_its_collections_and_the_items_type() {
+        let request = Request::VaultCreateInCollections {
+            organization: "Acme".into(),
+            collections: vec!["Shared".into(), "col-2".into()],
+            item: VaultNewItem::Note(VaultNote { name: "Wifi".into(), ..VaultNote::default() }),
+        };
+        let line = "{\"version\":1,\"request\":\"vault-create-in-collections\",\
+             \"organization\":\"Acme\",\"collections\":[\"Shared\",\"col-2\"],\
+             \"item\":{\"type\":\"note\",\"name\":\"Wifi\"}}\n";
+        assert_eq!(request_line(&request), line, "(wire form): expected the item tagged by type");
+        let read = read_request(&mut line.as_bytes()).unwrap().unwrap().unwrap();
+        assert_eq!(read.request, request);
+    }
+
+    #[test]
     fn the_status_lists_every_request_and_capability_and_an_older_one_lists_none() {
         let listed = capabilities();
         for name in KNOWN_REQUESTS.iter().chain(&capability::ALL) {
@@ -7996,6 +8098,8 @@ mod tests {
             ("vault-keepass-settings", Vault),
             ("vault-keepass-settings-set", Vault),
             ("vault-delete", Vault),
+            ("vault-collections", Vault),
+            ("vault-create-in-collections", Vault),
             ("stop", Agent),
             ("watch", Agent),
             ("open-window", Agent),
@@ -8342,7 +8446,8 @@ mod tests {
                 | "vault-setup"
                 | "vault-keepass-change-key"
                 | "vault-keepass-settings-set"
-                | "vault-delete" => AnswerWait::OnPerson,
+                | "vault-delete"
+                | "vault-create-in-collections" => AnswerWait::OnPerson,
                 "vault-export" => AnswerWait::OnPerson,
                 "vault-import" => match request {
                     Request::VaultImport { dry_run: true, prompt: false, .. } => {
@@ -8356,6 +8461,7 @@ mod tests {
                 | "vault-trashed"
                 | "vault-get"
                 | "vault-folders"
+                | "vault-collections"
                 | "vault-history"
                 | "vault-history-password"
                 | "vault-attachment-get"
@@ -8364,6 +8470,7 @@ mod tests {
                         request,
                         Request::VaultItems { prompt: true, .. }
                             | Request::VaultFolders { prompt: true }
+                            | Request::VaultCollections { prompt: true }
                             | Request::VaultHistory { prompt: true, .. }
                             | Request::VaultHistoryPassword { prompt: true, .. }
                             | Request::VaultAttachmentGet { prompt: true, .. }

@@ -1596,8 +1596,8 @@ that has nowhere to go.
 #### Writing items
 
 `chaveiro vault add`, `edit`, `rm` and `restore` change the vault through the agent, then
-sync. They need an unlocked vault (`vault unlock` first) and work on personal items, and
-`edit`, `rm` and `restore` also on [items of an organization](#items-of-an-organization): logins by
+sync. They need an unlocked vault (`vault unlock` first) and work on personal items and on
+[items of an organization](#items-of-an-organization): logins by
 default, secure notes, cards and identities with `--type`. `rm` also moves an
 SSH key item to the trash, and the agent stops serving its key; `restore` brings any of
 them back, and a restored SSH key is served again. The agent asks before each one, in
@@ -1648,8 +1648,27 @@ other members.
 | Can view, with or without passwords | no | no | no |
 
 An organization that limits deletion to managers is followed too. What is not allowed is
-refused before any dialog. `add` still creates personal items only, and `vault move` still
-refuses an organization's item: use the web vault for those.
+refused before any dialog. `vault move` still refuses an organization's item: use the web
+vault for that.
+
+`vault add --organization <name> --collection <name>` saves a new login, note, card or
+identity in one or more of the organization's collections, encrypted under the
+organization's key. Everybody with access to those collections sees it. `--collection` is
+given once per collection, and both take a name or an id. A name that two organizations or
+collections have is refused with their ids. A collection takes a new item when you can edit
+or manage it, with or without seeing passwords; one you can only view, or whose access the
+server did not say, is refused before any dialog. The folder and favorite mark stay your own.
+
+```console
+$ chaveiro vault add Router --organization Acme --collection Ops --collection Office
+Password for Router:
+The same password again:
+Approve the change in the chaveiro dialog.
+Saved the new login Router (7d20b4c1).
+```
+
+The dialog names the organization and the collections and says that everybody with access to
+them will see the item.
 
 #### Attachments
 

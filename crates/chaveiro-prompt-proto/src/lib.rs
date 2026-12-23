@@ -396,6 +396,20 @@ pub enum Subject {
         /// The organization's name, as its server sends it.
         organization: String,
     },
+    /// A new item of an organization, for the [`Action::SaveLogin`] or
+    /// [`Action::SaveItem`] that creates it: everybody with access to its collections gets
+    /// it, and the prompter says so.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this subject fails to read the request, which counts as a denial.
+    NewOrganizationItem {
+        /// Item name.
+        item: String,
+        /// The organization's name, as its server sends it.
+        organization: String,
+        /// The names of the collections it goes in.
+        collections: Vec<String>,
+    },
     /// A KeePass database file, for an [`Action::CreateDatabase`], an
     /// [`Action::ChangeMasterKey`], an [`Action::EmptyTrash`] or an
     /// [`Action::ChangeDatabaseSettings`].

@@ -432,6 +432,14 @@ msgid "Put the item in a folder, or in none (vault add, vault edit,\nssh new, ss
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "With --collection, save the new item in an organization\ninstead of your own vault (vault add); a name or an id"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "A collection of --organization for the new item, one option\neach (vault add); everybody with access to it sees the item"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Type a new password (vault edit; vault add asks unless told\notherwise)"
 msgstr ""
 
@@ -2838,6 +2846,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, to save {item} of {organization} for all its members: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to save {item} of {organization} in {collections}, for everybody with access to see: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

@@ -29,6 +29,7 @@ use chaveiro_ssh::key::{
     KeyBacking, KeySource, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, StartedQuickUnlock,
     UnlockError, private_key_from_openssh_text,
 };
+use chaveiro_vault::account::ItemContent;
 pub use chaveiro_vault::account::LoginMethod;
 pub use chaveiro_vault::account::VaultWrite;
 pub use chaveiro_vault::account::{
@@ -45,6 +46,7 @@ use crate::keys::{KeyProblem, LoadedKeys};
 
 pub(crate) mod approve_source;
 pub mod client;
+pub(crate) mod collections;
 pub(crate) mod commands;
 pub(crate) mod empty_trash;
 pub(crate) mod folders;
@@ -225,6 +227,26 @@ impl EditableItem {
         }
     }
 
+    /// Its content, to create it in an organization.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for an SSH key.
+    fn shared_content(&self) -> Result<ItemContent<'_>, WriteError> {
+        Ok(match self {
+            Self::Login(item) => ItemContent::Login(item),
+            Self::Note(item) => ItemContent::Note(item),
+            Self::Card(item) => ItemContent::Card(item),
+            Self::Identity(item) => ItemContent::Identity(item),
+            Self::SshKey(_) => {
+                return Err(WriteError::Refused(
+                    "(vault write): expected a new login, secure note, card or identity | \
+                     received: an SSH key"
+                        .to_owned(),
+                ));
+            }
+        })
+    }
+
     /// The write that creates it.
     ///
     /// # Errors
@@ -342,6 +364,21 @@ pub struct ChosenFolder {
     pub id: String,
     /// The name the dialog and the item list show, as [`VaultItem::folder`] gives it.
     pub name: String,
+}
+
+/// A collection of an organization the account sees: [`VaultWriting::collections`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionListing {
+    /// Its id.
+    pub id: String,
+    /// Its name; empty when it did not decrypt.
+    pub name: String,
+    /// Its organization's id.
+    pub organization_id: String,
+    /// Its organization's name, as the server sends it; empty when it sent none.
+    pub organization: String,
+    /// Whether this member may add items to it.
+    pub writable: bool,
 }
 
 /// One secret of an item, decrypted for [`VaultAccount::reveal`].
@@ -1183,6 +1220,15 @@ pub enum PlannedWrite<'a> {
     },
     /// Create this SSH key item.
     CreateSshKey(&'a SshKeyItem),
+    /// Create this item of an organization in these collections of it.
+    CreateShared {
+        /// The item; not an SSH key.
+        item: &'a EditableItem,
+        /// The organization.
+        organization_id: &'a str,
+        /// Its collections, at least one.
+        collection_ids: &'a [String],
+    },
     /// Move item `id` to the trash.
     Trash {
         /// The item.
@@ -1851,6 +1897,15 @@ pub trait VaultWriting {
     /// default.
     fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
         Err(no_folder_changes())
+    }
+
+    /// The collections of the account's organizations, those it may only read included.
+    /// The default has none.
+    ///
+    /// # Errors
+    /// [`WriteError::NotUnlocked`] for a locked account.
+    fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
+        Ok(Vec::new())
     }
 
     /// Like [`VaultWriting::start_write`], for a change to a folder. A write that the file
@@ -2661,6 +2716,12 @@ impl VaultService {
                 PlannedWrite::CreateSshKey(item) => {
                     writer.start_write(VaultWrite::CreateSshKey(item))?
                 }
+                PlannedWrite::CreateShared { item, organization_id, collection_ids } => writer
+                    .start_write(VaultWrite::CreateShared {
+                        content: item.shared_content()?,
+                        organization_id,
+                        collection_ids,
+                    })?,
                 PlannedWrite::Edit { id, change } => {
                     let current = writer.editable_item(id).map_err(|error| match error {
                         VaultError::WrongPassword => WriteError::Unavailable(error.to_string()),
@@ -3590,6 +3651,15 @@ impl VaultService {
     /// [`VaultWriting::folders`].
     pub fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
         writing(self.account().as_mut())?.folders()
+    }
+
+    /// The collections of the unlocked vault, as [`VaultWriting::collections`].
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of
+    /// [`VaultWriting::collections`].
+    pub fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
+        writing(self.account().as_mut())?.collections()
     }
 
     /// The earlier versions of item `item_id` of the unlocked vault, as
@@ -4575,6 +4645,8 @@ pub(crate) mod tests {
         /// Folders with ids of their own, `(id, name)`, as an account keeps them; a write
         /// that names one of two of one name is refused as ambiguous, as the real account does.
         identified_folders: Vec<(String, String)>,
+        /// The collections of the account's organizations.
+        collections: Vec<CollectionListing>,
         /// What items hold beyond their content, by id: none when not set.
         extras: BTreeMap<String, ItemExtras>,
         server: Arc<FakeVaultServer>,
@@ -4773,6 +4845,9 @@ pub(crate) mod tests {
         earlier_passwords: Mutex<BTreeMap<String, Vec<String>>>,
         /// The SSH key items the server took, by id, private keys included.
         written_ssh_keys: Mutex<BTreeMap<String, SshKeyItem>>,
+        /// The organization and collections each new item of an organization went in, in
+        /// the order they were sent.
+        placed: Mutex<Vec<(String, Vec<String>)>>,
         /// How many times the account listed every item of the vault, or of its trash.
         full_listings: AtomicU32,
         /// How many times the account built its list of SSH keys.
@@ -4921,6 +4996,11 @@ pub(crate) mod tests {
         /// them again.
         pub(crate) fn fail_writes_with(&self, failure: Option<WriteError>) {
             *self.write_failure.lock().unwrap() = failure;
+        }
+
+        /// Where each new item of an organization went.
+        pub(crate) fn placed(&self) -> Vec<(String, Vec<String>)> {
+            self.placed.lock().unwrap().clone()
         }
 
         /// The writes the server took, as `create <name>`, `update <id>`, `trash <id>`.
@@ -5191,6 +5271,7 @@ pub(crate) mod tests {
                 certificates: BTreeMap::new(),
                 folders: Vec::new(),
                 identified_folders: Vec::new(),
+                collections: Vec::new(),
                 extras: BTreeMap::new(),
                 server: Arc::new(FakeVaultServer::default()),
                 on_the_device: false,
@@ -5270,6 +5351,12 @@ pub(crate) mod tests {
         }
 
         /// The same account with folders `names`, which a write may name.
+        /// Gives the account these collections.
+        pub(crate) fn with_collections(mut self, collections: &[CollectionListing]) -> Self {
+            self.collections.extend_from_slice(collections);
+            self
+        }
+
         pub(crate) fn with_folders(mut self, names: &[&str]) -> Self {
             self.folders.extend(names.iter().map(|name| (*name).to_owned()));
             self
@@ -6113,6 +6200,15 @@ pub(crate) mod tests {
             Ok(self.send_write(FakeWriteRequest::Import { items: items.to_vec() }, None))
         }
 
+        fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
+            if !self.unlocked {
+                return Err(WriteError::NotUnlocked(
+                    "(collections): expected the account unlocked | received: locked".into(),
+                ));
+            }
+            Ok(self.collections.clone())
+        }
+
         fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
             let items = self
                 .listed_items(false)
@@ -6288,6 +6384,22 @@ pub(crate) mod tests {
                 }
                 VaultWrite::CreateSshKey(item) => {
                     FakeWriteRequest::SaveSshKey { item: item.clone() }
+                }
+                // Kept as any new item, with where it went beside it.
+                VaultWrite::CreateShared { content, organization_id, collection_ids } => {
+                    let placed = (organization_id.to_owned(), collection_ids.to_vec());
+                    self.server.placed.lock().unwrap().push(placed);
+                    save(
+                        None,
+                        match content {
+                            ItemContent::Login(item) => EditableItem::Login(item.clone()),
+                            ItemContent::Note(item) => EditableItem::Note(item.clone()),
+                            ItemContent::Card(item) => EditableItem::Card(item.clone()),
+                            ItemContent::Identity(item) => {
+                                EditableItem::Identity(Box::new(item.clone()))
+                            }
+                        },
+                    )
                 }
                 VaultWrite::UpdateLogin { id, item } if known(id, ItemType::Login) => {
                     save(Some(id), EditableItem::Login(item.clone()))

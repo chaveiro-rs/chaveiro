@@ -166,6 +166,11 @@ msgstr "O arquivo de configuração foi editado e faz estas chaves ou configura�
 msgid "The item belongs to an organization: the change reaches its other members."
 msgstr "O item pertence a uma organização: a alteração chega aos outros membros."
 
+msgid "Everybody with access to this collection will see the item."
+msgid_plural "Everybody with access to these collections will see the item."
+msgstr[0] "Todos com acesso a esta coleção verão o item."
+msgstr[1] "Todos com acesso a estas coleções verão o item."
+
 msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
 msgstr "O arquivo de configuração agora aponta este cofre para outro lugar que não o que você aprovou, e quem fez isso pode estar esperando a sua senha. Continue somente se você mesmo fez essa mudança."
 
@@ -1218,6 +1223,12 @@ msgstr "e mais {hidden}"
 
 msgid "Also"
 msgstr "Também"
+
+msgid "Collection"
+msgstr "Coleção"
+
+msgid "Collections"
+msgstr "Coleções"
 
 msgid "{name} · key file · new, compared with the defaults"
 msgstr "{name} · arquivo de chave · nova, em relação aos padrões"

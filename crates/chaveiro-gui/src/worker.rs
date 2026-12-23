@@ -21,8 +21,8 @@ use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, NewVaultSource, PasswordRules,
     QUICK_ANSWER_WAIT, Request, RequestScope, Response, SecretText, SettingEdit, SshKey,
     SshKeyMaterial, SshKeyPolicy, VaultCard, VaultCardChanges, VaultIdentity, VaultIdentityChanges,
-    VaultLogin, VaultLoginChanges, VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges,
-    VaultSshKeyChanges, VaultSshKeyPolicy,
+    VaultLogin, VaultLoginChanges, VaultMergePick, VaultNewItem, VaultNewSshKey, VaultNote,
+    VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
 };
 
 use crate::activity::REQUESTED_RECORDS;
@@ -155,6 +155,8 @@ pub enum Job {
     /// The folders of the vault, empty ones and those in a recycle bin included.
     /// Group names and counts only: no secret.
     FetchFolders,
+    /// The collections a new item may go in, for the new item form. Names only.
+    FetchCollections,
     /// A write to a folder; the daemon asks in its dialog first.
     WriteFolder {
         /// Which write of the window this is, as for [`Job::WriteItem`].
@@ -255,6 +257,15 @@ pub enum ItemWrite {
     },
     /// A new note, card or identity.
     CreateTyped(Box<TypedItem>),
+    /// A new item of an organization, in some of its collections.
+    CreateShared {
+        /// The organization's id.
+        organization: String,
+        /// The collections' ids.
+        collections: Vec<String>,
+        /// The item.
+        item: Box<VaultNewItem>,
+    },
     /// Changes to the note, card or identity of this id.
     EditTyped {
         /// The item's full id.
@@ -427,6 +438,13 @@ impl ItemWrite {
                     Request::VaultCreateIdentity { identity: identity.clone() }
                 }
             },
+            Self::CreateShared { organization, collections, item } => {
+                Request::VaultCreateInCollections {
+                    organization: organization.clone(),
+                    collections: collections.clone(),
+                    item: (**item).clone(),
+                }
+            }
             Self::EditTyped { item_id, changes } => {
                 let item = item_id.clone();
                 match &**changes {
@@ -462,11 +480,26 @@ impl ItemWrite {
         }
     }
 
+    /// A new item saved in `collections` of `organization` instead of the user's own
+    /// vault; any other write stays as it is.
+    pub(crate) fn placed_in(self, organization: String, collections: Vec<String>) -> Self {
+        let item = match self {
+            Self::Create(login) => VaultNewItem::Login(*login),
+            Self::CreateTyped(new) => match *new {
+                TypedItem::Note(note) => VaultNewItem::Note(note),
+                TypedItem::Card(card) => VaultNewItem::Card(card),
+                TypedItem::Identity(identity) => VaultNewItem::Identity(identity),
+            },
+            other => return other,
+        };
+        Self::CreateShared { organization, collections, item: Box::new(item) }
+    }
+
     /// The id of the item the write is about; `None` for a create.
     #[must_use]
     pub fn item_id(&self) -> Option<&str> {
         match self {
-            Self::Create(_) | Self::CreateTyped(_) => None,
+            Self::Create(_) | Self::CreateTyped(_) | Self::CreateShared { .. } => None,
             Self::Edit { item_id, .. }
             | Self::EditTyped { item_id, .. }
             | Self::Trash { item_id }
@@ -535,6 +568,7 @@ impl Job {
             }
             // Like the items: in the background, never asking for the master password.
             Self::FetchFolders => Request::VaultFolders { prompt: false },
+            Self::FetchCollections => Request::VaultCollections { prompt: false },
             Self::WriteFolder { what, .. } => what.request(),
             Self::FetchHistory { item_id } => {
                 Request::VaultHistory { item: item_id.clone(), prompt: false }
@@ -1828,6 +1862,7 @@ mod tests {
                 "vault-restore",
             ),
             (Job::FetchFolders, "vault-folders"),
+            (Job::FetchCollections, "vault-collections"),
             (Job::FetchHistory { item_id: "1".into() }, "vault-history"),
             (Job::CopyHistoryPassword { item_id: "1".into(), number: 2 }, "vault-history-password"),
             (
