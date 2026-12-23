@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::api::{ApiError, TransportError};
 use crate::crypto::cipher::decrypt_field;
 use crate::model::login::tests::sample_login;
 use crate::model::ssh::tests::{FINGERPRINT, PRIVATE_BODY, sample_ssh_key};
@@ -1046,4 +1047,96 @@ fn a_refused_write_reports_the_server_and_sends_no_sync() {
     );
     harness.server.assert_done();
     assert_eq!(account.status(), unlocked(false));
+}
+
+/// A sync of `base` that also holds the item of the create sent last, as the server stores
+/// it: the request's own fields, under `id`.
+fn sync_echoing_the_create(
+    base: String,
+    id: &'static str,
+) -> impl Fn(&[crate::api::scripted_server::RecordedRequest]) -> String + Send + 'static {
+    move |requests| {
+        let sent = requests.iter().find(|request| request.path == CIPHERS).unwrap();
+        let mut item = sent.json();
+        item["id"] = json!(id);
+        item["revisionDate"] = json!(REVISION);
+        item["creationDate"] = json!(REVISION);
+        item["deletedDate"] = Value::Null;
+        let mut sync: Value = serde_json::from_str(&base).unwrap();
+        sync["ciphers"].as_array_mut().unwrap().push(item);
+        sync.to_string()
+    }
+}
+
+#[test]
+fn a_create_with_a_lost_answer_is_found_in_the_sync_that_follows() {
+    let harness = Harness::new("write-create-lost-answer");
+    let mut account = logged_in_with(&harness, &[]);
+    let base = sync_with(&harness.remote(), &[]);
+    harness.server.expect_failure(Method::Post, CIPHERS, TransportError::Timeout).expect_echo(
+        Method::Get,
+        SYNC,
+        sync_echoing_the_create(base, "new-9"),
+    );
+
+    let outcome = account.write(VaultWrite::CreateLogin(&sample_login())).unwrap();
+
+    assert_eq!(outcome.item_id, "new-9", "(lost answer): expected the item found");
+    assert!(outcome.synced.is_ok(), "{:?}", outcome.synced);
+    assert!(account.vault().unwrap().item("new-9").is_some());
+    harness.server.assert_done();
+}
+
+#[test]
+fn a_create_the_server_does_not_hold_after_a_server_error_fails_with_that_error() {
+    let harness = Harness::new("write-create-not-there");
+    let mut account = logged_in_with(&harness, &[]);
+    harness.server.expect(Method::Post, CIPHERS, 502, "").expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync_with(&harness.remote(), &[]),
+    );
+
+    let error = account.write(VaultWrite::CreateLogin(&sample_login())).unwrap_err();
+
+    assert!(
+        matches!(error, AccountError::Api(ApiError::Rejected { status: 502, .. })),
+        "(not in the sync): expected the write's own error | received: {error}"
+    );
+    harness.server.assert_done();
+}
+
+#[test]
+fn a_write_with_a_lost_answer_and_no_sync_says_it_may_have_been_saved() {
+    for trash in [false, true] {
+        let harness = Harness::new(if trash { "write-unknown-trash" } else { "write-unknown" });
+        let extra = stored_login(&mut harness.remote.borrow_mut(), None).0;
+        let mut account = logged_in_with(&harness, &[extra]);
+        let (method, path) = if trash {
+            (Method::Put, format!("{CIPHERS}/{LOGIN_ID}/delete"))
+        } else {
+            (Method::Post, CIPHERS.to_owned())
+        };
+        harness.server.expect_failure(method, &path, TransportError::Timeout).expect_failure(
+            Method::Get,
+            SYNC,
+            TransportError::Timeout,
+        );
+        let login = sample_login();
+        let write = if trash {
+            VaultWrite::Trash { id: LOGIN_ID }
+        } else {
+            VaultWrite::CreateLogin(&login)
+        };
+
+        let error = account.write(write).unwrap_err();
+
+        assert!(
+            matches!(&error, AccountError::WriteOutcomeUnknown { .. })
+                && error.to_string().contains("may have been saved"),
+            "(trash: {trash}): expected the outcome unknown | received: {error:?}"
+        );
+        harness.server.assert_done();
+    }
 }

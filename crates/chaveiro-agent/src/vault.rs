@@ -1019,6 +1019,9 @@ pub enum WriteError {
     AmbiguousFolder(String),
     /// The server ended the session: a login comes first.
     LoginRequired(String),
+    /// The write went out, no answer says whether the server took it, and the vault
+    /// could not be synced to look: the change may have been saved.
+    OutcomeUnknown(String),
     /// Anything else, in words that name what was expected and what was found. A
     /// transport error after the request went out does not prove the write failed.
     Unavailable(String),
@@ -1033,6 +1036,7 @@ impl fmt::Display for WriteError {
             | Self::Refused(reason)
             | Self::AmbiguousFolder(reason)
             | Self::LoginRequired(reason)
+            | Self::OutcomeUnknown(reason)
             | Self::Unavailable(reason) => f.write_str(reason),
         }
     }
@@ -2555,7 +2559,14 @@ impl VaultService {
                 self.announce(VaultChange::SyncFailed);
                 return Err(WriteError::LoginRequired(reason));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // The sync after a write with no answer may have brought changes even
+                // though the write failed.
+                if matches!(error, WriteError::Unavailable(_) | WriteError::OutcomeUnknown(_)) {
+                    self.announce(VaultChange::Replaced);
+                }
+                return Err(error);
+            }
         };
         self.mark_used();
         // The server took the trash; until a sync says so, the device still lists the item.

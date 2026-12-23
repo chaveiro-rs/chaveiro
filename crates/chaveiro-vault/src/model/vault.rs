@@ -365,6 +365,16 @@ impl Vault {
         self.find(id).is_some_and(|item| reprompt_of(&item.raw))
     }
 
+    /// The id of the item whose encrypted name is exactly `sent`, the way a create finds
+    /// the item it sent when the answer was lost.
+    #[must_use]
+    pub(crate) fn item_named_as_sent(&self, sent: &str) -> Option<&str> {
+        self.items
+            .iter()
+            .find(|item| item.raw.get("name").and_then(Value::as_str) == Some(sent))
+            .map(|item| item.summary.id.as_str())
+    }
+
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
         let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
