@@ -620,6 +620,7 @@ pub(crate) fn set(
         name: vault.source.clone(),
         id: None,
         purpose: WritePurpose::ChangeDatabaseSettings(None).to_string(),
+        reprompt: false,
     };
     let records = WriteRecords { state, caller };
     let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);

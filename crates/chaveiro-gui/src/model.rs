@@ -3818,6 +3818,10 @@ impl AppModel {
     /// window the daemon started. A daemon that does not report its gate may not know
     /// `prompt: false` either, and its codes are fetched only when asked.
     fn codes_refresh_quietly(&self) -> bool {
+        // A protected item's code asks for the master password each time.
+        if self.selected_item().is_some_and(|item| item.reprompt) {
+            return false;
+        }
         let gate = self.vault().and_then(|vault| vault.cli_gate.as_deref());
         let window = self.watch == (Watch::Open { window: true });
         matches!((gate, window), (Some("none"), _) | (Some("confirm"), true))
@@ -5053,7 +5057,11 @@ impl AppModel {
             id: item.id.clone(),
             name: display_name(item),
             kind: item.item_type,
-            kind_words: item_type_words(item.item_type).to_owned(),
+            kind_words: if item.reprompt {
+                tr!("{kind}, asks for the master password", kind = item_type_words(item.item_type))
+            } else {
+                item_type_words(item.item_type).to_owned()
+            },
             subtitle: item.subtitle.clone().unwrap_or_default(),
             fields,
         })

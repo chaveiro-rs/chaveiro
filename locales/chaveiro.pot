@@ -1443,6 +1443,10 @@ msgid "ID"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "{kind} (protected)"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "no (other programs of yours can read the agent's memory)"
 msgstr ""
 

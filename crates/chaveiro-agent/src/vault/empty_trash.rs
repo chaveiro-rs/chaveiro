@@ -47,6 +47,7 @@ pub(crate) fn empty(
         name: vault.source.clone(),
         id: None,
         purpose: WritePurpose::EmptyTrash.to_string(),
+        reprompt: false,
     };
     let records = WriteRecords { state, caller };
     let refuse = |refusal: Refusal| records.refused(&target, refusal);

@@ -2413,6 +2413,24 @@ What it does not cover:
 - A field of an item leaves the agent through `chaveiro vault get` only, one at a time, as
   `cli_gate` allows: one click by default, the master password if you ask for it. A list
   of the items carries no secret. Each read is in the audit log, without its value.
+- An item with Bitwarden's **master password re-prompt** asks for the master password itself,
+  whatever `cli_gate` says:
+  - every read of a secret field, one-time codes included, from the command line, the
+    window and a terminal. The window's click does not count. Quick unlock (Windows Hello,
+    Touch ID) does not stand in for it, as the official clients do not let it. Fields that
+    are no secret (user name, URIs, public key, fingerprint) stay as they are, and a read
+    that may not open a dialog is refused;
+  - every change of the item (edit, trash, restore), as the official clients ask before an
+    edit. A move refuses such an item;
+  - for an SSH key item, every signature. The key behaves as if its policy said
+    `chaveiro.gate = master` with no burst, so no earlier approval covers the next
+    signature. This is stricter than the official clients, which apply the flag to what
+    they show and copy.
+
+  The list marks such an item, and `vault-items` says so in `reprompt`; an older agent
+  leaves the field out. The flag is read from the account's copy and is not authenticated:
+  whoever can edit that copy, or the server, can turn it off. KeePass databases have no
+  such flag.
 - A list of the items says, for each, whether it is a favorite, its folder, and which of
   its fields hold a value: that a login has a TOTP seed, that a card has its code, the
   names of its custom fields. That is metadata, the same any Bitwarden client lists, and

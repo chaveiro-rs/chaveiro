@@ -462,7 +462,11 @@ pub(crate) fn get(
         Some(approval) => approval,
         None if !field.field.is_secret() => "none",
         None => {
-            let (mut ask, mut approval) = gate_question(state.vault_cli_gate(&vault.name));
+            // An item with the master password re-prompt asks for the password itself,
+            // whatever the gate says and whoever asks: no click and no quick unlock
+            // stands in for it.
+            let gate = if item.reprompt { Gate::Master } else { state.vault_cli_gate(&vault.name) };
+            let (mut ask, mut approval) = gate_question(gate);
             // In the daemon's own window the click on Show or Copy is the confirmation:
             // a dialog would ask the same person the same question again. A gate that
             // wants the master password still asks for it. See docs/security.md.
@@ -481,12 +485,16 @@ pub(crate) fn get(
                     reason: Some(NOT_ASKED.to_owned()),
                     ..event(AuditOutcome::Refused)
                 });
+                let released = if item.reprompt {
+                    "of an item without the master password re-prompt".to_owned()
+                } else {
+                    format!("`cli_gate = \"{gate}\"` releases")
+                };
                 return Err(ControlError::new(
                     ErrorCode::NotApproved,
                     format!(
-                        "(vault get): expected a field `cli_gate = \"{}\"` releases without a \
-                         dialog | received: a request that may not open one",
-                        state.vault_cli_gate(&vault.name)
+                        "(vault get): expected a field {released} without a dialog | received: \
+                         a request that may not open one"
                     ),
                 )
                 .with_reason(NOT_ASKED));
@@ -697,6 +705,7 @@ fn listed(item: VaultItem) -> chaveiro_proto::VaultItem {
         trash_refusal,
         card: item.card,
         identity: item.identity,
+        reprompt: item.reprompt,
     }
 }
 
@@ -987,6 +996,7 @@ mod tests {
                 trash_refusal: None,
                 card: None,
                 identity: None,
+                reprompt: false,
             }
         );
         let kinds = [

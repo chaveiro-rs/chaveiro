@@ -1783,6 +1783,10 @@ msgid "Waiting for approval in the chaveiro dialog…"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "{kind}, asks for the master password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "{summary} It goes to the vault {vault}."
 msgstr ""
 
@@ -3937,7 +3941,15 @@ msgid "Quit window (the agent keeps running)"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
+msgid "{}, favorite, asks for the master password"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
 msgid "{}, favorite"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "{}, asks for the master password"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

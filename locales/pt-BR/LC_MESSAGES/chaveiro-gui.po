@@ -1359,6 +1359,9 @@ msgstr "Digite a senha mestra no diálogo do chaveiro…"
 msgid "Waiting for approval in the chaveiro dialog…"
 msgstr "Aguardando aprovação no diálogo do chaveiro…"
 
+msgid "{kind}, asks for the master password"
+msgstr "{kind}, pede a senha mestra"
+
 msgid "{summary} It goes to the vault {vault}."
 msgstr "{summary} Ela vai para o cofre {vault}."
 
@@ -2978,8 +2981,14 @@ msgstr "Abrir chaveiro"
 msgid "Quit window (the agent keeps running)"
 msgstr "Fechar a janela (o agente continua em execução)"
 
+msgid "{}, favorite, asks for the master password"
+msgstr "{}, favorito, pede a senha mestra"
+
 msgid "{}, favorite"
 msgstr "{}, favorito"
+
+msgid "{}, asks for the master password"
+msgstr "{}, pede a senha mestra"
 
 msgid "In the vault {}"
 msgstr "No cofre {}"

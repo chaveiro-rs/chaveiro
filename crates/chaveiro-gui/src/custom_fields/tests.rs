@@ -25,6 +25,7 @@ fn visa() -> VaultItem {
         trash_refusal: None,
         card: None,
         identity: None,
+        reprompt: false,
     }
 }
 

@@ -20,6 +20,7 @@ fn github() -> VaultItem {
         trash_refusal: None,
         card: None,
         identity: None,
+        reprompt: false,
     }
 }
 

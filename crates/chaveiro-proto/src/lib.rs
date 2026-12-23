@@ -1938,6 +1938,10 @@ pub struct VaultItem {
     /// An identity's fields that are not secrets, as `card` is for a card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<VaultListedIdentity>,
+    /// The item asks for the master password again before a secret of it is shown,
+    /// copied or changed. Absent when it does not, and from an older daemon.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reprompt: bool,
 }
 
 /// The fields of a card a listing carries: never the number or the code.
@@ -5006,7 +5010,24 @@ mod tests {
             trash_refusal: None,
             card: None,
             identity: None,
+            reprompt: false,
         }
+    }
+
+    #[test]
+    fn the_reprompt_flag_is_absent_unless_set_and_an_older_listing_has_none() {
+        let older: VaultItem =
+            serde_json::from_str(r#"{"id":"1","name":"a","type":"login"}"#).unwrap();
+        assert!(!older.reprompt, "(older agent): expected no re-prompt");
+        let wire = serde_json::to_string(&older).unwrap();
+        assert!(!wire.contains("reprompt"), "(not set): expected no field | received: {wire}");
+
+        let guarded = VaultItem { reprompt: true, ..older };
+        let wire = serde_json::to_string(&guarded).unwrap();
+        assert!(
+            wire.contains(r#""reprompt":true"#),
+            "(set): expected the field | received: {wire}"
+        );
     }
 
     #[test]

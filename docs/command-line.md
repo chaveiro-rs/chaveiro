@@ -1270,6 +1270,10 @@ vault asks for the master password instead, once: typing it is the approval. Tha
 names the item and the field as you typed them, since the vault is not open yet to look
 them up.
 
+An item with Bitwarden's master password re-prompt asks for the master password for each
+secret field and for each change, whatever `cli_gate` says, and `vault list` marks it
+`(protected)` ([why](security.md#the-vault)).
+
 The private key of an SSH key item is never printed: it is used through `ssh`, under the
 key's own gate. `private-key` is refused before any dialog opens. Each `vault get` is one
 entry of the audit log, printed or not, and one that printed counts as a use of the vault

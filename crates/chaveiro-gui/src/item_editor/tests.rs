@@ -24,6 +24,7 @@ fn listed(
         trash_refusal: None,
         card: None,
         identity: None,
+        reprompt: false,
     }
 }
 
