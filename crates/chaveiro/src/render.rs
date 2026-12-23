@@ -663,19 +663,36 @@ pub fn quick_unlock_disabled() -> String {
 #[must_use]
 pub fn keepass_created(created: &KeepassCreated) -> String {
     let mut text = keepass_made(created);
-    let settings = match &created.key_file {
-        Some(key_file) => format!(
-            "[vault]\nkind = \"keepass\"\npath = {}\nkey_file = {}\n",
-            toml_string(&created.path),
-            toml_string(key_file)
-        ),
-        None => format!("[vault]\nkind = \"keepass\"\npath = {}\n", toml_string(&created.path)),
-    };
     text.push_str(tr!(
         "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
     ));
-    text.push_str(&settings);
+    text.push_str("[vault]\n");
+    text.push_str(&keepass_settings_lines(created));
     text
+}
+
+/// [`keepass_created`] for an agent that already has a vault: a second `[vault]` table would
+/// not load, so the database takes a table of its own, under `name`.
+#[must_use]
+pub fn keepass_created_beside(created: &KeepassCreated, name: &str) -> String {
+    let mut text = keepass_made(created);
+    text.push_str(tr!(
+        "The agent already has a vault. For it to serve this one too, give each a table of its \
+         own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these \
+         lines and restart the agent:\n"
+    ));
+    text.push_str(&format!("[vaults.{name}]\n"));
+    text.push_str(&keepass_settings_lines(created));
+    text
+}
+
+/// What the table of a new database holds, whatever it is named.
+fn keepass_settings_lines(created: &KeepassCreated) -> String {
+    let mut lines = format!("kind = \"keepass\"\npath = {}\n", toml_string(&created.path));
+    if let Some(key_file) = &created.key_file {
+        lines.push_str(&format!("key_file = {}\n", toml_string(key_file)));
+    }
+    lines
 }
 
 /// As [`keepass_created`], with `--save`: the agent added the database to `config_file` and
@@ -4810,6 +4827,22 @@ mod tests {
             key_file_created,
             key_derivation: "Argon2id".into(),
         }
+    }
+
+    /// Regression: beside an existing vault it printed a second `[vault]` table, which the
+    /// configuration refuses.
+    #[test]
+    fn a_new_database_beside_a_vault_gets_a_table_of_its_own() {
+        let text = keepass_created_beside(&created_database(None, false), "vault-2");
+        assert!(
+            text.ends_with(
+                "[vaults.vault-2]\nkind = \"keepass\"\npath = \"C:\\\\Users\\\\ana\\\\vault.kdbx\"\n"
+            ) && !text.contains("[vault]\n"),
+            "(second vault): expected a named table and no [vault] one | received:\n{text}"
+        );
+        assert_translated_around("keepass created beside", &["vault.kdbx", "vault-2"], || {
+            keepass_created_beside(&created_database(None, false), "vault-2")
+        });
     }
 
     #[test]

@@ -1093,6 +1093,10 @@ msgid "For the agent to serve it, put these lines in the configuration and resta
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "The agent already has a vault. For it to serve this one too, give each a table of its own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these lines and restart the agent:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
 msgstr ""
 

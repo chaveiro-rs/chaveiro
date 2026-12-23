@@ -1157,7 +1157,9 @@ it. This change has no window; it is the command line only.
 #### A new database or a new master key
 
 `vault keepass create <file>` makes a new, empty database. It needs no `[vault]` section
-and no unlocked vault. It prints the `[vault]` table that serves the database; with
+and no unlocked vault. It prints the `[vault]` table that serves the database, or a
+`[vaults.<name>]` one when the agent already has a vault ([several
+vaults](configuration.md#several-vaults)); with
 `--save`, the agent adds that table itself and opens the database at once, after you
 approve it in its dialog ([Setting up the first vault](security.md#setting-up-the-first-vault)).
 `--save` is refused, before anything is made, when the agent already has a vault. If you

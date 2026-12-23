@@ -833,6 +833,9 @@ msgstr "Desbloqueio rápido desativado e a chave dele no {mechanism} foi excluí
 msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
 msgstr "Para o agente servi-lo, ponha estas linhas na configuração e reinicie o agente:\n"
 
+msgid "The agent already has a vault. For it to serve this one too, give each a table of its own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these lines and restart the agent:\n"
+msgstr "O agente já tem um cofre. Para ele servir este também, dê a cada um uma tabela própria: renomeie `[vault]`, se a configuração o tiver, para `[vaults.default]`, acrescente estas linhas e reinicie o agente:\n"
+
 msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
 msgstr "Adicionado a {path} como cofre. Desbloqueie com `chaveiro vault unlock`.\n"
 
