@@ -477,6 +477,7 @@ component ActivityList inherits VerticalLayout {
         }
 
         if App.activity-detail-open: PaneDivider {
+            name: @tr("Width of the record's detail");
             current: root.detail-width;
             lower: 300px;
             upper: root.width - 301px;

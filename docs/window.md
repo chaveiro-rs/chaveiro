@@ -88,6 +88,11 @@ to show its dialog). Clicking that line lists them, and so does `Enter` or `Spac
 closes the list with the keyboard back on the line. The list also carries the vault's key
 derivation warnings, under `kdf`, as `chaveiro vault` shows them.
 
+The dividers between the columns are dragged to resize them, and a double click puts a
+column's own width back. From the keyboard, `Tab` reaches each divider, `←` and `→` move it
+and `Enter` or `Space` reset it. `Tab` reaches each entry of the sidebar too, and `Enter` or
+`Space` chooses it.
+
 When the server ended the session of a vault that is locked or unlocked, the problem says it
 wants a new login before it syncs again, and a **Log in** button stands under the problems
 line. It asks for the master password in the agent's dialog, as the logged-out screen does,
@@ -146,10 +151,10 @@ the sidebar lists each by its name in place of the one **Vault** entry, with its
 **Locked**, **Logged out**, or the count of its items once it is unlocked. Clicking one shows
 it, and its **Log in**, **Unlock**, **Lock**, **Sync**, quick unlock, items, folders and
 trash are that vault's; **New login**, **Edit**, the trash button and **Restore** change it.
-`Ctrl+Alt+1` to `Ctrl+Alt+9` choose the first nine, and `Ctrl+1` goes back to the vault
-shown. While a form or the new key form is open, or a dialog of the vault shown is up,
-another vault is not chosen. Typed words search every unlocked vault, vault by vault in the
-order of the file, each row naming its vault; typing while the vault shown is locked opens
+`Ctrl+Alt+1` to `Ctrl+Alt+9` choose the first nine (`Tab` reaches all of them), and `Ctrl+1`
+goes back to the vault shown. While a form or the new key form is open, or a dialog of the
+vault shown is up, another vault is not chosen. Typed words search every unlocked vault,
+vault by vault in the order of the file, each row naming its vault; typing while the vault shown is locked opens
 the search in the first unlocked one. Selecting an item of another vault, with a click or
 the arrows, shows that vault, with the search and the order of the list kept. A locked
 vault is never searched and never unlocked by a search: choose it in the sidebar and unlock
@@ -182,9 +187,9 @@ Mac) on or off. Turning
 it on needs an unlocked vault and opens the agent's dialog, which says what it gives up and
 takes the master password; turning it off works locked too. Where Windows Hello cannot run
 (another system, a remote desktop session, Windows Hello not set up), the button is greyed
-and its hint says why. While it is on, the hint says when it turns off; after that, the
-button shows it off until you turn it on again. An agent older than quick unlock shows no
-button.
+and its hint says why; `Tab` still reaches it then, and shows the hint. While it is on, the
+hint says when it turns off; after that, the button shows it off until you turn it on again.
+An agent older than quick unlock shows no button.
 
 **A KeePass database** has no account or server, and the window shows only what it can do.
 The locked screen and the sidebar name the file (`KeePass database ~/work.kdbx`), and the
@@ -832,7 +837,8 @@ copies the same way and clears after the same time, and the notes below hold for
 | `↑` `↓`, `Page Up` `Page Down` in Activity | Move between records |
 | `Enter` in Activity | Open the selected record |
 | `Esc` in Activity | Close the record; clear the search |
-| `Tab`, `Shift+Tab` | Move between the search, the toolbar's buttons, the Activity filter and the list |
+| `Tab`, `Shift+Tab` | Move between the sidebar, the search, the toolbar's buttons, the Activity filter, the list and the column dividers |
+| `←` `→` on a column divider | Resize the column; `Enter` or `Space` puts its own width back |
 | `Enter` / `Space` on a button | Press it |
 
 A list is one stop for `Tab`: the arrows choose a line in it and the keys above act on

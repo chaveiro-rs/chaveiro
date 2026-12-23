@@ -8,7 +8,10 @@ import { Kind, Tone } from "globals.slint";
 // Keep the layout seam thin, but give the pointer room to its right. Every divider has a
 // scrolling list on its left, and the list's scrollbar runs along that edge: a hit area
 // reaching left would take the press meant for the scrollbar thumb.
+// The keyboard reaches it too: Left and Right move it, Enter or Space reset it.
 export component PaneDivider inherits Rectangle {
+    // What a screen reader calls it: the column whose width it sets.
+    in property <string> name;
     in property <length> current;
     in property <length> lower;
     in property <length> upper;
@@ -18,12 +21,42 @@ export component PaneDivider inherits Rectangle {
     width: 1px;
     z: 1;
     background: Theme.hairline;
+    accessible-role: slider;
+    accessible-label: root.name;
+    accessible-description: @tr("Left and Right resize the column, Enter puts its own width back");
+    accessible-value: round(root.current / 1px);
+    accessible-value-minimum: root.lower / 1px;
+    accessible-value-maximum: root.upper / 1px;
+    accessible-value-step: 16;
+    accessible-action-increment => { root.resize(16px); }
+    accessible-action-decrement => { root.resize(-16px); }
+    accessible-action-default => { root.preference = 0px; }
+
+    // Widens the column by `change`, or narrows it, within its bounds.
+    function resize(change: length) {
+        root.preference = clamp(root.current + change, root.lower, root.upper);
+    }
 
     Rectangle {
         width: 3px;
-        height: drag.pressed || drag.has-hover ? parent.height : 32px;
+        height: drag.pressed || drag.has-hover || keys.has-focus ? parent.height : 32px;
         border-radius: 1.5px;
-        background: drag.pressed || drag.has-hover ? Theme.brass : Theme.faint;
+        background: keys.has-focus ? Theme.focus-ring : drag.pressed || drag.has-hover ? Theme.brass : Theme.faint;
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                // The arrows move the divider; `trailing` has its column on the right.
+                root.resize((event.text == Key.RightArrow) != root.trailing ? 16px : -16px);
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                root.preference = 0px;
+                return accept;
+            }
+            reject
+        }
     }
 
     drag := TouchArea {
@@ -33,8 +66,7 @@ export component PaneDivider inherits Rectangle {
         moved => {
             if self.pressed {
                 // The divider follows the pointer, so only apply the remaining local delta.
-                root.preference = clamp(root.current + (self.mouse-x - self.pressed-x)
-                    * (root.trailing ? -1 : 1), root.lower, root.upper);
+                root.resize((self.mouse-x - self.pressed-x) * (root.trailing ? -1 : 1));
             }
         }
         double-clicked => { root.preference = 0px; }
@@ -110,6 +142,33 @@ export component Badge inherits Rectangle {
     }
 }
 
+// What a button writes about itself: the words wrap at 300 px rather than run across the
+// window, and the card takes its width from their unwrapped width, never from its own.
+component HintCard inherits Rectangle {
+    in property <string> text;
+
+    width: min(words.preferred-width, 300px) + 16px;
+    height: words.preferred-height + 8px;
+    background: Theme.raised;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: Theme.shadow;
+
+    words := Text {
+        x: 8px;
+        y: 4px;
+        width: parent.width - 16px;
+        height: parent.height - 8px;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.caption;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
 // A flat button: an icon, an optional label and an optional key hint. Hover, press and a
 // disabled state. Tab reaches it, and Enter or Space press it; any other key goes on to
 // the pane around it, so a section's own keys and shortcuts keep working from a button.
@@ -130,6 +189,9 @@ export component FlatButton inherits Rectangle {
     // What a hover over the button says, labelled or not, and what a screen reader adds
     // after its name: for a button whose label leaves out why it is off.
     in property <string> tip;
+    // For a button whose tip says why it is off: Tab reaches it while it is off too, and
+    // the tip is written under it while the keyboard is there.
+    in property <bool> explains-itself;
     // A button that turns something on and off, and whether it is on, for a screen reader.
     in property <bool> toggle;
     in property <bool> on;
@@ -188,7 +250,7 @@ export component FlatButton inherits Rectangle {
     }
 
     key-focus := FocusScope {
-        enabled: root.tab-stop && root.enabled;
+        enabled: root.tab-stop && (root.enabled || root.explains-itself);
         changed has-focus => {
             // In a scrolled view, the keyboard's arrival brings the button into sight.
             if (self.has-focus) {
@@ -197,7 +259,9 @@ export component FlatButton inherits Rectangle {
         }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
-                root.clicked();
+                if (root.enabled) {
+                    root.clicked();
+                }
                 return accept;
             }
             reject
@@ -216,31 +280,19 @@ export component FlatButton inherits Rectangle {
     // own, 500 ms). The hint never takes the pointer, so it cannot stick under it, and
     // Slint runs its timer only while the pointer is over the button. A disabled button
     // still names itself: it is the one a reader wonders about. A tip, when there is one,
-    // says more than the name, and wraps at 300 px rather than run across the window: the
-    // hint's width comes from the words' unwrapped width, never from their own width.
+    // says more than the name.
     if root.tip != "" || (!root.show-label && root.label != ""): Tooltip {
-        Rectangle {
-            width: min(hint.preferred-width, 300px) + 16px;
-            height: hint.preferred-height + 8px;
-            background: Theme.raised;
-            border-radius: 6px;
-            border-width: 1px;
-            border-color: Theme.hairline;
-            drop-shadow-blur: 8px;
-            drop-shadow-color: Theme.shadow;
-
-            hint := Text {
-                x: 8px;
-                y: 4px;
-                width: parent.width - 16px;
-                height: parent.height - 8px;
-                text: root.tip != "" ? root.tip : root.label;
-                color: Theme.text;
-                font-size: Theme.caption;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
+        HintCard {
+            text: root.tip != "" ? root.tip : root.label;
         }
+    }
+
+    // Slint's hint comes up for the pointer only. This one is for the keyboard: under the
+    // button, ending where the button ends.
+    if root.explains-itself && !root.enabled && key-focus.has-focus: HintCard {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        text: root.tip;
     }
 }
 

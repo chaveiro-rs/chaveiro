@@ -2679,6 +2679,9 @@ msgstr "{} · só os mais recentes; os mais antigos estão no arquivo de registr
 msgid "Activity records"
 msgstr "Registros de atividade"
 
+msgid "Width of the record's detail"
+msgstr "Largura do detalhe do registro"
+
 msgid "↑ ↓ move between records · Esc closes the detail · Ctrl+F searches"
 msgstr "↑ ↓ navegar entre registros · Esc fecha o detalhe · Ctrl+F busca"
 
@@ -2719,6 +2722,9 @@ msgstr[1] "{n} problemas"
 
 msgid "What the agent reports as not working"
 msgstr "O que o agente informa que não está funcionando"
+
+msgid "Width of the sidebar"
+msgstr "Largura da barra lateral"
 
 msgid "{}, in the recycle bin"
 msgstr "{}, na lixeira"
@@ -3389,11 +3395,17 @@ msgstr "Pesquisar também notas e campos"
 msgid "Vault items"
 msgstr "Itens do cofre"
 
+msgid "Width of the item list"
+msgstr "Largura da lista de itens"
+
 msgid "Reading the vault…"
 msgstr "Lendo o cofre…"
 
 msgid "Looking for the agent…"
 msgstr "Procurando o agente…"
+
+msgid "Left and Right resize the column, Enter puts its own width back"
+msgstr "Esquerda e Direita mudam a largura da coluna, Enter volta à largura própria dela"
 
 msgid "{seconds}s"
 msgstr "{seconds}s"

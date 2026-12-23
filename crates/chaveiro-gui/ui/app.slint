@@ -22,6 +22,7 @@ import { FolderLinesProbe } from "folders.slint";
 // narrow the folders panel's actions can be.
 export { Actions, App, UiState, TrayIcon, CustomLineProbe, FolderLinesProbe, ListFooterProbe, MoveToMenuProbe, QuickUnlockToggleProbe }
 
+// An entry of the sidebar. Tab reaches it, and Enter or Space choose it, as a click does.
 component NavItem inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -32,6 +33,8 @@ component NavItem inherits Rectangle {
 
     height: 36px;
     border-radius: 6px;
+    border-width: entry-keys.has-focus ? 2px : 0px;
+    border-color: Theme.focus-ring;
     background: root.selected ? Theme.brass-wash : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: 100ms; }
     accessible-role: tab;
@@ -71,6 +74,23 @@ component NavItem inherits Rectangle {
             color: Theme.faint;
             font-size: Theme.caption;
             vertical-alignment: center;
+        }
+    }
+
+    entry-keys := FocusScope {
+        changed has-focus => {
+            if (self.has-focus) {
+                UiState.entry-focused = root.label;
+            } else if (UiState.entry-focused == root.label) {
+                UiState.entry-focused = "";
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
         }
     }
 
@@ -745,6 +765,7 @@ export component AppWindow inherits Window {
             }
 
             PaneDivider {
+                name: @tr("Width of the sidebar");
                 current: root.sidebar-width;
                 lower: 176px;
                 upper: root.sidebar-limit;
