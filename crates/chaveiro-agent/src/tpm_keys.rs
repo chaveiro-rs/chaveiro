@@ -32,6 +32,12 @@ use crate::policy_edit::{
 };
 use crate::vault::commands::{audit_outcome_of, not_answered, vault_event};
 
+/// The fewest characters of a new PIN. With the 32 guesses and one more every 10 minutes
+/// that TPMs usually allow, trying every 4-digit PIN takes about 70 days and every 6-digit
+/// one about 19 years. `docs/security.md` says so, and
+/// [`prompt::Rejection::PinTooShort`] names the number.
+pub(crate) const MIN_NEW_PIN_CHARS: usize = 6;
+
 /// The type a dialog shows for the key about to be made.
 const NEW_KEY_ALGORITHM: &str = "ECDSA P-256";
 

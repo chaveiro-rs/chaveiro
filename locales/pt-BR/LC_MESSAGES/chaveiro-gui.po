@@ -1907,8 +1907,8 @@ msgstr "Não é possível ativar o desbloqueio rápido aqui: {reason}."
 msgid "Unlock the vault to turn quick unlock on."
 msgstr "Desbloqueie o cofre para ativar o desbloqueio rápido."
 
-msgid "A click turns quick unlock on: the vault then unlocks with {mechanism}. The agent's dialog asks for the master password first."
-msgstr "Um clique ativa o desbloqueio rápido: o cofre passa a desbloquear com o {mechanism}. Antes, o diálogo do agente pede a senha mestra."
+msgid "A click turns quick unlock on: the vault then unlocks with {mechanism}. The agent's dialog asks for the master password."
+msgstr "Um clique ativa o desbloqueio rápido: o cofre passa a desbloquear com o {mechanism}. O diálogo do agente pede a senha mestra."
 
 msgid "{mechanism} cannot run here: {reason}. A click turns quick unlock off."
 msgstr "O {mechanism} não pode ser executado aqui: {reason}. Um clique desativa o desbloqueio rápido."

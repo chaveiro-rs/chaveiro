@@ -1499,10 +1499,17 @@ fn move_in_vault<S: Read + Write + Sync>(
 /// What `chaveiro vault quick-unlock enable` says while the agent's dialog is open.
 #[must_use]
 pub fn quick_unlock_notice() -> &'static str {
-    if cfg!(target_os = "macos") {
-        tr!("Type the master password in the chaveiro dialog, then touch the Touch ID sensor.")
-    } else {
-        tr!("Type the master password in the chaveiro dialog, then pass Windows Hello.")
+    use chaveiro_core::quick_unlock::Mechanism;
+    match Mechanism::of_this_system() {
+        Mechanism::TouchId => {
+            tr!("Type the master password in the chaveiro dialog, then touch the Touch ID sensor.")
+        }
+        Mechanism::WindowsHello => {
+            tr!("Type the master password in the chaveiro dialog, then pass Windows Hello.")
+        }
+        Mechanism::TpmPin => {
+            tr!("Choose a PIN in the chaveiro dialog, typed twice, then type the master password.")
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 //! The TPM of a Linux machine, through its kernel resource manager (`/dev/tpmrm0`).
 //!
 //! The commands are sent by this crate itself ([`commands`]) and not through `libtss2`: a
-//! signing key needs seven of them, and writing those against the specification keeps a C
+//! signing key and a sealed secret need eight of them, and writing those against the specification keeps a C
 //! library and its build-time dependencies out of the agent, which holds the user's keys.
 //! `docs/security.md` has the comparison.
 //!
@@ -31,7 +31,8 @@ use self::commands::{
 pub use self::transport::{DEVICE_PATH, DeviceTransport, TpmTransport};
 use super::{
     ECDSA_P256, MISSING_FIXED_PARENT, MISSING_FIXED_TPM, MISSING_SENSITIVE_DATA_ORIGIN,
-    P256_SIGNATURE_LENGTH, TpmFailure, TpmKeyDescription, TpmKeyStore, failure_from_tpm_rc,
+    P256_SIGNATURE_LENGTH, TpmFailure, TpmKeyDescription, TpmKeyStore, TpmSealer,
+    failure_from_tpm_rc,
 };
 
 mod blob;
@@ -220,5 +221,26 @@ impl TpmKeyStore for SystemTpm {
 
     fn delete_key(&self, key_name: &str) -> Result<(), TpmFailure> {
         self.keys.remove(key_name)
+    }
+}
+
+impl TpmSealer for SystemTpm {
+    fn seal(&self, secret: &[u8], pin: &str) -> Result<Vec<u8>, TpmFailure> {
+        let auth = auth_value_of(pin);
+        let (storage_name, wrapped) = self
+            .with_storage_key(None, |commands, storage| {
+                let wrapped = commands.create_sealed_data(storage, &auth, secret)?;
+                Ok((storage.key.name.clone(), wrapped))
+            })
+            .map_err(|error| failure_of(error, false))?;
+        Ok(KeyFile { storage_name, wrapped, pin_required: true }.to_bytes())
+    }
+
+    fn unseal(&self, sealed: &[u8], pin: &str) -> Result<Zeroizing<Vec<u8>>, TpmFailure> {
+        let file = KeyFile::parse(sealed).map_err(TpmFailure::Malformed)?;
+        let auth = auth_value_of(pin);
+        self.with_loaded_key(&file, |commands, storage, loaded| {
+            commands.unseal(storage, loaded, &auth)
+        })
     }
 }
