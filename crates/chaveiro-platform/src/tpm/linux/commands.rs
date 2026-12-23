@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The seven TPM 2.0 commands this program sends, built and parsed by hand: `TPM2_CreatePrimary`
+//! The eight TPM 2.0 commands this program sends, built and parsed by hand: `TPM2_CreatePrimary`
 //! (the storage key), `TPM2_StartAuthSession` (a salted HMAC session), `TPM2_Create` (the
-//! signing key, wrapped by the storage key), `TPM2_Load`, `TPM2_ReadPublic`, `TPM2_Sign` and
-//! `TPM2_FlushContext`.
+//! signing key or a sealed secret, wrapped by the storage key), `TPM2_Load`,
+//! `TPM2_ReadPublic`, `TPM2_Sign`, `TPM2_Unseal` and `TPM2_FlushContext`.
 //!
 //! Sources, all TCG TPM 2.0 Library: Part 2 (Structures) for the layouts (`TPMT_PUBLIC` 12.2.4,
 //! `TPMS_ECC_PARMS` 12.2.3.6, `TPMT_SIGNATURE` 11.3.4, `TPMS_SENSITIVE_CREATE` 12.1.7, command
@@ -12,7 +12,9 @@
 //! codes. The command codes and the constants below are from Part 2, section 6.5.2 (`TPM_CC`),
 //! 6.3 (`TPM_ALG_ID`), 7.4 (`TPM_RH`) and 8.3 (`TPMA_OBJECT`).
 
-use super::session::{DIGEST_LENGTH, HmacSession, PendingResponse, SESSION_DECRYPT, kdfe};
+use super::session::{
+    DIGEST_LENGTH, HmacSession, PendingResponse, SESSION_DECRYPT, SESSION_ENCRYPT, kdfe,
+};
 use super::transport::TpmTransport;
 use super::wire::{Reader, Writer};
 use crate::tpm::TpmFailure;
@@ -20,6 +22,7 @@ use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 const TPM_ST_NO_SESSIONS: u16 = 0x8001;
 const TPM_ST_SESSIONS: u16 = 0x8002;
@@ -30,6 +33,7 @@ pub(super) const TPM_CC_CREATE_PRIMARY: u32 = 0x0000_0131;
 const TPM_CC_CREATE: u32 = 0x0000_0153;
 const TPM_CC_LOAD: u32 = 0x0000_0157;
 const TPM_CC_SIGN: u32 = 0x0000_015D;
+const TPM_CC_UNSEAL: u32 = 0x0000_015E;
 pub(super) const TPM_CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
 const TPM_CC_READ_PUBLIC: u32 = 0x0000_0173;
 pub(super) const TPM_CC_START_AUTH_SESSION: u32 = 0x0000_0176;
@@ -44,6 +48,7 @@ const TPM_ALG_NULL: u16 = 0x0010;
 const TPM_ALG_AES: u16 = 0x0006;
 const TPM_ALG_ECDSA: u16 = 0x0018;
 const TPM_ALG_ECC: u16 = 0x0023;
+const TPM_ALG_KEYEDHASH: u16 = 0x0008;
 const TPM_ALG_CFB: u16 = 0x0043;
 const TPM_ECC_NIST_P256: u16 = 0x0003;
 const TPM_SE_HMAC: u8 = 0x00;
@@ -198,6 +203,26 @@ fn storage_key_template() -> Vec<u8> {
 /// The template of a signing key: ECDSA with SHA-256 only, and a unique field the TPM fills.
 fn signing_key_template() -> Vec<u8> {
     ecc_p256_template(object_attributes::SIGNING_KEY, false, true, 0)
+}
+
+/// The template of a sealed data object: `TPM2_Unseal` gives its data to whoever proves its
+/// authorization value. `noDA` is not set, so wrong guesses count toward the TPM's lockout,
+/// and `sensitiveDataOrigin` is not, as the data comes from this program.
+fn sealed_data_template() -> Vec<u8> {
+    let mut template = Writer::new();
+    template
+        .u16(TPM_ALG_KEYEDHASH)
+        .u16(TPM_ALG_SHA256)
+        .u32(
+            object_attributes::FIXED_TPM
+                | object_attributes::FIXED_PARENT
+                | object_attributes::USER_WITH_AUTH,
+        )
+        // authPolicy, the scheme and the unique field, all empty.
+        .sized(&[])
+        .u16(TPM_ALG_NULL)
+        .sized(&[]);
+    template.into_bytes()
 }
 
 /// A key the TPM holds in a transient slot: its handle, and its `Name` that commands hash.
@@ -453,7 +478,7 @@ impl<'t> Commands<'t> {
     fn check_answer(
         call: &'static str,
         response: &Response,
-        pending: Option<PendingResponse>,
+        pending: Option<&PendingResponse>,
     ) -> Result<(), CommandError> {
         let Some(pending) = pending else { return Ok(()) };
         let mut reader = Reader::new(&response.authorization);
@@ -484,18 +509,44 @@ impl<'t> Commands<'t> {
         storage: &StorageKey,
         user_auth: &[u8],
     ) -> Result<(WrappedKey, PublicArea), CommandError> {
+        self.create(storage, user_auth, &[], &signing_key_template())
+    }
+
+    /// `TPM2_Create` of a data object that seals `data` behind `user_auth`, both obfuscated
+    /// on the way in. `user_auth` is not empty: without a session the data would cross the
+    /// bus in the clear.
+    pub(super) fn create_sealed_data(
+        &mut self,
+        storage: &StorageKey,
+        user_auth: &[u8],
+        data: &[u8],
+    ) -> Result<WrappedKey, CommandError> {
+        if user_auth.is_empty() {
+            return Err(CommandError::malformed("TPM2_Create", "an empty authorization value"));
+        }
+        let (wrapped, _) = self.create(storage, user_auth, data, &sealed_data_template())?;
+        Ok(wrapped)
+    }
+
+    /// `TPM2_Create` under `storage` of the object `template` describes.
+    fn create(
+        &mut self,
+        storage: &StorageKey,
+        user_auth: &[u8],
+        data: &[u8],
+        template: &[u8],
+    ) -> Result<(WrappedKey, PublicArea), CommandError> {
         const CALL: &str = "TPM2_Create";
         let session =
             if user_auth.is_empty() { None } else { Some(self.start_salted_session(storage)?) };
         // The authorization value is in these buffers in the clear until the session masks
         // it: they are sized for it up front, so that no copy is left in a freed allocation,
         // and wiped when dropped.
-        let mut sensitive = Writer::with_capacity(user_auth.len() + 4);
-        sensitive.sized(user_auth).sized(&[]);
+        let mut sensitive = Writer::with_capacity(user_auth.len() + data.len() + 4);
+        sensitive.sized(user_auth).sized(data);
         let sensitive = sensitive.into_zeroizing();
-        let template = signing_key_template();
         let mut parameters = Writer::with_capacity(sensitive.len() + template.len() + 10);
-        parameters.sized(&sensitive).sized(&template).sized(&[]).u32(0);
+        parameters.sized(&sensitive).sized(template).sized(&[]).u32(0);
         let mut parameters = parameters.into_zeroizing();
         let outcome = (|| {
             let proof = match &session {
@@ -512,7 +563,7 @@ impl<'t> Commands<'t> {
             )?;
             let response =
                 self.execute(CALL, TPM_CC_CREATE, &[storage.key.handle], &[entry], &parameters, 0)?;
-            Self::check_answer(CALL, &response, pending)?;
+            Self::check_answer(CALL, &response, pending.as_ref())?;
             let mut reader = Reader::new(&response.parameters);
             let wrapped = (|| {
                 let private = reader.sized_with_size("outPrivate")?.to_vec();
@@ -527,6 +578,44 @@ impl<'t> Commands<'t> {
         if let Some(session) = &session {
             self.flush_ignoring_gone(session.handle);
         }
+        outcome
+    }
+
+    /// `TPM2_Unseal` of the loaded data object `key`, whose authorization value is
+    /// `auth_value`: a salted session proves it, and the TPM obfuscates the data it answers
+    /// with.
+    pub(super) fn unseal(
+        &mut self,
+        storage: &StorageKey,
+        key: &LoadedKey,
+        auth_value: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, CommandError> {
+        const CALL: &str = "TPM2_Unseal";
+        let session = self.start_salted_session(storage)?;
+        let outcome = (|| {
+            let proof = Proof::Session { session: &session, auth_value };
+            let (entry, pending) =
+                Self::prove(&proof, TPM_CC_UNSEAL, &[&key.name], &mut [], SESSION_ENCRYPT)?;
+            let mut response =
+                self.execute(CALL, TPM_CC_UNSEAL, &[key.handle], &[entry], &[], 0)?;
+            let nonce = Reader::new(&response.authorization)
+                .sized("response nonce")
+                .map_err(|reason| CommandError::malformed(CALL, &reason))?
+                .to_vec();
+            let Some(pending) = pending else {
+                return Err(CommandError::malformed(CALL, "no session to check the answer with"));
+            };
+            Self::check_answer(CALL, &response, Some(&pending))?;
+            let mut parameters = Zeroizing::new(std::mem::take(&mut response.parameters));
+            pending
+                .reveal(&mut parameters, &nonce)
+                .map_err(|reason| CommandError::malformed(CALL, &reason))?;
+            let data = Reader::new(&parameters)
+                .sized("outData")
+                .map_err(|reason| CommandError::malformed(CALL, &reason))?;
+            Ok(Zeroizing::new(data.to_vec()))
+        })();
+        self.flush_ignoring_gone(session.handle);
         outcome
     }
 
@@ -603,7 +692,7 @@ impl<'t> Commands<'t> {
                 Self::prove(&proof, TPM_CC_SIGN, &[&key.name], &mut parameters, 0)?;
             let response =
                 self.execute(CALL, TPM_CC_SIGN, &[key.handle], &[entry], &parameters, 0)?;
-            Self::check_answer(CALL, &response, pending)?;
+            Self::check_answer(CALL, &response, pending.as_ref())?;
             parse_ecdsa_signature(&response.parameters)
                 .map_err(|reason| CommandError::malformed(CALL, &reason))
         })();

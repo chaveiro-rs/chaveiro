@@ -280,6 +280,9 @@ msgstr "Criar"
 msgid "Confirm"
 msgstr "Confirmar"
 
+msgid "Continue"
+msgstr "Continuar"
+
 msgid "Change key"
 msgstr "Trocar a chave"
 
@@ -495,6 +498,15 @@ msgstr "Excluir de vez as versões anteriores de “{item}”?"
 
 msgid "Delete the earlier versions of an item for good?"
 msgstr "Excluir de vez as versões anteriores de um item?"
+
+msgid "Unlock with the TPM PIN"
+msgstr "Desbloquear com o PIN do TPM"
+
+msgid "Choose a TPM PIN for quick unlock"
+msgstr "Escolha um PIN do TPM para o desbloqueio rápido"
+
+msgid "Type the new TPM PIN again"
+msgstr "Digite o novo PIN do TPM de novo"
 
 msgid "Type the PIN of the new TPM key {name} again"
 msgstr "Digite de novo o PIN da nova chave TPM {name}"
@@ -1310,6 +1322,9 @@ msgstr "Ativar desbloqueio por Touch ID?"
 msgid "Turn on quick unlock with Windows Hello?"
 msgstr "Ativar desbloqueio por Windows Hello?"
 
+msgid "Turn on quick unlock with a TPM PIN?"
+msgstr "Ativar o desbloqueio rápido com um PIN do TPM?"
+
 msgid "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
 msgstr "Qualquer digital cadastrada neste Mac, e quem souber a senha de login dele, desbloqueia o cofre sem a senha mestra. Uma digital nova não desativa mais o desbloqueio rápido."
 
@@ -1324,6 +1339,12 @@ msgstr "Seu PIN do Windows também desbloqueia o cofre."
 
 msgid "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
 msgstr "Qualquer programa que você execute pode pedir a chave ao Windows Hello; rosto dispensa clique. Aprove só enquanto a faixa do chaveiro aparecer."
+
+msgid "Anyone who knows the PIN unlocks the vault on this computer."
+msgstr "Quem souber o PIN desbloqueia o cofre neste computador."
+
+msgid "Any program you run can try PINs; enough wrong ones lock the TPM for everything that uses it."
+msgstr "Qualquer programa que você execute pode tentar PINs; muitos errados bloqueiam o TPM para tudo que o usa."
 
 msgid "It turns off after {age} and at logout until turned on again, and a restart needs the password first."
 msgstr "Desativa-se após {age} e ao sair da sessão, até ser ativado de novo, e reiniciar exige a senha primeiro."
@@ -1368,6 +1389,15 @@ msgstr "Novo PIN de {name}"
 
 msgid "PIN for {name}"
 msgstr "PIN de {name}"
+
+msgid "TPM PIN"
+msgstr "PIN do TPM"
+
+msgid "New TPM PIN"
+msgstr "Novo PIN do TPM"
+
+msgid "New TPM PIN, again"
+msgstr "Novo PIN do TPM, de novo"
 
 msgid "Master password for {account}"
 msgstr "Senha mestra de {account}"
@@ -1485,3 +1515,18 @@ msgstr "Desbloqueio rápido desativado: o Touch ID não abre mais a chave, como 
 
 msgid "The vault changed while Touch ID was open."
 msgstr "O cofre mudou enquanto o Touch ID estava aberto."
+
+msgid "The TPM PIN was not typed."
+msgstr "O PIN do TPM não foi digitado."
+
+msgid "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked."
+msgstr "Desbloqueio rápido desativado: este TPM não abre mais o segredo dele, como depois de ser limpo. Ative de novo com o cofre desbloqueado."
+
+msgid "The vault changed while the PIN was asked."
+msgstr "O cofre mudou enquanto o PIN era pedido."
+
+msgid "A PIN needs at least 6 characters."
+msgstr "O PIN precisa de pelo menos 6 caracteres."
+
+msgid "The TPM did not unlock: the PIN was wrong."
+msgstr "O TPM não desbloqueou: o PIN estava errado."

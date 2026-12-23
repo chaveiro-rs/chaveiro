@@ -51,6 +51,16 @@ pub(crate) fn rejection_words(rejection: &Rejection) -> Option<String> {
         Rejection::VaultChangedDuringTouchId => {
             tr!("The vault changed while Touch ID was open.").to_owned()
         }
+        Rejection::TpmPinCancelled => tr!("The TPM PIN was not typed.").to_owned(),
+        Rejection::TpmPinTurnedOff => tr!(
+            "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked."
+        )
+        .to_owned(),
+        Rejection::VaultChangedDuringTpmPin => {
+            tr!("The vault changed while the PIN was asked.").to_owned()
+        }
+        Rejection::PinTooShort => tr!("A PIN needs at least 6 characters.").to_owned(),
+        Rejection::TpmPinWrong => tr!("The TPM did not unlock: the PIN was wrong.").to_owned(),
         Rejection::Other => return None,
     })
 }

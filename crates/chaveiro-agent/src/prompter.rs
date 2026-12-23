@@ -297,8 +297,10 @@ impl Approver for ProcessApprover {
         PrompterSupports {
             // The dialog runs Windows Hello on Windows only.
             quick_unlock_check: self.bundled && cfg!(windows),
-            // Shown wherever the check is: the dialog's, or the daemon's own Touch ID.
-            quick_unlock_notice: self.bundled && cfg!(any(windows, target_os = "macos")),
+            // Shown wherever there is quick unlock: the dialog's check, the daemon's own
+            // Touch ID, or the TPM PIN it asks on Linux.
+            quick_unlock_notice: self.bundled
+                && cfg!(any(windows, target_os = "macos", target_os = "linux")),
             // The daemon runs a check itself only where Touch ID is.
             daemon_quick_unlock: self.bundled && cfg!(target_os = "macos"),
             vault_names: self.bundled,
@@ -640,7 +642,7 @@ mod tests {
             bundled.supports(),
             PrompterSupports {
                 quick_unlock_check: cfg!(windows),
-                quick_unlock_notice: cfg!(any(windows, target_os = "macos")),
+                quick_unlock_notice: cfg!(any(windows, target_os = "macos", target_os = "linux")),
                 daemon_quick_unlock: cfg!(target_os = "macos"),
                 vault_names: true,
                 sign_session: true,

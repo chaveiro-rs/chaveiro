@@ -32,7 +32,7 @@ msgid "Whether the vault unlocks with {mechanism}, and why not"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password. Windows and macOS only"
+msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1949,6 +1949,10 @@ msgid "Type the master password in the chaveiro dialog, then pass Windows Hello.
 msgstr ""
 
 #: crates/chaveiro/src/run.rs
+msgid "Choose a PIN in the chaveiro dialog, typed twice, then type the master password."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
 msgid "The agent locked its keys and is stopping.\n"
 msgstr ""
 
@@ -2670,6 +2674,26 @@ msgstr ""
 
 #: shared/dialog-and-cli/rejection.rs
 msgid "The vault changed while Touch ID was open."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The TPM PIN was not typed."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault changed while the PIN was asked."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "A PIN needs at least 6 characters."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The TPM did not unlock: the PIN was wrong."
 msgstr ""
 
 #: shared/window-and-cli/duration.rs

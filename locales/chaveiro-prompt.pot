@@ -368,6 +368,10 @@ msgid "Confirm"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Continue"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Change key"
 msgstr ""
 
@@ -653,6 +657,18 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete the earlier versions of an item for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Unlock with the TPM PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Choose a TPM PIN for quick unlock"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Type the new TPM PIN again"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1738,6 +1754,10 @@ msgid "Turn on quick unlock with Windows Hello?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Turn on quick unlock with a TPM PIN?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
 msgstr ""
 
@@ -1755,6 +1775,14 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Anyone who knows the PIN unlocks the vault on this computer."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Any program you run can try PINs; enough wrong ones lock the TPM for everything that uses it."
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1811,6 +1839,18 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "PIN for {name}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "TPM PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "New TPM PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "New TPM PIN, again"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -1967,4 +2007,24 @@ msgstr ""
 
 #: shared/dialog-and-cli/rejection.rs
 msgid "The vault changed while Touch ID was open."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The TPM PIN was not typed."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "Quick unlock turned off: this TPM no longer opens its secret, as after it was cleared. Turn it on again once unlocked."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The vault changed while the PIN was asked."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "A PIN needs at least 6 characters."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "The TPM did not unlock: the PIN was wrong."
 msgstr ""

@@ -186,7 +186,7 @@ pub fn quick_unlock_words(held: &VaultQuickUnlock, unlocked: bool) -> String {
             (None, false) => tr!("Unlock the vault to turn quick unlock on.").to_owned(),
             (None, true) => tr!(
                 "A click turns quick unlock on: the vault then unlocks with {mechanism}. The \
-                 agent's dialog asks for the master password first.",
+                 agent's dialog asks for the master password.",
                 mechanism = mechanism
             ),
         };
@@ -2170,7 +2170,7 @@ mod tests {
                 off.clone(),
                 true,
                 "A click turns quick unlock on: the vault then unlocks with Windows Hello. The \
-                 agent's dialog asks for the master password first.",
+                 agent's dialog asks for the master password.",
             ),
             ("off, locked", off.clone(), false, "Unlock the vault to turn quick unlock on."),
             (

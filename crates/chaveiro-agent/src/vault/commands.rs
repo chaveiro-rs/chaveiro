@@ -11,18 +11,20 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultLoginMethod, VaultQuickUnlock, VaultStatus};
 use chaveiro_ssh::agent::{Judgement, QUICK_UNLOCK_SPENT, Question, QuestionOutcome, Said};
+use zeroize::Zeroizing;
 
 use super::quick_unlock::{
-    CheckAnswer, Forgetting, VaultQuickUnlockOffer, check, enrolment_line_for, fallback_line_for,
-    offer_quick_unlock, password_comes_first, startable_quick_unlock, unsigned,
+    CheckAnswer, Forgetting, QuickUnlockSettings, VaultQuickUnlockOffer, check, enrolment_line_for,
+    fallback_line_for, offer_quick_unlock, password_comes_first, startable_quick_unlock, unsigned,
 };
 use super::{
     Availability, LoginMethod, PendingQuickUnlock, PendingQuickUnlockEnrolment, ProviderContext,
     QuickUnlockFailure, QuickUnlockKeyProvider, QuickUnlockOutcome, QuickUnlockStatus, SyncError,
-    VaultError, VaultState,
+    VaultError, VaultState, tpm_pin,
 };
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault, ServedKeys};
+use crate::tpm_keys::MIN_NEW_PIN_CHARS;
 use crate::{diagnostics, unix_now};
 
 /// The vault `caller` asks about: the one it names, or the default one.
@@ -509,9 +511,11 @@ pub(crate) fn unlock_with_local_quick_unlock(
     let Some(credential) = vault.service.quick_unlock_credential() else {
         return LocalQuickUnlock::Nothing;
     };
-    let Some(provider) = vault.quick_unlock.local_provider(&credential) else {
+    let asks_pin = vault.quick_unlock.asks_pin();
+    let local = vault.quick_unlock.local_provider(&credential);
+    if local.is_none() && !asks_pin {
         return LocalQuickUnlock::Nothing;
-    };
+    }
     let mechanism = vault.quick_unlock.mechanism();
     if let Err(reason) = vault.quick_unlock.ready() {
         diagnostics::info(format_args!(
@@ -522,6 +526,10 @@ pub(crate) fn unlock_with_local_quick_unlock(
     }
     match startable_quick_unlock(&vault.service, &settings.limits, &vault.source, give_up) {
         Ok(Some(pending)) => {
+            let Some(provider) = local else {
+                let request = PinRequest { credential: &credential, account, settings: &settings };
+                return unlock_with_pin(state, vault, &request, pending, caller, give_up);
+            };
             let record = vault_event(AuditAction::Unlock, AuditOutcome::Allowed, account, caller);
             match finish_quick_unlock(
                 &*state.audit,
@@ -537,6 +545,147 @@ pub(crate) fn unlock_with_local_quick_unlock(
         Ok(None) => LocalQuickUnlock::Nothing,
         Err(notice) => LocalQuickUnlock::Notice(notice),
     }
+}
+
+/// What the dialog that asks for the TPM PIN of one vault is about.
+struct PinRequest<'a> {
+    credential: &'a str,
+    account: &'a str,
+    settings: &'a QuickUnlockSettings,
+}
+
+/// A dialog that asks for a PIN for `vault`, under `action`.
+fn pin_question(
+    state: &DaemonState,
+    vault: &OpenVault,
+    account: &str,
+    caller: &Caller<'_>,
+    action: prompt::Action,
+) -> Question {
+    Question {
+        ask: prompt::Ask::Pin,
+        subject: vault.dialog_subject(account),
+        action,
+        origin: prompt::Origin::Local,
+        process: caller.requester.process.clone(),
+        asker: caller.asker(),
+        code_source: None,
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        vault: state.vault_name_for_dialog(vault),
+        unapproved_source: vault.service.unapproved_source_for_unlock(),
+    }
+}
+
+/// [`unlock_with_local_quick_unlock`] for a system that takes a PIN: the daemon's dialog
+/// asks for it, and asks again after a wrong one, each of which the TPM has counted. A
+/// dialog that is closed, or that cannot open, leaves the master password.
+fn unlock_with_pin<'vault>(
+    state: &DaemonState,
+    vault: &'vault OpenVault,
+    request: &PinRequest<'_>,
+    pending: PendingQuickUnlock<'vault>,
+    caller: &Caller<'_>,
+    give_up: &dyn Fn() -> bool,
+) -> LocalQuickUnlock {
+    let PinRequest { credential, account, settings } = *request;
+    let mechanism = vault.quick_unlock.mechanism();
+    let mut pending = Some(pending);
+    let mut unlocked = false;
+    let mut notice = None;
+    let question = pin_question(state, vault, account, caller, prompt::Action::UnlockWithPin);
+    let outcome = state.agent.ask_question(question, None, give_up, &mut |response| {
+        let pin = response.secret.as_ref().map_or("", prompt::Secret::expose);
+        if pin.is_empty() {
+            return Judgement::Wrong(prompt::Rejection::TypePin.into());
+        }
+        // A wrong PIN used up the pending unlock: start another.
+        let next = match pending.take() {
+            Some(pending) => Ok(Some(pending)),
+            None => {
+                startable_quick_unlock(&vault.service, &settings.limits, &vault.source, give_up)
+            }
+        };
+        let (started, provider) = match (
+            next,
+            vault.quick_unlock.provider_with_pin(credential, Zeroizing::new(pin.to_owned())),
+        ) {
+            (Ok(Some(started)), Some(provider)) => (started, provider),
+            (Err(line), _) => {
+                notice = Some(line);
+                return Judgement::Accept;
+            }
+            _ => return Judgement::Accept,
+        };
+        let record = vault_event(AuditAction::Unlock, AuditOutcome::Allowed, account, caller);
+        match finish_quick_unlock(&*state.audit, record, started, &*provider, false) {
+            Ok(_) => unlocked = true,
+            Err(QuickUnlockFailure::Unavailable(reason)) if reason.contains(tpm_pin::WRONG_PIN) => {
+                return Judgement::Wrong(prompt::Rejection::WrongPin.into());
+            }
+            Err(failure) => notice = Some(fallback_line_for(mechanism, &failure)),
+        }
+        Judgement::Accept
+    });
+    // Hand the quick unlock turn back before the password dialog.
+    drop(pending);
+    if unlocked {
+        LocalQuickUnlock::Unlocked
+    } else if let Some(line) = notice {
+        LocalQuickUnlock::Notice(line)
+    } else if outcome == QuestionOutcome::Accepted {
+        LocalQuickUnlock::Nothing
+    } else if outcome == QuestionOutcome::TooManyAttempts {
+        LocalQuickUnlock::Notice(prompt::Rejection::TpmPinWrong.english().to_owned())
+    } else {
+        LocalQuickUnlock::Notice(fallback_line_for(mechanism, &QuickUnlockFailure::Cancelled))
+    }
+}
+
+/// Asks in the daemon's dialog for the new PIN of `vault`'s quick unlock, twice, as it
+/// cannot be read back from the TPM.
+fn ask_new_pin(
+    state: &DaemonState,
+    vault: &OpenVault,
+    account: &str,
+    caller: &Caller<'_>,
+) -> Result<Zeroizing<String>, ControlError> {
+    // The TPM counts guesses and the age limit is this program's own: what keeps the vault
+    // from whoever has the computer is how many PINs there are to guess.
+    let mut first: Option<Zeroizing<String>> = None;
+    for confirming in [false, true] {
+        let action = prompt::Action::ChooseQuickUnlockPin { confirming };
+        let question = pin_question(state, vault, account, caller, action);
+        let outcome = state.agent.ask_question(question, None, caller.hung_up, &mut |response| {
+            let pin = response.secret.as_ref().map_or("", prompt::Secret::expose);
+            if pin.is_empty() {
+                return Judgement::Wrong(prompt::Rejection::TypePin.into());
+            }
+            match &first {
+                Some(first) if first.as_str() != pin => {
+                    Judgement::Wrong(prompt::Rejection::PinsDiffer.into())
+                }
+                Some(_) => Judgement::Accept,
+                None if pin.chars().count() < MIN_NEW_PIN_CHARS => {
+                    Judgement::Wrong(prompt::Rejection::PinTooShort.into())
+                }
+                None => {
+                    first = Some(Zeroizing::new(pin.to_owned()));
+                    Judgement::Accept
+                }
+            }
+        });
+        if outcome != QuestionOutcome::Accepted {
+            let asker = state.agent.prompter_with(None);
+            return Err(not_answered("turn quick unlock on", "a new PIN", outcome, asker));
+        }
+    }
+    first.ok_or_else(|| {
+        ControlError::new(
+            ErrorCode::Failed,
+            "(quick unlock): expected the new PIN from the dialog | received: none",
+        )
+    })
 }
 
 /// Finishes the quick unlock `pending` with what `provider` holds, and records it in
@@ -723,7 +872,12 @@ pub(crate) fn enable_quick_unlock(
         .ok_or_else(|| logged_out(vault, "turn quick unlock on"))?;
     // Touch ID is asked by the daemon after the dialog took the password; Windows Hello is
     // run by the dialog, which must be there.
-    let local = vault.quick_unlock.local_provider(&credential);
+    let local = if vault.quick_unlock.asks_pin() {
+        let pin = ask_new_pin(state, vault, &account, caller)?;
+        vault.quick_unlock.provider_with_pin(&credential, pin)
+    } else {
+        vault.quick_unlock.local_provider(&credential)
+    };
     if local.is_none() && !state.agent.dialog_runs_quick_unlock() {
         return Err(refused(
             "no dialog that runs Windows Hello: chaveiro's own prompter is needed, in a \
@@ -1055,10 +1209,11 @@ mod tests {
     use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
     use crate::vault::quick_unlock::fake::FakeQuickUnlockSystem;
     use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, service};
-    use crate::vault::{QuickUnlockLimits, QuickUnlockSystem, VaultService};
+    use crate::vault::{QuickUnlockLimits, QuickUnlockSystem, TpmPinSystem, VaultService};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use chaveiro_core::policy::{Gate, KeyPolicy};
+    use chaveiro_platform::tpm::TpmSealer;
     use chaveiro_proto::{Request, Response};
     use chaveiro_ssh::agent::Requester;
     use chaveiro_vault::account::{FakeQuickUnlockProvider, ProviderError, QuickUnlockKeyProvider};
@@ -1615,6 +1770,113 @@ mod tests {
         assert!(
             signs.len() == 1 && signs[0].contains(r#""approval":"master-password""#),
             "(sign record): expected the typed password | received: {audit:?}"
+        );
+    }
+
+    /// A daemon whose vault takes a TPM PIN, with a fake TPM; `answers` are the dialog's
+    /// after the ones that unlock the vault, turn quick unlock on with a PIN and lock it.
+    fn tpm_pin_daemon(name: &str, answers: &[DialogAnswer]) -> (Sandbox, Daemon, ScriptedDialog) {
+        use crate::vault::touch_id::testing::SharedMaterialStore;
+        use crate::vault::tpm_pin::fake::FakeSealer;
+
+        let tpm: Arc<dyn TpmSealer> = Arc::new(FakeSealer::default());
+        let system = TpmPinSystem::new(
+            Arc::new(move || Ok(Arc::clone(&tpm))),
+            Box::new(SharedMaterialStore::default()),
+        );
+        let mut script = vec![
+            DialogAnswer::Secret(MASTER_PASSWORD),
+            // Too short, then the new PIN twice and the master password.
+            DialogAnswer::Secret("24681"),
+            DialogAnswer::Secret("246813"),
+            DialogAnswer::Secret("246813"),
+            DialogAnswer::Secret(MASTER_PASSWORD),
+        ];
+        script.extend_from_slice(answers);
+        // What the bundled prompter shows on Linux.
+        let dialog = ScriptedDialog::answering(&script).showing_the_quick_unlock_notice();
+        let sandbox = Sandbox::new(name, VAULT_SECTION);
+        let replacements = Replacements {
+            approver: Some(Box::new(dialog.clone())),
+            vault_account: Some(Box::new(account_with_key(KeyPolicy::vault_default()))),
+            quick_unlock_system: Some(Arc::new(system) as Arc<dyn QuickUnlockSystem>),
+            ..Replacements::default()
+        };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        for request in [
+            Request::VaultUnlock,
+            Request::VaultQuickUnlockEnable,
+            Request::VaultLock,
+            Request::VaultUnlock,
+        ] {
+            let requester = Requester::default();
+            let response = respond(daemon.state(), &request, &client_caller(&requester));
+            assert!(
+                !matches!(response, Response::Error(_)),
+                "({}): expected an answer | received: {response:?}",
+                request.name()
+            );
+        }
+        (sandbox, daemon, dialog)
+    }
+
+    #[test]
+    fn a_tpm_pin_is_chosen_twice_and_then_unlocks_with_a_wrong_one_asked_again() {
+        // The unlock after the enrolment: a typo, then the PIN.
+        let (_sandbox, daemon, dialog) = tpm_pin_daemon(
+            "tpm-pin-unlock",
+            &[DialogAnswer::Secret("246814"), DialogAnswer::Secret("246813")],
+        );
+
+        let asked: Vec<prompt::Action> =
+            dialog.shown().into_iter().map(|request| request.action).collect();
+        assert!(
+            matches!(
+                asked.as_slice(),
+                [
+                    prompt::Action::Unlock,
+                    prompt::Action::ChooseQuickUnlockPin { confirming: false },
+                    prompt::Action::ChooseQuickUnlockPin { confirming: true },
+                    prompt::Action::EnableQuickUnlock { .. },
+                    prompt::Action::UnlockWithPin,
+                ]
+            ),
+            "(dialogs): expected the unlock, the PIN twice, the password and one PIN dialog | \
+             received: {asked:?}"
+        );
+        assert_eq!(
+            dialog.refusals(),
+            [prompt::Rejection::PinTooShort.english(), prompt::Rejection::WrongPin.english()],
+            "(lines of the PIN dialogs)"
+        );
+        assert!(daemon.state().vault_for(None).unwrap().service.state().is_unlocked());
+    }
+
+    #[test]
+    fn three_wrong_tpm_pins_leave_the_password_with_a_line_that_says_so() {
+        let (_sandbox, daemon, dialog) = tpm_pin_daemon(
+            "tpm-pin-wrong",
+            &[
+                DialogAnswer::Secret("000000"),
+                DialogAnswer::Secret("000001"),
+                DialogAnswer::Secret("000002"),
+                DialogAnswer::Secret(MASTER_PASSWORD),
+            ],
+        );
+
+        let password = dialog.shown().pop().unwrap();
+        assert_eq!(password.ask, prompt::Ask::MasterPassword);
+        assert_eq!(
+            password.quick_unlock_notice.as_deref(),
+            Some(prompt::Rejection::TpmPinWrong.english()),
+            "(line of the password dialog after three wrong PINs)"
+        );
+        let requester = Requester::default();
+        let held =
+            respond(daemon.state(), &Request::VaultQuickUnlockStatus, &client_caller(&requester));
+        assert!(
+            matches!(&held, Response::VaultQuickUnlock(held) if held.enabled),
+            "(quick unlock): expected still on | received: {held:?}"
         );
     }
 

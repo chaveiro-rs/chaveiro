@@ -1157,8 +1157,13 @@ takes the master password and has Windows Hello make its key, which can take up 
 Windows Hello prompts. It never asks in a
 terminal, and needs chaveiro's own dialog in a graphical session. `status` (the default)
 says why quick unlock cannot run here: Windows Hello not set up, a remote desktop session,
-or "not supported on this system yet" off Windows and macOS. `disable` works locked or
-unlocked.
+or "not supported on this system yet" on other systems than Windows, macOS and Linux. `disable`
+works locked or unlocked.
+
+On Linux the mechanism is [a PIN that the TPM checks](security.md#quick-unlock-with-a-tpm-pin):
+`enable` has the agent's dialog ask for a new PIN twice and then for the master password,
+and an unlock asks for the PIN, falling back to the master password when the dialog is
+closed. It needs a TPM 2.0 and access to `/dev/tpmrm0` (the `tss` group).
 
 ### Logging in with a personal API key
 
