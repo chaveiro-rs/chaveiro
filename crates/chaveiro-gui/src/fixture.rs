@@ -462,6 +462,30 @@ fn filled_fields_of(item: &VaultItem, secrets: Option<&HashMap<String, String>>)
         .collect()
 }
 
+/// Whether every word is in the name, subtitle or URIs of `item`, or in its notes or a
+/// text custom field among `secrets`.
+fn holds_every_word(
+    item: &VaultItem,
+    secrets: Option<&HashMap<String, String>>,
+    words: &[String],
+) -> bool {
+    let text_fields = item
+        .custom_fields
+        .iter()
+        .flatten()
+        .filter(|field| field.kind == VaultFieldKind::Text && !item.reprompt)
+        .map(|field| field.name.as_str());
+    let notes = (!item.reprompt).then_some("notes");
+    let held = notes.into_iter().chain(text_fields).filter_map(|name| secrets?.get(name));
+    let texts: Vec<String> = std::iter::once(&item.name)
+        .chain(&item.subtitle)
+        .chain(&item.uris)
+        .chain(held)
+        .map(|text| text.to_lowercase())
+        .collect();
+    words.iter().all(|word| texts.iter().any(|text| text.contains(word.as_str())))
+}
+
 /// The fields of `item` that hold a value in `held`: those of its type, then the custom
 /// fields it lists.
 fn filled_with_custom(item: &VaultItem, held: &HashMap<String, String>) -> Vec<String> {
@@ -1244,25 +1268,31 @@ impl FixtureDaemon {
         Ok(Response::SettingsSet { settings: Box::new(after), changes })
     }
 
+    /// `vault-search`, as the agent answers it: the words may be in the notes and in the
+    /// custom fields shown as text too.
+    fn search_content(&self, search: &str) -> Result<Response, DaemonError> {
+        self.require_state(VaultState::Unlocked, "search its items")?;
+        let state = self.state();
+        let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
+        let items = state
+            .items
+            .iter()
+            .filter(|item| holds_every_word(item, state.secrets.get(&item.id), &words))
+            .cloned()
+            .collect();
+        Ok(Response::VaultItems { items })
+    }
+
     /// The answer to `vault-items`, or with `trashed` to `vault-trashed`: the items that
     /// match `search`, sorted by name.
     fn items(&self, search: Option<&str>, trashed: bool) -> Result<Response, DaemonError> {
         self.require_state(VaultState::Unlocked, "list its items")?;
         let state = self.state();
-        let search = search.map(str::to_lowercase).filter(|search| !search.is_empty());
+        let words: Vec<String> =
+            search.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect();
         let listed = if trashed { &state.trash } else { &state.items };
-        let mut items: Vec<VaultItem> = listed
-            .iter()
-            .filter(|item| {
-                search.as_ref().is_none_or(|search| {
-                    std::iter::once(&item.name)
-                        .chain(&item.subtitle)
-                        .chain(&item.uris)
-                        .any(|text| text.to_lowercase().contains(search))
-                })
-            })
-            .cloned()
-            .collect();
+        let mut items: Vec<VaultItem> =
+            listed.iter().filter(|item| holds_every_word(item, None, &words)).cloned().collect();
         items.sort_by(|one, other| {
             (one.name.to_lowercase(), &one.id).cmp(&(other.name.to_lowercase(), &other.id))
         });
@@ -3038,6 +3068,7 @@ impl FixtureDaemon {
             Request::VaultQuickUnlockEnable => self.enable_quick_unlock(),
             Request::VaultQuickUnlockDisable => self.disable_quick_unlock(),
             Request::VaultItems { search, .. } => self.items(search.as_deref(), false),
+            Request::VaultSearch { search, .. } => self.search_content(search),
             Request::VaultGet { item, field, prompt } => self.field(item, field, *prompt),
             Request::Stop => {
                 // The daemon says it ends, then its connections close.

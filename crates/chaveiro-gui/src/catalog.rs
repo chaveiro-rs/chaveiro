@@ -8,7 +8,7 @@
 //! substring tests and nothing else.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chaveiro_proto::VaultItem;
 
@@ -166,6 +166,18 @@ impl Catalog {
     /// An empty query matches everything.
     #[must_use]
     pub fn search(&self, query: &str, folder: &FolderFilter) -> Vec<usize> {
+        self.search_with(query, folder, &HashSet::new())
+    }
+
+    /// As [`Catalog::search`], with the items of `found` among the matches too: the ones
+    /// the agent found by their notes and fields.
+    #[must_use]
+    pub fn search_with(
+        &self,
+        query: &str,
+        folder: &FolderFilter,
+        found: &HashSet<String>,
+    ) -> Vec<usize> {
         let query = query.trim().to_lowercase();
         let in_folder =
             self.entries.iter().enumerate().filter(|(_, entry)| folder.admits(&entry.item));
@@ -176,7 +188,9 @@ impl Catalog {
         let mut leading = Vec::new();
         let mut others = Vec::new();
         for (index, entry) in in_folder {
-            if !words.iter().all(|word| entry.haystack.contains(word)) {
+            if !words.iter().all(|word| entry.haystack.contains(word))
+                && !found.contains(&entry.item.id)
+            {
                 continue;
             }
             if entry.name_key.starts_with(&query) {

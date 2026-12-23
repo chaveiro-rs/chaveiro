@@ -352,8 +352,8 @@ pub enum Request {
     /// vault is unlocked first: the daemon asks for the master password as for
     /// [`Request::VaultUnlock`], unless `prompt` is false.
     VaultItems {
-        /// Only the items whose name, subtitle or one of whose URIs contains this text,
-        /// in any case.
+        /// Only the items whose name, subtitle or URIs hold every word of this text, in
+        /// any order and any case.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         search: Option<String>,
         /// Whether a locked vault may open the dialog for the master password. False is
@@ -503,6 +503,23 @@ pub enum Request {
     VaultDelete {
         /// The trashed item, named as [`Request::VaultGet`] names one.
         item: String,
+    },
+    /// The items outside the trash that hold every word of `search`, in any order and
+    /// case, in their name, subtitle, URIs, notes or custom fields shown as text, answered
+    /// with [`Response::VaultItems`]: which items match, never the text that matched. A
+    /// search of notes and fields tells something about secrets, so it is asked as
+    /// `[vault].cli_gate` asks for a secret field. Hidden fields are not searched, nor the
+    /// notes and fields of an item with the master password re-prompt.
+    ///
+    /// A daemon older than the request answers [`ErrorCode::UnknownRequest`], so a search
+    /// of names alone is never mistaken for this one. Its wire name is `vault-search`.
+    VaultSearch {
+        /// The words.
+        search: String,
+        /// As for [`Request::VaultItems`]; `false` also refuses where `cli_gate` would
+        /// open a dialog.
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
     },
     /// The items in the trash, as [`Request::VaultItems`] lists the others, and answered
     /// with [`Response::VaultItems`].
@@ -933,6 +950,7 @@ requests! {
     VaultQuickUnlockEnable => "vault-quick-unlock-enable", Vault;
     VaultQuickUnlockDisable => "vault-quick-unlock-disable", Vault;
     VaultItems => "vault-items", Vault;
+    VaultSearch => "vault-search", Vault;
     VaultGet => "vault-get", Vault;
     VaultRun => "vault-run", Vault;
     VaultCredential => "vault-credential", Vault;
@@ -1000,6 +1018,7 @@ impl Request {
             | Self::VaultQuickUnlockDisable
             | Self::VaultItems { prompt: false, .. }
             | Self::VaultTrashed { prompt: false, .. }
+            | Self::VaultSearch { prompt: false, .. }
             | Self::VaultFolders { prompt: false }
             | Self::VaultHistory { prompt: false, .. }
             | Self::VaultHistoryPassword { prompt: false, .. }
@@ -1035,6 +1054,7 @@ impl Request {
             | Self::VaultLoginSso { .. }
             | Self::VaultItems { prompt: true, .. }
             | Self::VaultTrashed { prompt: true, .. }
+            | Self::VaultSearch { prompt: true, .. }
             | Self::VaultFolders { prompt: true }
             | Self::VaultHistory { prompt: true, .. }
             | Self::VaultHistoryPassword { prompt: true, .. }
@@ -4146,6 +4166,9 @@ pub enum TerminalAction {
     /// with its value before and after. A client older than it reads
     /// [`TerminalAction::Other`].
     ChangeSettings,
+    /// Search the notes and text fields of the vault in the subject; the ask's details
+    /// give the words. A client older than it reads [`TerminalAction::Other`].
+    Search,
     /// Start the program in the subject with vault fields in its environment.
     Run,
     /// An action from a newer daemon.
@@ -5037,6 +5060,7 @@ mod tests {
             Request::VaultRestore { item: "GitHub".into() },
             Request::VaultTrashed { search: None, prompt: true },
             Request::VaultTrashed { search: Some("git".into()), prompt: false },
+            Request::VaultSearch { search: "git".into(), prompt: true },
             Request::VaultGeneratePassword { rules: PasswordRules::default() },
             Request::VaultKeepassCreate { path: "/home/ana/vault.kdbx".into(), key_file: None },
             Request::VaultSetup {
@@ -5593,6 +5617,10 @@ mod tests {
         assert_eq!(
             request_line(&Request::VaultItems { search: None, prompt: false }),
             "{\"version\":1,\"request\":\"vault-items\",\"prompt\":false}\n"
+        );
+        assert_eq!(
+            request_line(&Request::VaultSearch { search: "pin 90".into(), prompt: true }),
+            "{\"version\":1,\"request\":\"vault-search\",\"search\":\"pin 90\"}\n"
         );
         // A client older than the field asks, as it always did.
         let older = decode_request(b"{\"version\":1,\"request\":\"vault-items\"}").unwrap();
@@ -7927,6 +7955,7 @@ mod tests {
             ("vault-quick-unlock-enable", Vault),
             ("vault-quick-unlock-disable", Vault),
             ("vault-items", Vault),
+            ("vault-search", Vault),
             ("vault-get", Vault),
             ("vault-run", Vault),
             ("vault-credential", Vault),
@@ -8323,6 +8352,7 @@ mod tests {
                 },
                 // Read-only, no dialog: the default arm below.
                 "vault-items"
+                | "vault-search"
                 | "vault-trashed"
                 | "vault-get"
                 | "vault-folders"
@@ -8339,6 +8369,7 @@ mod tests {
                             | Request::VaultAttachmentGet { prompt: true, .. }
                             | Request::VaultKeepassSettings { prompt: true }
                             | Request::VaultTrashed { prompt: true, .. }
+                            | Request::VaultSearch { prompt: true, .. }
                             | Request::VaultGet { prompt: true, .. }
                     );
                     if asks { AnswerWait::OnPerson } else { AnswerWait::Within(QUICK_ANSWER_WAIT) }

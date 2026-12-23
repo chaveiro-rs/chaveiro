@@ -199,6 +199,9 @@ msgstr "Valor"
 msgid "{field} of “{item}” as {variable}"
 msgstr "{field} de “{item}” como {variable}"
 
+msgid "Searching for"
+msgstr "Pesquisando por"
+
 msgid "Changes"
 msgstr "Alterações"
 
@@ -264,6 +267,9 @@ msgstr "Desbloquear"
 
 msgid "Reveal"
 msgstr "Revelar"
+
+msgid "Search"
+msgstr "Pesquisar"
 
 msgid "Allow"
 msgstr "Permitir"
@@ -362,6 +368,9 @@ msgstr[1] "Exportar {count} itens para um arquivo?"
 
 msgid "Choose a password for the export file"
 msgstr "Escolha uma senha para o arquivo de exportação"
+
+msgid "Search the notes and fields of the vault?"
+msgstr "Pesquisar as notas e os campos do cofre?"
 
 msgid "Import {count} item into the vault?"
 msgid_plural "Import {count} items into the vault?"

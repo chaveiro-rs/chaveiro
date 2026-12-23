@@ -48,6 +48,12 @@ pub enum Job {
     FetchItems,
     /// The items in the vault's trash.
     FetchTrash,
+    /// A search of notes and text fields, which the daemon asks about as it asks for a
+    /// secret.
+    SearchContent {
+        /// The words searched for.
+        search: String,
+    },
     /// A login; the daemon asks for the master password in its dialog.
     Login {
         /// The account; `None` takes the configured one.
@@ -524,6 +530,9 @@ impl Job {
             }
             Self::WriteItem { what, .. } => what.request(),
             Self::FetchTrash => Request::VaultTrashed { search: None, prompt: false },
+            Self::SearchContent { search } => {
+                Request::VaultSearch { search: search.clone(), prompt: true }
+            }
             // Like the items: in the background, never asking for the master password.
             Self::FetchFolders => Request::VaultFolders { prompt: false },
             Self::WriteFolder { what, .. } => what.request(),

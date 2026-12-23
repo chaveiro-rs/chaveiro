@@ -24,6 +24,7 @@ mod portuguese;
 mod quick_unlock;
 mod read_only;
 mod replacement;
+mod search;
 mod several_vaults;
 
 /// A fake clipboard the test keeps a handle on while the model owns it.

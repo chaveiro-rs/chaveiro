@@ -29,8 +29,10 @@ use zeroize::Zeroizing;
 
 mod login_match;
 mod program;
+mod search;
 
 pub(crate) use program::run;
+pub(crate) use search::search;
 
 use super::commands::{
     audit_outcome_of, judge_master_password, logged_out, not_answered, open_vault, unlock,
@@ -881,8 +883,8 @@ fn release(
     Ok((value, item.username.clone().filter(|username| !username.is_empty())))
 }
 
-/// Answers `vault-items`: the items whose name, subtitle or a URI contains `search` in
-/// any case, all of them without one, by name. A locked vault is unlocked first, as
+/// Answers `vault-items`: the items whose name, subtitle or URIs hold every word of
+/// `search`, in any order and any case, all of them without one, by name. A locked vault is unlocked first, as
 /// `vault-unlock` does, when `prompt` allows a dialog; otherwise it is refused as locked.
 pub(crate) fn list(
     state: &DaemonState,
@@ -943,19 +945,31 @@ fn list_from(
     };
     let mut items =
         items.map_err(|error| ControlError::new(ErrorCode::Failed, error.to_string()))?;
-    if let Some(search) = search.map(str::to_lowercase).filter(|search| !search.is_empty()) {
-        items.retain(|item| matches_search(item, &search));
+    if let Some(words) = search.map(search_words) {
+        items.retain(|item| matches_search(item, &words));
     }
     items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
     Ok(items.into_iter().map(listed).collect())
 }
 
-/// Whether `item`'s name, subtitle or one of its URIs contains `lowercase_search`.
-fn matches_search(item: &VaultItem, lowercase_search: &str) -> bool {
-    std::iter::once(&item.name)
+/// The words of a search, lowercase.
+fn search_words(search: &str) -> Vec<String> {
+    search.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// The words of `words` that are in none of `item`'s name, subtitle and URIs.
+fn missing_words<'words>(item: &VaultItem, words: &'words [String]) -> Vec<&'words String> {
+    let texts: Vec<String> = std::iter::once(&item.name)
         .chain(&item.subtitle)
         .chain(&item.uris)
-        .any(|text| text.to_lowercase().contains(lowercase_search))
+        .map(|text| text.to_lowercase())
+        .collect();
+    words.iter().filter(|word| !texts.iter().any(|text| text.contains(word.as_str()))).collect()
+}
+
+/// Whether what the list shows of `item` holds every word of `words`, which are lowercase.
+fn matches_search(item: &VaultItem, words: &[String]) -> bool {
+    missing_words(item, words).is_empty()
 }
 
 /// Whether `field` of `item` holds a value, from what the list knows: the plain fields
@@ -1281,13 +1295,17 @@ mod tests {
 
     #[test]
     fn a_search_looks_at_the_name_the_subtitle_and_the_uris() {
+        let matches = |item: &VaultItem, search| matches_search(item, &search_words(search));
         let item = login_item("item-1", "GitHub");
         for search in ["github", "hub", "ana", "github.example.com"] {
-            assert!(matches_search(&item, search), "(search {search:?}): expected a match");
+            assert!(matches(&item, search), "(search {search:?}): expected a match");
         }
-        assert!(!matches_search(&item, "gitlab"));
+        assert!(!matches(&item, "gitlab"));
+        // Several words, in any order and from any of the texts.
+        assert!(matches(&item, "ana GitHub"), "(search \"ana GitHub\"): expected a match");
+        assert!(!matches(&item, "ana gitlab"));
         // The id is not text a person searches for.
-        assert!(!matches_search(&item, "item-1"));
+        assert!(!matches(&item, "item-1"));
     }
 
     #[test]

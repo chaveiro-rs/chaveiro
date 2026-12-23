@@ -1622,6 +1622,10 @@ msgid "Could not copy: {message}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "search the notes and fields"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Save or cancel the open form first, then choose another vault."
 msgstr ""
 
@@ -4449,6 +4453,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Sync"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Searching notes and fields"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Search notes and fields too"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

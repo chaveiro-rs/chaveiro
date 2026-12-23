@@ -4650,6 +4650,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// A secret a [`FakeVaultAccount`] holds and fails to decrypt.
+    pub(crate) const UNREADABLE_SECRET: &str = "(unreadable)";
+
     /// An item of [`FakeVaultAccount`] that is not an SSH key, and the secrets it holds.
     struct FakeSecretItem {
         item: VaultItem,
@@ -5773,6 +5776,11 @@ pub(crate) mod tests {
                 },
             )?;
             let stored = item.secrets.iter().find(|(stored, _)| *stored == field);
+            if stored.is_some_and(|(_, value)| value == UNREADABLE_SECRET) {
+                return Err(VaultError::Unavailable(format!(
+                    "(item {item_id}): expected a value that decrypts | received: a damaged one"
+                )));
+            }
             Ok(stored.map(|(_, value)| match field {
                 // The fake's TOTP code is the same at any time; how long it lasts is not.
                 SecretField::Totp => RevealedSecret {

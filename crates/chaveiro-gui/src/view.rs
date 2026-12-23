@@ -178,6 +178,18 @@ pub struct DetailView {
     pub attachments: String,
 }
 
+/// The line under the search box about notes and text fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentSearchView {
+    /// No line: nothing is searched for, the agent cannot, or the items shown hold them.
+    #[default]
+    Hidden,
+    /// A button that searches them too.
+    Offered,
+    /// Asked for, waiting on the agent and on the person it asks.
+    Waiting,
+}
+
 /// The vault section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultView {
@@ -249,6 +261,8 @@ pub struct VaultView {
     pub marks_vaults: bool,
     /// The vault shown is not unlocked and another is: typing starts a search there.
     pub search_elsewhere: bool,
+    /// What the line under the search box says of notes and text fields.
+    pub content_search: ContentSearchView,
     /// The folders panel of a KeePass database.
     pub folders: FoldersView,
     /// The history panel of a KeePass entry.

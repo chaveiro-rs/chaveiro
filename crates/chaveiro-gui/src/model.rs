@@ -12,7 +12,7 @@
 //! is shown. It hides again after [`REVEAL_FOR`], when the window loses the keyboard, when
 //! another item is selected and when the vault locks; the buffer is wiped when it goes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::shortcut::Shortcut;
@@ -45,9 +45,9 @@ use crate::policy_editor::{EditorPhase, PolicyEdit, PolicyEditor};
 use crate::settings_page::{SettingsInput, SettingsPage};
 use crate::vault_setup::{self, SetupKind};
 use crate::view::{
-    ActivityRowView, ConnectionView, DetailView, FieldView, FooterLine, FooterView, KeyView,
-    KeysView, MergeView, QuickUnlockView, Tone, TrayView, VaultEntryView, VaultScreen, VaultView,
-    View, WritesView,
+    ActivityRowView, ConnectionView, ContentSearchView, DetailView, FieldView, FooterLine,
+    FooterView, KeyView, KeysView, MergeView, QuickUnlockView, Tone, TrayView, VaultEntryView,
+    VaultScreen, VaultView, View, WritesView,
 };
 use crate::words::{self, WriteKind};
 use crate::worker::{Event, FieldPurpose, FolderWrite, ItemWrite, Job, NewKeySource};
@@ -329,6 +329,14 @@ struct Moving {
     into: Option<String>,
 }
 
+/// A search of notes and text fields: what was asked for, and the items the agent found
+/// once it answered.
+#[derive(Debug, Clone)]
+struct ContentSearch {
+    query: String,
+    found: Option<HashSet<String>>,
+}
+
 /// The trash, while the list shows it in place of the vault's items.
 #[derive(Debug)]
 struct TrashListing {
@@ -490,6 +498,8 @@ pub struct AppModel {
     folder_panel: FolderPanel,
     /// The history panel of a KeePass entry, and the restore whose dialog is up.
     history_panel: HistoryPanel,
+    /// The search of notes and text fields asked for, and what it found.
+    content_search: Option<ContentSearch>,
     /// The panel that merges the selected item into an item of another vault. Its write is
     /// the `moving` record, with the item it merges into named.
     merge_panel: MergePanel,
@@ -566,6 +576,7 @@ impl AppModel {
             moving: None,
             folder_panel: FolderPanel::default(),
             history_panel: HistoryPanel::default(),
+            content_search: None,
             merge_panel: MergePanel::default(),
             emptying: None,
             select_after_fetch: None,
@@ -971,6 +982,7 @@ impl AppModel {
             | Job::FetchTrash
             | Job::FetchFolders
             | Job::FetchHistory { .. }
+            | Job::SearchContent { .. }
             | Job::CopyHistoryPassword { .. }
             | Job::FetchMergePreview { .. } => Vec::new(),
             // Switching vaults waits for these, so they end here only if the vault went
@@ -1088,6 +1100,7 @@ impl AppModel {
         // What was searched for is a trace of what the vault holds: a lock, a log out or an
         // agent that restarted leaves the box empty. A section switch does not come here.
         self.query.clear();
+        self.content_search = None;
         // The next unlock counts from 1 again, and the window may not have been written
         // to in between: the listing must still differ from the one it built its rows from.
         if self.catalog_generation != 0 {
@@ -1181,6 +1194,10 @@ impl AppModel {
             }
             Job::WriteFolder { write, what } => {
                 self.folder_write_finished(write, &what, outcome, now)
+            }
+            Job::SearchContent { search } => {
+                self.content_search_arrived(&search, outcome);
+                Vec::new()
             }
             Job::FetchHistory { item_id } => {
                 self.history_arrived(&item_id, outcome);
@@ -4300,13 +4317,70 @@ impl AppModel {
     pub fn set_query(&mut self, query: &str) {
         if self.query != query {
             query.clone_into(&mut self.query);
+            self.content_search = None;
             self.refilter();
+        }
+    }
+
+    /// What the line under the search box offers about notes and text fields.
+    fn content_search_view(&self) -> ContentSearchView {
+        if let Some(search) = &self.content_search {
+            return match search.found {
+                Some(_) => ContentSearchView::Hidden,
+                None => ContentSearchView::Waiting,
+            };
+        }
+        if self.query.trim().is_empty()
+            || self.trash.is_some()
+            || self.capable("vault-search") != Some(true)
+        {
+            ContentSearchView::Hidden
+        } else {
+            ContentSearchView::Offered
+        }
+    }
+
+    /// Asks the agent for the items whose notes or text fields hold what is searched for
+    /// too. It asks the person as for a secret, so only a press sends it, never typing.
+    pub fn search_content(&mut self) -> Vec<Effect> {
+        if self.content_search_view() != ContentSearchView::Offered {
+            return Vec::new();
+        }
+        let search = self.query.clone();
+        self.content_search = Some(ContentSearch { query: search.clone(), found: None });
+        self.vault_notice = None;
+        vec![Effect::Run(Job::SearchContent { search })]
+    }
+
+    fn content_search_arrived(&mut self, query: &str, outcome: Result<Response, DaemonError>) {
+        // Typed on, locked or switched meanwhile: the answer is about nothing shown.
+        let Some(search) = self.content_search.as_mut().filter(|search| search.query == query)
+        else {
+            return;
+        };
+        match outcome {
+            Ok(Response::VaultItems { items }) => {
+                search.found = Some(items.into_iter().map(|item| item.id).collect());
+                self.refilter();
+            }
+            other => {
+                self.content_search = None;
+                let words = match other {
+                    Err(error) => words::refusal_words(tr!("search the notes and fields"), &error),
+                    Ok(_) => answered_otherwise_words().to_owned(),
+                };
+                self.vault_notice = Some(Notice::lasting(Tone::Caution, words));
+            }
         }
     }
 
     /// Recomputes the visible items and keeps the selection on one of them.
     fn refilter(&mut self) {
-        self.visible = self.catalog.search(&self.query, &self.folder);
+        let found = self.content_search.as_ref().and_then(|search| search.found.as_ref());
+        self.visible = match found {
+            Some(found) => self.catalog.search_with(&self.query, &self.folder, found),
+            None => self.catalog.search(&self.query, &self.folder),
+        };
         // A search over every item finds those of the other unlocked vaults too. The
         // matches come vault by vault in the order of the file, whichever is shown, so
         // the list keeps its order when a row of another vault shows that vault. A folder
@@ -4498,6 +4572,7 @@ impl AppModel {
         let leaving = self.chosen_vault_name().map(str::to_owned);
         let left_unlocked = self.unlocked() && self.catalog_generation != 0;
         let left_catalog = std::mem::take(&mut self.catalog);
+        self.content_search = None;
         let left_loading = self.items_loading;
         // The vault shown next, if the search read it already.
         let found = name
@@ -5293,6 +5368,7 @@ impl AppModel {
             vaults: self.vault_entries(),
             marks_vaults: self.marks_vaults(),
             search_elsewhere: self.vault_to_search_from().is_some(),
+            content_search: self.content_search_view(),
             folders: self.folder_panel.view(&self.folder_gates()),
             history: self.history_panel.view(self.history_gates()),
             merge,

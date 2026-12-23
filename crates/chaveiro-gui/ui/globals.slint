@@ -304,6 +304,10 @@ export global App {
     in property <bool> marks-vaults;
     // The vault shown is not unlocked and another is: typing starts a search there.
     in property <bool> search-elsewhere;
+    // The line under the search box: a button to search notes and text fields too, or the
+    // wait for the agent's answer.
+    in property <bool> content-search-offered;
+    in property <bool> content-search-waiting;
     in property <int> visible-count;
     // Two-way, like the folder choice: the search box writes what the user types, the host
     // the text that really filters the list. The box is built anew with each section and
@@ -603,6 +607,7 @@ export global Actions {
     // off by it, and notices from the missing beats that the field went away.
     callback secret-typing(bool);
     callback search(string);
+    callback search-content();
     // The folder choice at an index of `App.folder-choices`.
     callback choose-folder(int);
     // The vault at an index of `App.vaults`.

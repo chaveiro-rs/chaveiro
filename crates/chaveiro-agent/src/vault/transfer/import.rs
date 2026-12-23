@@ -423,7 +423,7 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
 }
 
 /// The subject of the approval: the vault as a whole.
-pub(super) fn vault_subject(vault: &OpenVault) -> prompt::Subject {
+pub(crate) fn vault_subject(vault: &OpenVault) -> prompt::Subject {
     match vault.service.state() {
         VaultState::Unlocked { email, .. } | VaultState::Locked { email, .. }
             if vault.kind == VaultKind::Bitwarden =>

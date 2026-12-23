@@ -127,7 +127,15 @@ type, in the window: names, user names and websites, in any case, every word any
 Names that start with what you typed come first; the rest keep the list's order. Nothing is
 sent to the agent per keystroke. The search stays when you visit another section and come
 back, and the box shows it. A lock, a log out or an agent that stops clears it, so the
-vault comes back with the whole list. A vault with folders gets a
+vault comes back with the whole list.
+
+Notes and custom fields are secrets, so typing does not read them. **Search notes and
+fields too**, under the box while something is typed, has the agent search them once and
+adds what it finds to the list, until the search changes. It searches the vault shown, not
+hidden fields, and not items with the master password re-prompt. With `cli_gate = "master"`
+the agent asks for the master password first.
+
+A vault with folders gets a
 folder choice beside the search, which narrows the list and the search to one folder, or to
 the items in none.
 

@@ -177,7 +177,8 @@ chaveiro vault approve [<vault>]
                              without a display; asks for the master password
 chaveiro vault list [<search>]
                              The items of the vault, without their secrets; --trash
-                             lists the trash, --folder one folder
+                             lists the trash, --folder one folder, --in-notes searches
+                             notes and text fields too
 chaveiro vault get <item> [<field>]
                              Print one field of an item: password unless named. A secret
                              goes to a pipe or a file, and to a terminal only with --show;
@@ -1360,12 +1361,18 @@ vault is next locked. A logout clears both.
 #### Items
 
 `chaveiro vault list` shows the items of the vault, without the ones in the trash and
-without any secret. A word after it keeps the items whose name, subtitle or one of whose
-URIs contains it, in any case. A locked vault is unlocked first, as `vault unlock` does.
+without any secret. A search after it keeps the items that hold every word of it in their
+name, subtitle or URIs, in any order and any case. A locked vault is unlocked first, as `vault unlock` does.
 `vault list --trash` shows the items in the trash instead, the ones `vault restore` takes.
 `--folder <folder>` keeps the items of that folder and of the folders under it, by the
 `/` in their names (`--folder Work` keeps `Work/Servers`), and `--no-folder` keeps the
 items in no folder.
+
+`--in-notes` looks for the words in notes and in custom fields shown as text too, not in
+hidden fields or other secrets. It lists the matching items, never the text that matched.
+It asks as `vault get` does, once for the whole search, and the dialog shows the words
+([why](security.md#the-vault)). It takes a search, and not `--trash`. The notes and fields
+of an item with the master password re-prompt are not searched.
 
 ```console
 $ chaveiro vault list git
