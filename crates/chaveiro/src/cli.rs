@@ -302,6 +302,11 @@ pub fn usage() -> String {
                  or the only one. vault lock without it locks every vault"),
         ),
         (
+            "  git-credential get|store|erase",
+            tr!("Git's credential helper: get hands Git the login that matches the\n\
+                 address; store and erase do nothing"),
+        ),
+        (
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  ssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
@@ -718,6 +723,11 @@ pub enum Command {
         env_files: Vec<String>,
         /// The program to start, then its arguments; never empty.
         program: Vec<OsString>,
+    },
+    /// `chaveiro git-credential <operation>`, as Git runs a credential helper.
+    GitCredential {
+        /// `get`, `store`, `erase`, or an operation of a later Git, which does nothing.
+        operation: String,
     },
     /// `chaveiro vault add <name>`.
     VaultAdd {
@@ -2538,6 +2548,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultList { .. }
             | Command::VaultGet { .. }
             | Command::Run { .. }
+            | Command::GitCredential { .. }
             | Command::VaultAdd { .. }
             | Command::VaultEdit { .. }
             | Command::VaultAddItem { .. }
@@ -2882,6 +2893,9 @@ pub fn parse_invocation(
         },
         ["vault", "get", item] => vault_get(item, DEFAULT_VAULT_FIELD, json, copy, show)?,
         ["vault", "get", item, field] => vault_get(item, field, json, copy, show)?,
+        ["git-credential", operation] => {
+            Command::GitCredential { operation: (*operation).to_owned() }
+        }
         ["run", ..] => {
             if words.len() > 1 || program.is_empty() {
                 return Err(
@@ -3241,6 +3255,16 @@ mod tests {
     use chaveiro_i18n::{Language, with_language};
 
     use super::*;
+
+    #[test]
+    fn git_credential_takes_the_operation_git_appends() {
+        let line = "git-credential --vault work get".split(' ').map(OsString::from);
+        let invocation = parse_invocation(line).unwrap();
+        assert_eq!(invocation.vault.as_deref(), Some("work"));
+        assert_eq!(invocation.command, Command::GitCredential { operation: "get".into() });
+        assert!(parse_line("git-credential").is_err(), "expected an operation");
+        assert!(parse_line("git-credential get extra").is_err(), "expected one operation");
+    }
 
     #[test]
     fn run_takes_its_variables_then_the_program_with_its_own_options() {

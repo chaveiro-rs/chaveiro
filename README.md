@@ -109,6 +109,9 @@ chaveiro vault get GitHub totp --copy
 chaveiro run --env GH_TOKEN=GitHub/password -- gh pr list
 ```
 
+`chaveiro git-credential` gives Git a token from the vault the same way, as its
+[credential helper](docs/command-line.md#giving-git-a-token).
+
 or in a window, with search as you type, new and edited logins, and the SSH keys beside
 them:
 

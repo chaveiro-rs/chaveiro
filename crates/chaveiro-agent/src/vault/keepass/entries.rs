@@ -961,6 +961,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         _ => (None, None),
     };
     VaultItem {
+        uri_matches: Vec::new(),
         id: item_id(entry),
         name: name_of(entry),
         item_type,

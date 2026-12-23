@@ -8,6 +8,8 @@ use chaveiro_core::policy::KeyPolicy;
 pub use chaveiro_core::vault_item::{FieldKind, FieldSummary, ItemType, SecretField};
 use zeroize::Zeroizing;
 
+use super::login::UriMatch;
+
 /// How an item is stored on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemFormat {
@@ -135,6 +137,9 @@ pub struct ItemSummary {
     pub subtitle: Option<String>,
     /// A login's URIs.
     pub uris: Vec<String>,
+    /// The match setting of each of [`ItemSummary::uris`], in the same order; `None` for the
+    /// user's default. Empty when the source has no such setting.
+    pub uri_matches: Vec<Option<UriMatch>>,
     /// Marked as favorite.
     pub favorite: bool,
     /// Last change, as the server wrote it (RFC 3339).
