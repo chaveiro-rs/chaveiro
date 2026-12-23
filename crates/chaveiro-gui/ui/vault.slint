@@ -22,6 +22,9 @@ export global UiState {
     in-out property <int> new-menu-requests;
     // Whether the keyboard is on the sidebar's Log in button, for the test that walks to it.
     in-out property <bool> relogin-focused;
+    // The label of the sidebar entry the keyboard is on, empty on none: read by the test
+    // that Tab reaches every vault.
+    in-out property <string> entry-focused;
     // The right edge of the vault toolbar's last button, in the window: read by the test
     // that the toolbar fits its pane.
     in-out property <length> toolbar-right;
@@ -992,6 +995,7 @@ component QuickUnlockToggle inherits FlatButton {
     on: App.quick-unlock-on;
     emphasized: App.quick-unlock-on;
     enabled: App.quick-unlock-can-switch;
+    explains-itself: true;
     clicked => {
         Actions.switch-quick-unlock();
     }
@@ -1288,8 +1292,10 @@ component UnlockedVault inherits VerticalLayout {
         search.set-selection-offsets(1000000, 1000000);
     }
 
-    // The toolbar: search, sync and lock.
+    // The toolbar: search, sync and lock. Above what follows it, for the hint a button
+    // that is off writes under itself.
     HorizontalLayout {
+        z: 1;
         padding-left: Theme.gap-wide;
         padding-right: Theme.gap-wide;
         padding-top: Theme.gap-medium;
@@ -1528,6 +1534,7 @@ component UnlockedVault inherits VerticalLayout {
         }
 
         PaneDivider {
+            name: @tr("Width of the item list");
             current: root.list-width;
             lower: 240px;
             upper: root.pane-width - 361px;
