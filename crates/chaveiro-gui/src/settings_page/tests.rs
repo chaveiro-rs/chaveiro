@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use chaveiro_proto::{ControlError, SettingsAgent, SettingsVault, SettingsWindow};
+use chaveiro_proto::{ControlError, SettingsAgent, SettingsUpdate, SettingsVault, SettingsWindow};
 
 use super::*;
 
@@ -41,6 +41,12 @@ fn settings() -> ConfigSettings {
             prompter: None,
         },
         window: SettingsWindow { tray: true, start_in_tray: false },
+        update: Some(SettingsUpdate {
+            check: true,
+            channel: None,
+            default_channel: "stable".to_owned(),
+            install: "ask".to_owned(),
+        }),
         vaults: vec![
             work_vault(),
             SettingsVault {
@@ -96,7 +102,7 @@ fn the_page_shows_each_vault_with_its_settings_and_source() {
         .filter(|row| row.kind == SettingRowKind::Heading)
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(headings, ["General", "Vault work", "Vault home", "Security"]);
+    assert_eq!(headings, ["General", "Vault work", "Vault home", "Updates", "Security"]);
     let lock = &view.rows[row(&page, "Vault work", "Lock after")];
     assert_eq!((lock.kind, lock.value.as_str()), (SettingRowKind::Text, "15m"));
     let server = &view.rows[row(&page, "Vault work", "Server")];
@@ -202,7 +208,7 @@ fn every_change_between_valid_values_is_marked_by_whether_it_loosens() {
         for (from, was) in values {
             for (to, is) in values {
                 assert_eq!(
-                    loosens(setting, binding, Some(from), Some(to)),
+                    loosens(setting, binding, Some(from), Some(to), "stable"),
                     is > was,
                     "({setting}: {from:?} → {to:?}): expected loosens = {}",
                     is > was
@@ -489,8 +495,14 @@ fn a_waiting_update_gets_its_own_group_with_the_version_and_the_commands_in_orde
         .collect();
     assert_eq!(
         group,
-        [("Update available", "0.2.0"), ("How to install it", "chaveiro update check"),],
-        "(Updates group): expected the version and the command that names the way"
+        [
+            ("Update available", "0.2.0"),
+            ("How to install it", "chaveiro update check"),
+            ("Look for updates", ""),
+            ("Release channel", ""),
+            ("Install updates", ""),
+        ],
+        "(Updates group): expected the version, the command, then the settings"
     );
     assert!(
         view.rows.iter().all(|row| !row.caution && !row.changed),
@@ -501,14 +513,73 @@ fn a_waiting_update_gets_its_own_group_with_the_version_and_the_commands_in_orde
 }
 
 #[test]
-fn no_waiting_update_leaves_the_updates_group_out() {
-    let page = loaded_page();
-    for (what, status) in [("no status", None), ("no update", Some(status_with_update(None)))] {
-        let view = page.view(status.as_ref());
-        assert!(
-            view.rows.iter().all(|row| row.label != "Updates"),
-            "({what}): expected no Updates group | received: {:?}",
-            view.rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>()
-        );
+fn an_agent_without_update_settings_has_an_updates_group_only_while_one_waits() {
+    let mut page = SettingsPage::default();
+    page.fetching();
+    page.fetched(Ok(Response::Settings(Box::new(ConfigSettings { update: None, ..settings() }))));
+    let has_group = |status: Option<&DaemonStatus>| {
+        page.view(status).rows.iter().any(|row| row.label == "Updates")
+    };
+    assert!(!has_group(None), "(older agent, nothing waiting): expected no Updates group");
+    assert!(
+        has_group(Some(&status_with_update(Some("0.2.0")))),
+        "(older agent, 0.2.0 waiting): expected the Updates group"
+    );
+}
+
+/// The page over a build on `default_channel` whose file writes `channel`.
+fn page_on_channel(default_channel: &str, channel: Option<&str>) -> SettingsPage {
+    let mut read = settings();
+    read.update = Some(SettingsUpdate {
+        check: true,
+        channel: channel.map(str::to_owned),
+        default_channel: default_channel.to_owned(),
+        install: "ask".to_owned(),
+    });
+    let mut page = SettingsPage::default();
+    page.fetching();
+    page.fetched(Ok(Response::Settings(Box::new(read))));
+    page
+}
+
+#[test]
+fn a_chosen_channel_is_sent_even_when_it_is_today_s_default() {
+    for (default_channel, written, chosen, sent, loosens) in [
+        // A pre-release: keeping beta is written, stable is written, neither removed.
+        ("beta", None, 2, Some(Some("beta")), false),
+        ("beta", None, 1, Some(Some("stable")), false),
+        ("stable", None, 1, Some(Some("stable")), false),
+        ("stable", None, 2, Some(Some("beta")), true),
+        // Back to this version's: the key leaves the file, and on a pre-release that loosens.
+        ("beta", Some("stable"), 0, Some(None), true),
+        ("stable", Some("beta"), 0, Some(None), false),
+    ] {
+        let case = format!("(default {default_channel}, written {written:?}, choice {chosen})");
+        let mut page = page_on_channel(default_channel, written);
+        let index = row(&page, "Updates", "Release channel");
+        page.edit(index, SettingsInput::Choose(chosen));
+        assert_eq!(page.view(None).rows[index].loosens, loosens, "{case}: asks first");
+        let edits = page.save();
+        let value = edits.as_ref().map(|edits| {
+            assert_eq!(edits[0].setting, "update.channel", "{case}");
+            edits[0].value.clone()
+        });
+        let expected = sent.map(|value| value.map(|name| SettingValue::Text(name.to_owned())));
+        assert_eq!(value, expected, "{case}: sent");
     }
+}
+
+#[test]
+fn turning_the_check_on_and_installing_on_its_own_are_asked_first() {
+    let mut page = loaded_page();
+    let install = row(&page, "Updates", "Install updates");
+    page.edit(install, SettingsInput::Choose(1));
+    let check = row(&page, "Updates", "Look for updates");
+    page.edit(check, SettingsInput::Flag(false));
+    let view = page.view(None);
+    assert!(view.rows[install].loosens, "(install = when-locked): expected it asked first");
+    assert!(
+        view.rows[check].changed && !view.rows[check].loosens,
+        "(check off): expected a change that asks nothing"
+    );
 }

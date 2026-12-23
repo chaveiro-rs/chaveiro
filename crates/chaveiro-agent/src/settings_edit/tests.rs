@@ -2,6 +2,7 @@
 
 use std::fs;
 
+use chaveiro_core::config::UpdateChannel;
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ConfigSettings, ControlError, Request, Response, SettingEdit, SettingValue};
@@ -908,4 +909,43 @@ fn the_login_password_is_refused_off_a_mac_with_the_reason_and_writes_nothing() 
     );
     assert_eq!(config_text(&sandbox), before, "(refused): expected nothing written");
     assert!(dialog.shown().is_empty(), "(refused): expected no dialog");
+}
+
+#[test]
+fn the_channel_of_this_build_written_out_is_saved_and_removed_again() {
+    let channel = UpdateChannel::OF_THIS_BUILD.as_str();
+    let sandbox = Sandbox::new("settings-channel-pin", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[]);
+    let daemon = start(&sandbox, &dialog);
+    let file_text = || config_text(&sandbox);
+
+    let (read, changes) = applied(set(&daemon, vec![text("update.channel", channel)]));
+    assert_eq!(changes, [format!("update.channel default → {channel}")]);
+    let update = read.update.expect("(settings): expected [update]");
+    assert_eq!(update.channel.as_deref(), Some(channel), "(written channel)");
+    assert!(file_text().contains(&format!("channel = \"{channel}\"")), "(file): {}", file_text());
+
+    let remove = SettingEdit { setting: "update.channel".to_owned(), value: None };
+    let (read, changes) = applied(set(&daemon, vec![remove]));
+    assert_eq!(changes, [format!("update.channel {channel} → default")]);
+    assert_eq!(read.update.and_then(|update| update.channel), None, "(removed channel)");
+    assert!(dialog.shown().is_empty(), "(same channel in force): expected no dialog");
+    stop(daemon);
+}
+
+#[test]
+fn moving_updates_to_when_locked_asks_and_a_denial_writes_nothing() {
+    let sandbox = Sandbox::new("settings-update-install", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let daemon = start(&sandbox, &dialog);
+    let original = config_text(&sandbox);
+    let refused = refusal(set(&daemon, vec![text("update.install", "when-locked")]));
+    assert_eq!(
+        refused.code,
+        chaveiro_proto::ErrorCode::NotApproved,
+        "(denied): {}",
+        refused.message
+    );
+    assert_eq!(config_text(&sandbox), original);
+    stop(daemon);
 }

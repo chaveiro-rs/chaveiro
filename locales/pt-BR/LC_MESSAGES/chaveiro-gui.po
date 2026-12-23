@@ -1735,6 +1735,39 @@ msgstr "Como instalar"
 msgid "Run it in a terminal: it says how this install is updated, which depends on the package it came from."
 msgstr "Rode em um terminal: ele diz como esta instalação é atualizada, o que depende do pacote de onde ela veio."
 
+msgid "Beta"
+msgstr "Beta"
+
+msgid "Stable"
+msgstr "Estável"
+
+msgid "Look for updates"
+msgstr "Procurar atualizações"
+
+msgid "Once a day the agent asks the release feed. Turning it on asks first."
+msgstr "Uma vez por dia o agente consulta o feed de versões. Ligar pede confirmação antes."
+
+msgid "Release channel"
+msgstr "Canal de versões"
+
+msgid "Beta offers pre-releases too, and moving to it asks first. This version's follows the installed version; a channel you choose stays after updates. Moving to stable never installs an older version."
+msgstr "O beta oferece também as pré-versões, e passar para ele pede confirmação antes. O desta versão acompanha a versão instalada; um canal que você escolhe continua depois das atualizações. Passar para o estável nunca instala uma versão mais antiga."
+
+msgid "This version's ({channel})"
+msgstr "O desta versão ({channel})"
+
+msgid "Install updates"
+msgstr "Instalar atualizações"
+
+msgid "Whether `chaveiro update apply` asks before it installs. Nothing installs on its own. Installing without the question is approved first."
+msgstr "Se o `chaveiro update apply` pergunta antes de instalar. Nada se instala sozinho. Instalar sem a pergunta pede confirmação antes."
+
+msgid "Ask first"
+msgstr "Perguntar antes"
+
+msgid "Without asking, once all is locked"
+msgstr "Sem perguntar, com tudo bloqueado"
+
 msgid "Security"
 msgstr "Segurança"
 

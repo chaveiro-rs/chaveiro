@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::*;
+use crate::config::UpdateChannel;
 use crate::policy::{Gate, RelockEvent};
 
 const COMMENTED: &str = r#"# chaveiro configuration
@@ -196,4 +197,27 @@ fn a_value_the_configuration_refuses_is_refused_with_its_message() {
         errors.to_string().contains("prompt_timeout"),
         "(prompt_timeout 10m): expected the message to name the setting | received: {errors}"
     );
+}
+
+#[test]
+fn update_settings_add_their_table_and_keep_a_value_that_is_the_default() {
+    let channel = UpdateChannel::OF_THIS_BUILD.as_str();
+    let original = "[agent]\nburst = \"5s\"\n";
+    let rewritten = rewrite(original, &[text("update.channel", channel)]);
+    assert_text(
+        "a channel equal to the default",
+        &rewritten.text,
+        &format!("{original}\n[update]\nchannel = \"{channel}\"\n"),
+    );
+    assert!(file_names_setting(&rewritten.text, "update.channel"), "(written channel)");
+    assert!(!file_names_setting(original, "update.channel"), "(no [update])");
+    assert!(!file_names_setting("[update]\ncheck = true\n", "update.channel"), "(no channel)");
+}
+
+#[test]
+fn a_file_names_a_setting_of_a_named_vault_and_nothing_that_does_not_parse() {
+    let text = "[vaults.work]\nlock_after = \"1h\"\n";
+    assert!(file_names_setting(text, "vaults.work.lock_after"), "(named vault)");
+    assert!(!file_names_setting("[update\nchannel = 1", "update.channel"), "(broken file)");
+    assert!(!file_names_setting(text, "nodot"), "(no table in the name)");
 }

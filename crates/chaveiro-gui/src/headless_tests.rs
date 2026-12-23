@@ -2203,8 +2203,12 @@ fn an_available_update_is_in_the_footer_and_on_the_settings_page_with_its_comman
         [
             ("Update available".to_owned(), "0.2.0".to_owned()),
             ("How to install it".to_owned(), "chaveiro update check".to_owned()),
+            ("Look for updates".to_owned(), String::new()),
+            ("Release channel".to_owned(), String::new()),
+            ("Install updates".to_owned(), String::new()),
         ],
-        "(Updates group of the Settings page): expected the version, then the command"
+        "(Updates group of the Settings page): expected the version, the command, then the \
+         settings"
     );
 }
 
@@ -2216,7 +2220,7 @@ fn an_available_update_is_said_in_portuguese() {
     let commands: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
     assert_eq!(
         commands,
-        ["0.2.0", "chaveiro update check"],
+        ["0.2.0", "chaveiro update check", "", "", ""],
         "(Updates group, Portuguese): expected the version and the command untranslated"
     );
     assert_eq!(rows[0].0, "Atualização disponível", "(Updates group, Portuguese): label");
@@ -2226,9 +2230,11 @@ fn an_available_update_is_said_in_portuguese() {
 fn no_update_says_nothing_in_the_footer_or_on_the_settings_page() {
     let (detail, rows) = update_words_of_fixture("vault", chaveiro_i18n::Language::English);
     assert_eq!(detail, "", "(sidebar agent line detail): expected nothing without an update");
-    assert!(
-        rows.is_empty(),
-        "(Updates group): expected no rows without an update | received: {rows:?}"
+    let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Look for updates", "Release channel", "Install updates"],
+        "(Updates group without an update): expected the settings alone"
     );
 }
 

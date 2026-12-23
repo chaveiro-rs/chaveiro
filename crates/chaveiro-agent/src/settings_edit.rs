@@ -13,18 +13,19 @@
 use std::sync::PoisonError;
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::config::{Config, VaultSource};
+use chaveiro_core::config::{Config, UpdateChannel, VaultSource};
 use chaveiro_core::config_loosening::{SETTINGS_PURPOSE_PREFIX, setting_changes};
 use chaveiro_core::duration::format_duration;
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::settings_edit::{
-    SettingEdit, SettingValue, SettingsEditError, rewrite_settings,
+    SettingEdit, SettingValue, SettingsEditError, SettingsRewrite, file_names_setting,
+    rewrite_settings,
 };
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_proto::{
     ConfigSettings, ControlError, ErrorCode, Response, SOURCES_UNAPPROVED_REASON, SettingsAgent,
-    SettingsVault, SettingsWindow, VaultKind,
+    SettingsUpdate, SettingsVault, SettingsWindow, VaultKind,
 };
 
 use crate::control::Caller;
@@ -37,6 +38,10 @@ use crate::vault::commands::{
     audit_outcome_of, disable_quick_unlock, enable_quick_unlock, not_answered,
     quick_unlock_status_of, vault_event,
 };
+
+/// The one setting whose default depends on the version, so whether the file writes it is
+/// part of what it says.
+const CHANNEL: &str = "update.channel";
 
 /// Answers `settings`: the configuration in force.
 pub(crate) fn settings(state: &DaemonState) -> Response {
@@ -59,6 +64,15 @@ pub(crate) fn settings_of(state: &DaemonState) -> ConfigSettings {
             tray: config.window.tray,
             start_in_tray: config.window.start_in_tray,
         },
+        update: Some(SettingsUpdate {
+            check: config.update.check,
+            channel: state
+                .config_text()
+                .is_some_and(|text| file_names_setting(&text, CHANNEL))
+                .then(|| config.update.channel.as_str().to_owned()),
+            default_channel: UpdateChannel::OF_THIS_BUILD.as_str().to_owned(),
+            install: config.update.install.as_str().to_owned(),
+        }),
         vaults: config
             .vaults
             .iter()
@@ -227,7 +241,8 @@ pub(crate) fn set_settings(
         }
     };
     let in_effect = state.config_in_effect();
-    let changes = changes_between(&in_effect, &rewrite.config);
+    let mut changes = changes_between(&in_effect, &rewrite.config);
+    changes.extend(channel_pin_change(loaded.text(), &rewrite, &in_effect));
     if changes.is_empty() {
         return Response::SettingsSet { settings: Box::new(settings_of(state)), changes };
     }
@@ -433,6 +448,24 @@ fn changes_between(old: &Config, new: &Config) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The line for a channel that is written or removed while the one in force stays the same,
+/// as when a pre-release's user writes `beta` to keep it after the release that ends the
+/// series. A change of the channel itself is a line of [`changes_between`].
+fn channel_pin_change(
+    before: &str,
+    rewrite: &SettingsRewrite,
+    in_effect: &Config,
+) -> Option<String> {
+    let channel = rewrite.config.update.channel;
+    let (was, is) =
+        (file_names_setting(before, CHANNEL), file_names_setting(&rewrite.text, CHANNEL));
+    if was == is || channel != in_effect.update.channel {
+        return None;
+    }
+    let words = |named| if named { channel.as_str() } else { "default" };
+    Some(format!("{CHANNEL} {} → {}", words(was), words(is)))
 }
 
 /// `wanted` as the configuration editor takes it.

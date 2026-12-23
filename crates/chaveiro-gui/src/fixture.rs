@@ -68,14 +68,14 @@ use chaveiro_core::config_loosening::setting_loosens;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditRecord, ConfigSettings, ControlError,
     DaemonStatus, ErrorCode, Event, PasswordRules, Request, Response, SecretText, SettingEdit,
-    SettingValue, SettingsAgent, SettingsVault, SettingsWindow, SshKey, SshKeyMaterial,
-    SshKeyPolicy, SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultCard, VaultCardChanges,
-    VaultChange, VaultCustomField, VaultFieldKind, VaultFieldSummary, VaultFieldValue,
-    VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultItem, VaultItemType, VaultKind,
-    VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges, VaultLoginMethod,
-    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultQuickUnlock, VaultSshKeyChanges,
-    VaultSshKeyCreated, VaultSshKeyPolicy, VaultState, VaultStatus, VaultWritten,
-    parse_rfc3339_utc, rfc3339_utc,
+    SettingValue, SettingsAgent, SettingsUpdate, SettingsVault, SettingsWindow, SshKey,
+    SshKeyMaterial, SshKeyPolicy, SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultCard,
+    VaultCardChanges, VaultChange, VaultCustomField, VaultFieldKind, VaultFieldSummary,
+    VaultFieldValue, VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultItem,
+    VaultItemType, VaultKind, VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges,
+    VaultLoginMethod, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultQuickUnlock,
+    VaultSshKeyChanges, VaultSshKeyCreated, VaultSshKeyPolicy, VaultState, VaultStatus,
+    VaultWritten, parse_rfc3339_utc, rfc3339_utc,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -1168,6 +1168,12 @@ impl FixtureDaemon {
                 prompter: None,
             },
             window: SettingsWindow { tray: true, start_in_tray: false },
+            update: Some(SettingsUpdate {
+                check: true,
+                channel: None,
+                default_channel: "stable".to_owned(),
+                install: "ask".to_owned(),
+            }),
             vaults,
         }
     }
@@ -3192,6 +3198,26 @@ fn apply_setting(settings: &mut ConfigSettings, edit: &SettingEdit) -> Option<(S
         }
         ("window", "tray") => swap_flag(&mut settings.window.tray, true),
         ("window", "start_in_tray") => swap_flag(&mut settings.window.start_in_tray, false),
+        ("update", key) => {
+            let update = settings.update.as_mut()?;
+            match key {
+                "check" => swap_flag(&mut update.check, true),
+                "install" => swap_text(&mut update.install, "ask"),
+                "channel" => {
+                    let new = match &edit.value {
+                        Some(SettingValue::Text(text)) => Some(text.clone()),
+                        None => None,
+                        _ => return None,
+                    };
+                    let was = std::mem::replace(&mut update.channel, new);
+                    let words = |channel: Option<String>| {
+                        channel.unwrap_or_else(|| update.default_channel.clone())
+                    };
+                    Some((words(was), words(update.channel.clone())))
+                }
+                _ => None,
+            }
+        }
         _ => {
             let vault = settings.vaults.iter_mut().find(|vault| vault.table == table)?;
             match key {

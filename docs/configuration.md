@@ -696,6 +696,9 @@ its default leaves the file. The page can change:
 - `[agent]`: `prompt_timeout`, `burst`, `language` and `allow_screen_capture`;
 - `[window]`: `tray` and `start_in_tray`, adding the table at the end of the file when it
   has none;
+- `[update]`: `check`, `channel` and `install`, adding the table in the same way. A
+  `channel` chosen on the page is written even when it is the one the installed version
+  follows today, so it stays after an update; the page's "This version's" takes it out;
 - each vault, in its `[vault]` or `[vaults.<name>]` table: `lock_after`, `relock_on`,
   `cli_gate`, `clipboard_clear`, `sync_interval`, `quick_unlock_max_age`,
   `quick_unlock_after_restart` and, on a Mac, `quick_unlock_login_password`.

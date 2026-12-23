@@ -2282,6 +2282,50 @@ msgid "Run it in a terminal: it says how this install is updated, which depends 
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
+msgid "Beta"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Stable"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Look for updates"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Once a day the agent asks the release feed. Turning it on asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Release channel"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Beta offers pre-releases too, and moving to it asks first. This version's follows the installed version; a channel you choose stays after updates. Moving to stable never installs an older version."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "This version's ({channel})"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Install updates"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Whether `chaveiro update apply` asks before it installs. Nothing installs on its own. Installing without the question is approved first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Ask first"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Without asking, once all is locked"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
 msgid "Security"
 msgstr ""
 

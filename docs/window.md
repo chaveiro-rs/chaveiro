@@ -74,7 +74,7 @@ and a restart (`chaveiro stop`, then start `chaveiro-agent`) loads the new versi
 
 When the agent's daily check found a newer release (`update_available` in its status, the
 one `chaveiro status` reports), the same line says "Update 0.2.0 available" under the
-agent's version, and the [Settings page](#settings) gains an **Updates** group with the
+agent's version, and the [Settings page](#settings) shows in its **Updates** group the
 version and the command to run in a terminal, `chaveiro update check`, which says how this
 install is updated ([Updates](command-line.md#updates)). It is not in the problems
 list either. The window installs nothing itself.
@@ -620,15 +620,22 @@ a log that cannot be read says why and offers **Try again**.
   what that gives up, and changing it with quick unlock on opens the dialog that makes a new
   key). Its server or database path is shown, not changed: the agent
   opens the vault when it starts, so that one is changed in the file, followed by a restart.
-- **Updates**, only while a newer release waits: its version, and the commands that fetch
-  and install it, which the window does not run.
+- **Updates**: while a newer release waits, its version and the command that says how to
+  install it, which the window does not run. Always: whether the agent looks for updates
+  once a day, the release channel and whether `chaveiro update apply` asks before installing
+  ([`[update]`](configuration.md#update)). The channel has three choices. **This
+  version's** writes nothing and follows the installed version: a pre-release is offered
+  `beta`, any other `stable`. **Stable** and **Beta** are written to the file even when
+  they match the first choice today, so they stay after an update changes what the
+  installed version would follow.
 - **Security**, read only: whether the process protections are in effect, whether unlocked
   secrets are sealed, whether the configuration in force is checked against the one you
   approved, each problem the agent reports, and the path of the configuration file.
 
 A changed row is marked, and the bar under the list says what **Save** would change. A
 change that loosens (a longer lock time, a lock event turned off, a weaker gate for the
-command line, screen capture or the login password for Touch ID turned on) is marked
+command line, screen capture or the login password for Touch ID turned on, the update
+check turned on, the `beta` channel, installing without the question) is marked
 **asks first**. **Revert** puts every row back.
 
 The window does not write the configuration file. **Save** sends the changes to the agent,
