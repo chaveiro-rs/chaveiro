@@ -17,14 +17,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chaveiro_core::burst::ProcessIdentity;
 use chaveiro_core::display_text::without_disguises;
 use chaveiro_core::engine::{Prompter, Protection};
+use chaveiro_core::policy::format_sign_session;
 use chaveiro_core::policy::{KeyPolicy, PromptMode, Retention};
+use chaveiro_core::sign_session::SessionInForce;
 use chaveiro_core::timestamp::{rfc3339_utc, utc_time_words};
 use chaveiro_platform::ipc::{Listener, Stream};
 use chaveiro_platform::machine_settings::read_machine_settings;
 use chaveiro_proto::{
     ControlError, DaemonStatus, ErrorCode, Problem, ProblemKind, Request, RequestScope, Response,
-    SshKey, SshKeyCertificate, SshKeyCertificateDetails, SshKeyCertificateState, SshKeyPolicy,
-    SshKeyPolicyEdit, SshKeyState, WipingBufReader, read_request, write_response,
+    SignSessionStatus, SshKey, SshKeyCertificate, SshKeyCertificateDetails, SshKeyCertificateState,
+    SshKeyPolicy, SshKeyPolicyEdit, SshKeyState, WipingBufReader, read_request, write_response,
 };
 use chaveiro_session::SuspendWait;
 use chaveiro_ssh::agent::{
@@ -605,6 +607,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
         identity_agent: paths.agent.identity_agent(),
         wsl_endpoint: paths.wsl.as_ref().map(ToString::to_string),
         wsl_listeners: state.wsl_listeners.snapshot(),
+        sign_sessions: state.agent.sign_sessions().into_iter().map(wire_sign_session).collect(),
         prompter: state.prompter.display().to_string(),
         prompter_available: state.agent.prompter() != Prompter::Unavailable,
         keys: count(keys.len()),
@@ -858,6 +861,18 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
     }
 }
 
+/// A signing session as `status` lists it.
+fn wire_sign_session(session: SessionInForce<String>) -> SignSessionStatus {
+    SignSessionStatus {
+        key: session.scope.key,
+        origin: session.scope.origin.label(),
+        namespace: session.scope.namespace,
+        program: session.program,
+        pid: session.pid,
+        remaining_seconds: session.remaining.as_secs(),
+    }
+}
+
 /// A policy as the control channel writes it: values in configuration syntax.
 pub(crate) fn wire_policy(policy: &KeyPolicy) -> SshKeyPolicy {
     SshKeyPolicy {
@@ -868,6 +883,7 @@ pub(crate) fn wire_policy(policy: &KeyPolicy) -> SshKeyPolicy {
         origins: policy.origins.iter().map(ToString::to_string).collect(),
         gui_only: policy.prompt == PromptMode::GuiOnly,
         burst: policy.burst,
+        sign_session: format_sign_session(policy.sign_session),
     }
 }
 

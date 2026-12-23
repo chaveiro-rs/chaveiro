@@ -21,6 +21,7 @@ fn file_key() -> SshKey {
             origins: vec!["local".into()],
             gui_only: false,
             burst: true,
+            sign_session: "off".to_owned(),
         },
         policy_edit: Some(SshKeyPolicyEdit::default()),
         certificate: None,
@@ -538,11 +539,16 @@ fn a_security_key_offers_the_gates_and_settings_that_apply_and_no_others() {
             "({setting}): expected a control exactly when it applies to a security key"
         );
     }
-    // The window keeps a control of its own for the gate, the origins, the dialog and the
-    // burst, whatever the kind of key: the settings that apply must stay among them, or
-    // the window needs one more control.
-    let always_on =
-        [PolicySetting::Gate, PolicySetting::Origins, PolicySetting::Prompt, PolicySetting::Burst];
+    // The window keeps a control of its own for the gate, the origins, the dialog, the
+    // burst and the signing session, whatever the kind of key: the settings that apply must
+    // stay among them, or the window needs one more control.
+    let always_on = [
+        PolicySetting::Gate,
+        PolicySetting::Origins,
+        PolicySetting::Prompt,
+        PolicySetting::Burst,
+        PolicySetting::SignSession,
+    ];
     let applying: Vec<PolicySetting> =
         PolicySetting::ALL.into_iter().filter(|s| s.applies_to_security_key()).collect();
     assert_eq!(
@@ -663,4 +669,18 @@ fn a_security_key_editor_reads_in_portuguese() {
              bloquear. Só valem as configurações abaixo."
         );
     });
+}
+
+#[test]
+fn a_signing_session_is_chosen_only_under_confirm_and_saved() {
+    let mut editor = PolicyEditor::for_new_key();
+    editor.apply(PolicyEdit::SignSession(1));
+    assert_eq!(editor.draft().sign_session, "1h");
+    assert_eq!(editor.new_key_policy().map(|p| p.sign_session), Ok(Some("1h".to_owned())));
+    // "master" keeps nothing and turns the session off.
+    editor.apply(PolicyEdit::Gate(2));
+    assert_eq!(editor.draft().sign_session, "off");
+    editor.apply(PolicyEdit::SignSession(1));
+    assert_eq!(editor.draft().sign_session, "off", "(master): expected no session");
+    assert!(!editor.view().sign_session[1].enabled);
 }

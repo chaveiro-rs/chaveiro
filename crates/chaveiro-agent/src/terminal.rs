@@ -580,6 +580,7 @@ fn prompt_response(
         retention: None,
         burst: false,
         quick_unlock: None,
+        sign_session: false,
     }
 }
 
@@ -678,6 +679,7 @@ mod tests {
             unapproved_source: None,
             pin_tries_left: None,
             timeout_ms,
+            sign_session: None,
         }
     }
 

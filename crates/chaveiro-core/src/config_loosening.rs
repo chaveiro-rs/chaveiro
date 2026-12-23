@@ -39,7 +39,7 @@ use crate::config::{
     Config, UpdateChannel, UpdateConfig, UpdateInstall, VaultConfig, default_file_key_policy,
 };
 use crate::duration::{format_duration, parse_duration};
-use crate::policy::{Gate, KeyPolicy, RelockEvent};
+use crate::policy::{Gate, KeyPolicy, RelockEvent, parse_sign_session};
 use crate::policy_change::{PolicyChange, policy_changes};
 use crate::source_words::Fit;
 
@@ -210,6 +210,7 @@ pub fn setting_loosens(setting: &str, from: &str, to: &str) -> bool {
     let flag = |text: &str| text.parse::<bool>().ok();
     match setting.rsplit_once('.').map_or(setting, |(_, key)| key) {
         "burst" | "clipboard_clear" | "quick_unlock_max_age" => parsed(from, to, duration),
+        "sign_session" => parsed(from, to, |text| parse_sign_session(text).ok()),
         "lock_after" => parsed(from, to, |text| match text {
             "never" => Some(Duration::MAX),
             text => duration(text),

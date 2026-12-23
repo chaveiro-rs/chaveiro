@@ -115,6 +115,7 @@ impl Approver for ScriptedDialog {
             daemon_quick_unlock: state.offers_daemon_quick_unlock,
             // As the bundled prompter, which shows the vault of a request.
             vault_names: true,
+            sign_session: false,
         }
     }
 
@@ -154,6 +155,7 @@ impl Approver for ScriptedDialog {
                 retention: None,
                 burst: false,
                 quick_unlock,
+                sign_session: false,
             });
             match verdict {
                 prompt::Verdict::Accepted => return AskOutcome::Answered,
@@ -187,6 +189,7 @@ impl Approver for ApprovingTerminal {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         });
         AskOutcome::Answered
     }

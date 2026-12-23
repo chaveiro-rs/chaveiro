@@ -331,6 +331,19 @@ export component PolicyEditor inherits Rectangle {
                 }
             }
 
+            if App.editor-sign-session-shown: Setting {
+                title: @tr("SIGN FILES WITHOUT ASKING AGAIN, FROM ONE TERMINAL, FOR UP TO");
+                HorizontalLayout {
+                    spacing: Theme.gap-tight;
+                    for choice[index] in App.editor-sign-session: Segment {
+                        choice: choice;
+                        picked => {
+                            Actions.editor-choose("sign-session", index);
+                        }
+                    }
+                }
+            }
+
             if App.editor-relock-shown: Setting {
                 title: @tr("LOCKS AGAIN ON");
                 HorizontalLayout {

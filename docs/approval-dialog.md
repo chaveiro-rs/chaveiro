@@ -113,6 +113,10 @@ fingerprint.
 - **Allow this process for 30 s** lets the rest of a run through without a dialog each: the
   same process, its process group, and the helpers its parent starts in a row (`git rebase`
   signing every commit). The grant is tied to the key and the origin.
+- **Let bash sign Git commits for 1 h** appears on a file signature (`git commit -S`,
+  `ssh-keygen -Y sign`) of a key with [`sign_session`](configuration.md#signing-sessions).
+  The next commits typed in that shell then sign without a dialog. `chaveiro status` lists
+  the sessions in force and `chaveiro ssh lock` ends them.
 - No answer within `prompt_timeout` is a denial. The deny button counts down the last 15 s.
   A Windows Hello prompt holds the count (see [below](#windows-hello)).
 - The window opens on the monitor you are working on and stays above other windows. On

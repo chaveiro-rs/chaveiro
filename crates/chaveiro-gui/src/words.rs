@@ -1512,6 +1512,7 @@ mod tests {
                 origins: vec!["local".into(), "forwarded:*.example.com".into()],
                 gui_only: false,
                 burst: true,
+                sign_session: "off".to_owned(),
             },
             policy_edit: None,
             certificate: None,

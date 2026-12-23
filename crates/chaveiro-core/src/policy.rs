@@ -381,6 +381,35 @@ pub fn host_pattern_matches(pattern: &str, name: &str) -> bool {
     pattern.get(pattern_index..).unwrap_or_default().iter().all(|byte| *byte == b'*')
 }
 
+/// The longest `sign_session` a key can set: a working day, so that an approval never
+/// carries over to the next one.
+pub const MAX_SIGN_SESSION: Duration = Duration::from_secs(8 * 3600);
+
+/// Parses a `sign_session` value: `off` (or a zero duration) or a duration up to
+/// [`MAX_SIGN_SESSION`].
+///
+/// # Errors
+///
+/// A value that is not one of those, naming it.
+pub fn parse_sign_session(text: &str) -> Result<Duration, String> {
+    if text == "off" {
+        return Ok(Duration::ZERO);
+    }
+    match parse_duration(text) {
+        Ok(duration) if duration <= MAX_SIGN_SESSION => Ok(duration),
+        _ => Err(format!(
+            "expected off | a duration up to {} | received: {text:?}",
+            format_duration(MAX_SIGN_SESSION)
+        )),
+    }
+}
+
+/// Writes a `sign_session` value as [`parse_sign_session`] reads it.
+#[must_use]
+pub fn format_sign_session(duration: Duration) -> String {
+    if duration.is_zero() { "off".to_owned() } else { format_duration(duration) }
+}
+
 /// The complete policy of one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyPolicy {
@@ -399,6 +428,9 @@ pub struct KeyPolicy {
     pub prompt: PromptMode,
     /// Whether the dialog offers "allow this process for a short time".
     pub burst: bool,
+    /// How long the dialog of a file signature may offer to let the same terminal sign for
+    /// without asking. Zero offers no signing session.
+    pub sign_session: Duration,
 }
 
 impl KeyPolicy {
@@ -415,6 +447,7 @@ impl KeyPolicy {
             origins: vec![OriginRule::Local],
             prompt: PromptMode::Any,
             burst: true,
+            sign_session: Duration::ZERO,
         }
     }
 
@@ -463,6 +496,11 @@ impl KeyPolicy {
                     // entry opts back in.
                     None => self.gate.retypes_secret() || !gate.retypes_secret(),
                 },
+            sign_session: if gate.retypes_secret() {
+                Duration::ZERO
+            } else {
+                local.sign_session.map_or(self.sign_session, |cap| cap.min(self.sign_session))
+            },
         }
     }
 }
@@ -485,6 +523,8 @@ pub struct PolicyOverride {
     pub prompt: Option<PromptMode>,
     /// `false` removes the burst offer.
     pub burst: Option<bool>,
+    /// A shorter signing session, or zero for none.
+    pub sign_session: Option<Duration>,
 }
 
 #[cfg(test)]
@@ -712,6 +752,7 @@ mod tests {
             origins: vec![OriginRule::Local, OriginRule::Wsl],
             prompt: PromptMode::Any,
             burst: true,
+            sign_session: Duration::ZERO,
         }
     }
 
@@ -730,6 +771,7 @@ mod tests {
             origins: Some(vec![OriginRule::Local]),
             prompt: Some(PromptMode::GuiOnly),
             burst: Some(false),
+            sign_session: None,
         });
         assert_eq!(tightened.gate, Gate::Confirm);
         assert_eq!(tightened.retain.to_string(), "1h");
@@ -758,6 +800,7 @@ mod tests {
             ]),
             prompt: Some(PromptMode::Any),
             burst: Some(true),
+            sign_session: None,
         });
         assert_eq!(loosened, synced_policy());
     }
@@ -790,5 +833,41 @@ mod tests {
         assert!(!policy.allows_origin(&Origin::Wsl));
         assert!(!policy.allows_origin(&Origin::Unknown));
         assert!(!policy.allows_origin(&forwarded(&["anything"])));
+    }
+}
+
+#[cfg(test)]
+mod sign_session_tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_session_is_off_or_at_most_a_working_day() {
+        assert_eq!(parse_sign_session("off"), Ok(Duration::ZERO));
+        assert_eq!(parse_sign_session("0s"), Ok(Duration::ZERO));
+        assert_eq!(parse_sign_session("1h30m"), Ok(Duration::from_secs(5400)));
+        assert_eq!(parse_sign_session("8h"), Ok(MAX_SIGN_SESSION));
+        for text in ["9h", "session", ""] {
+            assert_eq!(
+                parse_sign_session(text),
+                Err(format!("expected off | a duration up to 8h | received: {text:?}")),
+            );
+        }
+        assert_eq!(format_sign_session(Duration::ZERO), "off");
+        assert_eq!(format_sign_session(Duration::from_secs(3600)), "1h");
+    }
+
+    #[test]
+    fn a_local_override_can_only_shorten_a_signing_session() {
+        let hour = Duration::from_secs(3600);
+        let synced = KeyPolicy { sign_session: hour, ..KeyPolicy::vault_default() };
+        let tightened = |sign_session, gate| {
+            synced
+                .tightened_by(&PolicyOverride { sign_session, gate, ..PolicyOverride::default() })
+                .sign_session
+        };
+        assert_eq!(tightened(None, None), hour);
+        assert_eq!(tightened(Some(Duration::ZERO), None), Duration::ZERO);
+        assert_eq!(tightened(Some(hour * 2), None), hour, "(longer): expected no change");
+        assert_eq!(tightened(None, Some(Gate::Master)), Duration::ZERO, "(retyping gate)");
     }
 }

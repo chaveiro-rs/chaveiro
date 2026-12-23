@@ -246,6 +246,7 @@ impl FieldSpec {
             "origins" => tr!("Answers"),
             "prompt" => tr!("Dialog"),
             "burst" => tr!("Burst"),
+            "sign_session" => tr!("Signing session"),
             other => other,
         }
     }
@@ -373,6 +374,9 @@ pub const SSH_KEY_PROMPTS: [&str; 2] = ["any", "gui-only"];
 /// Burst on or off, as `chaveiro.burst` stores it.
 pub const SSH_KEY_BURST: [&str; 2] = ["true", "false"];
 
+/// The signing sessions offered, as `chaveiro.sign_session` stores them.
+pub const SSH_KEY_SIGN_SESSIONS: [&str; 4] = ["off", "1h", "4h", "8h"];
+
 /// A policy setting of an SSH key item: never shown, as the list does not carry it, and
 /// offering Remove, which takes the field off so the key gets the default, when the item
 /// carries the `chaveiro.*` field `listed`.
@@ -380,7 +384,7 @@ const fn policy(spec: FieldSpec, listed: &'static str) -> FieldSpec {
     FieldSpec { listed: Some(listed), ..spec }
 }
 
-const SSH_KEY_FIELDS: [FieldSpec; 8] = [
+const SSH_KEY_FIELDS: [FieldSpec; 9] = [
     heading(
         policy(
             FieldSpec { input: Input::Choice(&SSH_KEY_GATES), ..field("gate") },
@@ -397,12 +401,16 @@ const SSH_KEY_FIELDS: [FieldSpec; 8] = [
         "chaveiro.prompt",
     ),
     policy(FieldSpec { input: Input::Choice(&SSH_KEY_BURST), ..field("burst") }, "chaveiro.burst"),
+    policy(
+        FieldSpec { input: Input::Choice(&SSH_KEY_SIGN_SESSIONS), ..field("sign_session") },
+        "chaveiro.sign_session",
+    ),
     heading(NOTES, "Notes"),
 ];
 
 /// The settings of the policy an SSH key item carries, as each field's key names them.
-const SSH_KEY_SETTINGS: [&str; 7] =
-    ["gate", "retain", "max_retain", "origins", "relock_on", "prompt", "burst"];
+const SSH_KEY_SETTINGS: [&str; 8] =
+    ["gate", "retain", "max_retain", "origins", "relock_on", "prompt", "burst", "sign_session"];
 
 /// The policy fields `item` carries, by their `chaveiro.*` names in lower case, as the
 /// agent's reader matches them.
@@ -980,6 +988,7 @@ impl ItemEditor {
                 "origins" => policy.origins = Some(list()),
                 "relock_on" => policy.relock_on = Some(list()),
                 "prompt" => policy.prompt = Some(value.clone()),
+                "sign_session" => policy.sign_session = Some(value.clone()),
                 _ => policy.burst = Some(value == "true"),
             }
         }

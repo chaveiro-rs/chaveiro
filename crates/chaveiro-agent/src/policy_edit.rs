@@ -264,6 +264,7 @@ fn requested_policy(name: &str, wanted: &SshKeyPolicy) -> Result<KeyPolicy, Refu
         origins: &wanted.origins,
         gui_only: wanted.gui_only,
         burst: wanted.burst,
+        sign_session: &wanted.sign_session,
     }
     .parse(name)
     .map_err(|errors| {

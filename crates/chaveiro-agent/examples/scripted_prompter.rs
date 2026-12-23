@@ -70,6 +70,7 @@ fn main() -> ExitCode {
             retention: None,
             burst: false,
             quick_unlock: None,
+            sign_session: false,
         };
         let mut then_deny = false;
         for option in parts {

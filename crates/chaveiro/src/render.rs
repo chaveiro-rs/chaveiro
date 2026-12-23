@@ -20,12 +20,12 @@ use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
     KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
-    Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SshEnclaveAccess, SshKey, SshKeyCertificate,
-    SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory,
-    VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
-    VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
-    VaultWritten, WslCompatibility, WslListener, local_time_words, parse_rfc3339_utc,
-    utc_time_words,
+    Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SignSessionStatus, SshEnclaveAccess, SshKey,
+    SshKeyCertificate, SshKeyCertificateState, SshKeyState, VaultFolder, VaultFolderWritten,
+    VaultHistory, VaultHistoryWritten, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved,
+    VaultQuickUnlock, VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus,
+    VaultTrashEmptied, VaultWritten, WslCompatibility, WslListener, local_time_words,
+    parse_rfc3339_utc, utc_time_words,
 };
 
 pub use crate::duration::human_duration;
@@ -261,6 +261,7 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     }
     write_rows(&mut out, style, &rows);
     out.push_str(&next_step_section(status));
+    out.push_str(&sessions_section(style, &status.sign_sessions));
     out.push_str(&machine_section(style, &status.machine));
     out.push_str(&problems_section(style, &status.problems));
     out
@@ -278,6 +279,40 @@ fn next_step_section(status: &DaemonStatus) -> String {
         NoKeys::NothingConfigured => format!("\n{}\n", add_a_key_words()),
         why => format!("\n{}", no_keys_served(&why)),
     }
+}
+
+/// The signing sessions in force: what signs without asking, for what, and how long still.
+/// Nothing when there is none.
+fn sessions_section(style: Style, sessions: &[SignSessionStatus]) -> String {
+    if sessions.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\n{}\n",
+        style.paint(Tone::Warning, tr!("signing without asking (`chaveiro ssh lock` ends it):"))
+    );
+    for session in sessions {
+        out.push_str(&tr!(
+            "  {key}: \"{namespace}\" files for {program} (pid {pid}, {origin}), {time} left\n",
+            key = session.key,
+            namespace = printable(&session.namespace),
+            program = printable(&session.program),
+            pid = session.pid,
+            origin = session.origin,
+            time = human_duration(session.remaining_seconds),
+        ));
+    }
+    out
+}
+
+/// `text`, which another program chose, without what would move the terminal's cursor or
+/// reorder the line.
+fn printable(text: &str) -> String {
+    let steers = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.chars().filter(|c| !steers(*c)).collect()
 }
 
 /// What the `listener` row says of a WSL listener whose version is not the agent's, or
@@ -1430,6 +1465,7 @@ pub fn keys_table(style: Style, keys: &[SshKey]) -> String {
     // The column exists only when some key has a certificate, so a setup without any reads as
     // it always did.
     let with_certificates = keys.iter().any(|key| key.certificate.is_some());
+    let with_sessions = keys.iter().any(|key| key.policy.sign_session != "off");
     let mut header = vec![
         tr!("column title" => "NAME"),
         tr!("column title" => "TYPE"),
@@ -1438,6 +1474,9 @@ pub fn keys_table(style: Style, keys: &[SshKey]) -> String {
         tr!("column title" => "RETAIN"),
         tr!("column title" => "ORIGINS"),
     ];
+    if with_sessions {
+        header.push(tr!("column title" => "SIGN SESSION"));
+    }
     if with_certificates {
         header.push(tr!("column title" => "CERTIFICATE"));
     }
@@ -1466,6 +1505,9 @@ pub fn keys_table(style: Style, keys: &[SshKey]) -> String {
             (key.policy.retain.clone(), None),
             (key.policy.origins.join(", "), None),
         ];
+        if with_sessions {
+            row.push((key.policy.sign_session.clone(), None));
+        }
         if with_certificates {
             row.push(certificate_cell(key.certificate.as_ref()));
         }
@@ -2100,6 +2142,7 @@ mod tests {
                 origins: origins.iter().map(|origin| (*origin).to_owned()).collect(),
                 gui_only: false,
                 burst: true,
+                sign_session: "off".to_owned(),
             },
             policy_edit: None,
             certificate: None,
@@ -2134,6 +2177,7 @@ mod tests {
             machine: Vec::new(),
             problems: Vec::new(),
             capabilities: None,
+            sign_sessions: Vec::new(),
         }
     }
 
@@ -4579,5 +4623,26 @@ mod tests {
                 tag = language.tag()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod sign_session_tests {
+    use super::*;
+
+    #[test]
+    fn status_lists_the_sessions_in_force_and_nothing_without_one() {
+        let session = SignSessionStatus {
+            key: "git".into(),
+            origin: "wsl".into(),
+            namespace: "git".into(),
+            program: "bash\u{1b}[31m".into(),
+            pid: 42,
+            remaining_seconds: 3000,
+        };
+        let listed = sessions_section(Style::PLAIN, &[session]);
+        assert!(listed.contains("git: \"git\" files for bash"), "received: {listed:?}");
+        assert!(!listed.contains('\u{1b}'), "(program name): expected no escape | {listed:?}");
+        assert_eq!(sessions_section(Style::PLAIN, &[]), "");
     }
 }

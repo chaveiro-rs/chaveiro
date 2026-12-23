@@ -1022,6 +1022,7 @@ impl FixtureDaemon {
                 origins: &policy.origins,
                 gui_only: policy.gui_only,
                 burst: policy.burst,
+                sign_session: &policy.sign_session,
             }
             .parse(name)
             .map_err(|errors| {
@@ -2050,6 +2051,7 @@ fn new_key_policy(asked: &VaultSshKeyPolicy) -> SshKeyPolicy {
         origins: asked.origins.clone().unwrap_or_else(|| vec!["local".to_owned()]),
         gui_only: asked.prompt.as_deref() == Some("gui-only"),
         burst: asked.burst.unwrap_or(true),
+        sign_session: asked.sign_session.clone().unwrap_or_else(|| "off".to_owned()),
     }
 }
 

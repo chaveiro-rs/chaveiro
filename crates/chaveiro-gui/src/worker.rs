@@ -1720,6 +1720,7 @@ mod tests {
                         origins: vec!["local".into()],
                         gui_only: false,
                         burst: true,
+                        sign_session: "off".to_owned(),
                     }),
                 },
                 "ssh-set-policy",

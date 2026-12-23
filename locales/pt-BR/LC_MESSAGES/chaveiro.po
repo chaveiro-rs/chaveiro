@@ -546,6 +546,12 @@ msgctxt "row label"
 msgid "helpers"
 msgstr "auxiliares"
 
+msgid "signing without asking (`chaveiro ssh lock` ends it):"
+msgstr "assinando sem perguntar (`chaveiro ssh lock` encerra):"
+
+msgid "  {key}: \"{namespace}\" files for {program} (pid {pid}, {origin}), {time} left\n"
+msgstr "  {key}: arquivos \"{namespace}\" para {program} (pid {pid}, {origin}), faltam {time}\n"
+
 msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one"
 msgstr "{place} roda o chaveiro-wsl {version} e o agente é {agent}: dentro de uma versão de diferença, então ainda funciona; atualize o mais antigo"
 
@@ -1144,6 +1150,10 @@ msgstr "MANTER"
 msgctxt "column title"
 msgid "ORIGINS"
 msgstr "ORIGENS"
+
+msgctxt "column title"
+msgid "SIGN SESSION"
+msgstr "SESSÃO"
 
 msgctxt "column title"
 msgid "CERTIFICATE"

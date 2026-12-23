@@ -20,6 +20,9 @@ use chaveiro_core::policy::{Gate, KeyPolicy, Origin, RelockEvent, Retention};
 use chaveiro_core::refusal_pause::{PausedRetry, RefusalPauses};
 use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
 use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::sign_session::{
+    SessionAnchor, SessionInForce, SessionScope, SignSessions, session_anchor,
+};
 use chaveiro_core::wsl_hello::directory_shown_safely;
 use chaveiro_prompt_proto as proto;
 use chaveiro_ssh_parse::{
@@ -125,6 +128,8 @@ pub struct PrompterSupports {
     pub daemon_quick_unlock: bool,
     /// Reads [`proto::PromptRequest::vault`].
     pub vault_names: bool,
+    /// Offers [`proto::PromptRequest::sign_session`].
+    pub sign_session: bool,
 }
 
 /// Shows `request` through `approver`, without the optional fields it does not read. A
@@ -141,6 +146,9 @@ fn ask_prompter(
     }
     if !supports.vault_names {
         request.vault = None;
+    }
+    if !supports.sign_session {
+        request.sign_session = None;
     }
     approver.ask(&request, cancelled, respond)
 }
@@ -428,6 +436,8 @@ struct State {
     // Grants are keyed by fingerprint, so they survive a configuration reload that keeps
     // the key.
     grants: BurstGrants<String>,
+    // Longer grants for file signatures, keyed by fingerprint as `grants`.
+    sessions: SignSessions<String>,
     // Requests the user refused a moment ago, held back without a dialog for a while.
     refusals: RefusalPauses<DialogAbout>,
 }
@@ -602,6 +612,8 @@ struct Approved<'entry> {
     /// chose that. It is the duration the dialog showed, even if the settings changed
     /// while it was open.
     burst: Option<Duration>,
+    /// The process the signing session the user chose is anchored on.
+    session: Option<SessionAnchor>,
     /// True when a quick unlock (Windows Hello) opened the key and the user typed no
     /// secret: the audit log names that approval instead of the secret.
     by_quick_unlock: bool,
@@ -615,6 +627,9 @@ impl Approved<'_> {
         let ceiling =
             if policy.gate.retypes_secret() { Retention::Never } else { policy.max_retain };
         self.retain = self.retain.map(|retain| retain.min(ceiling));
+        if policy.gate != Gate::Confirm || policy.sign_session.is_zero() {
+            self.session = None;
+        }
         if !policy.burst {
             self.burst = None;
         }
@@ -783,6 +798,16 @@ impl Agent {
         let now = self.clock.now();
         let mut state = self.state();
         let mut previous = std::mem::take(&mut state.slots);
+        // A policy that changed, whichever way, ends the key's signing sessions.
+        for slot in &previous {
+            let kept = entries.iter().any(|entry| {
+                entry.public.fingerprint == slot.entry.public.fingerprint
+                    && entry.policy == slot.entry.policy
+            });
+            if !kept {
+                state.sessions.revoke(&slot.entry.public.fingerprint);
+            }
+        }
         state.slots = entries
             .into_iter()
             .map(|entry| {
@@ -849,6 +874,32 @@ impl Agent {
                 protection: entry.source.protection(),
                 policy: policy_in_effect(&entry).into_owned(),
                 certificate: certificate_status(&entry, unix_now),
+            })
+            .collect()
+    }
+
+    /// The signing sessions in force, with each key under its configured name.
+    #[must_use]
+    pub fn sign_sessions(&self) -> Vec<SessionInForce<String>> {
+        let entries: Vec<Arc<KeyEntry>> =
+            self.state().slots.iter().map(|slot| Arc::clone(&slot.entry)).collect();
+        let served: Vec<(&KeyEntry, KeyPolicy)> =
+            entries.iter().map(|entry| (&**entry, policy_in_effect(entry).into_owned())).collect();
+        let now = self.clock.now();
+        let unix_now = self.clock.unix_now();
+        let in_force = self.state().sessions.in_force(now, unix_now, |fingerprint, approved| {
+            served.iter().any(|(entry, policy)| {
+                entry.public.fingerprint == *fingerprint && policy == approved
+            })
+        });
+        in_force
+            .into_iter()
+            .filter_map(|mut session| {
+                let (entry, _) = served
+                    .iter()
+                    .find(|(entry, _)| entry.public.fingerprint == session.scope.key)?;
+                session.scope.key = entry.name.clone();
+                Some(session)
             })
             .collect()
     }
@@ -936,6 +987,7 @@ impl Agent {
         }
         for fingerprint in revoked {
             state.grants.revoke(&fingerprint);
+            state.sessions.revoke(&fingerprint);
         }
         drop(state);
         if !locked.is_empty() {
@@ -1184,7 +1236,9 @@ impl Agent {
             }
             let now = self.clock.now();
             let ready = self.ready_key(&entry, now);
-            let burst_granted = self.burst_covers(&entry, &described.origin, lineage, now);
+            let session_granted = self.session_covers(&entry, &described, lineage, &policy, now);
+            let burst_granted =
+                session_granted || self.burst_covers(&entry, &described.origin, lineage, now);
             let decision = decide(&UseRequest {
                 policy: &policy,
                 origin: &described.origin,
@@ -1211,8 +1265,12 @@ impl Agent {
                             }
                         },
                     };
-                    let approval =
-                        if burst_granted && policy.gate != Gate::None { "burst" } else { "none" };
+                    let approval = match policy.gate {
+                        Gate::None => "none",
+                        _ if session_granted => "sign-session",
+                        _ if burst_granted => "burst",
+                        _ => "none",
+                    };
                     let pins = PinDialog {
                         agent: self,
                         approver: &*self.approver,
@@ -1303,7 +1361,14 @@ impl Agent {
                     }
                     // Retention and burst count from the answer, not from when the dialog
                     // opened: time spent typing is not time the key was usable.
-                    self.apply(&entry, &described.origin, lineage, &approved, self.clock.now());
+                    self.apply(
+                        &entry,
+                        &described.origin,
+                        session_namespace(&described),
+                        lineage,
+                        &approved,
+                        self.clock.now(),
+                    );
                     drop(turn);
                     let approval = match plan.ask {
                         _ if approved.by_quick_unlock => "quick-unlock",
@@ -1628,6 +1693,12 @@ impl Agent {
         let settings = self.settings();
         let offered_burst =
             (plan.offer_burst && requester.lineage.is_some()).then_some(settings.burst);
+        // A signing session is for the file signatures of one program, never a login.
+        let offered_session = plan.offer_sign_session.and_then(|duration| {
+            session_namespace(described)?;
+            let names = &requester.process.as_ref()?.ancestors;
+            Some((duration, session_anchor(requester.lineage.as_ref()?, names)?))
+        });
         // A dialog that unlocks the key's source may offer a system check beside the field,
         // when the prompter runs it. Taken without waiting: this request holds the dialog
         // turn, and an unlock from the control channel takes the check's turn before it.
@@ -1636,6 +1707,8 @@ impl Agent {
         // could unlock, but never approve.
         let dialog_unlocks = plan.ask != Ask::Confirm && ready.is_none();
         let supports = approver.supports();
+        let offered_session = offered_session
+            .filter(|_| supports.sign_session && approver.available() == Prompter::Graphical);
         let QuickUnlockOffer { check, notice } = if dialog_unlocks
             && approver.available() == Prompter::Graphical
             && (supports.quick_unlock_check || supports.daemon_quick_unlock)
@@ -1686,6 +1759,12 @@ impl Agent {
             }),
             burst_seconds: offered_burst
                 .map(|burst| u32::try_from(burst.as_secs()).unwrap_or(u32::MAX)),
+            sign_session: offered_session.as_ref().map(|(duration, anchor)| {
+                proto::SignSessionOffer {
+                    seconds: u32::try_from(duration.as_secs()).unwrap_or(u32::MAX),
+                    program: anchor.program.clone(),
+                }
+            }),
             code_source: None,
             quick_unlock,
             quick_unlock_notice: notice,
@@ -1696,6 +1775,12 @@ impl Agent {
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
         };
 
+        let chosen_session = |response: &proto::PromptResponse| {
+            offered_session
+                .as_ref()
+                .filter(|_| response.sign_session)
+                .map(|(_, anchor)| anchor.clone())
+        };
         let mut ready = ready;
         let mut approved: Option<Approved> = None;
         let mut stopped: Option<(AuditOutcome, &'static str)> = None;
@@ -1730,6 +1815,7 @@ impl Agent {
                             key: KeyAtHand::Material(material),
                             retain: None,
                             burst: offered_burst.filter(|_| response.burst),
+                            session: chosen_session(&response),
                             by_quick_unlock: true,
                         });
                         proto::Verdict::Accepted
@@ -1770,6 +1856,7 @@ impl Agent {
                         key,
                         retain,
                         burst: offered_burst.filter(|_| response.burst),
+                        session: chosen_session(&response),
                         by_quick_unlock: false,
                     });
                     proto::Verdict::Accepted
@@ -1842,11 +1929,37 @@ impl Agent {
         })
     }
 
+    /// Whether a signing session lets `lineage` sign the file of `described` with `entry`
+    /// without asking. Only under `gate = "confirm"`, which is where one is offered.
+    fn session_covers(
+        &self,
+        entry: &KeyEntry,
+        described: &Described,
+        lineage: Option<&Lineage>,
+        policy: &KeyPolicy,
+        now: Instant,
+    ) -> bool {
+        let (Some(namespace), Some(lineage)) = (session_namespace(described), lineage) else {
+            return false;
+        };
+        policy.gate == Gate::Confirm && {
+            let scope = SessionScope {
+                key: entry.public.fingerprint.clone(),
+                origin: described.origin.clone(),
+                namespace: namespace.to_owned(),
+            };
+            let unix_now = self.clock.unix_now();
+            self.state().sessions.covers(&scope, lineage, policy, now, unix_now)
+        }
+    }
+
     /// Stores what an approval allows beyond this one signature.
     fn apply(
         &self,
         entry: &Arc<KeyEntry>,
         origin: &Origin,
+        // The namespace of a file signature, for a signing session.
+        namespace: Option<&str>,
         lineage: Option<&Lineage>,
         approved: &Approved<'_>,
         now: Instant,
@@ -1871,6 +1984,9 @@ impl Agent {
                     Retained::seal(material, expires_at).ok()
                 },
             );
+        // Read before the state is locked, as `policy_in_effect` asks the key's source.
+        let policy = policy_in_effect(entry).into_owned();
+        let unix_now = self.clock.unix_now();
         let mut state = self.state();
         let mut retained = false;
         if let Some(sealed) = sealed
@@ -1891,6 +2007,17 @@ impl Agent {
                 now,
                 burst,
             );
+        }
+        if let Some(anchor) = &approved.session
+            && let Some(namespace) = namespace
+            && policy.gate == Gate::Confirm
+        {
+            let scope = SessionScope {
+                key: entry.public.fingerprint.clone(),
+                origin: origin.clone(),
+                namespace: namespace.to_owned(),
+            };
+            state.sessions.grant(scope, anchor.clone(), &policy, now, unix_now);
         }
         drop(state);
         if retained {
@@ -1930,6 +2057,17 @@ fn unlock_offered_under(entry: &KeyEntry, listed: &KeyPolicy) -> Option<KeyPolic
 }
 
 /// The key as a dialog names it.
+/// The namespace a signing session of `described` would cover: that of a file signature
+/// whose origin the agent can tell. `None` for a login and everything else.
+fn session_namespace(described: &Described) -> Option<&str> {
+    match &described.action {
+        proto::Action::SshSignature { namespace } if described.origin != Origin::Unknown => {
+            Some(namespace)
+        }
+        _ => None,
+    }
+}
+
 fn subject_of(entry: &KeyEntry) -> proto::Subject {
     proto::Subject::SshKey {
         name: entry.name.clone(),

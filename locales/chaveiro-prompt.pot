@@ -388,6 +388,14 @@ msgid "Allow for {span}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Let {program} sign Git commits for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Let {program} sign “{namespace}” files for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Windows Hello · allow {program} for {span}"
 msgstr ""
 
@@ -1456,6 +1464,10 @@ msgid "Burst"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Signing session"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Burst lasts"
 msgstr ""
 
@@ -1552,6 +1564,10 @@ msgid "never locks"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "not offered"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "on"
 msgstr ""
 
@@ -1607,10 +1623,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "offered"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "not offered"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

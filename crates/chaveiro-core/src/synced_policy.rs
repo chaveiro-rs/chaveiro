@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::policy::{
     Gate, KeyPolicy, OriginRule, PolicyOverride, PromptMode, RelockEvent, Retention,
+    format_sign_session, parse_sign_session,
 };
 use crate::policy_change::PolicySetting;
 
@@ -46,7 +47,7 @@ pub fn is_certificate_setting(setting: &str) -> bool {
 const MAX_SYNCED_RETENTION: Retention = Retention::For(Duration::from_secs(30 * 24 * 3600));
 
 /// The settings a field can name, in the order the warning about an unknown one lists them.
-const SETTINGS: [PolicySetting; 7] = [
+const SETTINGS: [PolicySetting; 8] = [
     PolicySetting::Gate,
     PolicySetting::Retain,
     PolicySetting::MaxRetain,
@@ -54,6 +55,7 @@ const SETTINGS: [PolicySetting; 7] = [
     PolicySetting::RelockOn,
     PolicySetting::Prompt,
     PolicySetting::Burst,
+    PolicySetting::SignSession,
 ];
 
 /// What each setting falls back to when its field cannot be trusted: the strictest value
@@ -71,6 +73,7 @@ fn strict_policy() -> KeyPolicy {
         origins: vec![OriginRule::Local],
         prompt: PromptMode::GuiOnly,
         burst: false,
+        sign_session: Duration::ZERO,
     }
 }
 
@@ -101,7 +104,7 @@ fn strict_policy() -> KeyPolicy {
 /// server; the local configuration layer is the authority.
 ///
 /// Fields: `gate`, `retain`, `max_retain`, `origins` and `relock_on` (comma-separated),
-/// `prompt`, `burst` (`true` or `false`).
+/// `prompt`, `burst` (`true` or `false`), `sign_session` (`off` or a duration).
 pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPolicy, Vec<String>) {
     let mut warnings = Vec::new();
     if damaged {
@@ -180,6 +183,10 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
                 policy.burst =
                     resolve.apply(parse_bool, strict.burst, |first, second| first && second)
             }
+            PolicySetting::SignSession => {
+                policy.sign_session =
+                    resolve.apply(parse_session, Session(strict.sign_session), Ord::min).0;
+            }
         }
     }
 
@@ -205,6 +212,7 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
     if policy.gate.retypes_secret() {
         policy.retain = Retention::Never;
         policy.max_retain = Retention::Never;
+        policy.sign_session = Duration::ZERO;
     }
     (policy, warnings)
 }
@@ -231,6 +239,7 @@ pub fn no_looser_than_default(synced: &KeyPolicy) -> KeyPolicy {
         origins: Some(synced.origins.clone()),
         prompt: Some(synced.prompt),
         burst: Some(synced.burst),
+        sign_session: Some(synced.sign_session),
     })
 }
 
@@ -348,6 +357,20 @@ fn parse_bool(value: &str) -> Result<bool, String> {
     }
 }
 
+/// A `sign_session` value, displayed as in a field.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Session(Duration);
+
+impl Display for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&format_sign_session(self.0))
+    }
+}
+
+fn parse_session(value: &str) -> Result<Session, String> {
+    parse_sign_session(value).map(Session)
+}
+
 /// Parses a comma-separated list; blanks between commas are skipped.
 fn parse_list<T: FromStr<Err = String>>(value: &str) -> Result<Vec<T>, String> {
     value.split(',').map(str::trim).filter(|item| !item.is_empty()).map(T::from_str).collect()
@@ -457,7 +480,7 @@ mod tests {
                 warnings,
                 [format!(
                     "({name:?}): expected one of gate, retain, max_retain, origins, relock_on, \
-                     prompt, burst | received: {setting:?}; every setting takes its strict value"
+                     prompt, burst, sign_session | received: {setting:?}; every setting takes its strict value"
                 )]
             );
         }
@@ -680,5 +703,30 @@ mod tests {
     fn an_empty_relock_list_means_none() {
         let (policy, warnings) = policy_from_fields(&fields(&[("chaveiro.relock_on", "")]), false);
         assert!(policy.relock_on.is_empty() && warnings.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sign_session_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_synced_signing_session_is_read_and_a_bad_one_is_off() {
+        let read = |values: &[&str]| {
+            let fields: Vec<(String, String)> = values
+                .iter()
+                .map(|value| ("chaveiro.sign_session".to_owned(), (*value).to_owned()))
+                .collect();
+            let (policy, warnings) = policy_from_fields(&fields, false);
+            (policy.sign_session.as_secs(), warnings.len())
+        };
+        assert_eq!(read(&["1h"]), (3600, 0));
+        assert_eq!(read(&["2h", "1h"]), (3600, 1), "(two fields): expected the shorter");
+        assert_eq!(read(&["12h"]), (0, 1), "(above the bound): expected off and a warning");
+        let (organization, _) =
+            policy_from_fields(&[("chaveiro.sign_session".to_owned(), "1h".to_owned())], false);
+        assert_eq!(no_looser_than_default(&organization).sign_session, Duration::ZERO);
     }
 }

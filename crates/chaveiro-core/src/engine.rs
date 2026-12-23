@@ -6,6 +6,8 @@
 //! I/O and holds no state, so every rule is covered by a table test, and the same engine
 //! gates an SSH signature and the read of a vault field.
 
+use std::time::Duration;
+
 use crate::policy::{Gate, KeyPolicy, Origin, PromptMode, Retention};
 
 /// The secret that protects a key at rest.
@@ -82,6 +84,9 @@ pub struct AskPlan {
     pub retention: Option<RetentionOffer>,
     /// Whether to offer "allow this process for a short time".
     pub offer_burst: bool,
+    /// The longest signing session to offer for a file signature, under `gate = "confirm"`
+    /// with a `sign_session` of the key's.
+    pub offer_sign_session: Option<Duration>,
 }
 
 /// The retention choices of an [`AskPlan`].
@@ -217,7 +222,10 @@ pub fn decide(request: &UseRequest<'_>) -> Decision {
         });
     let offer_burst = policy.burst && policy.gate != Gate::None;
 
-    Decision::Ask(AskPlan { ask, retention, offer_burst })
+    let offer_sign_session = (policy.gate == Gate::Confirm && !policy.sign_session.is_zero())
+        .then_some(policy.sign_session);
+
+    Decision::Ask(AskPlan { ask, retention, offer_burst, offer_sign_session })
 }
 
 #[cfg(test)]
@@ -237,6 +245,7 @@ mod tests {
             origins: vec![OriginRule::Local],
             prompt: PromptMode::Any,
             burst: !gate.retypes_secret(),
+            sign_session: Duration::ZERO,
         }
     }
 
@@ -297,7 +306,15 @@ mod tests {
         assert_eq!(offer.choices.last().unwrap().to_string(), "8h");
 
         let next = asked(decide(&request(&policy, Material::Ready)));
-        assert_eq!(next, AskPlan { ask: Ask::Confirm, retention: None, offer_burst: true });
+        assert_eq!(
+            next,
+            AskPlan {
+                ask: Ask::Confirm,
+                retention: None,
+                offer_burst: true,
+                offer_sign_session: None
+            }
+        );
     }
 
     #[test]
@@ -305,7 +322,15 @@ mod tests {
         let policy = policy(Gate::Passphrase, "never");
         for material in [Material::Locked, Material::Ready] {
             let plan = asked(decide(&request(&policy, material)));
-            assert_eq!(plan, AskPlan { ask: Ask::Passphrase, retention: None, offer_burst: false });
+            assert_eq!(
+                plan,
+                AskPlan {
+                    ask: Ask::Passphrase,
+                    retention: None,
+                    offer_burst: false,
+                    offer_sign_session: None
+                }
+            );
         }
     }
 
@@ -399,7 +424,15 @@ mod tests {
 
         let confirm = policy(Gate::Confirm, "never");
         let plan = asked(decide(&on_device(&confirm, Prompter::Graphical)));
-        assert_eq!(plan, AskPlan { ask: Ask::Confirm, retention: None, offer_burst: true });
+        assert_eq!(
+            plan,
+            AskPlan {
+                ask: Ask::Confirm,
+                retention: None,
+                offer_burst: true,
+                offer_sign_session: None
+            }
+        );
         // A terminal cannot click, and a device key has no secret for it to type instead.
         assert_eq!(
             decide(&on_device(&confirm, Prompter::Terminal)),

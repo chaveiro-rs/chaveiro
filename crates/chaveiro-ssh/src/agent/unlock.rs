@@ -194,6 +194,7 @@ impl Agent {
                 ask: Ask::Passphrase,
                 retention: Some(unlock_offer(policy.max_retain, policy.retain, wanted)),
                 offer_burst: false,
+                offer_sign_session: None,
             };
             let approved =
                 self.prompt(approver, &entry, &described, requester, &plan, None, cancelled);
@@ -213,7 +214,7 @@ impl Agent {
             // picked, or the default for a terminal, which picks nothing.
             let retained = approved.retain.unwrap_or(Retention::Never);
             // Counted from the answer, as for a signature.
-            self.apply(&entry, &Origin::Local, None, &approved, self.clock.now());
+            self.apply(&entry, &Origin::Local, None, None, &approved, self.clock.now());
             drop(turn);
             event.outcome = AuditOutcome::Allowed;
             event.approval = Some("passphrase".to_owned());
