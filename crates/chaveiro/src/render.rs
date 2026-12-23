@@ -1751,6 +1751,12 @@ pub fn audit_table(style: Style, records: &[AuditRecord], offsets: &dyn UtcOffse
             (None, Some(host)) => host.clone(),
             (None, None) => "-".to_owned(),
         };
+        let purpose = match &event.program {
+            Some(program) => {
+                tr!("{purpose} for {program}", purpose = purpose, program = program)
+            }
+            None => purpose,
+        };
         // An allowed use shows how it was approved; anything else shows why not.
         let how = event.reason.clone().or_else(|| event.approval.clone());
         let by =

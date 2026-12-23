@@ -136,6 +136,12 @@ pub fn usage() -> String {
                  with --show; --copy puts it on the clipboard instead"),
         ),
         (
+            "  run --env NAME=<item>/<field> -- <program>",
+            tr!("Start a program with vault fields in its environment; the agent\n\
+                 names the program and every field, and asks once. --env repeats,\n\
+                 and --env-file reads NAME=<item>/<field> lines from a file"),
+        ),
+        (
             "  vault add <name>",
             tr!("Save a new login; the agent asks you to approve it. The password\n\
                  is typed here without echo, unless read by --secrets-stdin or\n\
@@ -703,6 +709,15 @@ pub enum Command {
         /// `chaveiro vault history show <item> <number>`: the entry of the password
         /// history to release instead of the field.
         previous: Option<u32>,
+    },
+    /// `chaveiro run --env NAME=<item>/<field> -- <program> [args]`.
+    Run {
+        /// Each `--env`, as typed; checked already.
+        env: Vec<String>,
+        /// Each `--env-file`.
+        env_files: Vec<String>,
+        /// The program to start, then its arguments; never empty.
+        program: Vec<OsString>,
     },
     /// `chaveiro vault add <name>`.
     VaultAdd {
@@ -2522,6 +2537,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultQuickUnlock(_)
             | Command::VaultList { .. }
             | Command::VaultGet { .. }
+            | Command::Run { .. }
             | Command::VaultAdd { .. }
             | Command::VaultEdit { .. }
             | Command::VaultAddItem { .. }
@@ -2545,7 +2561,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
 }
 
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
-const VAULT_COMMANDS: &str = "vault, vault status, unlock, lock, login, logout, sync, \
+const VAULT_COMMANDS: &str = "run, vault, vault status, unlock, lock, login, logout, sync, \
      approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, \
      history, keepass change-key, keepass settings, ssh new \
      or ssh import";
@@ -2588,6 +2604,9 @@ pub fn parse_invocation(
     let mut trash = false;
     let mut yes = false;
     let (mut copy, mut show) = (false, false);
+    let mut env: Vec<String> = Vec::new();
+    let mut env_files: Vec<String> = Vec::new();
+    let mut program: Vec<OsString> = Vec::new();
     let mut key_file: Option<String> = None;
     let mut save = false;
     let mut move_to: Option<String> = None;
@@ -2600,7 +2619,17 @@ pub fn parse_invocation(
     let mut pin = false;
     let mut allow_unencrypted = false;
     let mut access: Option<SshEnclaveAccess> = None;
-    while let Some(argument) = parser.next().map_err(|error| error.to_string())? {
+    loop {
+        // What follows `--` of `run` is the program's own, options and all.
+        if words.first().is_some_and(|word| word == "run")
+            && let Some(mut raw) = parser.try_raw_args()
+            && raw.peek().is_some_and(|next| next == "--")
+        {
+            let _ = raw.next();
+            program.extend(raw);
+            break;
+        }
+        let Some(argument) = parser.next().map_err(|error| error.to_string())? else { break };
         if let Some(secret) = &after_bare_secret
             && matches!(argument, Value(_))
         {
@@ -2646,6 +2675,14 @@ pub fn parse_invocation(
             Long("trash") => trash = true,
             Long("yes") => yes = true,
             Long("copy") => copy = true,
+            Long("env") => {
+                let spec = option_value(&mut parser, "--env", "NAME=<item>/<field>")?;
+                crate::program_launch::parse_env_spec(&spec, "--env")?;
+                env.push(spec);
+            }
+            Long("env-file") => {
+                env_files.push(option_value(&mut parser, "--env-file", "a file")?);
+            }
             Long("show") => show = true,
             Long("key-file") => key_file = Some(option_value(&mut parser, "--key-file", "a file")?),
             Long("no-key-file") => no_key_file = true,
@@ -2845,6 +2882,25 @@ pub fn parse_invocation(
         },
         ["vault", "get", item] => vault_get(item, DEFAULT_VAULT_FIELD, json, copy, show)?,
         ["vault", "get", item, field] => vault_get(item, field, json, copy, show)?,
+        ["run", ..] => {
+            if words.len() > 1 || program.is_empty() {
+                return Err(
+                    "(run): expected --env or --env-file, then -- and the program with its \
+                            arguments | received: no program after --"
+                        .to_owned(),
+                );
+            }
+            if env.is_empty() && env_files.is_empty() {
+                return Err("(run): expected --env NAME=<item>/<field> or --env-file <file> | \
+                            received: neither"
+                    .to_owned());
+            }
+            Command::Run {
+                env: std::mem::take(&mut env),
+                env_files: std::mem::take(&mut env_files),
+                program: std::mem::take(&mut program),
+            }
+        }
         ["vault", "add" | "edit", item] => {
             // `--type` names the kind of item here, and the kind of key for `ssh new`.
             let item_type = ssh_key.take_item_type();
@@ -3050,7 +3106,7 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 29] = [
+    let misplaced: [Option<(&str, &str)>; 31] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
@@ -3104,6 +3160,8 @@ pub fn parse_invocation(
         (yes && !takes_yes).then_some(("--yes", "vault quick-unlock enable or update apply")),
         (copy && !matches!(command, Command::VaultGet { .. })).then_some(("--copy", "vault get")),
         (show && !matches!(command, Command::VaultGet { .. })).then_some(("--show", "vault get")),
+        (!env.is_empty()).then_some(("--env", "run")),
+        (!env_files.is_empty()).then_some(("--env-file", "run")),
         (vault.is_some() && !acts_on_a_vault(&command)).then_some(("--vault", VAULT_COMMANDS)),
     ];
     if let Some((option, belongs_to)) = misplaced.into_iter().flatten().next() {
@@ -3183,6 +3241,47 @@ mod tests {
     use chaveiro_i18n::{Language, with_language};
 
     use super::*;
+
+    #[test]
+    fn run_takes_its_variables_then_the_program_with_its_own_options() {
+        let line = [
+            "run",
+            "--env",
+            "A=item/password",
+            "--env-file",
+            "env",
+            "--vault",
+            "work",
+            "--",
+            "gh",
+            "--json",
+            "--vault",
+            "x",
+            "--",
+        ];
+        let invocation = parse_invocation(line.iter().map(OsString::from)).unwrap();
+        assert_eq!(invocation.vault.as_deref(), Some("work"));
+        assert_eq!(
+            invocation.command,
+            Command::Run {
+                env: vec!["A=item/password".into()],
+                env_files: vec!["env".into()],
+                program: ["gh", "--json", "--vault", "x", "--"].map(OsString::from).to_vec(),
+            }
+        );
+        for (line, expected) in [
+            (&["run", "--env", "A=i/password", "gh"][..], "no program after --"),
+            (&["run", "--env", "A=i/password", "--"], "no program after --"),
+            (&["run", "--", "gh"], "received: neither"),
+            (&["run", "--env", "PATH=i/password", "--", "gh"], "what code programs load"),
+            (&["run", "--env", "A=item", "--", "gh"], "NAME=<item>/<field>"),
+            (&["run", "--json", "--env", "A=i/password", "--", "gh"], "--json"),
+            (&["status", "--env", "A=i/password"], "--env"),
+        ] {
+            let error = parse_invocation(line.iter().map(OsString::from)).unwrap_err();
+            assert!(error.contains(expected), "({line:?}): received: {error}");
+        }
+    }
 
     /// The command of `arguments`. A parsed one asks for JSON exactly when `--json` is
     /// among them.

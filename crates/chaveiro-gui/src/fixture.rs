@@ -3174,6 +3174,7 @@ impl FixtureDaemon {
             // The window sends none of these: they are commands of the CLI.
             Request::VaultKeepassChangeKey { .. }
             | Request::VaultApproveSource
+            | Request::VaultRun { .. }
             | Request::VaultHistoryRemove { .. }
             | Request::VaultKeepassSettings { .. }
             | Request::VaultKeepassSettingsSet { .. } => Err(refusal(

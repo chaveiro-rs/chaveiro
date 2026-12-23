@@ -120,6 +120,10 @@ msgid "Print one field of an item: password unless named. A secret\nfield is pri
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Start a program with vault fields in its environment; the agent\nnames the program and every field, and asks once. --env repeats,\nand --env-file reads NAME=<item>/<field> lines from a file"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
 msgstr ""
 
@@ -1665,6 +1669,10 @@ msgid "{purpose} at {host}"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "{purpose} for {program}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "\nno-prompter: no dialog could open. A key file: `chaveiro ssh unlock <key>` asks for the passphrase in a terminal; a key with gate = \"none\" then signs unattended. A key of the vault: `chaveiro vault unlock` asks for the master password in a terminal; a key whose item says `chaveiro.gate` = `none` then signs unattended.\n"
 msgstr ""
 
@@ -2474,6 +2482,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to give {program} these values ({fields}): "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

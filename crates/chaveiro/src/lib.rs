@@ -47,6 +47,7 @@ mod history_field;
 pub mod language;
 pub mod offers;
 pub mod password_input;
+pub mod program_launch;
 pub mod quick_unlock_input;
 #[path = "../../../shared/dialog-and-cli/rejection.rs"]
 mod rejection;

@@ -240,6 +240,11 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             }
             _ => tr!("Master password, for {item}: ", item = item),
         },
+        (TerminalSecret::MasterPassword, TerminalSubject::Program { program, fields }) => tr!(
+            "Master password, to give {program} these values ({fields}): ",
+            program = program,
+            fields = fields.join("; ")
+        ),
         (TerminalSecret::MasterPassword, TerminalSubject::VaultFolder { folder }) => {
             match ask.action {
                 TerminalAction::Rename => {
@@ -382,6 +387,24 @@ mod tests {
             ),
             "(terminal): expected the prompt to end with why | received: {:?}",
             device.shown
+        );
+    }
+
+    #[test]
+    fn the_password_prompt_for_a_program_names_it_and_every_value() {
+        let asked = ask(
+            TerminalSecret::MasterPassword,
+            TerminalSubject::Program {
+                program: "/usr/bin/gh".into(),
+                fields: vec!["A: password of GitHub".into(), "B: TOTP code of AWS".into()],
+            },
+        );
+        assert_eq!(
+            with_language(Language::English, || prompt_for(&asked)).as_deref(),
+            Some(
+                "Master password, to give /usr/bin/gh these values (A: password of GitHub; B: \
+                 TOTP code of AWS): "
+            )
         );
     }
 

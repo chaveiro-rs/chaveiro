@@ -228,6 +228,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::SaveLogin { .. } => TerminalAction::Save,
         prompt::Action::SaveSshKey { .. } => TerminalAction::SaveSshKey,
         prompt::Action::TrashItem => TerminalAction::Trash,
+        prompt::Action::RunProgram { .. } => TerminalAction::Run,
         prompt::Action::DeleteItem => TerminalAction::Delete,
         prompt::Action::SaveItem { .. } => TerminalAction::SaveItem,
         prompt::Action::RestoreItem => TerminalAction::Restore,
@@ -265,6 +266,16 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
     };
     let subject = match &request.subject {
         prompt::Subject::Configuration { .. } => return None,
+        prompt::Subject::Program { program } => TerminalSubject::Program {
+            program: program.clone(),
+            fields: match &request.action {
+                prompt::Action::RunProgram { fields } => fields
+                    .iter()
+                    .map(|field| format!("{}: {} of {}", field.variable, field.field, field.item))
+                    .collect(),
+                _ => Vec::new(),
+            },
+        },
         prompt::Subject::SshKey { name, fingerprint, algorithm, .. } => TerminalSubject::SshKey {
             name: name.clone(),
             fingerprint: fingerprint.clone(),
@@ -1116,6 +1127,35 @@ mod tests {
             );
         }
         assert!(folder_lines(&prompt::Action::TrashItem).is_empty());
+    }
+
+    #[test]
+    fn starting_a_program_asks_the_terminal_naming_it_and_its_fields() {
+        let request = prompt::PromptRequest {
+            ask: prompt::Ask::MasterPassword,
+            action: prompt::Action::RunProgram {
+                fields: vec![prompt::ProgramField {
+                    variable: "GH_TOKEN".to_owned(),
+                    item: "GitHub".to_owned(),
+                    field: "password".to_owned(),
+                }],
+            },
+            subject: prompt::Subject::Program { program: "/usr/bin/gh".to_owned() },
+            ..passphrase_request(10_000)
+        };
+
+        let ask = terminal_ask(&request).unwrap();
+
+        assert_eq!(
+            (ask.action, ask.subject),
+            (
+                TerminalAction::Run,
+                TerminalSubject::Program {
+                    program: "/usr/bin/gh".to_owned(),
+                    fields: vec!["GH_TOKEN: password of GitHub".to_owned()],
+                }
+            )
+        );
     }
 
     #[test]

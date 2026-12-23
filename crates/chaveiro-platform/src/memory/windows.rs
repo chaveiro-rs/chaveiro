@@ -97,7 +97,9 @@ pub(super) fn harden_process(scope: HardeningScope) -> Hardening {
             // The default list changes before the sweep, so a thread created in between is
             // born restricted rather than missed.
             let default = match scope {
-                HardeningScope::Daemon => outcome(restrict_default_access(&descriptor, sddl)),
+                HardeningScope::Daemon | HardeningScope::Launcher => {
+                    outcome(restrict_default_access(&descriptor, sddl))
+                }
                 // Nothing to open a window for: a leaf never goes back.
                 HardeningScope::Leaf => outcome(descriptor.dacl().and_then(set_default_dacl)),
             };

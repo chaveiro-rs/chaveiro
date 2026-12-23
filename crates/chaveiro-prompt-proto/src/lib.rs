@@ -406,6 +406,26 @@ pub enum Subject {
         /// For a folder in the recycle bin, the path below the bin.
         folder: String,
     },
+    /// A program that is to get fields of vault items, for an [`Action::RunProgram`].
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this subject fails to read the request, which counts as a denial.
+    Program {
+        /// The program's file, as the client that will start it names it.
+        program: String,
+    },
+}
+
+/// One field an [`Action::RunProgram`] gives the program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ProgramField {
+    /// The environment variable the program gets the value in.
+    pub variable: String,
+    /// The item's name.
+    pub item: String,
+    /// Field name, as [`Subject::VaultField`] names it.
+    pub field: String,
 }
 
 /// Where an SSH key is stored.
@@ -564,6 +584,15 @@ pub enum Action {
     /// Added in version 1 of the contract without a change of number: a prompter older
     /// than this action fails to read the request, which counts as a denial.
     TrashItem,
+    /// Start the program in the subject with the values of these fields in its
+    /// environment. One approval releases all of them.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    RunProgram {
+        /// What the program gets, in the order asked for.
+        fields: Vec<ProgramField>,
+    },
     /// Delete the item in the subject for good: the vault has no trash to move it to (a
     /// KeePass database with its recycle bin off), so nothing can restore it. The prompter
     /// should say so plainly and mark the request as destructive.

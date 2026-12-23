@@ -1329,6 +1329,47 @@ fields that are not secret, and any output that is piped or redirected, print as
 The check goes by the field's name, so a custom field called `username` on an item that has
 no user name counts as plain.
 
+##### Giving a program its secrets
+
+Programs such as `gh`, `aws` or `terraform` take a token from the environment.
+`chaveiro run` starts one with vault fields in its environment, so that the value is never
+in a file, an argument or your shell:
+
+```sh
+chaveiro run --env GH_TOKEN=GitHub/password -- gh pr list
+chaveiro run --env-file .env.chaveiro -- terraform plan
+```
+
+```sh
+# .env.chaveiro holds names, no secrets, so it can be committed.
+AWS_ACCESS_KEY_ID=AWS deploy/key id
+AWS_SECRET_ACCESS_KEY=AWS deploy/password
+```
+
+A request is `NAME=<item>/<field>`, split at the last `/`: the item is named as for `vault
+get` and may hold slashes, the field may not. In a file, one request per line; blank lines
+and lines starting with `#` are skipped, and nothing is quoted or expanded. `--env` and
+`--env-file` repeat and add up, to at most 32 variables, each named once. `--vault` picks
+the vault for all of them.
+
+The agent asks once: its dialog names the program and every field with the variable it
+goes to. Secret fields are approved as `cli_gate` says (no dialog with `none`), an item
+with the master password re-prompt asks for the password, and a locked vault is unlocked
+as for `vault get`. The fields are released all together or not at all, and each is one
+entry of the audit log with the program.
+
+The program is found in the absolute directories of `PATH` (on Windows with the
+extensions `.exe`, `.com`, `.bat` and `.cmd`), or named with a path such as `./tool`. Its
+arguments after `--` are its own. On Linux and macOS `chaveiro` becomes the program, so
+the exit status and signals are the program's; on Windows it waits and returns the
+program's status, and Ctrl+C goes to the program. A program that is not found is status
+127, one that cannot be started 126.
+
+Variables that change which code a program loads or which command it runs are refused:
+`PATH`, `LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `GIT_SSH_COMMAND`,
+`GIT_CONFIG_*`, `EDITOR`, `PAGER` and the like
+([why](security.md#the-chaveiro-command)).
+
 ##### Copying to the clipboard
 
 `--copy` puts the field on the clipboard instead of printing it, with the formats the
