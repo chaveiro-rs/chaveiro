@@ -7,6 +7,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use chaveiro_core::audit::AuditRecord;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::timestamp::parse_rfc3339_utc;
@@ -312,6 +314,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultGet { .. }
             | Command::Run { .. }
             | Command::GitCredential { .. }
+            | Command::VaultAttachmentGet { .. }
             | Command::VaultAdd { .. }
             | Command::VaultEdit { .. }
             | Command::VaultAddItem { .. }
@@ -1888,6 +1891,16 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             release_request(item, field, *previous)
         }
+        Command::VaultAttachmentGet { item, attachment, output, force } => {
+            // Before the agent asks for anything that would not be saved.
+            crate::attachment::check_output(output, *force).map_err(Failure::FileName)?;
+            announce_a_locked_vault(client, notice, offers_terminal)?;
+            Request::VaultAttachmentGet {
+                item: item.clone(),
+                attachment: attachment.clone(),
+                prompt: true,
+            }
+        }
         // The agent lists every folder; `--trash` picks among them here.
         Command::VaultFolderList { .. } => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
@@ -2086,6 +2099,9 @@ pub fn execute<S: Read + Write + Sync>(
         (Command::VaultKeepassSettings, Response::VaultKeepassSettings(settings)) => {
             printed(json, &settings, render::keepass_settings)
         }
+        (Command::VaultAttachmentGet { output, force, .. }, Response::VaultField(field)) => {
+            save_attachment(output, *force, &field)?
+        }
         (Command::VaultGet { .. }, Response::VaultField(field)) if json => {
             return Ok(released_field_json(&ReleasedField::pin(field)));
         }
@@ -2155,6 +2171,17 @@ fn in_folder(items: Vec<VaultItem>, folder: Option<&str>) -> Vec<VaultItem> {
             }
         })
         .collect()
+}
+
+/// Writes the attachment the agent released, base64 in `field`, to `output`, and says so.
+fn save_attachment(output: &str, force: bool, field: &VaultFieldValue) -> Result<String, Failure> {
+    let content = Zeroizing::new(BASE64.decode(field.value.expose()).map_err(|error| {
+        Failure::FileName(format!(
+            "(attachment): expected base64 from the agent | received: {error}"
+        ))
+    })?);
+    crate::attachment::write_private(output, &content, force).map_err(Failure::FileName)?;
+    Ok(format!("{}\n", tr!("Saved {size} bytes to {path}", size = content.len(), path = output)))
 }
 
 #[cfg(test)]
@@ -2415,6 +2442,7 @@ mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            attachments: Vec::new(),
         }]
     }
 
@@ -6079,5 +6107,27 @@ mod tests {
             sent.contains("\"request\":\"vault-export\"") && sent.contains("\"unencrypted\":true")
         );
         assert_eq!(notices, [export_notice(true)]);
+    }
+
+    #[test]
+    fn a_released_attachment_is_saved_where_output_says() {
+        let directory = std::env::temp_dir().join(format!("chaveiro-save-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let output = directory.join("saved.bin").to_str().unwrap().to_owned();
+        let field = VaultFieldValue {
+            item: "GitHub".into(),
+            item_id: "a1".into(),
+            field: "attachment".into(),
+            value: chaveiro_proto::SecretText::new("AP9jb2Rlcw==".to_owned()),
+            seconds_remaining: None,
+        };
+
+        let said = save_attachment(&output, false, &field).unwrap();
+
+        assert_eq!(std::fs::read(&output).unwrap(), b"\x00\xffcodes");
+        assert!(said.starts_with("Saved 7 bytes to "), "received: {said}");
+        let refused = save_attachment(&output, false, &field).unwrap_err().to_string();
+        assert!(refused.contains("--force overwrites"), "received: {refused}");
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

@@ -18,6 +18,7 @@ use crate::crypto::test_support::{
     TEST_ACCOUNT_SIGNING_KEY, TestAccountKeys, TestSigningKey, test_account_keys,
     test_public_key_spki,
 };
+use crate::crypto::{ContentFormat, EncString};
 use crate::model::SecretField;
 
 const EMAIL: &str = "alice@example.com";
@@ -2085,4 +2086,81 @@ fn a_cache_opened_for_another_server_sends_that_server_nothing() {
         "(requests to any server): expected none | received: {:?}",
         &harness.server.requests()[sent_before..]
     );
+}
+
+const ATTACHMENT: &str = "/api/ciphers/ssh-1/attachment/att-1";
+const FILE: &str = "/attachments/ssh-1/att-1?token=t";
+
+/// Puts one attachment on the account's item, saying its sealed file is `size` bytes, and
+/// returns the sealed file holding `content`.
+fn attach(harness: &Harness, content: &[u8], size: u64) -> Vec<u8> {
+    let mut remote = harness.remote.borrow_mut();
+    let remote = &mut *remote;
+    let key = SymmetricKey::generate_aes256_cbc_hmac(&mut remote.rng);
+    let wrapped = key.wrap_with(&remote.user_key, &mut remote.rng).unwrap().to_string();
+    let name = encrypt_field(&remote.user_key, "report.pdf", &mut remote.rng).unwrap();
+    remote.ssh_item["attachments"] =
+        json!([{"id": "att-1", "fileName": name, "key": wrapped, "size": size.to_string()}]);
+    let sealed =
+        EncString::encrypt(&key, content, ContentFormat::OctetStream, &mut remote.rng).unwrap();
+    let EncString::AesCbc256HmacSha256 { iv, mac, data } = sealed else {
+        panic!("(sealed file): expected a type 2 value");
+    };
+    [&[2][..], &iv, &mac, &data].concat()
+}
+
+#[test]
+fn an_attachment_is_downloaded_and_opened_without_the_session_token() {
+    let harness = Harness::new("attachment");
+    let sealed = attach(&harness, b"\x00\xffcontent", 100);
+    let mut account = harness.logged_in();
+    let names: Vec<String> =
+        account.vault().unwrap().attachments("ssh-1").into_iter().map(|a| a.name).collect();
+    assert_eq!(names, ["report.pdf"]);
+
+    harness
+        .server
+        .expect(Method::Get, ATTACHMENT, 200, &json!({"url": format!("{BASE}{FILE}")}).to_string())
+        .expect_bytes(Method::Get, FILE, sealed);
+    let ticket = account.start_attachment("ssh-1", "att-1").unwrap();
+    let content = account.finish_attachment(ticket.fetch()).unwrap();
+
+    assert_eq!(content.as_slice(), b"\x00\xffcontent");
+    let download = harness.server.last_request();
+    assert_eq!(download.header("Authorization"), None);
+    assert_eq!(download.response_limit, 100);
+    harness.server.assert_done();
+}
+
+#[test]
+fn a_changed_attachment_an_oversized_one_and_a_plain_http_address_are_refused() {
+    let harness = Harness::new("attachment-refused");
+    let mut sealed = attach(&harness, b"content", 100);
+    *sealed.last_mut().unwrap() ^= 1;
+    let mut account = harness.logged_in();
+
+    harness
+        .server
+        .expect(Method::Get, ATTACHMENT, 200, &json!({"url": format!("{BASE}{FILE}")}).to_string())
+        .expect_bytes(Method::Get, FILE, sealed);
+    let ticket = account.start_attachment("ssh-1", "att-1").unwrap();
+    let error = account.finish_attachment(ticket.fetch()).unwrap_err().to_string();
+    assert!(error.to_lowercase().contains("mac"), "(changed file): received: {error}");
+
+    let elsewhere = json!({"url": "http://elsewhere.test/file"}).to_string();
+    harness.server.expect(Method::Get, ATTACHMENT, 200, &elsewhere);
+    let ticket = account.start_attachment("ssh-1", "att-1").unwrap();
+    let error = account.finish_attachment(ticket.fetch()).unwrap_err().to_string();
+    assert!(error.contains("an https address"), "(http address): received: {error}");
+
+    harness.server.assert_done();
+    let missing = account.start_attachment("ssh-1", "att-2").unwrap_err().to_string();
+    assert!(missing.contains("att-2"), "(no such attachment): received: {missing}");
+
+    let large = Harness::new("attachment-large");
+    attach(&large, b"content", MAX_ATTACHMENT_SIZE as u64 + 1000);
+    let mut account = large.logged_in();
+    let error = account.start_attachment("ssh-1", "att-1").unwrap_err().to_string();
+    assert!(error.contains("at most 10485760"), "(too large): received: {error}");
+    large.server.assert_done();
 }

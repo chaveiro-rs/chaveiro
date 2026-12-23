@@ -716,6 +716,9 @@ that dialog, in this window too; its codes are not fetched again by themselves.
 A login whose organization hides its password says so on the password's row, which has no
 Show and no Copy, and the item has no **History** button.
 
+An item with attachments lists their names and sizes under its fields. The window does not
+save them: use [`vault attachment get`](command-line.md#attachments).
+
 A shown value hides again:
 
 - after 20 seconds;

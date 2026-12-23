@@ -1715,6 +1715,7 @@ fn small_helpers_read_as_expected() {
         identity: None,
         reprompt: false,
         password_hidden: false,
+        attachments: Vec::new(),
     };
     assert_eq!(display_name(&unnamed), "(name could not be read)");
 }

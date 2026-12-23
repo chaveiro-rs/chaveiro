@@ -1971,6 +1971,12 @@ msgid "Could not take {shortcut}: {message}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "{name} ({size} byte)"
+msgid_plural "{name} ({size} bytes)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Hidden by the organization"
 msgstr ""
 
@@ -4347,6 +4353,14 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Move {} to the trash"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Attachments"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Save one with chaveiro vault attachment get."
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint

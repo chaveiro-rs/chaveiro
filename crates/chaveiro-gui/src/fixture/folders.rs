@@ -936,6 +936,7 @@ mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            attachments: Vec::new(),
         };
         tree.include_folders_of(&[item("Home/Bills"), item("Shop/Wishes/Gifts"), item("")]);
         assert_eq!(

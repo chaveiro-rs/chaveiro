@@ -26,6 +26,7 @@ fn listed(
         identity: None,
         reprompt: false,
         password_hidden: false,
+        attachments: Vec::new(),
     }
 }
 

@@ -20,7 +20,7 @@ use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::web_address::WebAddress;
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, NewVaultSource, PasswordRules, Response,
-    SecretText, SshKey, SshKeySource, SshKeyState, VaultChange, VaultFieldValue,
+    SecretText, SshKey, SshKeySource, SshKeyState, VaultAttachment, VaultChange, VaultFieldValue,
     VaultFolderWritten, VaultHistoryWritten, VaultItem, VaultItemType, VaultMergeKeep, VaultMoved,
     VaultQuickUnlock, VaultRow, VaultState, VaultStatus, VaultTrashEmptied, VaultWritten,
     capability,
@@ -5338,6 +5338,7 @@ impl AppModel {
             subtitle: item.subtitle.clone().unwrap_or_default(),
             fields,
             addresses: openable_addresses(item),
+            attachments: attachment_lines(&item.attachments),
         })
     }
 
@@ -5684,6 +5685,27 @@ fn known_empty(item: &VaultItem, spec: &FieldSpec) -> bool {
 }
 
 /// `secret_wait` is what a secret field says while its answer is slow to come.
+/// What the pane says of an item's files: a line each, the name and the size.
+fn attachment_lines(files: &[VaultAttachment]) -> String {
+    let line = |file: &VaultAttachment| {
+        // A name is the server's or the file's: it gets one line.
+        let name: String = file.name.chars().filter(|c| !c.is_control()).collect();
+        match file.size {
+            Some(size) => {
+                trn!(
+                    "{name} ({size} byte)",
+                    "{name} ({size} bytes)",
+                    size,
+                    name = name,
+                    size = size
+                )
+            }
+            None => name,
+        }
+    };
+    files.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
 fn field_view(
     spec: &FieldSpec,
     state: &FieldState,

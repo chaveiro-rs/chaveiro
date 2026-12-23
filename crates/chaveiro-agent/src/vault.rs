@@ -188,6 +188,8 @@ pub struct VaultItem {
     /// The organization hides the password, the hidden fields and the password history
     /// from this member: they are not released.
     pub password_hidden: bool,
+    /// The files attached to the item, without their content.
+    pub attachments: Vec<chaveiro_proto::VaultAttachment>,
 }
 
 /// The content of an item of a type the daemon edits, secrets included: what a create
@@ -510,6 +512,16 @@ fn no_password_history(item_id: &str) -> VaultError {
     VaultError::Unavailable(format!(
         "(password history of item {item_id}): expected an account on a server | received: a \
          source that keeps none"
+    ))
+}
+
+pub(crate) use chaveiro_vault::account::MAX_ATTACHMENT_SIZE;
+
+/// The answer of a source that hands out no attachment.
+fn no_attachments(item_id: &str) -> VaultError {
+    VaultError::Unavailable(format!(
+        "(attachment of item {item_id}): expected a vault that keeps files | received: one \
+         that does not"
     ))
 }
 
@@ -1544,6 +1556,27 @@ pub trait VaultAccount: Send {
         field: SecretField,
         unix_seconds: u64,
     ) -> Result<Option<RevealedSecret>, VaultError>;
+
+    /// Starts reading the content of attachment `attachment_id` of item `item_id` of an
+    /// unlocked vault, and returns what has to run without the account: a download for a
+    /// server. Hand what it returns to [`VaultAccount::finish_attachment`].
+    fn start_attachment(
+        &mut self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<VaultFetch, VaultError> {
+        let _ = attachment_id;
+        Err(no_attachments(item_id))
+    }
+
+    /// The content [`VaultAccount::start_attachment`] set out to read.
+    fn finish_attachment(
+        &mut self,
+        fetched: FetchedVault,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let _ = fetched;
+        Err(no_attachments("(fetched)"))
+    }
 
     /// The dates of item `item_id`'s password history, oldest first, for an account on a
     /// server. A KeePass database keeps whole versions, which
@@ -3611,6 +3644,26 @@ impl VaultService {
         Ok(revealed)
     }
 
+    /// The content of attachment `attachment_id` of item `item_id`, as
+    /// [`VaultAccount::start_attachment`].
+    pub(crate) fn attachment(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        // A download may renew the session, which a sync does too: one at a time.
+        let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(refusal) = self.network_refusal(NetworkUse::Sync) {
+            return Err(VaultError::Unavailable(refusal));
+        }
+        let fetch = self.account().start_attachment(item_id, attachment_id);
+        let fetched = self.sealer_checked(fetch)?();
+        let content = self.account().finish_attachment(fetched);
+        let content = self.sealer_checked(content)?;
+        self.mark_used();
+        Ok(content)
+    }
+
     /// The dates of the password history of item `item_id`, as
     /// [`VaultAccount::password_history`].
     pub(crate) fn password_history(
@@ -4452,6 +4505,8 @@ pub(crate) mod tests {
         other_items: Vec<FakeSecretItem>,
         /// The earlier passwords of items, by id, oldest first.
         password_histories: std::collections::HashMap<String, Vec<String>>,
+        /// The files of items: item id, file name, content. The name is the id.
+        attachments: Vec<(String, String, Vec<u8>)>,
         /// The code the server wants after the password, if any.
         second_step: Option<CodeRequest>,
         /// The server offers other key derivation settings than the device knows.
@@ -4561,6 +4616,7 @@ pub(crate) mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             }
         }
     }
@@ -4629,6 +4685,7 @@ pub(crate) mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            attachments: Vec::new(),
         }
     }
 
@@ -4960,6 +5017,7 @@ pub(crate) mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             },
             secrets,
             content: None,
@@ -5080,6 +5138,7 @@ pub(crate) mod tests {
                 other_items: Vec::new(),
                 second_step: None,
                 password_histories: std::collections::HashMap::new(),
+                attachments: Vec::new(),
                 kdf_changed: false,
                 weak_kdf: None,
                 emails_sent: Arc::new(AtomicU32::new(0)),
@@ -5332,6 +5391,25 @@ pub(crate) mod tests {
             self
         }
 
+        /// Attaches the file `name` holding `content` to item `id`.
+        pub(crate) fn with_attachment(mut self, id: &str, name: &str, content: &[u8]) -> Self {
+            self.attachments.push((id.to_owned(), name.to_owned(), content.to_vec()));
+            self
+        }
+
+        /// What a listing says of the files of item `id`.
+        fn files_of(&self, id: &str) -> Vec<chaveiro_proto::VaultAttachment> {
+            self.attachments
+                .iter()
+                .filter(|(item, ..)| item == id)
+                .map(|(_, name, content)| chaveiro_proto::VaultAttachment {
+                    id: name.clone(),
+                    name: name.clone(),
+                    size: u64::try_from(content.len()).ok(),
+                })
+                .collect()
+        }
+
         /// Gives item `id` these earlier passwords, oldest first.
         pub(crate) fn with_password_history(mut self, id: &str, entries: &[&str]) -> Self {
             let entries = entries.iter().map(|entry| (*entry).to_owned()).collect();
@@ -5390,6 +5468,10 @@ pub(crate) mod tests {
             Ok(ssh_keys
                 .chain(others)
                 .filter(|item| gone.as_deref() != Some(item.id.as_str()))
+                .map(|mut item| {
+                    item.attachments = self.files_of(&item.id);
+                    item
+                })
                 .collect())
         }
     }
@@ -5584,6 +5666,29 @@ pub(crate) mod tests {
                 .iter()
                 .find(|item| item.trashed && item.key.id == item_id)
                 .map(|item| item.key.clone()))
+        }
+
+        fn start_attachment(
+            &mut self,
+            item_id: &str,
+            attachment_id: &str,
+        ) -> Result<VaultFetch, VaultError> {
+            let content = self
+                .attachments
+                .iter()
+                .find(|(item, name, _)| item == item_id && name == attachment_id)
+                .map(|(.., content)| Zeroizing::new(content.clone()))
+                .ok_or_else(|| VaultError::Unavailable("(fake attachment): none".to_owned()))?;
+            Ok(Box::new(move || FetchedVault::new(content)))
+        }
+
+        fn finish_attachment(
+            &mut self,
+            fetched: FetchedVault,
+        ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+            fetched
+                .into_inner()
+                .ok_or_else(|| VaultError::Unavailable("(fake attachment): foreign".to_owned()))
         }
 
         fn password_history(&self, item_id: &str) -> Result<Vec<Option<String>>, VaultError> {

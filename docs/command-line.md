@@ -218,6 +218,8 @@ chaveiro vault history <item>
                              List the earlier versions of an item
 chaveiro vault history show <item> <number>
                              Release a password a server item had before
+chaveiro vault attachment get <item> <name> --output <file>
+                             Save a file attached to an item
 chaveiro vault history restore <item> <number>
                              Bring an earlier version back
 chaveiro vault history remove <item> [<number>]
@@ -1395,6 +1397,9 @@ listed. The field is `password` unless named:
 | passport | `passport-number` |
 | SSH key | `public-key`, `fingerprint` |
 
+An item with files also has `attachments`, which is no secret: a line per file with its name
+and size. See [Attachments](#attachments) to save one.
+
 Every item also has `notes`, and its custom fields go by their own names; a linked field
 has no value of its own. `totp` is the current code, not the secret behind it; how long the
 code lasts goes to standard error, or into the output of `--json`. `uri` prints one URI per
@@ -1593,6 +1598,26 @@ $ chaveiro vault rm 0b9c1a6e
 Approve the change in the chaveiro dialog.
 Deleted GitHub (0b9c1a6e) for good; it cannot be restored.
 ```
+
+#### Attachments
+
+`vault get <item> attachments` lists an item's files with their sizes, and
+
+```
+chaveiro vault attachment get <item> <name> --output <file> [--force]
+```
+
+saves one, named by its name or id. It is behind the same gate as a password, the master
+password re-prompt included, and each release is in the audit log with the file's name.
+Only `--output` says where the file goes: the attachment's name, which comes from the server
+or the database, is never used as a path. An existing file is refused unless `--force` is
+given. The file is made readable by you only, with `--force` too: mode 0600 on Linux and
+macOS, an access list naming you alone on Windows.
+
+A file of more than 10 MiB is refused. A server vault downloads it each time (nothing is
+cached), so it needs the server. For an SSH key kept in a KeePass entry, the attachment that
+holds the key and its `KeeAgent.settings` are not listed or saved. Adding and removing
+attachments is not supported.
 
 #### Moving an item to another vault
 

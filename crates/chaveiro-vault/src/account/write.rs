@@ -349,7 +349,7 @@ impl<T: HttpTransport> WriteTicket<T> {
 }
 
 /// Why a write did not go through.
-enum WriteFailure {
+pub(super) enum WriteFailure {
     /// The server refused the session or its renewal.
     SessionEnded(&'static str),
     Failed(AccountError),
@@ -359,7 +359,7 @@ enum WriteFailure {
 
 impl WriteFailure {
     /// The same failure as a sync outcome, so [`Account::finish_sync`] handles the session.
-    fn into_outcome(self) -> SyncFetchOutcome {
+    pub(super) fn into_outcome(self) -> SyncFetchOutcome {
         match self {
             Self::SessionEnded(reason) => SyncFetchOutcome::SessionEnded { reason },
             Self::Failed(error) | Self::Unknown(error) => SyncFetchOutcome::Failed(Box::new(error)),

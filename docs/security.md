@@ -2578,6 +2578,14 @@ What it does not cover:
   every member, so someone who reads chaveiro's memory or writes their own client can still
   open them. One-time codes are still given, never their seed. Such an item cannot be edited
   or moved, as no organization item can.
+- An **attachment** is released behind the gate of a password, re-prompt included, asked for
+  each time (no approval of it is remembered), and only
+  to `vault attachment get`, which writes it to the file you name with `--output`. Its name
+  comes from the server or the database and is never a path. A server's file is downloaded
+  for that release, from an `https` address or one under the server's URL, without the
+  session token, up to the size the server states and at most 10 MiB, and its MAC is checked
+  before it is decrypted. Names and sizes are listed like the other things that are no
+  secret.
 - An item with Bitwarden's **master password re-prompt** asks for the master password itself,
   whatever `cli_gate` says:
   - every read of a secret field, one-time codes included, from the command line, the

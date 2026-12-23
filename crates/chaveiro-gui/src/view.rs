@@ -173,6 +173,9 @@ pub struct DetailView {
     pub fields: Vec<FieldView>,
     /// The addresses of a login that may be opened, as the item holds them.
     pub addresses: Vec<String>,
+    /// The files attached to it, one per line with its size; empty for none. The window
+    /// names them only: the command line saves one.
+    pub attachments: String,
 }
 
 /// The vault section.

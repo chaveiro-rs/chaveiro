@@ -379,6 +379,10 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::VaultHistoryPassword { item, number, prompt } => {
             answer(items::get_previous(state, caller, item, *number, *prompt), Response::VaultField)
         }
+        Request::VaultAttachmentGet { item, attachment, prompt } => answer(
+            items::get_attachment(state, caller, item, attachment, *prompt),
+            Response::VaultField,
+        ),
         Request::VaultHistoryRestore { item, number } => {
             history_written(history::restore(state, caller, item, *number))
         }
@@ -3170,6 +3174,34 @@ mod tests {
     }
 
     #[test]
+    fn an_approval_of_a_file_or_a_previous_password_covers_that_release_only() {
+        let sandbox = Sandbox::new("control-remember-file", &vault_config());
+        let account = account_with_items()
+            .with_item_of(login_item("item-5", "Files"), &[(SecretField::Password, "5ecret")])
+            .with_attachment("item-5", "codes\n.txt", b"codes")
+            .with_password_history("item-5", &["0ld-one"]);
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve+burst"), account);
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+
+        let file = |prompt| Request::VaultAttachmentGet {
+            item: "item-5".into(),
+            attachment: "codes\n.txt".into(),
+            prompt,
+        };
+        let history =
+            |prompt| Request::VaultHistoryPassword { item: "item-5".into(), number: 1, prompt };
+        for (asked, quietly) in [(file(true), file(false)), (history(true), history(false))] {
+            field_of(control.call(&asked));
+            let refused = refusal(control.call(&quietly));
+            assert_eq!(refused.reason.as_deref(), Some("not-asked"), "({quietly:?}): {refused}");
+        }
+        // The dialog and the log get the name on one line.
+        let audit = audit_lines(&sandbox).join("\n");
+        assert!(audit.contains("codes.txt") && !audit.contains("codes\\n"), "received: {audit}");
+    }
+
+    #[test]
     fn a_plain_approval_and_a_protected_item_are_not_remembered() {
         for (name, answer, item) in
             [("plain", "approve", "item-2"), ("protected", "approve+burst", "item-5")]
@@ -3394,6 +3426,61 @@ mod tests {
         };
         let shared = items.iter().find(|item| item.id == "item-5").unwrap();
         assert!(shared.password_hidden, "(listing): expected it marked");
+    }
+
+    #[test]
+    fn an_attachment_is_named_freely_and_released_behind_the_gate_of_a_password() {
+        let sandbox = Sandbox::new("control-attachment", &vault_config());
+        let account = account_with_items()
+            .with_item_of(login_item("item-5", "Files"), &[(SecretField::Password, "5ecret")])
+            .with_attachment("item-5", "codes.txt", b"\x00\xffcodes")
+            .already_unlocked();
+        let _daemon = start_with_vault(&sandbox, "confirm=deny", account);
+        let mut control = sandbox.control();
+
+        // The names are no secret.
+        let Ok(Response::VaultField(listed)) = control.call(&get("item-5", "attachments")) else {
+            panic!("(vault get attachments): expected the names");
+        };
+        assert_eq!(listed.value.expose(), "codes.txt (7 bytes)");
+
+        let file = |name: &str, prompt| Request::VaultAttachmentGet {
+            item: "item-5".into(),
+            attachment: name.into(),
+            prompt,
+        };
+        let error = refusal(control.call(&file("codes.txt", false)));
+        assert_eq!(error.reason.as_deref(), Some("not-asked"), "received: {error}");
+        let error = refusal(control.call(&file("codes.txt", true)));
+        assert_eq!(error.code, ErrorCode::NotApproved, "received: {error}");
+        let error = refusal(control.call(&file("other.txt", true)));
+        assert_eq!(error.reason.as_deref(), Some("unknown-attachment"), "received: {error}");
+    }
+
+    #[test]
+    fn an_approved_attachment_arrives_in_base64_and_is_recorded_without_its_content() {
+        let sandbox = Sandbox::new("control-attachment-approved", &vault_config());
+        let account = account_with_items()
+            .with_item_of(login_item("item-5", "Files"), &[(SecretField::Password, "5ecret")])
+            .with_attachment("item-5", "codes.txt", b"\x00\xffcodes")
+            .already_unlocked();
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+
+        let request = Request::VaultAttachmentGet {
+            item: "item-5".into(),
+            attachment: "CODES.TXT".into(),
+            prompt: true,
+        };
+        let Ok(Response::VaultField(file)) = control.call(&request) else {
+            panic!("(vault attachment get): expected the file");
+        };
+        assert_eq!(file.value.expose(), "AP9jb2Rlcw==");
+        let line = last_audit_line(&sandbox);
+        assert!(
+            line.contains("codes.txt") && !line.contains("AP9jb2Rlcw"),
+            "(audit record): expected the name and not the content | received: {line}"
+        );
     }
 
     #[test]

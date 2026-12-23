@@ -1311,6 +1311,7 @@ impl Shell {
             app.set_detail_kind(kind(detail.kind));
             app.set_detail_kind_words(detail.kind_words.as_str().into());
             app.set_detail_subtitle(detail.subtitle.as_str().into());
+            app.set_detail_attachments(detail.attachments.as_str().into());
             sync_rows(&self.fields, detail.fields.iter().map(field_row).collect());
         } else {
             sync_rows(&self.fields, Vec::new());

@@ -864,6 +864,30 @@ component DetailPane inherits Rectangle {
                         }
                     }
                 }
+
+                // The names only: a file is saved from the command line.
+                if App.fields.length > 0 && App.detail-attachments != "": VerticalLayout {
+                    spacing: Theme.gap-tight;
+                    Text {
+                        text: @tr("Attachments");
+                        color: Theme.muted;
+                        font-size: Theme.caption;
+                        accessible-role: text;
+                    }
+                    Text {
+                        text: App.detail-attachments;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                    Text {
+                        text: @tr("Save one with chaveiro vault attachment get.");
+                        color: Theme.muted;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                }
             }
         }
     }

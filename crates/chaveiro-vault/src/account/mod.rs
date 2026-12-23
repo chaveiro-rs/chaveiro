@@ -35,6 +35,7 @@ use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+mod attachment;
 mod cache;
 mod password;
 mod quick_unlock;
@@ -46,6 +47,7 @@ use cache::{CacheDir, CacheIndex, CacheProblem, CachedSshKey, FORMAT, uuid_v4};
 /// The file an account's cache directory holds from the moment it is opened: the
 /// device id, kept across logouts. Anything else in the directory comes from a login.
 pub const DEVICE_ID_FILE: &str = cache::DEVICE_ID;
+pub use attachment::{AttachmentTicket, FetchedAttachment, MAX_ATTACHMENT_SIZE};
 pub use password::{DerivedPasswordCheck, DerivedUnlock, PasswordCheckTicket, UnlockTicket};
 pub use quick_unlock::{
     Availability, CHALLENGE_LEN, DEFAULT_MAX_AGE_SECONDS, EnableQuickUnlockTicket,

@@ -101,6 +101,9 @@ msgstr "Imprime um campo de um item: a senha, a menos que se nomeie outro. Um\nc
 msgid "Start a program with vault fields in its environment; the agent\nnames the program and every field, and asks once. --env repeats,\nand --env-file reads NAME=<item>/<field> lines from a file"
 msgstr "Inicia um programa com campos do cofre no ambiente dele; o agente\ndiz o programa e cada campo e pergunta uma vez. --env se repete,\ne --env-file lê linhas NAME=<item>/<campo> de um arquivo"
 
+msgid "Save a file attached to an item to --output, as vault get releases a\nsecret; an existing file needs --force"
+msgstr "Salva em --output um arquivo anexado a um item, como vault get libera um\nsegredo; um arquivo existente exige --force"
+
 msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
 msgstr "Salva um novo login; o agente pede que você aprove. A senha é\ndigitada aqui sem eco, a menos que seja lida por --secrets-stdin ou\n--password-stdin, ou gerada por --generate. Com --type, uma nota\nsegura, cartão ou identidade"
 
@@ -410,8 +413,11 @@ msgstr "Entra com uma chave de API pessoal em vez do e-mail (vault login)"
 msgid "Log in with single sign-on in the web browser (vault login)"
 msgstr "Entra com logon único no navegador (vault login)"
 
-msgid "End the agent's process if it does not stop when asked (stop)"
-msgstr "Encerra o processo do agente se ele não parar ao ser solicitado (stop)"
+msgid "End the agent's process if it does not stop when asked (stop),\nor overwrite a file (vault attachment get)"
+msgstr "Encerra o processo do agente se ele não parar quando pedido (stop),\nou sobrescreve um arquivo (vault attachment get)"
+
+msgid "The file to write (vault attachment get)"
+msgstr "O arquivo a gravar (vault attachment get)"
 
 msgid "Print in the Windows ANSI code page, which the installer's log\nreads, instead of UTF-8 (stop --force)"
 msgstr "Imprime na página de código ANSI do Windows, a que o log do\ninstalador lê, em vez de UTF-8 (stop --force)"
@@ -1697,6 +1703,9 @@ msgstr "Escolha um PIN no diálogo do chaveiro, digitado duas vezes, e depois di
 
 msgid "The agent locked its keys and is stopping.\n"
 msgstr "O agente bloqueou as chaves e está parando.\n"
+
+msgid "Saved {size} bytes to {path}"
+msgstr "{size} bytes salvos em {path}"
 
 msgid "(key file {file}): expected a private key file | received: a public key; name the file beside it, without .pub"
 msgstr "(arquivo de chave {file}): esperado um arquivo de chave privada | recebido: uma chave pública; informe o arquivo ao lado, sem .pub"
