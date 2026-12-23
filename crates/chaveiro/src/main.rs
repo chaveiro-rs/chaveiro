@@ -23,23 +23,31 @@ use chaveiro::copy::{self, CopyGuard, RealTime};
 use chaveiro::password_input::{
     read_hidden_value, read_new_password, read_password_from_standard_input,
 };
-use chaveiro::quick_unlock_input::{confirm_quick_unlock, warning_text};
+use chaveiro::quick_unlock_input::{confirm_quick_unlock, says_yes, warning_text};
 use chaveiro::render::{self, Style};
 use chaveiro::secrets_stdin::SecretsFromStdin;
+use chaveiro::ssh_setup::{self, GitCli};
 use chaveiro::terminal_prompt::TerminalPrompter;
 use chaveiro::{
     autostart, force_stop, git_credential, hardening, program_launch, run, ssh_add, update, wsl,
 };
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
+#[cfg(windows)]
+use chaveiro_core::config::Config;
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Paths, System};
-use chaveiro_platform::terminal::{self, ControllingTerminal};
+use chaveiro_platform::terminal::{
+    self, ControllingTerminal, Echo, TerminalDevice as _, read_line,
+};
 use chaveiro_platform::termination::on_termination;
 use chaveiro_platform::text_encoding;
+#[cfg(windows)]
+use chaveiro_platform::user_environment::RegistryEnvironment;
+use chaveiro_platform::user_environment::UserEnvironment;
 use chaveiro_proto::{
-    AnswerDeadline, Client, DaemonGaveUp, SecretText, TerminalAnswer, TerminalAsk, VaultFieldValue,
-    VaultQuickUnlock, VaultRunField,
+    AnswerDeadline, Client, DaemonGaveUp, Request, Response, SecretText, SshKey, TerminalAnswer,
+    TerminalAsk, VaultFieldValue, VaultQuickUnlock, VaultRunField,
 };
 
 /// Exit status for a command line that was not understood.
@@ -275,6 +283,121 @@ fn add_without_agent(add: &KeyFileToAdd, paths: &Paths, json: bool) -> ExitCode 
     }
 }
 
+/// What `ssh setup`, printed or applied, ends with on Windows.
+fn setup_notes(style: Style, paths: &Paths) -> String {
+    #[cfg(windows)]
+    {
+        // A file that does not read is the agent's to report; with a pipe prefix the
+        // agent serves another name than OpenSSH's.
+        let openssh_pipe = std::env::var_os("CHAVEIRO_PIPE_PREFIX").is_none()
+            && std::fs::read_to_string(paths.config_file())
+                .ok()
+                .and_then(|text| text.parse::<Config>().ok())
+                .is_some_and(|config| config.agent.openssh_pipe);
+        let distributions = chaveiro_platform::wsl_distributions::registered();
+        render::ssh_setup_notes(style, openssh_pipe, &distributions)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (style, paths);
+        String::new()
+    }
+}
+
+/// `ssh setup --apply` or `--undo` on the user's own files and settings.
+fn set_up_ssh(command: &Command, paths: &Paths) -> Result<String, String> {
+    let home = std::env::home_dir()
+        .ok_or_else(|| "(home directory): expected one | received: none".to_owned())?;
+    let git = GitCli::found();
+    #[cfg(windows)]
+    let registry = RegistryEnvironment::current_user();
+    #[cfg(windows)]
+    let environment: Option<&dyn UserEnvironment> = Some(&registry);
+    #[cfg(not(windows))]
+    let environment: Option<&dyn UserEnvironment> = None;
+    let targets = ssh_setup::Targets {
+        ssh_config: home.join(".ssh").join("config"),
+        state_file: paths.state_dir.join("ssh-setup.json"),
+        git: git.as_ref().map(|git| git as &dyn ssh_setup::GitConfig),
+        environment,
+    };
+    let yes = matches!(
+        command,
+        Command::SshSetupApply { yes: true, .. } | Command::SshSetupUndo { yes: true }
+    );
+    let mut confirm = |preview: &str| confirm_setup_here(preview, yes);
+    let Command::SshSetupApply { signing_key, .. } = command else {
+        return ssh_setup::run_undo(&targets, &mut confirm);
+    };
+    let wanted = ssh_setup::Wanted {
+        identity_agent: paths.agent.identity_agent(),
+        auth_sock: paths.agent.to_string(),
+        openssh: cfg!(windows)
+            .then(|| ssh_setup::OpenSsh::detect(&|name| std::env::var_os(name)))
+            .flatten(),
+        signing_key: None,
+    };
+    let shell_line = environment.is_none().then(|| {
+        let socket = ssh_setup::shell_word(&paths.agent.to_string());
+        format!("export SSH_AUTH_SOCK={socket}")
+    });
+    let run = ssh_setup::Apply {
+        targets,
+        wanted,
+        served: served_keys(paths)?,
+        signing_key: signing_key.clone(),
+        shell_line,
+        notes: setup_notes(style_for_stdout(), paths),
+    };
+    ssh_setup::run_apply(run, &mut confirm)
+}
+
+/// The keys the agent serves, or `None` when it does not run.
+fn served_keys(paths: &Paths) -> Result<Option<Vec<SshKey>>, String> {
+    let failed = |error: &dyn std::fmt::Display| {
+        format!("(control endpoint {}): expected the keys | received: {error}", paths.control)
+    };
+    let stream = match Stream::connect(&paths.control) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(failed(&error)),
+    };
+    let interrupter = stream.interrupter().map_err(|error| failed(&error))?;
+    let deadline = AnswerDeadline::new(paths.control.to_string(), move || interrupter.interrupt());
+    let mut client = Client::with_answer_deadline(stream, deadline);
+    match client.call(&Request::SshKeys).map_err(|error| failed(&error))? {
+        Response::SshKeys { keys } => Ok(Some(keys)),
+        _ => Err(failed(&"an answer to another request")),
+    }
+}
+
+/// Shows what `ssh setup` would change and asks at the controlling terminal; with `--yes`,
+/// only shows it, on standard error.
+fn confirm_setup_here(preview: &str, yes: bool) -> Result<bool, String> {
+    if yes {
+        eprint!("{preview}");
+        return Ok(true);
+    }
+    let failed = |error: io::Error| {
+        format!(
+            "(terminal): expected to ask before changing settings | received: {error}; add \
+             --yes to change them without asking"
+        )
+    };
+    let mut device = ControllingTerminal::open().map_err(failed)?;
+    device.write_text(preview).map_err(failed)?;
+    let question = tr!("Apply these changes? [y/N] ");
+    let answer = read_line(&mut device, question, Echo::Shown).map_err(failed)?;
+    Ok(answer.is_some_and(|answer| says_yes(&answer)))
+}
+
 fn main() -> ExitCode {
     // First thing: a library loaded from here on comes from System32, never from the
     // working directory or PATH. Best effort; nothing to report from this program.
@@ -366,17 +489,18 @@ fn main() -> ExitCode {
         other => other,
     };
     if command == Command::SshSetup {
-        let text = render::ssh_setup(style, &paths.agent);
-        #[cfg(windows)]
-        let text = {
-            let distributions = chaveiro_platform::wsl_distributions::registered();
-            if distributions.is_empty() {
-                text
-            } else {
-                text + &render::wsl_steps(style, &distributions)
+        let openssh = ssh_setup::OpenSsh::detect(&|name| std::env::var_os(name));
+        let text = render::ssh_setup(style, &paths.agent, openssh.as_ref());
+        return print(&(text + &setup_notes(style, &paths)));
+    }
+    if matches!(command, Command::SshSetupApply { .. } | Command::SshSetupUndo { .. }) {
+        return match set_up_ssh(&command, &paths) {
+            Ok(text) => print(&text),
+            Err(message) => {
+                eprintln!("chaveiro: {message}");
+                ExitCode::FAILURE
             }
         };
-        return print(&text);
     }
     if let Command::ForceStop { ansi_code_page } = command {
         // The result and the failure both go where the installer's log reads them, and so

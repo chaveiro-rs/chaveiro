@@ -68,6 +68,12 @@ msgstr "Apagar uma chave do TPM, aprovado na janela do agente, ou\nremover a ent
 msgid "How to point ssh at the agent"
 msgstr "Como apontar o ssh para o agente"
 
+msgid "Write those settings, after showing them and asking once;\n--signing-key <name> picks the key git signs with and --yes\ndoes not ask"
+msgstr "Gravar essas configurações, depois de mostrá-las e perguntar uma vez;\n--signing-key <nome> escolhe a chave com que o git assina e --yes\nnão pergunta"
+
+msgid "Put back what ssh setup --apply replaced"
+msgstr "Restaurar o que o ssh setup --apply substituiu"
+
 msgid "How the vault is doing: account, state, keys"
 msgstr "Como está o cofre: conta, estado, chaves"
 
@@ -466,6 +472,9 @@ msgstr "O agente não aceitou a solicitação de parada ({answer}): {ended}.\n"
 
 msgid "The agent took no connection within {seconds}s; it was the only chaveiro-agent of yours from this install: {ended}. Its keys went with it.\n"
 msgstr "O agente não aceitou conexão em {seconds}s; era o único chaveiro-agent seu desta instalação: {ended}. As chaves dele foram junto.\n"
+
+msgid "Apply these changes? [y/N] "
+msgstr "Aplicar essas alterações? [s/N] "
 
 msgid "Run `chaveiro --help` for the commands."
 msgstr "Execute `chaveiro --help` para ver os comandos."
@@ -1522,6 +1531,9 @@ msgstr "\n{name} está definida neste shell ({value}), então a busca procurou o
 msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
 msgstr "Permita em cada chave com `origins = [\"local\", \"wsl\"]` em [keys.<name>] na configuração e `chaveiro reload`, ou com um campo `chaveiro.origins` contendo `local,wsl` no item do cofre."
 
+msgid "`[agent] openssh_pipe` is on: the agent also serves the pipe Windows OpenSSH reads by default, which needs no IdentityAgent (`chaveiro status` says when another program holds it)."
+msgstr "`[agent] openssh_pipe` está ligado: o agente também serve o pipe que o OpenSSH do Windows lê por padrão, que dispensa IdentityAgent (`chaveiro status` avisa quando outro programa o ocupa)."
+
 msgid "To sign from WSL ({names}), install the listener there:"
 msgstr "Para assinar a partir do WSL ({names}), instale lá o listener:"
 
@@ -1683,6 +1695,60 @@ msgstr "{error}. Sirva uma chave de segurança com uma entrada que tenha source 
 
 msgid "(key file {file}): expected a key with a passphrase | received: none. Any program that reads the file can use the key, and chaveiro has nothing to ask for before it signs with a copy. Set one with `ssh-keygen -p -f`, or pass --allow-unencrypted to serve it as it is"
 msgstr "(arquivo de chave {file}): esperada uma chave com frase secreta | recebido: nenhuma. Qualquer programa que leia o arquivo pode usar a chave, e o chaveiro não tem o que pedir antes que alguém assine com uma cópia. Defina uma com `ssh-keygen -p -f`, ou use --allow-unencrypted para servi-la como está"
+
+msgid "  ~/.ssh/config, under {section}: ssh will use chaveiro there instead of\n      {line}"
+msgstr "  ~/.ssh/config, em {section}: o ssh usará o chaveiro ali no lugar de\n      {line}"
+
+msgid "  ~/.ssh/config, before any Host or Match: ssh will use chaveiro instead of\n      {line}"
+msgstr "  ~/.ssh/config, antes de qualquer Host ou Match: o ssh usará o chaveiro no lugar de\n      {line}"
+
+msgid "  {name}: set to{new}"
+msgstr "  {name}: passa a ser{new}"
+
+msgid "  {name}: set to{new}\n    replacing{current}"
+msgstr "  {name}: passa a ser{new}\n    no lugar de{current}"
+
+msgid "  {name}: remove{current}"
+msgstr "  {name}: remover{current}"
+
+msgid "  {name}: changed since it was set up, so it stays as it is"
+msgstr "  {name}: alterado depois de configurado, então fica como está"
+
+msgid "(--signing-key): expected a key the agent serves ({served}) | received: {name}"
+msgstr "(--signing-key): esperada uma chave que o agente serve ({served}) | recebido: {name}"
+
+msgid "Commit signing is left as it is: the agent does not run. Start it and run `chaveiro ssh setup --apply` again."
+msgstr "A assinatura de commits fica como está: o agente não está em execução. Inicie-o e execute `chaveiro ssh setup --apply` de novo."
+
+msgid "Commit signing is left as it is: the agent serves no key. Add one with `chaveiro ssh add <file>` and run `chaveiro ssh setup --apply` again."
+msgstr "A assinatura de commits fica como está: o agente não serve nenhuma chave. Adicione uma com `chaveiro ssh add <file>` e execute `chaveiro ssh setup --apply` de novo."
+
+msgid "Commit signing is left as it is: the agent serves several keys ({names}). Pick one with `--signing-key <name>`."
+msgstr "A assinatura de commits fica como está: o agente serve várias chaves ({names}). Escolha uma com `--signing-key <name>`."
+
+msgid "git was not found, so its settings are left as they are."
+msgstr "O git não foi encontrado, então as configurações dele ficam como estão."
+
+msgid "Everything is already set up.\n"
+msgstr "Tudo já está configurado.\n"
+
+msgid "Done. `chaveiro ssh setup --undo` puts the old values back.\n"
+msgstr "Pronto. `chaveiro ssh setup --undo` restaura os valores anteriores.\n"
+
+msgid "Open a new terminal to get the new SSH_AUTH_SOCK.\n"
+msgstr "Abra um novo terminal para receber o novo SSH_AUTH_SOCK.\n"
+
+msgid "Nothing was changed.\n"
+msgstr "Nada foi alterado.\n"
+
+msgid "For ssh-add and other programs that read only the environment, add this line to your shell profile:\n\n    {line}"
+msgstr "Para o ssh-add e outros programas que leem só o ambiente, adicione esta linha ao perfil do seu shell:\n\n    {line}"
+
+msgid "There is nothing to undo.\n"
+msgstr "Não há nada a desfazer.\n"
+
+msgid "The old values are back.\n"
+msgstr "Os valores anteriores foram restaurados.\n"
 
 msgid "Policy: {settings}"
 msgstr "Política: {settings}"

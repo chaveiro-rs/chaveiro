@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::explanation::worded;
 use crate::offers::VaultOffers;
+use crate::ssh_setup::{OpenSsh, shell_word};
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::version_skew::Release;
 use chaveiro_i18n::{tr, trn};
@@ -2270,6 +2271,25 @@ fn allow_wsl_words() -> &'static str {
     )
 }
 
+/// What `chaveiro ssh setup`, printed or applied, ends with: that `[agent] openssh_pipe`
+/// is on, and the steps for the registered WSL distributions.
+#[must_use]
+pub fn ssh_setup_notes(style: Style, openssh_pipe: bool, distributions: &[String]) -> String {
+    let mut out = String::new();
+    if openssh_pipe {
+        out.push_str(&format!(
+            "\n{}\n",
+            tr!(
+                "`[agent] openssh_pipe` is on: the agent also serves the pipe Windows OpenSSH reads by default, which needs no IdentityAgent (`chaveiro status` says when another program holds it)."
+            )
+        ));
+    }
+    if !distributions.is_empty() {
+        out.push_str(&wsl_steps(style, distributions));
+    }
+    out
+}
+
 /// What `chaveiro ssh setup` ends with where WSL distributions are registered.
 #[must_use]
 pub fn wsl_steps(style: Style, distributions: &[String]) -> String {
@@ -2304,8 +2324,14 @@ pub fn wsl_refusals_section(keys: &[String]) -> String {
 
 /// `chaveiro ssh setup`: how to point `ssh` at `agent`.
 #[must_use]
-pub fn ssh_setup(style: Style, agent: &Endpoint) -> String {
+pub fn ssh_setup(style: Style, agent: &Endpoint, openssh: Option<&OpenSsh>) -> String {
     let identity_agent = agent.identity_agent();
+    // Quoted where the path has a space, as `ssh_config` wants it.
+    let identity_agent = if identity_agent.contains(char::is_whitespace) {
+        format!("\"{identity_agent}\"")
+    } else {
+        identity_agent
+    };
     let mut out = format!(
         "{}\n\n    Host *\n        IdentityAgent {identity_agent}\n\n",
         style.paint(Tone::Strong, tr!("Add to ~/.ssh/config, above any other Host block:")),
@@ -2320,12 +2346,24 @@ pub fn ssh_setup(style: Style, agent: &Endpoint) -> String {
     );
     match agent {
         Endpoint::UnixSocket(path) => {
-            let _ = write!(out, "{environment}\n\n    export SSH_AUTH_SOCK={}\n", path.display());
+            let socket = shell_word(&path.display().to_string());
+            let _ = write!(out, "{environment}\n\n    export SSH_AUTH_SOCK={socket}\n");
         }
         Endpoint::NamedPipe(name) => {
+            // With no OpenSSH found, the one Windows installs as a feature.
+            let system32 = "C:/Windows/System32/OpenSSH";
+            let ssh = openssh.map_or_else(|| format!("{system32}/ssh.exe"), OpenSsh::ssh);
+            let keygen =
+                openssh.map_or_else(|| format!("{system32}/ssh-keygen.exe"), OpenSsh::keygen);
+            // Double quotes for the terminal; inside them, for `core.sshCommand`, the
+            // single quotes git's shell reads.
+            let command = shell_word(&ssh);
+            let ssh = if command == ssh { ssh } else { format!("\"{command}\"") };
+            let keygen =
+                if shell_word(&keygen) == keygen { keygen } else { format!("\"{keygen}\"") };
             let _ = write!(
                 out,
-                "{environment}\n\n    setx SSH_AUTH_SOCK \\\\.\\pipe\\{name}\n\n{}\n\n{}\n\n    git config --global core.sshCommand C:/Windows/System32/OpenSSH/ssh.exe\n    git config --global gpg.ssh.program C:/Windows/System32/OpenSSH/ssh-keygen.exe\n",
+                "{environment}\n\n    setx SSH_AUTH_SOCK \\\\.\\pipe\\{name}\n\n{}\n\n{}\n\n    git config --global core.sshCommand {ssh}\n    git config --global gpg.ssh.program {keygen}\n",
                 tr!("setx only reaches terminals opened after it: open a new one."),
                 // Two settings: git signs commits with ssh-keygen, which the first one
                 // does not cover.
@@ -3795,7 +3833,7 @@ mod tests {
     #[test]
     fn setup_gives_the_lines_to_paste_for_each_kind_of_endpoint() {
         let socket = Endpoint::UnixSocket(PathBuf::from("/run/user/1000/chaveiro/agent.sock"));
-        let text = ssh_setup(Style::PLAIN, &socket);
+        let text = ssh_setup(Style::PLAIN, &socket, None);
         assert!(
             text.contains("        IdentityAgent /run/user/1000/chaveiro/agent.sock\n"),
             "{text}"
@@ -3808,7 +3846,7 @@ mod tests {
         assert!(!text.contains("core.sshCommand") && !text.contains("gpg.ssh.program"), "{text}");
 
         let pipe = Endpoint::NamedPipe("chaveiro-ana-agent".into());
-        let text = ssh_setup(Style::PLAIN, &pipe);
+        let text = ssh_setup(Style::PLAIN, &pipe, None);
         // Forward slashes: the OpenSSH configuration parser eats a backslash.
         assert!(text.contains("        IdentityAgent //./pipe/chaveiro-ana-agent\n"), "{text}");
         assert!(
@@ -3824,7 +3862,7 @@ mod tests {
             Endpoint::UnixSocket(PathBuf::from("/run/user/1000/chaveiro/agent.sock")),
             Endpoint::NamedPipe("chaveiro-ana-agent".into()),
         ] {
-            let text = ssh_setup(Style::PLAIN, &agent);
+            let text = ssh_setup(Style::PLAIN, &agent, None);
             assert!(
                 text.contains(
                     "ssh-add and other programs that only read the environment ignore IdentityAgent. For them:\n"
@@ -3838,7 +3876,7 @@ mod tests {
                 "(last line): expected the check to need SSH_AUTH_SOCK | received:\n{text}"
             );
         }
-        let pipe = ssh_setup(Style::PLAIN, &Endpoint::NamedPipe("p".into()));
+        let pipe = ssh_setup(Style::PLAIN, &Endpoint::NamedPipe("p".into()), None);
         assert!(
             pipe.contains("setx only reaches terminals opened after it: open a new one.\n"),
             "(setx): expected the new-terminal note | received:\n{pipe}"
@@ -3851,7 +3889,7 @@ mod tests {
             Endpoint::UnixSocket(PathBuf::from("/run/user/1000/chaveiro/agent.sock")),
             Endpoint::NamedPipe("chaveiro-ana-agent".into()),
         ] {
-            let text = ssh_setup(Style::PLAIN, &agent);
+            let text = ssh_setup(Style::PLAIN, &agent, None);
             for line in [
                 "    git config --global gpg.format ssh\n",
                 "    git config --global user.signingkey \"key::ssh-ed25519 AAAA...\"\n",
@@ -3866,6 +3904,15 @@ mod tests {
     }
 
     #[test]
+    fn setup_notes_say_the_openssh_pipe_and_wsl_only_when_they_apply() {
+        assert_eq!(ssh_setup_notes(Style::PLAIN, false, &[]), "");
+        let text = ssh_setup_notes(Style::PLAIN, true, &["Ubuntu".into()]);
+        for part in ["needs no IdentityAgent", "chaveiro wsl install"] {
+            assert!(text.contains(part), "(notes): expected {part:?} | received: {text}");
+        }
+    }
+
+    #[test]
     fn wsl_steps_name_the_install_command_and_the_setting() {
         let text = wsl_steps(Style::PLAIN, &["Debian".into(), "Ubuntu".into()]);
         for part in ["(Debian, Ubuntu)", "chaveiro wsl install", "chaveiro.origins"] {
@@ -3874,9 +3921,25 @@ mod tests {
     }
 
     #[test]
+    fn setup_names_the_openssh_it_found_quoted_as_git_needs_it() {
+        let scratch = chaveiro_platform::scratch_directory::ScratchDirectory::created("render-ssh");
+        let directory = scratch.path().join("Program Files");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("ssh.exe"), "").unwrap();
+        std::fs::write(directory.join("ssh-keygen.exe"), "").unwrap();
+        let openssh = OpenSsh::first_of(&[directory]).unwrap();
+
+        let text = ssh_setup(Style::PLAIN, &Endpoint::NamedPipe("p".into()), Some(&openssh));
+
+        let ssh = format!("core.sshCommand \"'{}'\"\n", openssh.ssh());
+        let keygen = format!("gpg.ssh.program \"{}\"\n", openssh.keygen());
+        assert!(text.contains(&ssh) && text.contains(&keygen), "received: {text}");
+    }
+
+    #[test]
     fn setup_on_windows_covers_commit_signing_too() {
         // git signs with ssh-keygen, and the one it ships cannot reach a pipe either.
-        let text = ssh_setup(Style::PLAIN, &Endpoint::NamedPipe("chaveiro-ana-agent".into()));
+        let text = ssh_setup(Style::PLAIN, &Endpoint::NamedPipe("chaveiro-ana-agent".into()), None);
         assert!(
             text.contains(
                 "    git config --global gpg.ssh.program C:/Windows/System32/OpenSSH/ssh-keygen.exe\n"
@@ -4638,7 +4701,7 @@ mod tests {
         assert_translated_around(
             "ssh setup",
             &["IdentityAgent //./pipe/chaveiro-ana-agent", "git config --global gpg.format ssh"],
-            || ssh_setup(Style::PLAIN, &pipe),
+            || ssh_setup(Style::PLAIN, &pipe, None),
         );
         assert_translated_around("no keys", &["chaveiro ssh add"], || {
             no_keys_served(&NoKeys::NothingConfigured)
