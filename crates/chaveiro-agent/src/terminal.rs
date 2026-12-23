@@ -243,7 +243,10 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         }
         prompt::Action::OpenImport => TerminalAction::OpenImport,
         prompt::Action::TrashFolder { .. } => TerminalAction::Trash,
-        prompt::Action::DeleteFolder { .. } => TerminalAction::Delete,
+        prompt::Action::DeleteFolder { .. } | prompt::Action::DeleteFolderKeepingItems { .. } => {
+            TerminalAction::Delete
+        }
+        prompt::Action::CreateFolder => TerminalAction::Save,
         prompt::Action::RestoreFolder { .. } => TerminalAction::Restore,
         prompt::Action::RenameFolder { .. } => TerminalAction::Rename,
         prompt::Action::EmptyTrash { .. } => TerminalAction::EmptyTrash,
@@ -376,6 +379,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         | prompt::Action::MoveFolder { .. }
         | prompt::Action::TrashFolder { .. }
         | prompt::Action::DeleteFolder { .. }
+        | prompt::Action::DeleteFolderKeepingItems { .. }
         | prompt::Action::RestoreFolder { .. } => folder_lines(&request.action),
         prompt::Action::EmptyTrash { items, folders } => vec![
             TerminalDetail::RecycleBinHolds { items: *items, folders: *folders },
@@ -575,6 +579,9 @@ fn folder_lines(action: &prompt::Action) -> Vec<TerminalDetail> {
             TerminalDetail::FolderHolds { items: *items },
             TerminalDetail::FolderDeletedForGood,
         ],
+        prompt::Action::DeleteFolderKeepingItems { items } => {
+            vec![TerminalDetail::FolderHolds { items: *items }, TerminalDetail::FolderItemsStay]
+        }
         _ => Vec::new(),
     }
 }
@@ -1925,6 +1932,10 @@ mod tests {
             (
                 prompt::Action::TrashFolder { items: 3 },
                 vec![TerminalDetail::FolderHolds { items: 3 }],
+            ),
+            (
+                prompt::Action::DeleteFolderKeepingItems { items: 1 },
+                vec![TerminalDetail::FolderHolds { items: 1 }, TerminalDetail::FolderItemsStay],
             ),
             (
                 prompt::Action::DeleteFolder { items: 2 },

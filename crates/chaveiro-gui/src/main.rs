@@ -374,6 +374,10 @@ fn connect_login_actions(actions: &Actions<'_>) {
         let text = text.to_string();
         act(|model| model.type_folder_name(text));
     });
+    actions.on_folder_new_name_text(|text| {
+        let text = text.to_string();
+        act(|model| model.type_new_folder_name(text));
+    });
     actions.on_folder_choose_target(|index| {
         act(|model| model.choose_folder_target(usize::try_from(index).unwrap_or(usize::MAX)));
     });
@@ -383,6 +387,7 @@ fn connect_login_actions(actions: &Actions<'_>) {
             "move" => FolderAction::Move,
             "remove" => FolderAction::Remove,
             "restore" => FolderAction::Restore,
+            "create" => FolderAction::Create,
             _ => return,
         };
         act(|model| model.change_folder(action));
@@ -1898,6 +1903,12 @@ impl FolderRows {
             app.set_folder_rename_text(view.rename_text.as_str().into());
         }
         app.set_folder_rename_problem(view.rename_problem.as_str().into());
+        app.set_folder_account(view.account);
+        if app.get_folder_new_name_text() != view.new_name.as_str() {
+            app.set_folder_new_name_text(view.new_name.as_str().into());
+        }
+        app.set_folder_new_name_problem(view.new_name_problem.as_str().into());
+        app.set_folder_can_create(view.can_create);
         app.set_folder_can_rename(view.can_rename);
         sync_rows(
             &self.targets,

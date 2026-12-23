@@ -31,7 +31,7 @@
 //! - [`login_editor`]: the form that creates and edits a login.
 //! - [`item_editor`]: the form that creates and edits a secure note, a card or an identity.
 //! - [`custom_fields`]: the custom fields both forms edit.
-//! - [`folder_panel`]: the folders of a KeePass database, and renaming, moving, removing and
+//! - [`folder_panel`]: the folders of the vault, and making, renaming, moving, removing and
 //!   restoring one.
 
 /// The translations of the window's text, Rust and Slint alike. `tr!` of this crate and of

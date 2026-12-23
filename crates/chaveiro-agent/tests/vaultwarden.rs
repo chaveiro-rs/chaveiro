@@ -475,6 +475,58 @@ fn a_login_created_over_the_control_channel_reads_back_and_goes_to_the_trash() {
 }
 
 #[test]
+fn folders_of_an_account_are_made_renamed_and_deleted_keeping_their_items() {
+    let Some(url) = seed::server_url() else { return };
+    let seeded = seed::register(&url);
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
+    let sandbox = Sandbox::new(&config);
+    let user = TypesTheMasterPassword(seeded.password.clone());
+    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let mut control = sandbox.control();
+    vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+    let mut folder = |request: &Request| match control.call(request) {
+        Ok(Response::VaultFolderWritten(written)) => {
+            assert_eq!(written.sync_problem, None, "({})", request.name());
+            written
+        }
+        other => panic!("({}): expected it written | received: {other:?}", request.name()),
+    };
+
+    folder(&Request::VaultFolderCreate { name: "Work".into(), parent: None });
+    folder(&Request::VaultFolderRename { folder: "Work".into(), name: "Work/Mail".into() });
+    let login = VaultLogin {
+        name: "Mail".into(),
+        folder: Some("Work/Mail".into()),
+        ..VaultLogin::default()
+    };
+    let mut control = sandbox.control();
+    let created = control.call(&Request::VaultCreateLogin { login });
+    assert!(matches!(created, Ok(Response::VaultWritten(_))), "{created:?}");
+    let mut control = sandbox.control();
+    let removed = control.call(&Request::VaultFolderRemove { folder: "Work/Mail".into() });
+
+    let Ok(Response::VaultFolderWritten(removed)) = removed else {
+        panic!("(vault-folder-remove): expected it written | received: {removed:?}");
+    };
+    assert_eq!((removed.items, removed.items_kept), (1, true), "{removed:?}");
+    let mut control = sandbox.control();
+    let Ok(Response::VaultItems { items }) =
+        control.call(&Request::VaultItems { search: None, prompt: true })
+    else {
+        panic!("(vault-items): expected the items");
+    };
+    let kept: Vec<_> = items.iter().map(|item| (item.name.as_str(), &item.folder)).collect();
+    assert_eq!(kept, [("Mail", &None)]);
+    let mut control = sandbox.control();
+    let listed = control.call(&Request::VaultFolders { prompt: false });
+    assert!(
+        matches!(&listed, Ok(Response::VaultFolders { folders }) if folders.is_empty()),
+        "{listed:?}"
+    );
+}
+
+#[test]
 fn an_ssh_key_made_over_the_control_channel_is_served_with_its_policy_and_trashed() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);

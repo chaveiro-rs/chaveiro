@@ -656,7 +656,7 @@ pub enum Request {
         /// The item of `to`, as for [`Request::VaultMove`].
         into: String,
     },
-    /// The folders of a KeePass database, empty ones and the ones in the recycle bin
+    /// The folders of a vault, empty ones and the ones in a KeePass recycle bin
     /// included, answered with [`Response::VaultFolders`]. A locked vault is unlocked
     /// first, unless `prompt` is false, as for [`Request::VaultItems`]. An account on a
     /// server answers an error: it has no folder to change from here.
@@ -668,6 +668,15 @@ pub enum Request {
         /// As for [`Request::VaultItems`].
         #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
         prompt: bool,
+    },
+    /// Make a folder. Asked about and answered as [`Request::VaultFolderRename`].
+    VaultFolderCreate {
+        /// Its name. Only an account's may hold a slash.
+        name: String,
+        /// The folder of a KeePass database it goes into, as for
+        /// [`Request::VaultFolderRename`]; `None` for the top level.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     /// Renames a folder of the KeePass database, which has to be unlocked. The dialog asks
     /// first, as for any write; the answer is [`Response::VaultFolderWritten`]. The folder's
@@ -918,6 +927,7 @@ requests! {
     VaultMove => "vault-move", Vault;
     VaultMergePreview => "vault-merge-preview", Vault;
     VaultFolders => "vault-folders", Vault;
+    VaultFolderCreate => "vault-folder-create", Vault;
     VaultFolderRename => "vault-folder-rename", Vault;
     VaultFolderMove => "vault-folder-move", Vault;
     VaultFolderRemove => "vault-folder-remove", Vault;
@@ -1014,6 +1024,7 @@ impl Request {
             | Self::VaultMove { .. }
             | Self::VaultImport { .. }
             | Self::VaultExport { .. }
+            | Self::VaultFolderCreate { .. }
             | Self::VaultFolderRename { .. }
             | Self::VaultFolderMove { .. }
             | Self::VaultFolderRemove { .. }
@@ -3113,7 +3124,7 @@ impl VaultMergeField {
     }
 }
 
-/// A folder of a KeePass database, for [`Response::VaultFolders`].
+/// A folder of a vault, for [`Response::VaultFolders`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultFolder {
     /// The folder's path: the names of the groups from just below the root group, with `/`
@@ -3143,6 +3154,9 @@ pub struct VaultFolderWritten {
     /// a restore cannot bring it back.
     #[serde(default, skip_serializing_if = "is_false")]
     pub deleted_for_good: bool,
+    /// The write deleted an account's folder: its items are still there, in no folder.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub items_kept: bool,
     /// Why the vault on this device does not show the write yet, as for
     /// [`VaultWritten::sync_problem`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4098,7 +4112,7 @@ pub enum TerminalSubject {
         /// The file.
         path: String,
     },
-    /// A folder of a KeePass database, for a write. A client older than it reads
+    /// A folder of a vault, for a write. A client older than it reads
     /// [`TerminalSubject::Other`].
     VaultFolder {
         /// The folder's path, with `/` between the names of its groups.
@@ -4982,6 +4996,8 @@ mod tests {
             },
             Request::VaultFolders { prompt: true },
             Request::VaultFolders { prompt: false },
+            Request::VaultFolderCreate { name: "Bank".into(), parent: None },
+            Request::VaultFolderCreate { name: "Bank".into(), parent: Some("Work".into()) },
             Request::VaultFolderRename { folder: "Work/Bank".into(), name: "Money".into() },
             Request::VaultFolderMove { folder: "Work/Bank".into(), parent: None },
             Request::VaultFolderMove { folder: "Bank".into(), parent: Some("Work".into()) },
@@ -5185,6 +5201,7 @@ mod tests {
                 now_at: None,
                 items: 2,
                 deleted_for_good: true,
+                items_kept: false,
                 sync_problem: None,
             })),
             "{\"response\":\"vault-folder-written\",\"folder\":\"Work/Bank\",\"items\":2,\
@@ -7558,6 +7575,7 @@ mod tests {
                 now_at: Some("Money".into()),
                 items: 2,
                 deleted_for_good: false,
+                items_kept: false,
                 sync_problem: None,
             }),
             Response::VaultFolderWritten(VaultFolderWritten {
@@ -7565,6 +7583,7 @@ mod tests {
                 now_at: None,
                 items: 2,
                 deleted_for_good: true,
+                items_kept: false,
                 sync_problem: Some("the file changed on disk".into()),
             }),
             Response::VaultTrashEmptied(VaultTrashEmptied {
@@ -7812,6 +7831,7 @@ mod tests {
             ("vault-move", Vault),
             ("vault-merge-preview", Vault),
             ("vault-folders", Vault),
+            ("vault-folder-create", Vault),
             ("vault-folder-rename", Vault),
             ("vault-folder-move", Vault),
             ("vault-folder-remove", Vault),
@@ -8157,6 +8177,7 @@ mod tests {
                 | "vault-edit-identity"
                 | "vault-restore"
                 | "vault-move"
+                | "vault-folder-create"
                 | "vault-folder-rename"
                 | "vault-folder-move"
                 | "vault-folder-remove"

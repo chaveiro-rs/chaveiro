@@ -408,9 +408,10 @@ impl<T: HttpTransport> ApiClient<T> {
     }
 
     /// A write to an item: `POST /api/ciphers` (create), `PUT /api/ciphers/{id}` (update)
-    /// or `PUT /api/ciphers/{id}/delete` (move to the trash). `body` is the JSON request,
-    /// empty for the delete. Returns the `id` of the item the server answers with, when it
-    /// answers with one.
+    /// or `PUT /api/ciphers/{id}/delete` (move to the trash); or to a folder: `POST
+    /// /api/folders`, `PUT /api/folders/{id}` or `DELETE /api/folders/{id}`. `body` is the
+    /// JSON request, empty for a delete. Returns the `id` of what the server answers with,
+    /// when it answers with one.
     ///
     /// # Errors
     /// [`ApiError::Unauthorized`] when the access token is refused; [`ApiError::Rejected`]

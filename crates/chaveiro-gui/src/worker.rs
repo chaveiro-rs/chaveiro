@@ -146,10 +146,10 @@ pub enum Job {
         /// The key, boxed to keep every job small.
         key: Box<NewKeyJob>,
     },
-    /// The folders of a KeePass database, empty ones and those in its recycle bin included.
+    /// The folders of the vault, empty ones and those in a recycle bin included.
     /// Group names and counts only: no secret.
     FetchFolders,
-    /// A write to a folder of a KeePass database; the daemon asks in its dialog first.
+    /// A write to a folder; the daemon asks in its dialog first.
     WriteFolder {
         /// Which write of the window this is, as for [`Job::WriteItem`].
         write: u64,
@@ -293,6 +293,11 @@ pub enum ItemWrite {
 /// [`chaveiro_proto::VaultFolder::path`] gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderWrite {
+    /// Makes a folder at the top level.
+    Create {
+        /// Its name.
+        name: String,
+    },
     /// Gives the folder a new name: one name, not a path.
     Rename {
         /// The folder's path.
@@ -324,6 +329,9 @@ impl FolderWrite {
     /// The request that carries the write out.
     pub(crate) fn request(&self) -> Request {
         match self {
+            Self::Create { name } => {
+                Request::VaultFolderCreate { name: name.clone(), parent: None }
+            }
             Self::Rename { folder, name } => {
                 Request::VaultFolderRename { folder: folder.clone(), name: name.clone() }
             }
@@ -339,6 +347,7 @@ impl FolderWrite {
     #[must_use]
     pub fn folder(&self) -> &str {
         match self {
+            Self::Create { name } => name,
             Self::Rename { folder, .. }
             | Self::Move { folder, .. }
             | Self::Remove { folder }

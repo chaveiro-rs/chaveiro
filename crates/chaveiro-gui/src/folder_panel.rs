@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The folders panel of a KeePass database: the folders as the agent lists them, and the
-//! four changes the agent makes to one (rename, move, remove, restore).
+//! The folders panel: the folders as the agent lists them, and the changes the agent makes
+//! (create, rename, move, remove, restore). A KeePass database's folders are a tree with a
+//! recycle bin. A Bitwarden account's are only names, which may hold slashes, so its folders
+//! take no move and no restore.
 //!
 //! The panel holds only group names and item counts: no secret passes through it. The
 //! agent names a folder by its path (`Work/Servers`) and checks every change itself, so
@@ -31,6 +33,8 @@ pub enum FolderAction {
     Remove,
     /// Out of the recycle bin.
     Restore,
+    /// A new folder.
+    Create,
 }
 
 impl FolderAction {
@@ -41,6 +45,7 @@ impl FolderAction {
             Self::Move => 1,
             Self::Remove => 2,
             Self::Restore => 3,
+            Self::Create => 4,
         }
     }
 }
@@ -54,6 +59,7 @@ impl FolderWrite {
             Self::Move { .. } => FolderAction::Move,
             Self::Remove { .. } => FolderAction::Remove,
             Self::Restore { .. } => FolderAction::Restore,
+            Self::Create { .. } => FolderAction::Create,
         }
     }
 }
@@ -70,6 +76,8 @@ pub struct FolderWriting {
     /// The database has no recycle bin, so a removal deletes: as the agent's status said
     /// when the write was asked.
     pub for_good: bool,
+    /// The vault is an account, whose removal deletes the folder and keeps its items.
+    pub keeps_items: bool,
 }
 
 impl FolderWriting {
@@ -80,6 +88,23 @@ impl FolderWriting {
     pub fn wait_words(&self, master: bool) -> String {
         let folder = &self.folder;
         match (master, self.action, self.for_good) {
+            (true, FolderAction::Create, _) => tr!(
+                "Type the master password in the chaveiro dialog to make the folder {folder}…",
+                folder = folder
+            ),
+            (false, FolderAction::Create, _) => {
+                tr!("Approve in the chaveiro dialog to make the folder {folder}…", folder = folder)
+            }
+            (true, FolderAction::Remove, _) if self.keeps_items => tr!(
+                "Type the master password in the chaveiro dialog to delete the folder {folder} \
+                 and keep its items…",
+                folder = folder
+            ),
+            (false, FolderAction::Remove, _) if self.keeps_items => tr!(
+                "Approve in the chaveiro dialog to delete the folder {folder} and keep its \
+                 items…",
+                folder = folder
+            ),
             (true, FolderAction::Rename, _) => tr!(
                 "Type the master password in the chaveiro dialog to rename the folder {folder}…",
                 folder = folder
@@ -135,8 +160,8 @@ pub struct FolderGates {
     /// A write may start now: nothing waits for a dialog, no form is open, and the items
     /// are not being read again after a folder write.
     pub free: bool,
-    /// The agent lists each request, in the order rename, move, remove, restore.
-    pub takes: [bool; 4],
+    /// The agent lists each request, in the order rename, move, remove, restore, create.
+    pub takes: [bool; 5],
     /// The database has no recycle bin: a removal deletes for good.
     pub deletes_for_good: bool,
 }
@@ -203,6 +228,10 @@ pub struct FolderPanel {
     /// screen have not been read again: an item form opened now would start from a path
     /// that no longer exists.
     items_outdated: bool,
+    /// The folders are an account's: names with no tree behind them.
+    account: bool,
+    /// What the new folder's input holds.
+    new_name: String,
 }
 
 /// The folders in the order of a tree: by the names in the path, in any case, so that a
@@ -242,7 +271,8 @@ impl FolderPanel {
     /// A write that waits for its dialog is not forgotten.
     pub fn close(&mut self) {
         let (writing, outdated) = (self.writing.take(), self.items_outdated);
-        *self = Self { writing, items_outdated: outdated, ..Self::default() };
+        let account = self.account;
+        *self = Self { writing, items_outdated: outdated, account, ..Self::default() };
     }
 
     /// The panel is open with its list read and no write waiting: nothing is changing it.
@@ -282,6 +312,59 @@ impl FolderPanel {
         }
     }
 
+    /// Says whether the folders are an account's, before the panel is opened on them.
+    pub const fn set_account(&mut self, account: bool) {
+        self.account = account;
+    }
+
+    /// Takes in what is typed in the new folder's input.
+    pub fn type_new_name(&mut self, text: String) {
+        self.new_name = text;
+    }
+
+    /// The new folder's input, emptied once its folder is made.
+    pub fn clear_new_name(&mut self) {
+        self.new_name.clear();
+    }
+
+    /// The name of `path` that the rename input starts from and is compared with.
+    fn own_name<'a>(&self, path: &'a str) -> &'a str {
+        if self.account { path } else { name_of(path) }
+    }
+
+    /// The folder `path` is in; an account's folders are in none.
+    fn folder_above<'a>(&self, path: &'a str) -> Option<&'a str> {
+        if self.account { None } else { parent_of(path) }
+    }
+
+    /// Whether `name` has a slash where this vault takes none.
+    fn has_bad_slash(&self, name: &str) -> bool {
+        if self.account { name.starts_with('/') || name.ends_with('/') } else { name.contains('/') }
+    }
+
+    /// What the new folder's input holds, checked. A database's new folder goes to the top
+    /// level.
+    #[must_use]
+    pub fn new_name_check(&self) -> RenameCheck {
+        let name = self.new_name.trim();
+        if name.is_empty() {
+            RenameCheck::Empty
+        } else if self.has_bad_slash(name) {
+            RenameCheck::HasSlash
+        } else if self.folders.iter().any(|other| !other.trashed && other.path == name) {
+            RenameCheck::Taken
+        } else {
+            RenameCheck::Valid(name.to_owned())
+        }
+    }
+
+    /// The write the Create button sends, when its input holds a valid name.
+    #[must_use]
+    pub fn create_write(&self) -> Option<FolderWrite> {
+        let RenameCheck::Valid(name) = self.new_name_check() else { return None };
+        Some(FolderWrite::Create { name })
+    }
+
     /// Selects the folder at `index` of the list.
     pub fn select(&mut self, index: usize) {
         let Some(folder) = self.folders.get(index) else { return };
@@ -293,7 +376,7 @@ impl FolderPanel {
     /// the selection if it never does.
     pub fn select_path(&mut self, path: &str, trashed: bool) {
         self.selected = Some((path.to_owned(), trashed));
-        self.rename = name_of(path).to_owned();
+        self.rename = self.own_name(path).to_owned();
         self.target = 0;
     }
 
@@ -337,19 +420,19 @@ impl FolderPanel {
         if name.is_empty() {
             return RenameCheck::Empty;
         }
-        if name.contains('/') {
+        if self.has_bad_slash(name) {
             return RenameCheck::HasSlash;
         }
-        if name == name_of(&folder.path) {
+        if name == self.own_name(&folder.path) {
             return RenameCheck::Unchanged;
         }
         // The agent compares names exactly, so a sibling that differs in case is no clash.
-        let parent = parent_of(&folder.path);
+        let parent = self.folder_above(&folder.path);
         let taken = self.folders.iter().any(|other| {
             !other.trashed
                 && other.path != folder.path
-                && parent_of(&other.path) == parent
-                && name_of(&other.path) == name
+                && self.folder_above(&other.path) == parent
+                && self.own_name(&other.path) == name
         });
         if taken {
             return RenameCheck::Taken;
@@ -362,7 +445,7 @@ impl FolderPanel {
     /// that already holds one of its name.
     #[must_use]
     pub fn targets(&self) -> Vec<MoveTarget> {
-        let Some(folder) = self.selected().filter(|folder| !folder.trashed) else {
+        let Some(folder) = self.selected().filter(|folder| !folder.trashed && !self.account) else {
             return Vec::new();
         };
         let (name, current) = (name_of(&folder.path), parent_of(&folder.path));
@@ -441,6 +524,7 @@ impl FolderPanel {
             FolderAction::Move => self.move_write(),
             FolderAction::Remove => self.remove_write(),
             FolderAction::Restore => self.restore_write(),
+            FolderAction::Create => self.create_write(),
         }
     }
 
@@ -450,6 +534,15 @@ impl FolderPanel {
     pub fn forget(&mut self) {
         let writing = self.writing.take();
         *self = Self { writing, ..Self::default() };
+    }
+
+    /// Why a name with a slash in it is refused here.
+    fn slash_words(&self) -> &'static str {
+        if self.account {
+            tr!("The name cannot start or end with a /.")
+        } else {
+            tr!("The name cannot contain a /: it is one name, not a path.")
+        }
     }
 
     /// The write whose dialog is up.
@@ -485,6 +578,15 @@ impl FolderPanel {
         self.items_outdated
     }
 
+    /// Whether the row of `path` shows its last name under the rows above it. A database's
+    /// folders always do; an account's `Work/Mail` only when it has a folder `Work`.
+    fn shown_as_a_tree(&self, path: &str) -> bool {
+        !self.account
+            || path
+                .match_indices('/')
+                .all(|(at, _)| self.folders.iter().any(|folder| folder.path == path[..at]))
+    }
+
     /// What the window shows. `gates` is what the model allows now.
     #[must_use]
     pub fn view(&self, gates: &FolderGates) -> FoldersView {
@@ -497,10 +599,11 @@ impl FolderPanel {
         let rows = self
             .folders
             .iter()
-            .map(|folder| FolderRowView {
-                name: name_of(&folder.path).to_owned(),
+            .map(|folder| (folder, self.shown_as_a_tree(&folder.path)))
+            .map(|(folder, nested)| FolderRowView {
+                name: if nested { name_of(&folder.path) } else { &folder.path }.to_owned(),
                 path: folder.path.clone(),
-                depth: folder.path.matches('/').count(),
+                depth: if nested { folder.path.matches('/').count() } else { 0 },
                 items: trn!(
                     "{count} item",
                     "{count} items",
@@ -516,16 +619,22 @@ impl FolderPanel {
             RenameCheck::Empty if selected.is_some_and(|folder| !folder.trashed) => {
                 tr!("The name cannot be empty.").to_owned()
             }
-            RenameCheck::HasSlash => {
-                tr!("The name cannot contain a /: it is one name, not a path.").to_owned()
+            RenameCheck::HasSlash => self.slash_words().to_owned(),
+            RenameCheck::Taken => {
+                tr!("Another folder in the same place already has this name.").to_owned()
             }
+            _ => String::new(),
+        };
+        let new_name_problem = match self.new_name_check() {
+            RenameCheck::HasSlash => self.slash_words().to_owned(),
             RenameCheck::Taken => {
                 tr!("Another folder in the same place already has this name.").to_owned()
             }
             _ => String::new(),
         };
         let can = |action: FolderAction| self.write_for(action, gates).is_some();
-        let move_note = if selected.is_some_and(|folder| !folder.trashed) && targets.is_empty() {
+        let movable = !self.account && selected.is_some_and(|folder| !folder.trashed);
+        let move_note = if movable && targets.is_empty() {
             tr!("There is no other folder to move it to.").to_owned()
         } else {
             String::new()
@@ -538,7 +647,12 @@ impl FolderPanel {
             empty_text: if self.loading || self.problem.is_some() || !self.folders.is_empty() {
                 String::new()
             } else {
-                tr!("This database has no folders.").to_owned()
+                if self.account {
+                    tr!("This vault has no folders.")
+                } else {
+                    tr!("This database has no folders.")
+                }
+                .to_owned()
             },
             rows,
             selected: selected_index,
@@ -554,8 +668,18 @@ impl FolderPanel {
             can_remove: can(FolderAction::Remove),
             remove_note: selected
                 .filter(|folder| !folder.trashed)
-                .map(|folder| remove_note(folder.items, gates.deletes_for_good))
+                .map(|folder| {
+                    if self.account {
+                        kept_note(folder.items)
+                    } else {
+                        remove_note(folder.items, gates.deletes_for_good)
+                    }
+                })
                 .unwrap_or_default(),
+            account: self.account,
+            new_name: self.new_name.clone(),
+            new_name_problem,
+            can_create: can(FolderAction::Create),
             can_restore: can(FolderAction::Restore),
             restore_note: selected
                 .filter(|folder| folder.trashed)
@@ -572,6 +696,16 @@ impl FolderPanel {
                 .unwrap_or_default(),
         }
     }
+}
+
+/// What removing an account's folder of `items` items does.
+fn kept_note(items: u32) -> String {
+    trn!(
+        "Deletes the folder. Its {count} item stays, in no folder.",
+        "Deletes the folder. Its {count} items stay, in no folder.",
+        u64::from(items),
+        count = items
+    )
 }
 
 /// What a removal of a folder holding `items` does, before the agent's dialog asks.
@@ -777,7 +911,7 @@ mod tests {
         assert_eq!(panel.remove_write(), None);
         assert_eq!(panel.restore_write(), Some(FolderWrite::Restore { folder: "Old".into() }));
         let gates =
-            FolderGates { can_open: true, free: true, takes: [true; 4], ..Default::default() };
+            FolderGates { can_open: true, free: true, takes: [true; 5], ..Default::default() };
         let view = panel.view(&gates);
         assert!(
             view.can_restore && !view.can_rename && !view.can_move && !view.can_remove,
@@ -803,7 +937,7 @@ mod tests {
     #[test]
     fn actions_are_off_while_the_gates_say_so() {
         let panel = panel_on("Work");
-        let on = FolderGates { can_open: true, free: true, takes: [true; 4], ..Default::default() };
+        let on = FolderGates { can_open: true, free: true, takes: [true; 5], ..Default::default() };
         let view = panel.view(&on);
         assert!(view.can_move && view.can_remove, "(free gates): expected Move and Remove on");
         let busy = FolderGates { free: false, ..on.clone() };
@@ -812,7 +946,7 @@ mod tests {
             !view.can_move && !view.can_remove && !view.can_rename,
             "(a write waits): expected every action off"
         );
-        let without_remove = FolderGates { takes: [true, true, false, true], ..on };
+        let without_remove = FolderGates { takes: [true, true, false, true, true], ..on };
         let view = panel.view(&without_remove);
         assert!(
             view.can_move && !view.can_remove,
@@ -836,6 +970,7 @@ mod tests {
             action: FolderAction::Remove,
             folder: "Home".into(),
             for_good: false,
+            keeps_items: false,
         });
         panel.outdate_items();
         panel.close();
@@ -869,6 +1004,7 @@ mod tests {
             action,
             folder: "Work/Servers".into(),
             for_good,
+            keeps_items: false,
         };
         let cases = [
             (
@@ -897,5 +1033,52 @@ mod tests {
                 "(wait line of {action:?}, master {master}, for good {for_good})"
             );
         }
+    }
+
+    fn account_panel(paths: &[&str]) -> FolderPanel {
+        let mut panel = FolderPanel::default();
+        panel.set_account(true);
+        panel.open(None);
+        panel.arrived(Ok(paths.iter().map(|path| folder(path, 2, false)).collect()));
+        panel
+    }
+
+    #[test]
+    fn an_accounts_folder_is_one_name_shown_as_a_tree_only_under_one_that_exists() {
+        let panel = account_panel(&["Work", "Work/Mail", "Home/Bills"]);
+
+        let view = panel.view(&FolderGates { can_open: true, ..FolderGates::default() });
+
+        let rows: Vec<_> = view.rows.iter().map(|row| (row.name.as_str(), row.depth)).collect();
+        assert_eq!(rows, [("Home/Bills", 0), ("Work", 0), ("Mail", 1)]);
+    }
+
+    #[test]
+    fn an_accounts_folder_is_renamed_by_its_whole_name_and_is_not_moved() {
+        let mut panel = account_panel(&["Work", "Work/Mail"]);
+        panel.select_path("Work/Mail", false);
+
+        assert_eq!(panel.rename_text(), "Work/Mail");
+        assert!(panel.targets().is_empty());
+        panel.type_rename("Work/Letters".into());
+        assert_eq!(
+            panel.rename_write(),
+            Some(FolderWrite::Rename { folder: "Work/Mail".into(), name: "Work/Letters".into() })
+        );
+        panel.type_rename("Work/".into());
+        assert_eq!(panel.rename_check(), RenameCheck::HasSlash);
+    }
+
+    #[test]
+    fn a_new_folder_is_sent_only_with_a_name_no_folder_has() {
+        let mut panel = account_panel(&["Work"]);
+
+        for refused in ["", " ", "Work", "/Home"] {
+            panel.type_new_name(refused.into());
+            assert_eq!(panel.create_write(), None, "({refused:?})");
+        }
+        panel.type_new_name(" Home/Bills ".into());
+
+        assert_eq!(panel.create_write(), Some(FolderWrite::Create { name: "Home/Bills".into() }));
     }
 }

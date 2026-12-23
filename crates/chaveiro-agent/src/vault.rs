@@ -641,10 +641,18 @@ impl DatabaseOnly {
 
 const FOLDER_CHANGES: DatabaseOnly = DatabaseOnly {
     operation: "vault folders",
-    expected: "whose folders are groups",
-    received: "folders are not changed from here",
-    instead: "its folders are changed in the web vault",
+    expected: "whose folders are groups in a tree, with a recycle bin",
+    received: "an account's folders are only names",
+    instead: "rename one to `parent/name` to show it under another",
 };
+
+fn no_folder_changes() -> WriteError {
+    WriteError::Refused(
+        "(vault folders): expected a vault whose folders can be changed | received: one whose \
+         cannot"
+            .to_owned(),
+    )
+}
 
 const TRASH_EMPTYING: DatabaseOnly = DatabaseOnly {
     operation: "vault trash",
@@ -1265,8 +1273,8 @@ pub enum HistoryWrite<'a> {
     },
 }
 
-/// A folder of a vault that keeps its items in folders, as [`VaultDatabaseWriting::folders`] lists
-/// it. Only a KeePass database does.
+/// A folder of a vault that keeps its items in folders, as [`VaultWriting::folders`] lists
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderListing {
     /// The folder's id, as a [`FolderWrite`] names it.
@@ -1296,9 +1304,16 @@ pub enum Deletion<'a> {
     RecycleBin,
 }
 
-/// A change to a folder, by the id [`VaultDatabaseWriting::folders`] gave it.
+/// A change to a folder, by the id [`VaultWriting::folders`] gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderWrite<'a> {
+    /// Make a folder called `name`, in folder `parent` or at the top level.
+    Create {
+        /// Its name.
+        name: &'a str,
+        /// The folder it goes into; `None` for the top level. An account has no nesting.
+        parent: Option<&'a str>,
+    },
     /// Give folder `id` another name.
     Rename {
         /// The folder.
@@ -1778,6 +1793,28 @@ pub trait VaultWriting {
     /// Those of [`VaultWriting::start_write`].
     fn start_import(&mut self, items: &[transfer::ImportedItem]) -> Result<WriteSend, WriteError>;
 
+    /// The folders of the vault, empty ones and those in the trash included: the top level
+    /// is no folder. Parents come before the folders in them. An account's folders are only
+    /// names, with no parent and no trash.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] for a vault that cannot be read for a change, which is the
+    /// default.
+    fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+        Err(no_folder_changes())
+    }
+
+    /// Like [`VaultWriting::start_write`], for a change to a folder. A write that the file
+    /// changed under is refused by the rule of [`VaultWriting::start_write`], and so is one
+    /// the vault would refuse for the folder it names. An account takes no move and no
+    /// restore.
+    ///
+    /// # Errors
+    /// Those of [`VaultWriting::start_write`]; the default refuses every change.
+    fn start_folder_write(&mut self, _write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
+        Err(no_folder_changes())
+    }
+
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
     /// it and syncs. Run that without the account, then hand what it returns to
     /// [`VaultWriting::finish_write`].
@@ -1788,25 +1825,10 @@ pub trait VaultWriting {
     fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError>;
 }
 
-/// What a KeePass database adds to [`VaultWriting`]: its folders, its recycle bin, the
+/// What a KeePass database adds to [`VaultWriting`]: its recycle bin, the
 /// earlier versions of its items and its settings. What the half returned by each start
 /// brings back goes to [`VaultWriting::finish_write`].
 pub trait VaultDatabaseWriting {
-    /// The folders of the vault, empty ones and those in the trash included: the top level
-    /// is no folder. Parents come before the folders in them.
-    ///
-    /// # Errors
-    /// [`WriteError::Refused`] for a vault that cannot be read for a change.
-    fn folders(&self) -> Result<Vec<FolderListing>, WriteError>;
-
-    /// Like [`VaultWriting::start_write`], for a change to a folder. A write that the file
-    /// changed under is refused by the rule of [`VaultWriting::start_write`], and so is one
-    /// the vault would refuse for the folder it names.
-    ///
-    /// # Errors
-    /// Those of [`VaultWriting::start_write`].
-    fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError>;
-
     /// Like [`VaultWriting::start_write`], for deleting everything in the trash for good,
     /// recording each deletion so that another client of the file does not bring it back.
     /// The trash as the file holds it when the write lands is what goes, unless another
@@ -2621,10 +2643,7 @@ impl VaultService {
                 }
                 PlannedWrite::Trash { id } => writer.start_write(VaultWrite::Trash { id })?,
                 PlannedWrite::Restore { id } => writer.start_write(VaultWrite::Restore { id })?,
-                PlannedWrite::Folder(folder) => {
-                    database_writing(account.as_mut(), &FOLDER_CHANGES)?
-                        .start_folder_write(*folder)?
-                }
+                PlannedWrite::Folder(folder) => writer.start_folder_write(*folder)?,
                 PlannedWrite::EmptyTrash => {
                     database_writing(account.as_mut(), &TRASH_EMPTYING)?.start_empty_trash()?
                 }
@@ -3514,13 +3533,13 @@ impl VaultService {
         writing(self.account().as_mut()).is_ok_and(|writer| writer.edit_keeps_old_values())
     }
 
-    /// The folders of the unlocked vault, as [`VaultDatabaseWriting::folders`].
+    /// The folders of the unlocked vault, as [`VaultWriting::folders`].
     ///
     /// # Errors
     /// The refusal of a vault that is not written or is no KeePass database, and those of
-    /// [`VaultDatabaseWriting::folders`].
+    /// [`VaultWriting::folders`].
     pub fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        database_writing(self.account().as_mut(), &FOLDER_CHANGES)?.folders()
+        writing(self.account().as_mut())?.folders()
     }
 
     /// The earlier versions of item `item_id` of the unlocked vault, as
@@ -5937,6 +5956,61 @@ pub(crate) mod tests {
             Ok(self.send_write(FakeWriteRequest::Import { items: items.to_vec() }, None))
         }
 
+        fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
+            let items = self
+                .listed_items(false)
+                .map_err(|error| WriteError::NotUnlocked(error.to_string()))?;
+            let named = self.folders.iter().map(|name| (name, name));
+            let identified = self.identified_folders.iter().map(|(id, name)| (id, name));
+            Ok(named
+                .chain(identified)
+                .map(|(id, name)| FolderListing {
+                    id: id.clone(),
+                    parent: None,
+                    name: name.clone(),
+                    path: vec![name.clone()],
+                    items: items.iter().filter(|item| item.folder.as_ref() == Some(name)).count(),
+                    trashed: false,
+                })
+                .collect())
+        }
+
+        fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
+            let id = match write {
+                FolderWrite::Create { name, parent: None } => {
+                    self.identified_folders.push((format!("id-{name}"), name.to_owned()));
+                    format!("id-{name}")
+                }
+                FolderWrite::Rename { id, name } => {
+                    // A folder given by name alone is its own id.
+                    self.folders.retain(|folder| folder != id);
+                    self.identified_folders.retain(|folder| folder.0 != id);
+                    self.identified_folders.push((id.to_owned(), name.to_owned()));
+                    id.to_owned()
+                }
+                FolderWrite::Remove { id } => {
+                    self.folders.retain(|folder| folder != id);
+                    self.identified_folders.retain(|folder| folder.0 != id);
+                    id.to_owned()
+                }
+                other => panic!("(fake folder write): expected an account's | received: {other:?}"),
+            };
+            let generation = self.generation;
+            let server = Arc::clone(&self.server);
+            Ok(Box::new(move || {
+                let fetched = server.items.lock().unwrap().clone();
+                SentWrite::new(FakeSentWrite {
+                    request: FakeWriteRequest::Trash { id: id.clone() },
+                    written: Ok(id),
+                    fetched: Some(FakeFetched {
+                        generation,
+                        outcome: Ok(fetched),
+                        kdf_changed: false,
+                    }),
+                })
+            }))
+        }
+
         fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
             // Bitwarden lets folders share a name; the real account refuses such a name, and
             // so does this fake, whichever way the folders were given.
@@ -7579,10 +7653,6 @@ pub(crate) mod tests {
     fn a_vault_that_is_written_but_is_no_database_refuses_what_only_a_database_takes() {
         let (service, _changes) = service(FakeVaultAccount::locked().already_unlocked());
         let refused = |text: &str| WriteError::Refused(text.to_owned());
-        let folders = refused(
-            "(vault folders): expected a KeePass database, whose folders are groups | received: \
-             a vault whose folders are not changed from here",
-        );
         let trash = refused(
             "(vault trash): expected a KeePass database, whose recycle bin is emptied from here \
              | received: a vault whose trash is not emptied from here",
@@ -7595,7 +7665,6 @@ pub(crate) mod tests {
             "(database settings): expected a KeePass database, whose key derivation, cipher and \
              limits are set here | received: a vault whose settings are not changed from here",
         );
-        assert_eq!(service.folders().map(|_| ()), Err(folders));
         assert_eq!(service.write(&PlannedWrite::EmptyTrash).map(|_| ()), Err(trash));
         assert_eq!(service.history("item-1").map(|_| ()), Err(history));
         let deletion = refused(

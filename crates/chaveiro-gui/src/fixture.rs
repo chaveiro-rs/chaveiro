@@ -183,8 +183,9 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
 
 /// The requests an agent older than the folders, the history and the emptied recycle bin of
 /// a KeePass database does not know.
-const DATABASE_REQUESTS: [&str; 12] = [
+const DATABASE_REQUESTS: [&str; 13] = [
     "vault-folders",
+    "vault-folder-create",
     "vault-folder-rename",
     "vault-folder-move",
     "vault-folder-remove",
@@ -2920,6 +2921,7 @@ impl FixtureDaemon {
             | Request::VaultEditIdentity { .. }
             | Request::VaultEditSshKey { .. }
             | Request::VaultRestore { .. }
+            | Request::VaultFolderCreate { .. }
             | Request::VaultFolderRename { .. }
             | Request::VaultFolderMove { .. }
             | Request::VaultFolderRemove { .. }
@@ -3139,6 +3141,7 @@ impl FixtureDaemon {
             ),
             // An agent older than events or item types is older than the folders too.
             Request::VaultFolders { .. }
+            | Request::VaultFolderCreate { .. }
             | Request::VaultFolderRename { .. }
             | Request::VaultFolderMove { .. }
             | Request::VaultFolderRemove { .. }
@@ -3152,6 +3155,9 @@ impl FixtureDaemon {
                 Err(unknown_request(request.name()))
             }
             Request::VaultFolders { .. } => self.list_folders(),
+            Request::VaultFolderCreate { name, .. } => {
+                self.write_folder(&folders::FolderChange::Create { name }, withdrawal)
+            }
             Request::VaultFolderRename { folder, name } => {
                 self.write_folder(&folders::FolderChange::Rename { folder, name }, withdrawal)
             }

@@ -61,8 +61,8 @@ pub use token_store::{
     TokenStoreError,
 };
 pub use write::{
-    FetchedWrite, ImportCipher, MAX_IMPORT_BODY, VaultWrite, WriteOutcome, WriteTicket,
-    check_editable, check_new_item, check_restorable, check_trashable,
+    FetchedWrite, FolderChange, ImportCipher, MAX_IMPORT_BODY, VaultWrite, WriteOutcome,
+    WriteTicket, check_editable, check_new_item, check_restorable, check_trashable,
 };
 
 use crate::api::{

@@ -422,6 +422,14 @@ pub struct FoldersView {
     pub can_restore: bool,
     /// What Restore does to a folder in the recycle bin.
     pub restore_note: String,
+    /// The folders are an account's: no move and no restore.
+    pub account: bool,
+    /// What the new folder's input holds.
+    pub new_name: String,
+    /// Why that name cannot be sent; empty when it can, or when nothing was typed.
+    pub new_name_problem: String,
+    /// Create may be sent.
+    pub can_create: bool,
 }
 
 /// One vault in the sidebar.

@@ -413,6 +413,7 @@ fn a_renamed_folder_keeps_its_items_and_is_asked_and_audited_as_a_write() {
             now_at: Some("Office".into()),
             items: 2,
             deleted_for_good: false,
+            items_kept: false,
             sync_problem: None,
         }
     );
@@ -504,6 +505,7 @@ fn removing_a_folder_moves_it_and_what_it_holds_to_the_recycle_bin() {
             now_at: Some("Work".into()),
             items: 2,
             deleted_for_good: false,
+            items_kept: false,
             sync_problem: None,
         }
     );
@@ -540,6 +542,7 @@ fn removing_a_folder_from_a_database_without_a_bin_deletes_it_for_good_and_says_
             now_at: None,
             items: 2,
             deleted_for_good: true,
+            items_kept: false,
             sync_problem: None,
         }
     );
@@ -891,4 +894,29 @@ fn what_a_database_that_cannot_be_edited_would_delete_is_refused_to_read() {
         matches!(&received, Err(WriteError::Refused(reason)) if reason.contains("attachment")),
         "(deletion digest): expected refused for the attachment reference | received: {received:?}"
     );
+}
+
+#[test]
+fn a_folder_is_made_in_the_group_named_and_at_the_top_level() {
+    let running = FolderDaemon::start(
+        "folders-create",
+        Shape::default(),
+        &[DialogAnswer::Approve, DialogAnswer::Approve],
+    );
+    let create = |name: &str, parent: Option<&str>| Request::VaultFolderCreate {
+        name: name.to_owned(),
+        parent: parent.map(str::to_owned),
+    };
+
+    let inner = written_folder(running.call(&create("Racks", Some("Work"))));
+    let top = written_folder(running.call(&create("Travel", None)));
+    let (reason, message) = refusal_reason(running.call(&create("a/b", None)), ErrorCode::Failed);
+
+    assert_eq!((inner.folder.as_str(), top.folder.as_str()), ("Work/Racks", "Travel"));
+    assert_eq!(reason, "invalid-folder-name", "{message}");
+    let folders = VaultWriting::folders(&running.file()).unwrap();
+    let paths: Vec<String> = folders.iter().map(|folder| folder.path.join("/")).collect();
+    for made in ["Work/Racks", "Travel"] {
+        assert!(paths.iter().any(|path| path == made), "({made}): received {paths:?}");
+    }
 }
