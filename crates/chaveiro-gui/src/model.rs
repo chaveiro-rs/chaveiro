@@ -4374,6 +4374,16 @@ impl AppModel {
         }
     }
 
+    /// How many items the list is taken from: what "N of M" counts against.
+    fn searched_count(&self) -> usize {
+        let others = if self.searches_every_vault() {
+            self.others.iter().map(|other| other.catalog.len()).sum()
+        } else {
+            0
+        };
+        self.catalog.len() + others
+    }
+
     /// Recomputes the visible items and keeps the selection on one of them.
     fn refilter(&mut self) {
         let found = self.content_search.as_ref().and_then(|search| search.found.as_ref());
@@ -5340,7 +5350,7 @@ impl AppModel {
                 .and_then(|vault| vault.synced_seconds_ago)
                 .map(words::synced_words)
                 .unwrap_or_default(),
-            item_count: self.catalog.len(),
+            item_count: self.searched_count(),
             // While the trash is shown, the vault's items wait in it.
             vault_item_count: self
                 .trash

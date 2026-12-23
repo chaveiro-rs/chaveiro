@@ -185,6 +185,30 @@ fn the_search_finds_items_in_every_unlocked_vault_and_marks_their_vault() {
     assert_eq!(listed(&model), [("work".to_owned(), "Payroll portal".to_owned())]);
 }
 
+/// Regression: matches of two vaults were counted against one, as in "2 of 1 item".
+#[test]
+fn a_search_across_vaults_counts_against_the_items_it_searched() {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    let own = model.view(now).vault.item_count;
+
+    model.set_query("GitHub");
+    let all = model.listed_items().count();
+    let view = model.view(now).vault;
+    assert!(all > own, "(two unlocked vaults): expected more items than one's | received: {all}");
+    assert_eq!(
+        (view.item_count, view.vault_item_count),
+        (all, own),
+        "(search across vaults): expected the count over every searched item and the sidebar's \
+         over the chosen vault"
+    );
+    assert!(view.visible_count <= view.item_count);
+
+    model.set_query("");
+    assert_eq!(model.view(now).vault.item_count, own);
+}
+
 #[test]
 fn a_locked_vault_is_never_searched() {
     let daemon = work_and_home();
