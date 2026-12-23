@@ -19,8 +19,8 @@ use chaveiro_core::policy_change::policy_changes;
 use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ControlError, ErrorCode, ImportCounts, ImportLeft, ImportLoss, MAX_IMPORT_NAMES,
-    VaultImportColumn, VaultImportFormat, VaultImportOmission, VaultImportReport, VaultKind,
+    ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferCounts, TransferLeft, TransferLoss,
+    VaultImportColumn, VaultImportFormat, VaultImportReport, VaultKind, VaultTransferOmission,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{CustomField, CustomValue, ItemType, ssh_key_policy};
@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use super::bitwarden_json::{self, Export, OpenError};
 use super::csv;
-use super::{ImportedItem, ItemContent, ParsedFile};
+use super::{ImportedItem, ItemContent, ParsedFile, counts_of};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 use crate::vault::commands::{not_answered, open_vault};
@@ -198,7 +198,7 @@ impl Identity {
 /// Drops the `chaveiro.*` settings of an SSH key when they would ask for less than the
 /// default: a file must not decide that a key signs without being asked about, and the
 /// dialog does not show a key's policy. Stricter settings are kept.
-fn drop_looser_policy(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
+fn drop_looser_policy(item: &mut ImportedItem, losses: &mut Vec<TransferLoss>) {
     let ItemContent::SshKey(key) = &mut item.content else {
         return;
     };
@@ -226,14 +226,14 @@ fn drop_looser_policy(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
     let (policy, _warnings) = ssh_key_policy(&settings);
     if policy_changes(&KeyPolicy::vault_default(), &policy).iter().any(|change| change.loosens) {
         key.fields.retain(|field| !is_policy(field));
-        losses.push(ImportLoss::LooserPolicy);
+        losses.push(TransferLoss::LooserPolicy);
     }
 }
 
 /// Drops from `item` what a KeePass database keeps no place for, naming each.
-fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
+pub(super) fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<TransferLoss>) {
     if std::mem::take(&mut item.reprompt) {
-        losses.push(ImportLoss::Reprompt);
+        losses.push(TransferLoss::Reprompt);
     }
     // A group path: the empty parts of a name such as `a//b` or `/a` are none.
     item.folder = item.folder.take().and_then(|folder| {
@@ -244,7 +244,7 @@ fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
         ItemContent::Item(EditableItem::Login(login)) => {
             // Every URI loses its match type, so this must not stop at the first one.
             if login.uris.iter_mut().filter_map(|uri| uri.match_type.take()).count() > 0 {
-                losses.push(ImportLoss::UriMatch);
+                losses.push(TransferLoss::UriMatch);
             }
             (&mut login.favorite, &mut login.fields)
         }
@@ -258,12 +258,12 @@ fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
         ItemContent::SshKey(key) => (&mut key.favorite, &mut key.fields),
     };
     if std::mem::take(favorite) {
-        losses.push(ImportLoss::Favorite);
+        losses.push(TransferLoss::Favorite);
     }
     let count = fields.len();
     fields.retain(|field| !matches!(field.value, CustomValue::Linked(_)));
     if fields.len() < count {
-        losses.push(ImportLoss::LinkedField);
+        losses.push(TransferLoss::LinkedField);
     }
     let mut checkbox = false;
     for field in fields {
@@ -273,7 +273,7 @@ fn fit_keepass(item: &mut ImportedItem, losses: &mut Vec<ImportLoss>) {
         }
     }
     if checkbox {
-        losses.push(ImportLoss::CheckboxAsText);
+        losses.push(TransferLoss::CheckboxAsText);
     }
 }
 
@@ -287,34 +287,21 @@ struct Plan {
     /// The names of the items the vault has already.
     duplicates: Vec<String>,
     /// What is lost, and the items or columns it touches.
-    left_out: BTreeMap<ImportLoss, Vec<String>>,
+    left_out: BTreeMap<TransferLoss, Vec<String>>,
 }
 
 impl Plan {
-    fn counts(&self) -> ImportCounts {
-        let of = |kind: ItemType| {
-            count(
-                self.items
-                    .iter()
-                    .filter(|item| Identity::of_content(&item.content).kind == kind.wire_number())
-                    .count(),
-            )
-        };
-        ImportCounts {
-            logins: of(ItemType::Login),
-            notes: of(ItemType::SecureNote),
-            cards: of(ItemType::Card),
-            identities: of(ItemType::Identity),
-            ssh_keys: of(ItemType::SshKey),
-            new_folders: count(self.folders.len()),
+    fn counts(&self) -> TransferCounts {
+        TransferCounts {
             duplicates: count(self.duplicates.len()),
+            ..counts_of(&self.items, self.folders.len())
         }
     }
 
-    fn left(&self) -> Vec<ImportLeft> {
+    fn left(&self) -> Vec<TransferLeft> {
         self.left_out
             .iter()
-            .map(|(what, names)| ImportLeft { what: *what, count: count(names.len()) })
+            .map(|(what, names)| TransferLeft { what: *what, count: count(names.len()) })
             .collect()
     }
 
@@ -322,7 +309,7 @@ impl Plan {
         let shown = |names: &[String]| -> Vec<String> {
             names
                 .iter()
-                .take(MAX_IMPORT_NAMES)
+                .take(MAX_TRANSFER_NAMES)
                 .map(|name| name.chars().take(MAX_SHOWN_NAME).collect())
                 .collect()
         };
@@ -334,7 +321,7 @@ impl Plan {
             left_out: self
                 .left_out
                 .iter()
-                .map(|(what, names)| VaultImportOmission {
+                .map(|(what, names)| VaultTransferOmission {
                     what: *what,
                     count: count(names.len()),
                     names: shown(names),
@@ -368,7 +355,7 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
         plan.left_out.entry(*what).or_default().push(name.clone());
     }
     if !parsed.columns.is_empty() {
-        plan.left_out.insert(ImportLoss::Column, parsed.columns.clone());
+        plan.left_out.insert(TransferLoss::Column, parsed.columns.clone());
     }
     let mut folders = BTreeSet::new();
     for parsed in &parsed.items {
@@ -389,9 +376,9 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
                 .field_references_in(item.content.create())
                 .is_ok_and(|references| !references.is_empty())
             {
-                ImportLoss::FieldReference
+                TransferLoss::FieldReference
             } else {
-                ImportLoss::Refused
+                TransferLoss::Refused
             };
             plan.left_out.entry(what).or_default().push(name);
             continue;
@@ -419,7 +406,7 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
 }
 
 /// The subject of the approval: the vault as a whole.
-fn vault_subject(vault: &OpenVault) -> prompt::Subject {
+pub(super) fn vault_subject(vault: &OpenVault) -> prompt::Subject {
     match vault.service.state() {
         VaultState::Unlocked { email, .. } | VaultState::Locked { email, .. }
             if vault.kind == VaultKind::Bitwarden =>
@@ -546,7 +533,7 @@ mod tests {
             drop_looser_policy(&mut item, &mut losses);
 
             assert_eq!(field_names(&item), ["chaveiro.certificate", "note"], "({loosening:?})");
-            assert_eq!(losses, [ImportLoss::LooserPolicy], "({loosening:?})");
+            assert_eq!(losses, [TransferLoss::LooserPolicy], "({loosening:?})");
         }
         let mut strict = key_with(&[("chaveiro.gate", "master"), ("chaveiro.prompt", "gui-only")]);
         let mut losses = Vec::new();

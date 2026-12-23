@@ -238,6 +238,9 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         prompt::Action::ApproveVaultSources { .. } => TerminalAction::ApproveSource,
         prompt::Action::MoveItem { .. } | prompt::Action::MoveFolder { .. } => TerminalAction::Move,
         prompt::Action::ImportItems { .. } => TerminalAction::Import,
+        prompt::Action::ExportItems { .. } | prompt::Action::ExportPassword => {
+            TerminalAction::Export
+        }
         prompt::Action::OpenImport => TerminalAction::OpenImport,
         prompt::Action::TrashFolder { .. } => TerminalAction::Trash,
         prompt::Action::DeleteFolder { .. } => TerminalAction::Delete,
@@ -350,7 +353,19 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
                 TerminalDetail::ImportFile { file: file.clone() },
                 TerminalDetail::ImportCreates { counts: *counts },
             ];
-            lines.extend(left_out.iter().map(|left| TerminalDetail::ImportLeftOut { left: *left }));
+            lines.extend(
+                left_out.iter().map(|left| TerminalDetail::TransferLeftOut { left: *left }),
+            );
+            lines
+        }
+        prompt::Action::ExportItems { file, unencrypted, counts, left_out } => {
+            let mut lines = vec![
+                TerminalDetail::ExportFile { file: file.clone(), unencrypted: *unencrypted },
+                TerminalDetail::ExportHolds { counts: *counts },
+            ];
+            lines.extend(
+                left_out.iter().map(|left| TerminalDetail::TransferLeftOut { left: *left }),
+            );
             lines
         }
         prompt::Action::RenameFolder { .. }

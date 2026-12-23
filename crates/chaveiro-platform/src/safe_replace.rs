@@ -175,19 +175,30 @@ pub struct SystemSteps {
     rename: fn(&Path, &Path) -> io::Result<()>,
     /// Puts a new file in place where nothing may be replaced.
     rename_new: fn(&Path, &Path) -> io::Result<()>,
+    /// Windows: the new file admits the user alone, instead of inheriting its folder's
+    /// access list. Unix creates it with mode 0600 either way.
+    #[cfg_attr(not(windows), expect(dead_code, reason = "Unix needs no access list"))]
+    private: bool,
 }
 
 impl SystemSteps {
     /// The real operations.
     #[must_use]
     pub const fn new() -> Self {
-        Self { rename: rename_into_place, rename_new: move_no_replace }
+        Self { rename: rename_into_place, rename_new: move_no_replace, private: false }
+    }
+
+    /// The real operations, for a new file that only the current user may open, wherever
+    /// it goes: one that holds secrets, such as an export.
+    #[must_use]
+    pub const fn private() -> Self {
+        Self { private: true, ..Self::new() }
     }
 
     /// The real operations, but for the rename.
     #[must_use]
     pub(crate) const fn with_rename(rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
-        Self { rename, rename_new: rename }
+        Self { rename, rename_new: rename, private: false }
     }
 }
 
@@ -211,7 +222,16 @@ impl ReplaceSteps for SystemSteps {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
+        #[cfg(windows)]
+        if self.private {
+            windows::open_to_restrict(&mut options);
+        }
         let mut file = options.open(path)?;
+        // Before anything is written, so the contents are never readable by others.
+        #[cfg(windows)]
+        if self.private {
+            windows::restrict_to_user(&file)?;
+        }
         if let Some(permissions) = permissions {
             file.set_permissions(permissions)?;
         }

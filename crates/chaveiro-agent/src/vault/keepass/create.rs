@@ -22,9 +22,10 @@ use chaveiro_platform::file_identity::identity_of;
 use chaveiro_platform::safe_replace::{ReplaceSteps, replace_file};
 use zeroize::Zeroizing;
 
-use super::write::{fill_random, random_uuid, unix_seconds};
+use super::write::{add_items, fill_random, random_uuid, unix_seconds};
 use super::{accepted_cost, cost_of, read_key_file, transform_limits};
 use crate::vault::VaultError;
+use crate::vault::transfer::ImportedItem;
 
 /// What `vault-keepass-create` asks for.
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +224,20 @@ pub fn create_database(
     password: &str,
     steps: &dyn ReplaceSteps,
 ) -> Result<CreatedDatabase, String> {
+    create_database_holding(new, password, &[], steps)
+}
+
+/// [`create_database`] with `items` in it from the start: an export. The file appears
+/// with all of them or not at all.
+///
+/// # Errors
+/// As [`create_database`], and why an item could not be put in.
+pub(crate) fn create_database_holding(
+    new: &NewDatabaseFile<'_>,
+    password: &str,
+    items: &[ImportedItem],
+    steps: &dyn ReplaceSteps,
+) -> Result<CreatedDatabase, String> {
     check_new_database(new)?;
     if password.is_empty() {
         return Err("(new master password): expected at least one character | received: an \
@@ -233,7 +248,7 @@ pub fn create_database(
         Some(key_file) => make_key_file(key_file, steps)?,
         None => false,
     };
-    let created = write_new_database(new, password, steps);
+    let created = write_new_database(new, password, items, steps);
     if created.is_err()
         && key_file_created
         && let Some(key_file) = new.key_file
@@ -248,6 +263,7 @@ pub fn create_database(
 fn write_new_database(
     new: &NewDatabaseFile<'_>,
     password: &str,
+    items: &[ImportedItem],
     steps: &dyn ReplaceSteps,
 ) -> Result<String, String> {
     let path = new.path;
@@ -266,8 +282,9 @@ fn write_new_database(
     let root_group = random_uuid().map_err(|error| error.to_string())?;
     let settings = NewDatabase::new(name, root_group);
     let limits = transform_limits();
-    let editor =
+    let mut editor =
         Editor::create(&settings, unix_seconds(), &limits).map_err(|error| in_file(&error))?;
+    add_items(&mut editor, items).map_err(|error| in_file(&error))?;
     let saved = editor.save(&key, &limits, &mut fill_random).map_err(|error| in_file(&error))?;
     let mut key_derivation = String::new();
     replace_file(path, &saved.bytes, steps, &mut |copy| {

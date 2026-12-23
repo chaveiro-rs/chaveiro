@@ -107,6 +107,9 @@ msgstr "Move um item para a lixeira"
 msgid "Add the items of a Bitwarden JSON export or a CSV file, approved\nonce; --dry-run only shows what it would add. Items the vault has\nalready are left out"
 msgstr "Adiciona os itens de uma exportação JSON do Bitwarden ou de um\narquivo CSV, com uma aprovação; --dry-run só mostra o que seria\nadicionado. O que o cofre já tem fica de fora"
 
+msgid "Write the items to a new file: a protected Bitwarden JSON export\nor a new KeePass database. The agent asks for the master password"
+msgstr "Grava os itens em um arquivo novo: uma exportação JSON do Bitwarden\nprotegida ou um banco de dados KeePass novo. O agente pede a senha mestra"
+
 msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back. With --into, merge it\ninto an item there instead"
 msgstr "Move um item para outro cofre, com uma aprovação; o original vai\npara a lixeira do cofre dele depois que a cópia é conferida. Com --into,\nmescla o item em um item de lá"
 
@@ -224,8 +227,8 @@ msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome n
 msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
 msgstr "Auxiliar de credenciais do Git: get entrega ao Git o login que corresponde\nao endereço; store e erase não fazem nada"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
-msgstr "Imprimir JSON para programas (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, log)"
+msgstr "Imprimir JSON para programas (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, log)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta. Instala a atualização\nsem perguntar antes (update apply)"
@@ -247,6 +250,9 @@ msgstr "A coluna do CSV de onde vem um campo, quando o cabeçalho não é o\nusu
 
 msgid "Import also the items the vault has already (vault import)"
 msgstr "Importa também os itens que o cofre já tem (vault import)"
+
+msgid "Export a Bitwarden JSON file that anyone who can read it can read\nevery secret of (vault export)"
+msgstr "Exporta um JSON do Bitwarden em que quem conseguir ler o arquivo lê\ntodos os segredos (vault export)"
 
 msgid "Show what an import would add and write nothing (vault import)"
 msgstr "Mostra o que a importação adicionaria, sem gravar (vault import)"
@@ -1033,6 +1039,14 @@ msgstr "De fora, porque o cofre já os tem ({count}): {names}. --duplicates adic
 msgid "Not carried, {what} ({count}): {names}"
 msgstr "Não levado, {what} ({count}): {names}"
 
+msgid "Wrote {count} item of the vault {vault} to {file}.\n"
+msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
+msgstr[0] "{count} item do cofre {vault} gravado em {file}.\n"
+msgstr[1] "{count} itens do cofre {vault} gravados em {file}.\n"
+
+msgid "The file is not encrypted: delete it once you have used it."
+msgstr "O arquivo não é cifrado: apague-o depois de usar."
+
 msgid "Imported {count} item into the vault {vault}.\n"
 msgid_plural "Imported {count} items into the vault {vault}.\n"
 msgstr[0] "{count} item importado para o cofre {vault}.\n"
@@ -1100,6 +1114,9 @@ msgstr "itens que o cofre não aceita"
 
 msgid "SSH key settings looser than the default"
 msgstr "configurações de chave SSH mais permissivas que o padrão"
+
+msgid "items of an organization"
+msgstr "itens de uma organização"
 
 msgid "something a newer agent names"
 msgstr "algo que um agente mais novo nomeia"
@@ -1570,6 +1587,12 @@ msgstr "(--save): esperado um agente sem cofre | recebido: um com cofre; crie o 
 msgid "(--save): expected an agent that can add a vault | received: an older one; restart it with the new version"
 msgstr "(--save): esperado um agente capaz de adicionar um cofre | recebido: um mais antigo; reinicie-o com a nova versão"
 
+msgid "Approve the export in the chaveiro dialog."
+msgstr "Aprove a exportação no diálogo do chaveiro."
+
+msgid "Approve the export in the chaveiro dialog, then choose a password for the file there."
+msgstr "Aprove a exportação no diálogo do chaveiro e escolha ali uma senha para o arquivo."
+
 msgid "Type the new database's master password twice in the chaveiro dialog."
 msgstr "Digite duas vezes a senha mestra do novo banco de dados no diálogo do chaveiro."
 
@@ -1690,6 +1713,18 @@ msgstr "deixados de fora por já existir: {count}"
 
 msgid "Creates: {parts}."
 msgstr "Cria: {parts}."
+
+msgid "File: {file} (encrypted)"
+msgstr "Arquivo: {file} (cifrado)"
+
+msgid "File: {file} (NOT ENCRYPTED: anyone who reads it reads every secret in it)"
+msgstr "Arquivo: {file} (NÃO CIFRADO: quem ler o arquivo lê todos os segredos nele)"
+
+msgid "folders: {count}"
+msgstr "pastas: {count}"
+
+msgid "Writes: {parts}."
+msgstr "Grava: {parts}."
 
 msgid "Not carried: {what} ({count})."
 msgstr "Não levado: {what} ({count})."
@@ -1985,6 +2020,9 @@ msgstr "Senha da exportação {path}: "
 msgid "Passphrase: "
 msgstr "Frase secreta: "
 
+msgid "Master password for {account} on {server}, to export: "
+msgstr "Senha mestra de {account} em {server}, para exportar: "
+
 msgid "Master password for {account} on {server}, to import: "
 msgstr "Senha mestra de {account} em {server}, para importar: "
 
@@ -2051,6 +2089,9 @@ msgstr "Senha mestra, para a pasta {folder}: "
 msgid "Master password, to import into {path}: "
 msgstr "Senha mestra, para importar em {path}: "
 
+msgid "Master password, to export {path}: "
+msgstr "Senha mestra, para exportar {path}: "
+
 msgid "Master password, to empty the recycle bin of {path} for good: "
 msgstr "Senha mestra, para esvaziar de vez a lixeira de {path}: "
 
@@ -2062,6 +2103,9 @@ msgstr "Senha mestra atual de {path}: "
 
 msgid "Master password: "
 msgstr "Senha mestra: "
+
+msgid "Password for the export file {path}: "
+msgstr "Senha do arquivo de exportação {path}: "
 
 msgid "New master password for {path}: "
 msgstr "Nova senha mestra para {path}: "

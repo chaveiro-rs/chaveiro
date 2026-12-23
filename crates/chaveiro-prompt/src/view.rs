@@ -15,10 +15,10 @@ use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
-    Action, Ask, CodeSource, EnclaveAccess, FieldBecomes, FieldKindChange, ImportCounts,
-    ImportLeft, ImportLoss, ItemKind, ItemPart, KeyPolicyChanges, KeySource, LeftBehind,
-    LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting, Process, PromptRequest,
-    QuickUnlockMode, Rejection, Subject, UnapprovedVaultSource,
+    Action, Ask, CodeSource, EnclaveAccess, FieldBecomes, FieldKindChange, ItemKind, ItemPart,
+    KeyPolicyChanges, KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange,
+    PolicySetting, Process, PromptRequest, QuickUnlockMode, Rejection, Subject, TransferCounts,
+    TransferLeft, TransferLoss, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -491,19 +491,26 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             | Action::DeleteEnclaveKey
             | Action::MoveItem { deletes_for_good: true, .. }
     );
+    // Every secret in a file that anyone can read.
+    let unencrypted = matches!(request.action, Action::ExportItems { unencrypted: true, .. });
     // A password typed for a source the user did not approve may go to whoever chose it.
     // The approval of a source is the same hazard turned around: the password typed in it
     // is what approves, so the keyboard starts on Cancel too.
     let source_unapproved = request.unapproved_source.is_some()
         || matches!(request.action, Action::ApproveVaultSources { .. });
-    let emblem =
-        if unusual_origin || unrecognized || loosening || deletes_for_good || source_unapproved {
-            Emblem::Caution
-        } else if matches!(request.subject, Subject::SshKey { .. }) {
-            Emblem::Key
-        } else {
-            Emblem::Vault
-        };
+    let emblem = if unusual_origin
+        || unrecognized
+        || loosening
+        || deletes_for_good
+        || source_unapproved
+        || unencrypted
+    {
+        Emblem::Caution
+    } else if matches!(request.subject, Subject::SshKey { .. }) {
+        Emblem::Key
+    } else {
+        Emblem::Vault
+    };
 
     // A policy edit is read change by change, before anything about who asked; a reload
     // key by key, each followed by its changes.
@@ -586,6 +593,9 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
         Action::EmptyTrash { items, folders } => empty_trash_facts(*items, *folders),
         Action::ImportItems { file, counts, left_out } => import_facts(file, counts, left_out),
+        Action::ExportItems { file, unencrypted, counts, left_out } => {
+            export_facts(file, *unencrypted, counts, left_out)
+        }
         Action::RestoreHistory { number, saved, fields } => {
             let mut lines = vec![history_version_fact(*number, saved.as_deref())];
             if !fields.is_empty() {
@@ -709,8 +719,13 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             warning(&request.origin, &request.action, unrecognized, loosening),
         ),
         secret_label,
-        confirm_label: (request.ask == Ask::NewPassword)
-            .then(|| tr!("The new master password again").to_owned()),
+        confirm_label: (request.ask == Ask::NewPassword).then(|| {
+            if request.action == Action::ExportPassword {
+                tr!("The same password again").to_owned()
+            } else {
+                tr!("The new master password again").to_owned()
+            }
+        }),
         quick_unlock_notice,
         secret_shown: request.ask == Ask::Code,
         retention,
@@ -756,6 +771,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
             Action::OpenImport => tr!("Open"),
             Action::ImportItems { .. } => tr!("Import"),
+            Action::ExportItems { .. } | Action::ExportPassword => tr!("Export"),
         },
         decline_label: decline_label(&request.action),
         offers_hello: unlock_check_mode(request).is_some(),
@@ -861,6 +877,13 @@ fn burst_starts_hello(request: &PromptRequest) -> bool {
 fn headline(action: &Action, subject: &Subject) -> String {
     match action {
         Action::OpenImport => tr!("Open the protected export file?").into(),
+        Action::ExportItems { counts, .. } => trn!(
+            "Export {count} item to a file?",
+            "Export {count} items to a file?",
+            u64::from(counts.items()),
+            count = counts.items()
+        ),
+        Action::ExportPassword => tr!("Choose a password for the export file").into(),
         Action::ImportItems { counts, .. } => trn!(
             "Import {count} item into the vault?",
             "Import {count} items into the vault?",
@@ -1137,7 +1160,7 @@ fn empty_trash_facts(items: u32, folders: u32) -> Vec<Fact> {
 }
 
 /// The lines of an import: the file, what is created, and what the vault does not get.
-fn import_facts(file: &str, counts: &ImportCounts, left_out: &[ImportLeft]) -> Vec<Fact> {
+fn import_facts(file: &str, counts: &TransferCounts, left_out: &[TransferLeft]) -> Vec<Fact> {
     let line = |label: &'static str, value: String, caution| Fact { label, value, caution };
     let mut facts = vec![line(tr!("File"), file.to_owned(), false)];
     let created = [
@@ -1156,35 +1179,69 @@ fn import_facts(file: &str, counts: &ImportCounts, left_out: &[ImportLeft]) -> V
             .filter(|(_, count, _)| *count > 0)
             .map(|(label, count, caution)| line(label, count.to_string(), caution)),
     );
-    facts.extend(left_out.iter().map(|left| {
-        line(
-            tr!("Not carried"),
-            tr!("{what} ({count})", what = import_loss_words(left.what), count = left.count),
-            true,
-        )
-    }));
+    facts.extend(left_out_facts(left_out));
     facts
 }
 
-/// What an import does not carry, in words.
-fn import_loss_words(what: ImportLoss) -> &'static str {
+/// The lines of an export: the file, how it is protected, what goes in and what does not.
+fn export_facts(
+    file: &str,
+    unencrypted: bool,
+    counts: &TransferCounts,
+    left_out: &[TransferLeft],
+) -> Vec<Fact> {
+    let line = |label: &'static str, value: String, caution| Fact { label, value, caution };
+    let mut facts = vec![line(tr!("File"), file.to_owned(), false)];
+    let protection =
+        if unencrypted { tr!("not encrypted") } else { tr!("encrypted with a password") };
+    facts.push(line(tr!("Protection"), protection.to_owned(), unencrypted));
+    let written = [
+        (tr!("Logins"), counts.logins),
+        (tr!("Secure notes"), counts.notes),
+        (tr!("Cards"), counts.cards),
+        (tr!("Identities"), counts.identities),
+        (tr!("SSH keys"), counts.ssh_keys),
+        (tr!("Folders"), counts.new_folders),
+    ];
+    facts.extend(
+        written
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(label, count)| line(label, count.to_string(), false)),
+    );
+    facts.extend(left_out_facts(left_out));
+    facts
+}
+
+/// One line for each thing an import or an export does not carry.
+fn left_out_facts(left_out: &[TransferLeft]) -> impl Iterator<Item = Fact> {
+    left_out.iter().map(|left| Fact {
+        label: tr!("Not carried"),
+        value: tr!("{what} ({count})", what = transfer_loss_words(left.what), count = left.count),
+        caution: true,
+    })
+}
+
+/// What an import or an export does not carry, in words.
+fn transfer_loss_words(what: TransferLoss) -> &'static str {
     match what {
-        ImportLoss::Attachments => tr!("attachments"),
-        ImportLoss::Passkeys => tr!("passkeys"),
-        ImportLoss::PasswordHistory => tr!("password history"),
-        ImportLoss::Reprompt => tr!("the master password re-prompt"),
-        ImportLoss::LinkedField => tr!("linked custom fields"),
-        ImportLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
-        ImportLoss::Favorite => tr!("the favorite mark"),
-        ImportLoss::UriMatch => tr!("URI match types"),
-        ImportLoss::Organization => tr!("organization ownership"),
-        ImportLoss::Trashed => tr!("items in the trash"),
-        ImportLoss::UnsupportedType => tr!("items of an unsupported type"),
-        ImportLoss::Column => tr!("CSV columns"),
-        ImportLoss::FieldReference => tr!("items holding a field reference"),
-        ImportLoss::Refused => tr!("items the vault does not take"),
-        ImportLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
-        ImportLoss::Other => tr!("something a newer agent names"),
+        TransferLoss::Attachments => tr!("attachments"),
+        TransferLoss::Passkeys => tr!("passkeys"),
+        TransferLoss::PasswordHistory => tr!("password history"),
+        TransferLoss::Reprompt => tr!("the master password re-prompt"),
+        TransferLoss::LinkedField => tr!("linked custom fields"),
+        TransferLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
+        TransferLoss::Favorite => tr!("the favorite mark"),
+        TransferLoss::UriMatch => tr!("URI match types"),
+        TransferLoss::Organization => tr!("organization ownership"),
+        TransferLoss::Trashed => tr!("items in the trash"),
+        TransferLoss::UnsupportedType => tr!("items of an unsupported type"),
+        TransferLoss::Column => tr!("CSV columns"),
+        TransferLoss::FieldReference => tr!("items holding a field reference"),
+        TransferLoss::Refused => tr!("items the vault does not take"),
+        TransferLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
+        TransferLoss::OrganizationItem => tr!("items of an organization"),
+        TransferLoss::Other => tr!("something a newer agent names"),
     }
 }
 
@@ -2477,6 +2534,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
             .chain(about_origin.map(str::to_owned))
             .collect::<Vec<_>>()
             .join(" ");
+    } else if matches!(action, Action::ExportItems { unencrypted: true, .. }) {
+        Some(unencrypted_export_warning())
     } else if matches!(action, Action::DeleteItem) {
         Some(delete_for_good_warning())
     } else if matches!(action, Action::DeleteFolder { .. }) {
@@ -2513,6 +2572,12 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         loosening.then_some(loosening_warning())
     };
     about_action.into_iter().chain(about_origin).collect::<Vec<_>>().join(" ")
+}
+
+/// What an export that is not encrypted gives away.
+fn unencrypted_export_warning() -> &'static str {
+    tr!("The file is not encrypted. Anyone and any program that can read it can read every \
+         password, key and card in it.")
 }
 
 /// The question of the dialog that turns quick unlock on, for each [`Mechanism`].
@@ -2628,6 +2693,9 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             (_, Action::OpenImport) => tr!("Password of the export file").to_owned(),
             _ => tr!("Passphrase").to_owned(),
         }),
+        Ask::NewPassword if request.action == Action::ExportPassword => {
+            Some(tr!("Password for the export file").to_owned())
+        }
         Ask::NewPassword => Some(tr!("New master password").to_owned()),
         Ask::Pin => Some(match (&request.subject, request.pin_tries_left) {
             // The last tries are the ones to be careful with: a typo on the last one blocks
@@ -2674,6 +2742,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
                     Action::EmptyTrash { .. }
                         | Action::ChangeDatabaseSettings { .. }
                         | Action::ImportItems { .. }
+                        | Action::ExportItems { .. }
                 ) =>
             {
                 tr!("Master password").to_owned()
@@ -7042,8 +7111,8 @@ mod tests {
         request.ask = Ask::Confirm;
         request.action = Action::ImportItems {
             file: "/home/ana/export.json".into(),
-            counts: ImportCounts { logins: 2, ssh_keys: 1, ..ImportCounts::default() },
-            left_out: vec![ImportLeft { what: ImportLoss::Attachments, count: 4 }],
+            counts: TransferCounts { logins: 2, ssh_keys: 1, ..TransferCounts::default() },
+            left_out: vec![TransferLeft { what: TransferLoss::Attachments, count: 4 }],
         };
 
         let view = describe(&request);
@@ -7064,6 +7133,46 @@ mod tests {
                 ("SSH keys", "1", true),
                 ("Not carried", "attachments (4)", true),
             ]
+        );
+    }
+
+    #[test]
+    fn an_unencrypted_export_is_warned_about_and_starts_on_deny() {
+        let export = |unencrypted| {
+            let mut request = login_request();
+            request.ask = Ask::Confirm;
+            request.action = Action::ExportItems {
+                file: "/home/ana/out.json".into(),
+                unencrypted,
+                counts: TransferCounts { logins: 2, ..TransferCounts::default() },
+                left_out: Vec::new(),
+            };
+            describe(&request)
+        };
+
+        let (plain, sealed) = (export(true), export(false));
+
+        assert_eq!(plain.headline, "Export 2 items to a file?");
+        assert_eq!((plain.approve_label, plain.emblem), ("Export", Emblem::Caution));
+        assert!(plain.warning.contains("not encrypted"), "{}", plain.warning);
+        assert!(plain.starts_on_deny() && sealed.warning.is_empty(), "{}", sealed.warning);
+        assert_eq!(
+            plain.facts[1],
+            Fact { label: "Protection", value: "not encrypted".into(), caution: true }
+        );
+    }
+
+    #[test]
+    fn the_password_of_an_export_file_is_not_called_the_master_password() {
+        let mut request = login_request();
+        request.ask = Ask::NewPassword;
+        request.action = Action::ExportPassword;
+
+        let view = describe(&request);
+
+        assert_eq!(
+            (view.secret_label.as_deref(), view.confirm_label.as_deref()),
+            (Some("Password for the export file"), Some("The same password again"))
         );
     }
 }

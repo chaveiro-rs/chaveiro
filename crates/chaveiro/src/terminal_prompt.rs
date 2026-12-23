@@ -200,6 +200,11 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
         (TerminalSecret::Passphrase, _) => tr!("Passphrase: ").to_owned(),
         (TerminalSecret::MasterPassword, TerminalSubject::Vault { account, server }) => {
             match ask.action {
+                TerminalAction::Export => tr!(
+                    "Master password for {account} on {server}, to export: ",
+                    account = account,
+                    server = server
+                ),
                 TerminalAction::Import => tr!(
                     "Master password for {account} on {server}, to import: ",
                     account = account,
@@ -282,6 +287,9 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             TerminalAction::Import => {
                 tr!("Master password, to import into {path}: ", path = path)
             }
+            TerminalAction::Export => {
+                tr!("Master password, to export {path}: ", path = path)
+            }
             TerminalAction::EmptyTrash => {
                 tr!("Master password, to empty the recycle bin of {path} for good: ", path = path)
             }
@@ -291,6 +299,11 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             _ => tr!("Current master password of {path}: ", path = path),
         },
         (TerminalSecret::MasterPassword, _) => tr!("Master password: ").to_owned(),
+        (TerminalSecret::NewPassword, TerminalSubject::Database { path })
+            if ask.action == TerminalAction::Export =>
+        {
+            tr!("Password for the export file {path}: ", path = path)
+        }
         (TerminalSecret::NewPassword, TerminalSubject::Database { path }) => {
             tr!("New master password for {path}: ", path = path)
         }
@@ -1273,6 +1286,24 @@ mod tests {
             (
                 Some("Password of the export C:\\cofre.kdbx: ".to_owned()),
                 Some("Master password, to import into C:\\cofre.kdbx: ".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn an_export_says_what_each_password_is_for() {
+        let database = || TerminalSubject::Database { path: "C:\\out.json".into() };
+        let export =
+            |secret| TerminalAsk { action: TerminalAction::Export, ..ask(secret, database()) };
+
+        assert_eq!(
+            (
+                prompt_for(&export(TerminalSecret::MasterPassword)),
+                prompt_for(&export(TerminalSecret::NewPassword))
+            ),
+            (
+                Some("Master password, to export C:\\out.json: ".to_owned()),
+                Some("Password for the export file C:\\out.json: ".to_owned())
             )
         );
     }

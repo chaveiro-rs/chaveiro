@@ -235,6 +235,9 @@ msgstr "o cliente, não o chaveiro"
 msgid "Server key"
 msgstr "Chave do servidor"
 
+msgid "The same password again"
+msgstr "A mesma senha novamente"
+
 msgid "The new master password again"
 msgstr "A nova senha mestra de novo"
 
@@ -307,6 +310,9 @@ msgstr "Abrir"
 msgid "Import"
 msgstr "Importar"
 
+msgid "Export"
+msgstr "Exportar"
+
 msgid "Allow {program} for {span}"
 msgstr "Permitir {program} por {span}"
 
@@ -333,6 +339,14 @@ msgstr "Touch ID · permitir por {span}"
 
 msgid "Open the protected export file?"
 msgstr "Abrir o arquivo de exportação protegido?"
+
+msgid "Export {count} item to a file?"
+msgid_plural "Export {count} items to a file?"
+msgstr[0] "Exportar {count} item para um arquivo?"
+msgstr[1] "Exportar {count} itens para um arquivo?"
+
+msgid "Choose a password for the export file"
+msgstr "Escolha uma senha para o arquivo de exportação"
 
 msgid "Import {count} item into the vault?"
 msgid_plural "Import {count} items into the vault?"
@@ -609,6 +623,18 @@ msgstr "Pastas novas"
 msgid "Already there, left out"
 msgstr "Já existem, ficam de fora"
 
+msgid "not encrypted"
+msgstr "não cifrado"
+
+msgid "encrypted with a password"
+msgstr "cifrado com senha"
+
+msgid "Protection"
+msgstr "Proteção"
+
+msgid "Folders"
+msgstr "Pastas"
+
 msgid "Not carried"
 msgstr "Não levado"
 
@@ -659,6 +685,9 @@ msgstr "itens que o cofre não aceita"
 
 msgid "SSH key settings looser than the default"
 msgstr "configurações de chave SSH mais permissivas que o padrão"
+
+msgid "items of an organization"
+msgstr "itens de uma organização"
 
 msgid "something a newer agent names"
 msgstr "algo que um agente mais novo nomeia"
@@ -1420,6 +1449,9 @@ msgstr "até {moment}"
 msgid "no expiry"
 msgstr "sem validade"
 
+msgid "The file is not encrypted. Anyone and any program that can read it can read every password, key and card in it."
+msgstr "O arquivo não é cifrado. Qualquer pessoa ou programa que consiga lê-lo lê todas as senhas, chaves e cartões nele."
+
 msgid "Turn on quick unlock with Touch ID?"
 msgstr "Ativar desbloqueio por Touch ID?"
 
@@ -1479,6 +1511,9 @@ msgstr "Senha do arquivo de exportação"
 
 msgid "Passphrase"
 msgstr "Frase secreta"
+
+msgid "Password for the export file"
+msgstr "Senha do arquivo de exportação"
 
 msgid "New master password"
 msgstr "Nova senha mestra"

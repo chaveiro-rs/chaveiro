@@ -19,10 +19,10 @@ use chaveiro_platform::local_time::UtcOffsets;
 use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
     AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
-    ImportCounts, ImportLoss, KeepassCreated, KeepassKeyChanged, KeepassSettings,
-    KeepassSettingsChanged, MachineNote, Problem, ProblemKind, SHORT_ITEM_ID_LENGTH,
-    SignSessionStatus, SshEnclaveAccess, SshKey, SshKeyCertificate, SshKeyCertificateState,
-    SshKeyState, VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryWritten,
+    KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
+    Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SignSessionStatus, SshEnclaveAccess, SshKey,
+    SshKeyCertificate, SshKeyCertificateState, SshKeyState, TransferCounts, TransferLoss,
+    VaultExportReport, VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryWritten,
     VaultImportReport, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
     VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
     VaultWritten, WslCompatibility, WslListener, local_time_words, parse_rfc3339_utc,
@@ -1226,7 +1226,7 @@ pub fn vault_import(report: &VaultImportReport) -> String {
     } else {
         tr!("Vault {vault}: an import would add:\n", vault = report.vault)
     };
-    for line in import_count_lines(counts) {
+    for line in transfer_count_lines(counts) {
         let _ = writeln!(text, "  {line}");
     }
     if !report.folders.is_empty() {
@@ -1254,10 +1254,47 @@ pub fn vault_import(report: &VaultImportReport) -> String {
             "{}",
             tr!(
                 "Not carried, {what} ({count}): {names}",
-                what = import_loss_words(left.what),
+                what = transfer_loss_words(left.what),
                 count = left.count,
                 names = listed(&left.names, left.count)
             )
+        );
+    }
+    text
+}
+
+/// `chaveiro vault export`: what the file holds and what it does not.
+#[must_use]
+pub fn vault_exported(report: &VaultExportReport, unencrypted: bool) -> String {
+    let items = report.counts.items();
+    let mut text = trn!(
+        "Wrote {count} item of the vault {vault} to {file}.\n",
+        "Wrote {count} items of the vault {vault} to {file}.\n",
+        u64::from(items),
+        count = items,
+        vault = report.vault,
+        file = report.file
+    );
+    for line in transfer_count_lines(&report.counts) {
+        let _ = writeln!(text, "  {line}");
+    }
+    for left in &report.left_out {
+        let _ = writeln!(
+            text,
+            "{}",
+            tr!(
+                "Not carried, {what} ({count}): {names}",
+                what = transfer_loss_words(left.what),
+                count = left.count,
+                names = listed(&left.names, left.count)
+            )
+        );
+    }
+    if unencrypted {
+        let _ = writeln!(
+            text,
+            "{}",
+            tr!("The file is not encrypted: delete it once you have used it.")
         );
     }
     text
@@ -1289,7 +1326,7 @@ fn listed(names: &[String], count: u32) -> String {
 }
 
 /// What an import creates, one line per kind that it has.
-pub(crate) fn import_count_lines(counts: &ImportCounts) -> Vec<String> {
+pub(crate) fn transfer_count_lines(counts: &TransferCounts) -> Vec<String> {
     [
         (tr!("logins"), counts.logins),
         (tr!("secure notes"), counts.notes),
@@ -1305,24 +1342,25 @@ pub(crate) fn import_count_lines(counts: &ImportCounts) -> Vec<String> {
 }
 
 /// What an import does not carry, in words.
-pub(crate) fn import_loss_words(what: ImportLoss) -> &'static str {
+pub(crate) fn transfer_loss_words(what: TransferLoss) -> &'static str {
     match what {
-        ImportLoss::Attachments => tr!("attachments"),
-        ImportLoss::Passkeys => tr!("passkeys"),
-        ImportLoss::PasswordHistory => tr!("password history"),
-        ImportLoss::Reprompt => tr!("the master password re-prompt"),
-        ImportLoss::LinkedField => tr!("linked custom fields"),
-        ImportLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
-        ImportLoss::Favorite => tr!("the favorite mark"),
-        ImportLoss::UriMatch => tr!("URI match types"),
-        ImportLoss::Organization => tr!("organization ownership"),
-        ImportLoss::Trashed => tr!("items in the trash"),
-        ImportLoss::UnsupportedType => tr!("items of an unsupported type"),
-        ImportLoss::Column => tr!("CSV columns"),
-        ImportLoss::FieldReference => tr!("items holding a field reference"),
-        ImportLoss::Refused => tr!("items the vault does not take"),
-        ImportLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
-        ImportLoss::Other => tr!("something a newer agent names"),
+        TransferLoss::Attachments => tr!("attachments"),
+        TransferLoss::Passkeys => tr!("passkeys"),
+        TransferLoss::PasswordHistory => tr!("password history"),
+        TransferLoss::Reprompt => tr!("the master password re-prompt"),
+        TransferLoss::LinkedField => tr!("linked custom fields"),
+        TransferLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
+        TransferLoss::Favorite => tr!("the favorite mark"),
+        TransferLoss::UriMatch => tr!("URI match types"),
+        TransferLoss::Organization => tr!("organization ownership"),
+        TransferLoss::Trashed => tr!("items in the trash"),
+        TransferLoss::UnsupportedType => tr!("items of an unsupported type"),
+        TransferLoss::Column => tr!("CSV columns"),
+        TransferLoss::FieldReference => tr!("items holding a field reference"),
+        TransferLoss::Refused => tr!("items the vault does not take"),
+        TransferLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
+        TransferLoss::OrganizationItem => tr!("items of an organization"),
+        TransferLoss::Other => tr!("something a newer agent names"),
     }
 }
 
@@ -4853,11 +4891,11 @@ mod tests {
     fn an_import_report_counts_what_it_creates_and_names_what_it_leaves_behind() {
         let mut report = VaultImportReport {
             vault: "home".into(),
-            counts: ImportCounts { logins: 2, duplicates: 1, ..ImportCounts::default() },
+            counts: TransferCounts { logins: 2, duplicates: 1, ..TransferCounts::default() },
             folders: Vec::new(),
             duplicates: vec!["Mail".into()],
-            left_out: vec![chaveiro_proto::VaultImportOmission {
-                what: ImportLoss::Passkeys,
+            left_out: vec![chaveiro_proto::VaultTransferOmission {
+                what: TransferLoss::Passkeys,
                 count: 3,
                 names: vec!["GitHub".into()],
             }],

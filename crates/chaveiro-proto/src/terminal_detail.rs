@@ -305,12 +305,25 @@ pub enum TerminalDetail {
     /// What an import creates.
     ImportCreates {
         /// The counts.
-        counts: chaveiro_prompt_proto::ImportCounts,
+        counts: chaveiro_prompt_proto::TransferCounts,
     },
-    /// Something an import does not carry.
-    ImportLeftOut {
+    /// The file an export writes.
+    ExportFile {
+        /// The file.
+        file: String,
+        /// Whether it is not encrypted.
+        #[serde(default)]
+        unencrypted: bool,
+    },
+    /// What an export writes.
+    ExportHolds {
+        /// The counts.
+        counts: chaveiro_prompt_proto::TransferCounts,
+    },
+    /// Something an import or an export does not carry.
+    TransferLeftOut {
         /// What, and how much of it.
-        left: chaveiro_prompt_proto::ImportLeft,
+        left: chaveiro_prompt_proto::TransferLeft,
     },
     /// A line from a newer daemon; its text is in the same place of
     /// [`TerminalAsk::details`](crate::TerminalAsk::details).
@@ -323,10 +336,28 @@ fn quoted(text: &str) -> String {
     format!("{text:?}")
 }
 
-/// What an import does not carry, in English.
+/// What `counts` holds, by kind, in English; `folders` names what `new_folders` counts.
+fn counted(counts: &chaveiro_prompt_proto::TransferCounts, folders: &str) -> String {
+    [
+        ("logins", counts.logins),
+        ("secure notes", counts.notes),
+        ("cards", counts.cards),
+        ("identities", counts.identities),
+        ("SSH keys", counts.ssh_keys),
+        (folders, counts.new_folders),
+        ("left out as already there", counts.duplicates),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(what, count)| format!("{what}: {count}"))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// What an import or an export does not carry, in English.
 #[must_use]
-pub(crate) const fn loss_english(what: chaveiro_prompt_proto::ImportLoss) -> &'static str {
-    use chaveiro_prompt_proto::ImportLoss as Loss;
+pub(crate) const fn loss_english(what: chaveiro_prompt_proto::TransferLoss) -> &'static str {
+    use chaveiro_prompt_proto::TransferLoss as Loss;
     match what {
         Loss::Attachments => "attachments",
         Loss::Passkeys => "passkeys",
@@ -343,6 +374,7 @@ pub(crate) const fn loss_english(what: chaveiro_prompt_proto::ImportLoss) -> &'s
         Loss::FieldReference => "items holding a field reference",
         Loss::Refused => "items the vault does not take",
         Loss::LooserPolicy => "SSH key settings looser than the default",
+        Loss::OrganizationItem => "items of an organization",
         Loss::Other => "something a newer agent names",
     }
 }
@@ -446,22 +478,14 @@ impl TerminalDetail {
             }
             Self::ImportFile { file } => format!("File: {file}"),
             Self::ImportCreates { counts } => {
-                let parts: Vec<String> = [
-                    ("logins", counts.logins),
-                    ("secure notes", counts.notes),
-                    ("cards", counts.cards),
-                    ("identities", counts.identities),
-                    ("SSH keys", counts.ssh_keys),
-                    ("new folders", counts.new_folders),
-                    ("left out as already there", counts.duplicates),
-                ]
-                .into_iter()
-                .filter(|(_, count)| *count > 0)
-                .map(|(what, count)| format!("{what}: {count}"))
-                .collect();
-                format!("Creates: {}.", parts.join(", "))
+                format!("Creates: {}.", counted(counts, "new folders"))
             }
-            Self::ImportLeftOut { left } => {
+            Self::ExportFile { file, unencrypted: false } => format!("File: {file} (encrypted)"),
+            Self::ExportFile { file, unencrypted: true } => format!(
+                "File: {file} (NOT ENCRYPTED: anyone who reads it reads every secret in it)"
+            ),
+            Self::ExportHolds { counts } => format!("Writes: {}.", counted(counts, "folders")),
+            Self::TransferLeftOut { left } => {
                 format!("Not carried: {} ({}).", loss_english(left.what), left.count)
             }
             Self::MergedInto { item } => format!("Merged into the item {}.", quoted(item)),
@@ -583,19 +607,37 @@ mod tests {
             ),
             (TerminalDetail::ImportFile { file: "/e.json".to_owned() }, "File: /e.json"),
             (
+                TerminalDetail::ExportFile { file: "/o.json".to_owned(), unencrypted: false },
+                "File: /o.json (encrypted)",
+            ),
+            (
+                TerminalDetail::ExportFile { file: "/o.json".to_owned(), unencrypted: true },
+                "File: /o.json (NOT ENCRYPTED: anyone who reads it reads every secret in it)",
+            ),
+            (
+                TerminalDetail::ExportHolds {
+                    counts: chaveiro_prompt_proto::TransferCounts {
+                        notes: 1,
+                        new_folders: 2,
+                        ..chaveiro_prompt_proto::TransferCounts::default()
+                    },
+                },
+                "Writes: secure notes: 1, folders: 2.",
+            ),
+            (
                 TerminalDetail::ImportCreates {
-                    counts: chaveiro_prompt_proto::ImportCounts {
+                    counts: chaveiro_prompt_proto::TransferCounts {
                         logins: 2,
                         duplicates: 1,
-                        ..chaveiro_prompt_proto::ImportCounts::default()
+                        ..chaveiro_prompt_proto::TransferCounts::default()
                     },
                 },
                 "Creates: logins: 2, left out as already there: 1.",
             ),
             (
-                TerminalDetail::ImportLeftOut {
-                    left: chaveiro_prompt_proto::ImportLeft {
-                        what: chaveiro_prompt_proto::ImportLoss::Passkeys,
+                TerminalDetail::TransferLeftOut {
+                    left: chaveiro_prompt_proto::TransferLeft {
+                        what: chaveiro_prompt_proto::TransferLoss::Passkeys,
                         count: 3,
                     },
                 },
