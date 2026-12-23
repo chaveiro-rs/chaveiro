@@ -1100,6 +1100,10 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         | VaultWrite::CreateSshKey(_)
         | VaultWrite::CreateCard(_)
         | VaultWrite::CreateIdentity(_) => return plan_create(write),
+        // `vault trash delete` refuses a database before it gets here.
+        VaultWrite::Delete { .. } => {
+            return Err(refused("the permanent delete", "a server account", "a KeePass database"));
+        }
         // Planned item by item, by `start_import`.
         VaultWrite::Import { .. } => {
             return Err(refused("the import", "one write", "an import of many items"));

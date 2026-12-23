@@ -343,6 +343,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultFolderRemove { .. }
             | Command::VaultFolderRestore { .. }
             | Command::VaultTrashEmpty
+            | Command::VaultTrashDelete { .. }
             | Command::VaultHistory { .. }
             | Command::VaultHistoryRestore { .. }
             | Command::VaultHistoryRemove { .. }
@@ -1403,6 +1404,7 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultFolderRemove { .. } => "vault folder remove",
         Command::VaultFolderRestore { .. } => "vault folder restore",
         Command::VaultTrashEmpty => "vault trash empty",
+        Command::VaultTrashDelete { .. } => "vault trash delete",
         Command::VaultHistoryRestore { .. } => "vault history restore",
         Command::VaultHistoryRemove { .. } => "vault history remove",
         Command::VaultKeepassSettingsSet { .. } => "vault keepass settings",
@@ -1527,6 +1529,10 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         }
         Command::VaultRestore { item, .. } => {
             (Request::VaultRestore { item: item.clone() }, render::Written::Restored)
+        }
+        // The answer says it deleted for good, as one of `vault rm` can.
+        Command::VaultTrashDelete { item } => {
+            (Request::VaultDelete { item: item.clone() }, render::Written::Trashed)
         }
         _ => return Err(Failure::NotForTheDaemon),
     };
@@ -1993,6 +1999,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultFolderRemove { .. }
         | Command::VaultFolderRestore { .. }
         | Command::VaultTrashEmpty
+        | Command::VaultTrashDelete { .. }
         | Command::VaultHistoryRestore { .. }
         | Command::VaultHistoryRemove { .. }
         | Command::VaultKeepassSettingsSet { .. }
@@ -2644,12 +2651,32 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_trashed_item_sends_its_request_and_says_it_is_gone() {
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let deleted = Response::VaultWritten(VaultWritten {
+            item: "Mail".into(),
+            item_id: "item-1".into(),
+            sync_problem: None,
+            deleted_for_good: true,
+        });
+        let delete = Command::VaultTrashDelete { item: "Mail".into() };
+
+        let (sent, _, result) = write_typing(&delete, &[], &[unlocked, deleted]);
+
+        let request = "{\"version\":1,\"request\":\"vault-delete\",\"item\":\"Mail\"}\n";
+        assert!(sent.ends_with(request), "(request): expected vault-delete | received: {sent}");
+        let printed = result.unwrap();
+        assert!(printed.contains("Deleted Mail"), "(output): received: {printed}");
+    }
+
+    #[test]
     fn emptying_the_trash_sends_its_request_and_says_what_went_for_good() {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
         let emptied = |sync_problem: Option<&str>| {
             Response::VaultTrashEmptied(chaveiro_proto::VaultTrashEmptied {
                 items: 3,
                 folders: 1,
+                left: 0,
                 sync_problem: sync_problem.map(str::to_owned),
             })
         };

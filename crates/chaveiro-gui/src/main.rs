@@ -354,6 +354,7 @@ fn connect_login_actions(actions: &Actions<'_>) {
         act(|model| model.move_selected_to(to.as_str()));
     });
     actions.on_restore_item(|| act(AppModel::restore_selected));
+    actions.on_delete_item(|| act(AppModel::delete_selected));
     actions.on_show_trash(|shown| act(|model| model.show_trash(shown)));
     actions.on_withdraw_write(|| act(AppModel::withdraw_write));
     actions.on_folders_open(|open| {
@@ -1337,6 +1338,8 @@ impl Shell {
         }
         app.set_trash_deletes_for_good(writes.deletes_for_good);
         app.set_can_restore(writes.can_restore);
+        app.set_delete_offered(writes.delete_offered);
+        app.set_can_delete(writes.can_delete);
         app.set_trash_shown(vault.trash_shown);
         app.set_trash_offered(vault.trash_offered);
         app.set_write_blocked(writes.blocked.as_str().into());

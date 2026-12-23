@@ -2846,7 +2846,14 @@ What it does not cover:
   nothing is overwritten. Each write starts from the item as the server sent it, so a key
   chaveiro does not know survives. Delete moves the item to the trash
   (`PUT /api/ciphers/{id}/delete`), and restore brings it back
-  (`PUT /api/ciphers/{id}/restore`); chaveiro never deletes an item for good. It refuses
+  (`PUT /api/ciphers/{id}/restore`). `chaveiro vault trash delete <item>` and `vault trash
+  empty` delete trashed personal items for good (`DELETE /api/ciphers`, 500 at a time).
+  Nothing brings them back, so the dialog says so and starts on Deny, and the master
+  password is asked for an item with the re-prompt on. The vault is synced after the
+  approval, and nothing is sent for an item that is no longer in the trash then: one
+  another client restored while the dialog was open stays. A restore that lands between
+  that sync and the delete is not seen, as the server takes no revision for a delete. An
+  organization's items are never deleted from here. It refuses
   to edit anything but personal logins, secure notes, cards and identities, and to
   create, trash or restore anything but those and personal SSH key items. A trashed SSH
   key stops being served at once: when the sync after the trash fails, the agent keeps

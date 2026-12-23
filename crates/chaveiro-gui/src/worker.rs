@@ -266,6 +266,11 @@ pub enum ItemWrite {
         /// The item's full id.
         item_id: String,
     },
+    /// Deletes the trashed item of this id for good.
+    Delete {
+        /// The item's full id.
+        item_id: String,
+    },
     /// Moves the item of this id to the vault `to`, as a new item there: the agent reads
     /// and writes its secrets, and the window sees none of them.
     MoveTo {
@@ -435,6 +440,7 @@ impl ItemWrite {
             }
             Self::Trash { item_id } => Request::VaultTrash { item: item_id.clone() },
             Self::Restore { item_id } => Request::VaultRestore { item: item_id.clone() },
+            Self::Delete { item_id } => Request::VaultDelete { item: item_id.clone() },
             Self::MoveTo { item_id, to } => Request::VaultMove {
                 item: item_id.clone(),
                 to: to.clone(),
@@ -459,6 +465,7 @@ impl ItemWrite {
             | Self::EditTyped { item_id, .. }
             | Self::Trash { item_id }
             | Self::Restore { item_id }
+            | Self::Delete { item_id }
             | Self::MoveTo { item_id, .. }
             | Self::MergeInto { item_id, .. } => Some(item_id),
         }

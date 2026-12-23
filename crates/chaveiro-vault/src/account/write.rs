@@ -177,7 +177,17 @@ pub enum VaultWrite<'a> {
         /// The item.
         id: &'a str,
     },
+    /// Delete the items `ids`, already in the trash, for good: `DELETE /api/ciphers`, which
+    /// both servers take with up to [`MAX_DELETED_AT_ONCE`] ids. Only items
+    /// [`check_restorable`] takes: a personal item of a type this client writes.
+    Delete {
+        /// The items.
+        ids: &'a [String],
+    },
 }
+
+/// The most items one [`VaultWrite::Delete`] names, the official server's limit.
+pub const MAX_DELETED_AT_ONCE: usize = 500;
 
 /// One item of a [`VaultWrite::Import`].
 #[derive(Debug, Clone, Copy)]
@@ -562,6 +572,32 @@ where
     }
 }
 
+/// The request that deletes `ids` for good, each checked to be a personal item in the trash.
+fn prepare_delete(vault: &Vault, ids: &[String]) -> Result<PreparedWrite, AccountError> {
+    let Some(first) = ids.first().filter(|_| ids.len() <= MAX_DELETED_AT_ONCE) else {
+        return Err(refused(
+            format!("from 1 to {MAX_DELETED_AT_ONCE} items to delete"),
+            ids.len().to_string(),
+        ));
+    };
+    for id in ids {
+        let (_, wire) = writable_item(vault, id, TRASHABLE, Trashed::Yes, SharedChange::Restore)?;
+        // Whatever this member may restore: nobody of an organization gets the item back.
+        if let Some(organization) = &wire.organization_id {
+            return Err(refused(
+                "a personal item",
+                format!("an item of organization {organization}"),
+            ));
+        }
+    }
+    Ok(PreparedWrite {
+        method: Method::Delete,
+        path: "/api/ciphers".into(),
+        body: to_body(&Map::from_iter([("ids".to_owned(), json!(ids))]))?,
+        item_id: Some(first.clone()),
+    })
+}
+
 /// A [`AccountError::WriteRefused`].
 fn refused(expected: impl Into<String>, received: impl Into<String>) -> AccountError {
     AccountError::WriteRefused { expected: expected.into(), received: received.into() }
@@ -673,6 +709,7 @@ fn prepare(
                 item_id: Some(id.to_owned()),
             })
         }
+        VaultWrite::Delete { ids } => prepare_delete(vault, ids),
         VaultWrite::Restore { id } => {
             writable_item(vault, id, TRASHABLE, Trashed::Yes, SharedChange::Restore)?;
             // Both servers take PUT with no body, and answer with the item.

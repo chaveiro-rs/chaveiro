@@ -351,6 +351,9 @@ export global App {
     // The trash button deletes for good: the vault has no trash to move the item to.
     in property <bool> trash-deletes-for-good;
     in property <bool> can-restore;
+    // In the trash of a server account: delete the selected item for good.
+    in property <bool> delete-offered;
+    in property <bool> can-delete;
     // Why the selected item, or anything, cannot be changed here; empty when it can.
     in property <string> write-blocked;
     // A write waits for the agent's dialog, and what to do meanwhile.
@@ -659,6 +662,7 @@ export global Actions {
     callback edit-item();
     callback trash-item();
     callback restore-item();
+    callback delete-item();
     // Moves the selected item to the vault of this name.
     callback move-item(string);
     callback withdraw-write();

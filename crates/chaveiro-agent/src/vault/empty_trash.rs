@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Emptying the recycle bin of a KeePass database over the control channel:
-//! `vault-trash-empty`.
+//! Emptying the trash over the control channel: `vault-trash-empty`.
 //!
-//! It deletes every item and folder in the bin for good, so it is the write that asks the
+//! In a KeePass database it deletes every item and folder in the recycle bin for good, so it is the write that asks the
 //! most plainly: the dialog counts what goes, starts on the answer that keeps it, and says
 //! that nothing restores it. The file records a deleted object for each, as KeePassXC does,
 //! so that another program syncing the file does not bring them back; the editor makes the
 //! change, and the save refuses when another program changed what the bin holds since the
 //! file was read (the rule of the module `keepass::write`).
 //!
-//! What can be refused without the user is refused before the dialog: a vault that is not a
-//! KeePass database, that is not unlocked, or whose bin is empty. Every request that gets
-//! past those is one audit record naming the database. Never a value: the bin's items are
-//! counted, not named.
+//! An account on a server loses its own trashed items, and keeps those of an
+//! organization, which the answer counts. The vault is synced before each request to the
+//! server, and nothing is sent for an item that another client has restored meanwhile.
 //!
-//! An account on a server keeps no way to delete for good from here: its client has no
-//! permanent delete, so the request says so rather than empty the trash another way.
+//! What can be refused without the user is refused before the dialog: a vault that is not
+//! unlocked, or whose bin holds nothing to delete. Every request that gets past those is one
+//! audit record naming the vault. Never a value: the bin's items are counted, not named.
 
 use std::collections::BTreeSet;
 
 use chaveiro_core::audit::WritePurpose;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, VaultTrashEmptied};
+use chaveiro_vault::account::MAX_DELETED_AT_ONCE;
 
 use super::commands::open_vault;
 use super::items::Refusal;
 use super::write::{
-    Recheck, SeenDeletion, Target, WriteRecords, approve_about, check_keepass, check_unlocked,
-    write_approved,
+    Recheck, SeenDeletion, Target, WriteRecords, approve_about, check_still_trashed,
+    check_unlocked, write_approved,
 };
-use super::{Deletion, PlannedWrite, TRASH_EMPTYING};
+use super::{Deletion, PlannedWrite, VaultItem};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -51,8 +51,10 @@ pub(crate) fn empty(
     };
     let records = WriteRecords { state, caller };
     let refuse = |refusal: Refusal| records.refused(&target, refusal);
-    check_keepass(vault, OPERATION, &TRASH_EMPTYING).map_err(refuse)?;
     check_unlocked(vault).map_err(refuse)?;
+    if vault.kind != chaveiro_proto::VaultKind::Keepass {
+        return empty_account(state, caller, vault, target);
+    }
     let shown = bin_contents(vault).map_err(refuse)?;
     let (items, folders) = (shown.items.len(), shown.folders.len());
     // Ids stay when another program changes what an item holds: the content is compared too.
@@ -100,8 +102,83 @@ pub(crate) fn empty(
     Ok(VaultTrashEmptied {
         items: count(items),
         folders: count(folders),
+        left: 0,
         sync_problem: written.sync_problem,
     })
+}
+
+/// [`empty`] for an account on a server, unlocked.
+fn empty_account(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    vault: &OpenVault,
+    mut target: Target,
+) -> Result<VaultTrashEmptied, ControlError> {
+    let records = WriteRecords { state, caller };
+    let trashed = vault.service.trashed_items().map_err(|error| {
+        records.refused(&target, Refusal::new("unavailable", format!("({OPERATION}): {error}")))
+    })?;
+    let (deleted, left): (Vec<VaultItem>, Vec<VaultItem>) = trashed
+        .into_iter()
+        .partition(|item| item.organization_id.is_none() && item.restore_refusal.is_none());
+    if deleted.is_empty() {
+        let received = if left.is_empty() {
+            "it is empty".to_owned()
+        } else {
+            format!(
+                "{} item(s) that cannot be deleted from here, such as an organization's",
+                left.len()
+            )
+        };
+        let refusal = Refusal::new(
+            "nothing-to-empty",
+            format!(
+                "({OPERATION}): expected something in the trash to delete | received: {received}"
+            ),
+        );
+        return Err(records.refused(&target, refusal));
+    }
+    // As for one item: what asks for the master password again keeps asking.
+    target.reprompt = deleted.iter().any(|item| item.reprompt);
+    let ids: Vec<String> = deleted.into_iter().map(|item| item.id).collect();
+    let action = prompt::Action::EmptyTrash { items: count(ids.len()), folders: 0 };
+    let approval = approve_about(
+        state,
+        vault,
+        caller,
+        OPERATION,
+        action,
+        crate::vault::database_subject(&vault.source),
+        &target,
+    )?;
+
+    let mut done = 0;
+    let mut sync_problem = None;
+    for chunk in ids.chunks(MAX_DELETED_AT_ONCE) {
+        let unchanged = || check_still_trashed(vault, OPERATION, chunk);
+        let written = write_approved(
+            vault,
+            &PlannedWrite::Delete { ids: chunk },
+            Recheck::Unchanged(&unchanged),
+        );
+        let written = records.settled(vault, OPERATION, &target, approval, written).map_err(
+            |mut error| {
+                if done > 0 {
+                    let message = &error.message;
+                    error.message = format!(
+                        "{message}; {done} of {} item(s) were deleted before that",
+                        ids.len()
+                    );
+                }
+                error
+            },
+        )?;
+        done += chunk.len();
+        sync_problem = written.sync_problem;
+    }
+    state.rebuild_keys();
+    records.allowed(&target, approval);
+    Ok(VaultTrashEmptied { items: count(done), folders: 0, left: count(left.len()), sync_problem })
 }
 
 /// What the recycle bin holds: the ids of its items and of its folders, those in its
