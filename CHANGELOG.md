@@ -314,6 +314,7 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **vault:** Carry the password history through import and export (#589)
 - **vault:** Search notes and text fields when asked (#579)
 - **vault:** Create items in an organization's collections (#599)
+- **window:** Type a login into the program that was in front (#600)
 
 ### Fixed
 
@@ -563,6 +564,7 @@ history by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **gui:** Open and read the list of problems from the keyboard (#593)
 - **gui:** Reach the sidebar, the dividers and an off toggle by keyboard (#596)
 - **vault:** Keep a quick unlock enrolment across a sync (#602)
+- **gui:** Keep the global shortcut answering through a replacement (#605)
 
 ### Performance
 
