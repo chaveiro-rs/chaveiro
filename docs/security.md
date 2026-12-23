@@ -1308,6 +1308,9 @@ cannot sign. But the provider keeps a PIN once it has it for the life of the pro
 gave it, so a program that reads the PIN you typed, or runs inside the agent, signs
 without being asked again. The PIN is typed in the agent's dialog; it never goes through
 the control channel or the command line, and the agent keeps no copy after handing it on.
+A new PIN has at least 6 characters; a key made with a shorter one keeps it. With the usual
+32 tries and one more every 10 minutes, trying all 4-digit PINs takes about 70 days and all
+6-digit ones about 19 years, and the TPM's owner may have set other numbers.
 
 **The PIN and the TPM's lockout.** Every wrong PIN counts toward the TPM's own
 dictionary-attack lockout, which is shared with everything else the TPM guards on the
