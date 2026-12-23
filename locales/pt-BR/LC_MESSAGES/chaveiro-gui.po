@@ -1978,6 +1978,12 @@ msgstr "{algorithm} · TPM"
 msgid "{algorithm} · Secure Enclave"
 msgstr "{algorithm} · Secure Enclave"
 
+msgid "{policy} · signing sessions up to {duration}"
+msgstr "{policy} · sessões de assinatura de até {duration}"
+
+msgid "{program} signs without asking for {time} more"
+msgstr "{program} assina sem perguntar por mais {time}"
+
 msgid "{policy} · locks on {events}"
 msgstr "{policy} · bloqueia em {events}"
 
