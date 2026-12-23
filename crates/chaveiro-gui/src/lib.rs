@@ -62,6 +62,7 @@ pub mod fixture;
 pub mod folder_draft;
 pub mod folder_panel;
 mod form_shell;
+pub mod global_shortcut;
 #[path = "../../../shared/window-and-cli/history_field.rs"]
 mod history_field;
 pub mod history_panel;

@@ -60,6 +60,24 @@ so the first `chaveiro gui` shows it at once; without a tray that window ends by
 beside the agent's would say nothing new. `chaveiro-gui --tray` gives it one, to try the
 tray on a fixture.
 
+### A shortcut from any program
+
+`shortcut = "Ctrl+Alt+K"` under [`[window]`](configuration.md#window), or **Global shortcut**
+on the [Settings page](#settings), is off until you set it. Pressed in any program, it brings
+the window forward with the keyboard in the vault's search. A form left open stays as it is.
+
+The window takes the shortcut, not the agent: it is what the shortcut shows, it can say on
+its Settings page why it could not have it, and the process that holds your keys then has no
+connection to the display server. So it works while the window the agent started runs, hidden
+in the tray included. With `start_in_tray = true` that is from login on.
+
+- **Windows** and **X11**: a system hot key. One another program holds is reported under the
+  field, and asked for again as the window checks on the agent.
+- **Wayland**: the desktop's global shortcuts portal. The desktop may ask you about it and
+  may let you pick other keys. A desktop without the portal is reported under the field.
+  Bringing a window forward is up to the compositor, which may only mark it instead.
+- **macOS**: a system hot key; no Accessibility permission.
+
 ## What it shows
 
 A sidebar holds the three sections and, at its foot, how things are: whether the agent runs,

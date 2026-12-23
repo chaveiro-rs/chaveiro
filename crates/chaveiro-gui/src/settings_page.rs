@@ -222,12 +222,16 @@ pub struct SettingsPage {
     /// The way this system unlocks a vault without the master password: it decides which of
     /// the quick unlock rows are offered.
     mechanism: Mechanism,
+    /// Why the window could not take `window.shortcut`; `None` while it holds it or there
+    /// is none.
+    shortcut_problem: Option<String>,
 }
 
 impl Default for SettingsPage {
     fn default() -> Self {
         Self {
             mechanism: Mechanism::of_this_system(),
+            shortcut_problem: None,
             loaded: None,
             draft: BTreeMap::new(),
             phase: Phase::Idle,
@@ -251,6 +255,11 @@ impl SettingsPage {
     /// The agent's configuration changed: the page reads it again when it is next shown.
     pub fn mark_stale(&mut self) {
         self.changes_heard += 1;
+    }
+
+    /// Why the window could not take the shortcut in effect, shown under its field.
+    pub fn set_shortcut_problem(&mut self, problem: Option<String>) {
+        self.shortcut_problem = problem;
     }
 
     /// A read is on its way.
@@ -502,7 +511,7 @@ impl SettingsPage {
     /// the window sends back names the row it showed.
     fn rows(&self, status: Option<&DaemonStatus>) -> Vec<Row> {
         let Some(loaded) = &self.loaded else { return Vec::new() };
-        let mut rows = general_rows(loaded);
+        let mut rows = general_rows(loaded, self.shortcut_problem.as_deref());
         let several = loaded.vaults.len() > 1;
         for vault in &loaded.vaults {
             rows.extend(vault_rows(loaded, vault, several, self.mechanism));
@@ -522,7 +531,7 @@ fn response_name(response: &Response) -> String {
 }
 
 /// The rows of `[agent]` and `[window]`.
-fn general_rows(loaded: &ConfigSettings) -> Vec<Row> {
+fn general_rows(loaded: &ConfigSettings, shortcut_problem: Option<&str>) -> Vec<Row> {
     let text = |label: &str, note: &str, setting: &str| {
         Row::bound(
             SettingRowKind::Text,
@@ -541,7 +550,7 @@ fn general_rows(loaded: &ConfigSettings) -> Vec<Row> {
     };
     let prompter =
         loaded.agent.prompter.clone().unwrap_or_else(|| tr!("The bundled dialog").to_owned());
-    vec![
+    let mut rows = vec![
         Row::heading(tr!("General").to_owned()),
         Row::bound(
             SettingRowKind::Choice,
@@ -585,6 +594,12 @@ fn general_rows(loaded: &ConfigSettings) -> Vec<Row> {
             tr!("The agent starts its window hidden in the tray. Read when the agent starts."),
             "window.start_in_tray",
         ),
+        text(
+            tr!("Global shortcut"),
+            tr!("Opens the window on its search while the window runs, the tray included. Such \
+                 as Ctrl+Alt+K; empty is off."),
+            "window.shortcut",
+        ),
         Row::fact(
             tr!("Start at login").to_owned(),
             "chaveiro autostart enable".to_owned(),
@@ -598,7 +613,17 @@ fn general_rows(loaded: &ConfigSettings) -> Vec<Row> {
                  questions is approved on its own.")
             .to_owned(),
         ),
-    ]
+    ];
+    if let Some(problem) = shortcut_problem {
+        let at = rows
+            .iter()
+            .position(|row| row.binding.setting() == Some("window.shortcut"))
+            .map_or(rows.len(), |field| field + 1);
+        let mut row = Row::fact(tr!("The shortcut").to_owned(), problem.to_owned(), String::new());
+        row.caution = true;
+        rows.insert(at, row);
+    }
+    rows
 }
 
 /// The rows of one vault. Its table names its settings: `vault.lock_after` or
@@ -858,6 +883,10 @@ fn values_of(settings: &ConfigSettings) -> BTreeMap<String, Value> {
         ("agent.allow_screen_capture".to_owned(), Value::Flag(settings.agent.allow_screen_capture)),
         ("window.tray".to_owned(), Value::Flag(settings.window.tray)),
         ("window.start_in_tray".to_owned(), Value::Flag(settings.window.start_in_tray)),
+        (
+            "window.shortcut".to_owned(),
+            text(settings.window.shortcut.as_deref().unwrap_or_default()),
+        ),
     ]);
     if let Some(update) = &settings.update {
         values.extend([
@@ -896,7 +925,8 @@ fn values_of(settings: &ConfigSettings) -> BTreeMap<String, Value> {
 fn wire_value(setting: &str, value: &Value) -> Option<SettingValue> {
     match value {
         Value::Text(text)
-            if matches!(setting, "agent.language" | "update.channel") && text.is_empty() =>
+            if matches!(setting, "agent.language" | "update.channel" | "window.shortcut")
+                && text.trim().is_empty() =>
         {
             None
         }
