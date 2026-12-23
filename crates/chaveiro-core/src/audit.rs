@@ -266,6 +266,8 @@ pub enum WritePurpose<'a> {
     DeleteHistory,
     /// An item moved to another vault, with where to and what came of it: `"home": started`.
     Move(&'a str),
+    /// The items of a file created in the vault; the record names the file.
+    Import,
 }
 
 impl<'a> WritePurpose<'a> {
@@ -293,6 +295,7 @@ impl<'a> WritePurpose<'a> {
             "restore history" => Self::RestoreHistory,
             "delete history version" => Self::DeleteHistoryVersion,
             "delete history" => Self::DeleteHistory,
+            "import" => Self::Import,
             _ => {
                 if let Some(fingerprint) = purpose.strip_prefix("create ssh-key ") {
                     Self::CreateSshKey(Some(fingerprint))
@@ -338,6 +341,7 @@ impl fmt::Display for WritePurpose<'_> {
             Self::RestoreHistory => "restore history",
             Self::DeleteHistoryVersion => "delete history version",
             Self::DeleteHistory => "delete history",
+            Self::Import => "import",
             Self::Move(to) => return write!(f, "move to {to}"),
         };
         f.write_str(words)
@@ -463,6 +467,7 @@ mod tests {
             (WritePurpose::RestoreHistory, "restore history"),
             (WritePurpose::DeleteHistoryVersion, "delete history version"),
             (WritePurpose::DeleteHistory, "delete history"),
+            (WritePurpose::Import, "import"),
             (WritePurpose::Move(r#""home": started"#), r#"move to "home": started"#),
         ] {
             assert_eq!(purpose.to_string(), words, "({purpose:?}): expected the log's words");

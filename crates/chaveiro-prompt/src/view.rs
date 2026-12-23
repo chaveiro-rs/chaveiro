@@ -15,10 +15,10 @@ use chaveiro_core::timestamp::local_time_words;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::local_time::{SystemUtcOffsets, UtcOffsets};
 use chaveiro_prompt_proto::{
-    Action, Ask, CodeSource, EnclaveAccess, FieldBecomes, FieldKindChange, ItemKind, ItemPart,
-    KeyPolicyChanges, KeySource, LeftBehind, LoginCertificate, LoginChange, Origin, PolicyChange,
-    PolicySetting, Process, PromptRequest, QuickUnlockMode, Rejection, Subject,
-    UnapprovedVaultSource,
+    Action, Ask, CodeSource, EnclaveAccess, FieldBecomes, FieldKindChange, ImportCounts,
+    ImportLeft, ImportLoss, ItemKind, ItemPart, KeyPolicyChanges, KeySource, LeftBehind,
+    LoginCertificate, LoginChange, Origin, PolicyChange, PolicySetting, Process, PromptRequest,
+    QuickUnlockMode, Rejection, Subject, UnapprovedVaultSource,
 };
 
 /// The picture next to the headline.
@@ -585,6 +585,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         | Action::DeleteFolder { .. }
         | Action::RestoreFolder { .. } => folder_facts(&request.action, &request.subject),
         Action::EmptyTrash { items, folders } => empty_trash_facts(*items, *folders),
+        Action::ImportItems { file, counts, left_out } => import_facts(file, counts, left_out),
         Action::RestoreHistory { number, saved, fields } => {
             let mut lines = vec![history_version_fact(*number, saved.as_deref())];
             if !fields.is_empty() {
@@ -753,6 +754,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::ChangeMasterKey { .. } => tr!("Change key"),
             Action::MoveItem { into: Some(_), .. } => tr!("Merge"),
             Action::MoveItem { .. } | Action::MoveFolder { .. } => tr!("Move"),
+            Action::OpenImport => tr!("Open"),
+            Action::ImportItems { .. } => tr!("Import"),
         },
         decline_label: decline_label(&request.action),
         offers_hello: unlock_check_mode(request).is_some(),
@@ -857,6 +860,13 @@ fn burst_starts_hello(request: &PromptRequest) -> bool {
 
 fn headline(action: &Action, subject: &Subject) -> String {
     match action {
+        Action::OpenImport => tr!("Open the protected export file?").into(),
+        Action::ImportItems { counts, .. } => trn!(
+            "Import {count} item into the vault?",
+            "Import {count} items into the vault?",
+            u64::from(counts.items()),
+            count = counts.items()
+        ),
         Action::SshLogin { user, host: Some(host), .. } => {
             tr!("Log in to {host} as {user}?", host = host, user = user)
         }
@@ -1124,6 +1134,58 @@ fn empty_trash_facts(items: u32, folders: u32) -> Vec<Fact> {
         Fact { label: tr!("Items deleted"), value: items.to_string(), caution: true },
         Fact { label: tr!("Folders deleted"), value: folders.to_string(), caution: true },
     ]
+}
+
+/// The lines of an import: the file, what is created, and what the vault does not get.
+fn import_facts(file: &str, counts: &ImportCounts, left_out: &[ImportLeft]) -> Vec<Fact> {
+    let line = |label: &'static str, value: String, caution| Fact { label, value, caution };
+    let mut facts = vec![line(tr!("File"), file.to_owned(), false)];
+    let created = [
+        (tr!("Logins"), counts.logins, false),
+        (tr!("Secure notes"), counts.notes, false),
+        (tr!("Cards"), counts.cards, false),
+        (tr!("Identities"), counts.identities, false),
+        // The agent serves a new key to every program that asks it.
+        (tr!("SSH keys"), counts.ssh_keys, true),
+        (tr!("New folders"), counts.new_folders, false),
+        (tr!("Already there, left out"), counts.duplicates, false),
+    ];
+    facts.extend(
+        created
+            .into_iter()
+            .filter(|(_, count, _)| *count > 0)
+            .map(|(label, count, caution)| line(label, count.to_string(), caution)),
+    );
+    facts.extend(left_out.iter().map(|left| {
+        line(
+            tr!("Not carried"),
+            tr!("{what} ({count})", what = import_loss_words(left.what), count = left.count),
+            true,
+        )
+    }));
+    facts
+}
+
+/// What an import does not carry, in words.
+fn import_loss_words(what: ImportLoss) -> &'static str {
+    match what {
+        ImportLoss::Attachments => tr!("attachments"),
+        ImportLoss::Passkeys => tr!("passkeys"),
+        ImportLoss::PasswordHistory => tr!("password history"),
+        ImportLoss::Reprompt => tr!("the master password re-prompt"),
+        ImportLoss::LinkedField => tr!("linked custom fields"),
+        ImportLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
+        ImportLoss::Favorite => tr!("the favorite mark"),
+        ImportLoss::UriMatch => tr!("URI match types"),
+        ImportLoss::Organization => tr!("organization ownership"),
+        ImportLoss::Trashed => tr!("items in the trash"),
+        ImportLoss::UnsupportedType => tr!("items of an unsupported type"),
+        ImportLoss::Column => tr!("CSV columns"),
+        ImportLoss::FieldReference => tr!("items holding a field reference"),
+        ImportLoss::Refused => tr!("items the vault does not take"),
+        ImportLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
+        ImportLoss::Other => tr!("something a newer agent names"),
+    }
 }
 
 /// The lines of a folder write: the folder, then what is done to it or what it holds.
@@ -2563,6 +2625,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
                 Subject::Configuration { .. },
                 Action::ReloadConfiguration { passphrase_of: Some(name), .. },
             ) => tr!("Passphrase for {name}", name = name),
+            (_, Action::OpenImport) => tr!("Password of the export file").to_owned(),
             _ => tr!("Passphrase").to_owned(),
         }),
         Ask::NewPassword => Some(tr!("New master password").to_owned()),
@@ -2608,7 +2671,9 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             Subject::Database { .. }
                 if matches!(
                     request.action,
-                    Action::EmptyTrash { .. } | Action::ChangeDatabaseSettings { .. }
+                    Action::EmptyTrash { .. }
+                        | Action::ChangeDatabaseSettings { .. }
+                        | Action::ImportItems { .. }
                 ) =>
             {
                 tr!("Master password").to_owned()
@@ -6968,6 +7033,37 @@ mod tests {
         assert!(
             hint.contains("Enter para") && hint.contains("Esc para negar"),
             "(pt-BR keys hint): expected the verbs of the buttons after para | received: {hint:?}"
+        );
+    }
+
+    #[test]
+    fn an_import_counts_each_kind_and_marks_ssh_keys_and_what_is_not_carried() {
+        let mut request = login_request();
+        request.ask = Ask::Confirm;
+        request.action = Action::ImportItems {
+            file: "/home/ana/export.json".into(),
+            counts: ImportCounts { logins: 2, ssh_keys: 1, ..ImportCounts::default() },
+            left_out: vec![ImportLeft { what: ImportLoss::Attachments, count: 4 }],
+        };
+
+        let view = describe(&request);
+
+        assert_eq!(view.headline, "Import 3 items into the vault?");
+        assert_eq!(view.approve_label, "Import");
+        let facts: Vec<_> = view
+            .facts
+            .iter()
+            .take_while(|fact| fact.label != "From")
+            .map(|fact| (fact.label, fact.value.as_str(), fact.caution))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("File", "/home/ana/export.json", false),
+                ("Logins", "2", false),
+                ("SSH keys", "1", true),
+                ("Not carried", "attachments (4)", true),
+            ]
         );
     }
 }

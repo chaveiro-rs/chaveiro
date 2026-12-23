@@ -1140,3 +1140,62 @@ fn a_write_with_a_lost_answer_and_no_sync_says_it_may_have_been_saved() {
         harness.server.assert_done();
     }
 }
+
+#[test]
+fn an_import_is_one_request_with_every_item_encrypted_and_each_folder_once() {
+    let harness = Harness::new("write-import");
+    let mut account = logged_in_with(&harness, &[]);
+    harness.server.expect(Method::Post, "/api/ciphers/import", 200, "").expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync_with(&harness.remote(), &[]),
+    );
+    let login = sample_login();
+    let note = crate::model::note::tests::sample_note();
+    let items = [
+        ImportCipher {
+            write: VaultWrite::CreateLogin(&login),
+            folder: Some("Imported secrets"),
+            reprompt: true,
+        },
+        ImportCipher {
+            write: VaultWrite::CreateNote(&note),
+            folder: Some("Imported secrets"),
+            reprompt: false,
+        },
+    ];
+
+    account.write(VaultWrite::Import { items: &items }).unwrap();
+
+    let request = harness.server.requests()[3].clone();
+    assert_no_plaintext(&request.body, &["Imported secrets", "network passphrase", "pin-90817"]);
+    let body = request.json();
+    assert_eq!(body["folders"].as_array().map(Vec::len), Some(1), "(folders): {body}");
+    assert_eq!(
+        body["folderRelationships"],
+        json!([{"key": 0, "value": 0}, {"key": 1, "value": 0}])
+    );
+    assert_eq!(body["ciphers"][0]["reprompt"], 1);
+    assert_eq!(
+        (&body["ciphers"][1]["reprompt"], &body["ciphers"][1]["type"]),
+        (&json!(0), &json!(2))
+    );
+    let user_key = harness.remote().user_key.duplicate();
+    assert_eq!(text(&user_key, &body["folders"][0]["name"]), "Imported secrets");
+    let item_key =
+        crate::crypto::cipher::item_key(&user_key, body["ciphers"][1]["key"].as_str()).unwrap();
+    assert_eq!(text(&item_key, &body["ciphers"][1]["notes"]), "network passphrase lives here");
+}
+
+#[test]
+fn an_import_of_nothing_is_refused_before_anything_is_sent() {
+    let harness = Harness::new("write-import-nothing");
+    let mut account = logged_in_with(&harness, &[]);
+    let before = harness.server.requests().len();
+
+    let error = account.write(VaultWrite::Import { items: &[] }).unwrap_err();
+
+    assert!(error.to_string().contains("items to import"), "{error}");
+    assert_eq!(harness.server.requests().len(), before);
+}

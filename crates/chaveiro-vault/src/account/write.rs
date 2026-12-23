@@ -53,6 +53,7 @@
 //! keyless item a key on edit: doing so also means re-wrapping the item's attachment keys
 //! under the new key, which this client does not handle.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -155,6 +156,14 @@ pub enum VaultWrite<'a> {
         /// Its new name, notes, custom fields and folder.
         item: &'a NoteItem,
     },
+    /// Create many personal items at once, with the folders they go in: `POST
+    /// /api/ciphers/import`, the route the official clients' importer uses. The official
+    /// server takes the whole request or none of it. Vaultwarden checks the request first
+    /// and then stores item by item.
+    Import {
+        /// The items, each a create.
+        items: &'a [ImportCipher<'a>],
+    },
     /// Move item `id` to the trash, as the official clients' Delete does; the web vault
     /// can restore it. Only the item types this client writes go: see [`check_trashable`].
     Trash {
@@ -169,6 +178,21 @@ pub enum VaultWrite<'a> {
         id: &'a str,
     },
 }
+
+/// One item of a [`VaultWrite::Import`].
+#[derive(Debug, Clone, Copy)]
+pub struct ImportCipher<'a> {
+    /// The create of the item, with no folder: `folder` names it.
+    pub write: VaultWrite<'a>,
+    /// The folder it goes in, by name: one the vault has, or one the import makes.
+    pub folder: Option<&'a str>,
+    /// Whether the item asks for the master password again before it shows a secret.
+    pub reprompt: bool,
+}
+
+/// The largest request body an import may take. Vaultwarden takes 20 MiB of JSON by
+/// default.
+pub const MAX_IMPORT_BODY: usize = 20 * 1024 * 1024;
 
 /// What a write did.
 #[derive(Debug)]
@@ -535,30 +559,20 @@ fn prepare(
 ) -> Result<PreparedWrite, AccountError> {
     check_format(vault)?;
     match write {
-        VaultWrite::CreateLogin(item) => {
-            prepare_create_content(vault, user_id, Content::Login(item), rng)
+        VaultWrite::CreateLogin(_)
+        | VaultWrite::CreateNote(_)
+        | VaultWrite::CreateCard(_)
+        | VaultWrite::CreateIdentity(_)
+        | VaultWrite::CreateSshKey(_) => {
+            let body = create_body(vault, user_id, write, rng)?;
+            Ok(PreparedWrite {
+                method: Method::Post,
+                path: "/api/ciphers".into(),
+                body: to_body(&body)?,
+                item_id: None,
+            })
         }
-        VaultWrite::CreateNote(item) => {
-            prepare_create_content(vault, user_id, Content::Note(item), rng)
-        }
-        VaultWrite::CreateCard(item) => {
-            prepare_create_content(vault, user_id, Content::Card(item), rng)
-        }
-        VaultWrite::CreateIdentity(item) => {
-            prepare_create_content(vault, user_id, Content::Identity(item), rng)
-        }
-        VaultWrite::CreateSshKey(item) => {
-            check_content(vault, &item.name, item.folder_id.as_deref())?;
-            check_ssh_key_item(item).map_err(|reason| {
-                refused("an SSH key item as the official clients store one", reason)
-            })?;
-            let new = NewItem {
-                item_type: ItemType::SshKey,
-                folder_id: item.folder_id.as_deref(),
-                favorite: item.favorite,
-            };
-            prepare_create(vault, user_id, &new, rng, |key, rng| encrypt_ssh_key(item, key, rng))
-        }
+        VaultWrite::Import { items } => prepare_import(vault, user_id, items, rng),
         VaultWrite::UpdateLogin { id, item } => {
             prepare_update(vault, user_id, id, Content::Login(item), None, now, rng)
         }
@@ -620,14 +634,125 @@ enum Trashed {
     Yes,
 }
 
-/// The request that creates `new`, whose parts `encrypt` encrypts under a fresh item key.
+/// Refuses a create an import could not send, without encrypting anything: what an import
+/// leaves out before the user is asked.
+///
+/// # Errors
+/// [`AccountError::WriteRefused`] as [`Account::start_write`] refuses it.
+pub fn check_new_item(vault: &Vault, write: VaultWrite<'_>) -> Result<(), AccountError> {
+    check_format(vault)?;
+    let name = match write {
+        VaultWrite::CreateLogin(item) => &item.name,
+        VaultWrite::CreateNote(item) => &item.name,
+        VaultWrite::CreateCard(item) => &item.name,
+        VaultWrite::CreateIdentity(item) => &item.name,
+        VaultWrite::CreateSshKey(item) => {
+            check_ssh_key_item(item).map_err(|reason| {
+                refused("an SSH key item as the official clients store one", reason)
+            })?;
+            &item.name
+        }
+        _ => return Err(refused("a new item", "another write")),
+    };
+    check_content(vault, name, None)
+}
+
+/// The encrypted body that creates the item of `write`, a create.
+fn create_body(
+    vault: &Vault,
+    user_id: &str,
+    write: VaultWrite<'_>,
+    rng: &mut impl rand_core::CryptoRng,
+) -> Result<Map<String, Value>, AccountError> {
+    let content = match write {
+        VaultWrite::CreateLogin(item) => Content::Login(item),
+        VaultWrite::CreateNote(item) => Content::Note(item),
+        VaultWrite::CreateCard(item) => Content::Card(item),
+        VaultWrite::CreateIdentity(item) => Content::Identity(item),
+        VaultWrite::CreateSshKey(item) => {
+            check_content(vault, &item.name, item.folder_id.as_deref())?;
+            check_ssh_key_item(item).map_err(|reason| {
+                refused("an SSH key item as the official clients store one", reason)
+            })?;
+            let new = NewItem {
+                item_type: ItemType::SshKey,
+                folder_id: item.folder_id.as_deref(),
+                favorite: item.favorite,
+            };
+            return prepare_create(vault, user_id, &new, rng, |key, rng| {
+                encrypt_ssh_key(item, key, rng)
+            });
+        }
+        _ => return Err(refused("a new item", "another write")),
+    };
+    prepare_create_content(vault, user_id, content, rng)
+}
+
+/// The request of a [`VaultWrite::Import`]: the ciphers, the folders they go in (those the
+/// vault has by id, so the server makes no second one) and which cipher goes in which.
+fn prepare_import(
+    vault: &Vault,
+    user_id: &str,
+    items: &[ImportCipher<'_>],
+    rng: &mut impl rand_core::CryptoRng,
+) -> Result<PreparedWrite, AccountError> {
+    if items.is_empty() {
+        return Err(refused("items to import", "none"));
+    }
+    let user_key = vault.keys().user_key()?;
+    let mut ciphers = Vec::with_capacity(items.len());
+    let mut folders = Vec::new();
+    let mut placed = HashMap::new();
+    let mut relationships = Vec::new();
+    for (index, entry) in items.iter().enumerate() {
+        let mut body = create_body(vault, user_id, entry.write, rng)?;
+        body.insert("reprompt".into(), json!(u8::from(entry.reprompt)));
+        if let Some(name) = entry.folder {
+            let folder = match placed.get(name) {
+                Some(folder) => *folder,
+                None => {
+                    let mut folder = Map::new();
+                    folder.insert("name".into(), json!(encrypt_field(&user_key, name, rng)?));
+                    if let Some(known) = vault.folders().iter().find(|known| known.name == name) {
+                        folder.insert("id".into(), json!(known.id));
+                    }
+                    folders.push(Value::Object(folder));
+                    placed.insert(name, folders.len() - 1);
+                    folders.len() - 1
+                }
+            };
+            relationships.push(json!({"key": index, "value": folder}));
+        }
+        ciphers.push(Value::Object(body));
+    }
+    let mut request = Map::new();
+    request.insert("ciphers".into(), Value::Array(ciphers));
+    request.insert("folders".into(), Value::Array(folders));
+    request.insert("folderRelationships".into(), Value::Array(relationships));
+    let body = to_body(&request)?;
+    if body.len() > MAX_IMPORT_BODY {
+        return Err(refused(
+            format!("an import of at most {MAX_IMPORT_BODY} bytes once encrypted; split the file"),
+            format!("{} bytes", body.len()),
+        ));
+    }
+    Ok(PreparedWrite {
+        method: Method::Post,
+        path: "/api/ciphers/import".into(),
+        body,
+        // The server answers with nothing: there is no one item to name.
+        item_id: Some(String::new()),
+    })
+}
+
+/// The body that creates `new`, whose parts `encrypt` encrypts under a fresh item key.
 fn prepare_create<R: rand_core::CryptoRng>(
     vault: &Vault,
     user_id: &str,
     new: &NewItem<'_>,
     rng: &mut R,
     encrypt: impl FnOnce(&SymmetricKey, &mut R) -> Result<Map<String, Value>, CryptoError>,
-) -> Result<PreparedWrite, AccountError> {
+) -> Result<Map<String, Value>, AccountError> {
     let item_key = SymmetricKey::generate_aes256_cbc_hmac(rng);
     let wrapped_key = item_key.wrap_with(&vault.keys().user_key()?, rng)?.to_string();
     let mut body = encrypt(&item_key, rng)?;
@@ -636,12 +761,7 @@ fn prepare_create<R: rand_core::CryptoRng>(
     body.insert("reprompt".into(), json!(0));
     body.insert("passwordHistory".into(), Value::Null);
     body.insert("lastKnownRevisionDate".into(), Value::Null);
-    Ok(PreparedWrite {
-        method: Method::Post,
-        path: "/api/ciphers".into(),
-        body: to_body(&body)?,
-        item_id: None,
-    })
+    Ok(body)
 }
 
 /// The content of an item to write, of any type this client edits.
@@ -716,13 +836,13 @@ impl<'a> Content<'a> {
     }
 }
 
-/// The request that creates `content`, after the checks every new item gets.
+/// The body that creates `content`, after the checks every new item gets.
 fn prepare_create_content(
     vault: &Vault,
     user_id: &str,
     content: Content<'_>,
     rng: &mut impl rand_core::CryptoRng,
-) -> Result<PreparedWrite, AccountError> {
+) -> Result<Map<String, Value>, AccountError> {
     let new = content.new_item();
     check_content(vault, content.name(), new.folder_id)?;
     prepare_create(vault, user_id, &new, rng, |key, rng| content.encrypt(key, rng))

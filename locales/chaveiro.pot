@@ -136,6 +136,10 @@ msgid "Move an item to the trash"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Add the items of a Bitwarden JSON export or a CSV file, approved\nonce; --dry-run only shows what it would add. Items the vault has\nalready are left out"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back. With --into, merge it\ninto an item there instead"
 msgstr ""
 
@@ -288,7 +292,7 @@ msgid "Git's credential helper: get hands Git the login that matches the\naddres
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -305,6 +309,22 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "What a merge keeps of a field the two items hold differently: source,\ntarget or both; repeats, one per field (vault move --into)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "What vault import reads: bitwarden-json or csv; by default what\nthe file's extension says"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "The CSV column a field comes from, when its header is not the\nusual one; repeats, one per field (vault import)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Import also the items the vault has already (vault import)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Show what an import would add and write nothing (vault import)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1306,6 +1326,120 @@ msgid "The original is in the trash of {from} ({from_id})."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "The file is protected with a password.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Vault {vault}: an import would add:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "new folders: {folders}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Left out, as the vault has them already ({count}): {names}. --duplicates adds them as well."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Not carried, {what} ({count}): {names}"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Imported {count} item into the vault {vault}.\n"
+msgid_plural "Imported {count} items into the vault {vault}.\n"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
+msgid ", and {more} more"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "logins"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "secure notes"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "cards"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "identities"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "SSH keys"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "attachments"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "passkeys"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
+msgid "password history"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "the master password re-prompt"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "linked custom fields"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "checkbox fields, kept as text"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "the favorite mark"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "URI match types"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "organization ownership"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "items in the trash"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "items of an unsupported type"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "CSV columns"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "items holding a field reference"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "items the vault does not take"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "SSH key settings looser than the default"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "something a newer agent names"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n"
 msgstr ""
 
@@ -2049,6 +2183,26 @@ msgid "Key derivation: {key_derivation}"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
+msgid "File: {file}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "new folders: {count}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "left out as already there: {count}"
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Creates: {parts}."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
+msgid "Not carried: {what} ({count})."
+msgstr ""
+
+#: crates/chaveiro/src/terminal_detail.rs
 msgid "The master password stays."
 msgstr ""
 
@@ -2206,10 +2360,6 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs shared/window-and-cli/history_field.rs
 msgid "password"
-msgstr ""
-
-#: crates/chaveiro/src/terminal_detail.rs
-msgid "password history"
 msgstr ""
 
 #: crates/chaveiro/src/terminal_detail.rs
@@ -2433,7 +2583,15 @@ msgid "Passphrase for SSH key {name} ({algorithm} {fingerprint}): "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
+msgid "Password of the export {path}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
 msgid "Passphrase: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password for {account} on {server}, to import: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
@@ -2514,6 +2672,10 @@ msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs
 msgid "Master password, for the folder {folder}: "
+msgstr ""
+
+#: crates/chaveiro/src/terminal_prompt.rs
+msgid "Master password, to import into {path}: "
 msgstr ""
 
 #: crates/chaveiro/src/terminal_prompt.rs

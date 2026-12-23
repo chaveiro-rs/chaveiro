@@ -2345,6 +2345,9 @@ msgstr "Restaurar {item}"
 msgid "Empty the recycle bin of {item}"
 msgstr "Esvaziar a lixeira de {item}"
 
+msgid "Import {item}"
+msgstr "Importar {item}"
+
 msgid "Create the database {item}"
 msgstr "Criar o banco de dados {item}"
 

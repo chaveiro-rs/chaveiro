@@ -30,9 +30,9 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     CallError, Client, ErrorCode, Request, Response, SecretText, SshKeyMaterial, VaultCard,
     VaultCardChanges, VaultCustomField, VaultFieldKind, VaultFieldSummary, VaultIdentity,
-    VaultIdentityChanges, VaultIdentityFields, VaultItem, VaultItemType, VaultListedCard,
-    VaultListedIdentity, VaultLogin, VaultLoginChanges, VaultLoginMethod, VaultNewSshKey,
-    VaultNote, VaultSshKeyPolicy, VaultState, VaultStatus,
+    VaultIdentityChanges, VaultIdentityFields, VaultImportFormat, VaultItem, VaultItemType,
+    VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges, VaultLoginMethod,
+    VaultNewSshKey, VaultNote, VaultSshKeyPolicy, VaultState, VaultStatus,
 };
 use chaveiro_ssh::agent::{Approver, AskOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
@@ -928,4 +928,54 @@ fn a_wrong_master_password_logs_nobody_in() {
     let audit = sandbox.audit();
     assert!(audit.contains(r#""action":"login""#), "received: {audit}");
     assert!(!audit.contains(r#""outcome":"allowed""#), "received: {audit}");
+}
+
+#[test]
+fn an_imported_file_is_stored_by_the_server_and_not_stored_again() {
+    let Some(url) = seed::server_url() else { return };
+    let seeded = seed::register(&url);
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
+    let sandbox = Sandbox::new(&config);
+    let user = TypesTheMasterPassword(seeded.password.clone());
+    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let mut control = sandbox.control();
+    vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+    let file = sandbox.options.paths.audit_log().with_file_name("import.csv");
+    fs::write(
+        &file,
+        "name,username,password,url,folder\n\
+         Mail,ana,correct horse,https://mail.example.com,Imported\n\
+         Bank,ana,pw-4729,https://bank.example.com,Imported\n",
+    )
+    .unwrap();
+    let request = Request::VaultImport {
+        file: file.to_string_lossy().into_owned(),
+        format: VaultImportFormat::Csv,
+        columns: Vec::new(),
+        duplicates: false,
+        dry_run: false,
+        prompt: false,
+    };
+    let mut import = || match control.call(&request) {
+        Ok(Response::VaultImport(report)) => report,
+        other => panic!("(vault-import): expected a report | received: {other:?}"),
+    };
+
+    let first = import();
+    assert!(first.imported && first.sync_problem.is_none(), "(first import): {first:?}");
+    let second = import();
+
+    assert_eq!((second.imported, second.counts.duplicates), (false, 2), "{second:?}");
+    let mut control = sandbox.control();
+    let Ok(Response::VaultField(password)) = control.call(&Request::VaultGet {
+        item: "Bank".into(),
+        field: "password".into(),
+        prompt: true,
+    }) else {
+        panic!("(Bank password): expected the field");
+    };
+    assert_eq!(password.value.expose(), "pw-4729");
+    let audit = sandbox.audit();
+    assert_no_secret_in_audit(&audit, &["correct horse", "pw-4729", seeded.password.as_str()]);
 }

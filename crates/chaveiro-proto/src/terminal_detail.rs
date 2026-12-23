@@ -297,6 +297,21 @@ pub enum TerminalDetail {
     TypeIfExpected,
     /// Advice after a [`TerminalDetail::SourceUnapproved`].
     TypeIfYouAddedIt,
+    /// The file an import reads.
+    ImportFile {
+        /// Its path.
+        file: String,
+    },
+    /// What an import creates.
+    ImportCreates {
+        /// The counts.
+        counts: chaveiro_prompt_proto::ImportCounts,
+    },
+    /// Something an import does not carry.
+    ImportLeftOut {
+        /// What, and how much of it.
+        left: chaveiro_prompt_proto::ImportLeft,
+    },
     /// A line from a newer daemon; its text is in the same place of
     /// [`TerminalAsk::details`](crate::TerminalAsk::details).
     #[serde(other)]
@@ -306,6 +321,30 @@ pub enum TerminalDetail {
 /// `text` as a quoted literal, escaping what a terminal would act on.
 fn quoted(text: &str) -> String {
     format!("{text:?}")
+}
+
+/// What an import does not carry, in English.
+#[must_use]
+pub(crate) const fn loss_english(what: chaveiro_prompt_proto::ImportLoss) -> &'static str {
+    use chaveiro_prompt_proto::ImportLoss as Loss;
+    match what {
+        Loss::Attachments => "attachments",
+        Loss::Passkeys => "passkeys",
+        Loss::PasswordHistory => "password history",
+        Loss::Reprompt => "the master password re-prompt",
+        Loss::LinkedField => "linked custom fields",
+        Loss::CheckboxAsText => "checkbox fields, kept as text",
+        Loss::Favorite => "the favorite mark",
+        Loss::UriMatch => "URI match types",
+        Loss::Organization => "organization ownership",
+        Loss::Trashed => "items in the trash",
+        Loss::UnsupportedType => "items of an unsupported type",
+        Loss::Column => "CSV columns",
+        Loss::FieldReference => "items holding a field reference",
+        Loss::Refused => "items the vault does not take",
+        Loss::LooserPolicy => "SSH key settings looser than the default",
+        Loss::Other => "something a newer agent names",
+    }
 }
 
 impl TerminalNotMoved {
@@ -404,6 +443,26 @@ impl TerminalDetail {
                 .to_owned(),
             Self::MoveBetween { from, to } => {
                 format!("From vault {} to vault {}.", quoted(from), quoted(to))
+            }
+            Self::ImportFile { file } => format!("File: {file}"),
+            Self::ImportCreates { counts } => {
+                let parts: Vec<String> = [
+                    ("logins", counts.logins),
+                    ("secure notes", counts.notes),
+                    ("cards", counts.cards),
+                    ("identities", counts.identities),
+                    ("SSH keys", counts.ssh_keys),
+                    ("new folders", counts.new_folders),
+                    ("left out as already there", counts.duplicates),
+                ]
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(what, count)| format!("{what}: {count}"))
+                .collect();
+                format!("Creates: {}.", parts.join(", "))
+            }
+            Self::ImportLeftOut { left } => {
+                format!("Not carried: {} ({}).", loss_english(left.what), left.count)
             }
             Self::MergedInto { item } => format!("Merged into the item {}.", quoted(item)),
             Self::MergeChanges { changes, .. } => {
@@ -521,6 +580,26 @@ mod tests {
             (
                 TerminalDetail::KeyDerivation { key_derivation: own("Argon2id") },
                 "Key derivation: Argon2id",
+            ),
+            (TerminalDetail::ImportFile { file: "/e.json".to_owned() }, "File: /e.json"),
+            (
+                TerminalDetail::ImportCreates {
+                    counts: chaveiro_prompt_proto::ImportCounts {
+                        logins: 2,
+                        duplicates: 1,
+                        ..chaveiro_prompt_proto::ImportCounts::default()
+                    },
+                },
+                "Creates: logins: 2, left out as already there: 1.",
+            ),
+            (
+                TerminalDetail::ImportLeftOut {
+                    left: chaveiro_prompt_proto::ImportLeft {
+                        what: chaveiro_prompt_proto::ImportLoss::Passkeys,
+                        count: 3,
+                    },
+                },
+                "Not carried: passkeys (3).",
             ),
             (TerminalDetail::MasterPasswordStays, "The master password stays."),
             (TerminalDetail::NoKeyFileNeeded, "The database will need no key file."),

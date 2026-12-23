@@ -191,6 +191,9 @@ chaveiro vault move <item> --to <vault>
                              --into, merge it into an item there instead
 chaveiro vault restore <item>
                              Bring an item back from the trash
+chaveiro vault import <file> [--format bitwarden-json|csv] [--column <field=header>] [--duplicates] [--dry-run]
+                             Add the items of a Bitwarden JSON export or a CSV file,
+                             approved once; see below
 chaveiro vault folder list [--trash]
                              The folders of a KeePass database and what each holds
 chaveiro vault folder rename <folder> <name>
@@ -256,13 +259,13 @@ chaveiro update apply        Install the downloaded release: check it again, sto
 `ssh new` and `ssh import`.
 
 A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout` and
-`sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `folder rename`, `folder move`,
+`sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `import`, `folder rename`, `folder move`,
 `folder remove`, `folder restore`, `trash empty`, `history restore`, `history remove`,
 `keepass settings` with an option, `ssh new`
 and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault restore`,
+`ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault import`, `vault restore`,
 `vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
@@ -1765,6 +1768,70 @@ right after it asks too, since a secure note's text is its secret; `--notes <tex
 `--notes=<text>` still take the text. A word right after any of these given bare is
 refused without being shown, since it is most likely the secret. Without a terminal, the
 error names the line `--secrets-stdin` reads the value from instead.
+
+#### Importing items
+
+`chaveiro vault import <file>` adds the items of a file to the vault `--vault` names (or
+the default one), which must be unlocked. It reads a Bitwarden JSON export, plain or
+protected with a password, and a CSV file with a header row, at most 10 MiB and 5000
+items. The extension says which; `--format` says it for a file named otherwise. The agent
+reads the file, so the path must be one it can open, and no value of it is passed as an
+argument or written to the audit log.
+
+The command prints what would be created and what the vault does not get, and then the
+agent's dialog asks once for the whole import, with the count of each kind, the new folders
+and the target vault. `--dry-run` stops after the report. An SSH key among the items asks
+for the master password, since the agent then serves that key.
+
+```console
+$ chaveiro vault import logins.csv
+Vault default: an import would add:
+  logins: 2
+  new folders: Work/Mail
+Left out, as the vault has them already (1): Forum. --duplicates adds them as well.
+Not carried, CSV columns (1): last_modified
+Approve the change in the chaveiro dialog.
+Imported 2 items into the vault default.
+```
+
+A protected export asks for its password in the agent's dialog. It is asked once, so the
+dialog shows the counts and the report follows.
+
+A CSV column is taken for a field by its header, without case: `name` or `title`;
+`username`, `login_username`, `user`, `user name` or `login`; `password` or
+`login_password`; `url`, `uri`, `login_uri` or `website`; `totp`, `login_totp`, `otpauth`
+or `otp`; `notes`, `note`, `extra` or `comments`; `folder`, `group` or `grouping`;
+`favorite` or `fav`; `type`; `reprompt`. For another header, `--column field=header` maps
+it, once per field (`--column name=Account`). The report names the columns that map to no
+field.
+
+What an import does not carry:
+
+- From any export: attachments, passkeys, password history, items in the trash and items
+  of a type chaveiro does not know. An organization's item becomes your own, in no
+  organization.
+- The `chaveiro.*` settings of an SSH key when they ask for less than the default, such as
+  `chaveiro.gate = none`. Set them again with `vault edit --type ssh-key` if you meant
+  them.
+- Into a KeePass database, also: the master password re-prompt, the favorite mark, URI
+  match types and linked custom fields. A checkbox field becomes a text field, and an
+  item whose text holds a field reference (`{REF:...}`) is left out.
+- A Bitwarden export restricted to its account cannot be read: export with a password, or
+  unencrypted.
+
+An item is one the vault already has when its type and name match, and for a login its
+user name and URIs, for an SSH key its fingerprint. Such items are left out, so running an
+import a second time creates nothing twice; `--duplicates` creates them anyway. Folders
+are made as needed, and one of the same name is used.
+
+The agent writes the whole import at once. A KeePass database is saved once, so it holds
+all of the items or none. Bitwarden's server stores an import in one transaction.
+Vaultwarden checks the request first and then stores item by item, so a server that fails
+half way may keep part of it, and a connection lost after the request was sent leaves the
+answer unknown. In both cases run `chaveiro vault sync` and then the same import again:
+what arrived is left out, and the rest is added.
+
+An export holds your secrets in a file. Delete it once imported.
 
 ### Secrets from standard input
 

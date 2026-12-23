@@ -301,6 +301,12 @@ msgstr "Mesclar"
 msgid "Move"
 msgstr "Mover"
 
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Import"
+msgstr "Importar"
+
 msgid "Allow {program} for {span}"
 msgstr "Permitir {program} por {span}"
 
@@ -324,6 +330,14 @@ msgstr "Touch ID · permitir {program} por {span}"
 
 msgid "Touch ID · allow for {span}"
 msgstr "Touch ID · permitir por {span}"
+
+msgid "Open the protected export file?"
+msgstr "Abrir o arquivo de exportação protegido?"
+
+msgid "Import {count} item into the vault?"
+msgid_plural "Import {count} items into the vault?"
+msgstr[0] "Importar {count} item para o cofre?"
+msgstr[1] "Importar {count} itens para o cofre?"
 
 msgid "Log in to {host} as {user}?"
 msgstr "Entrar em {host} como {user}?"
@@ -571,6 +585,84 @@ msgstr "Itens excluídos"
 msgid "Folders deleted"
 msgstr "Pastas excluídas"
 
+msgid "File"
+msgstr "Arquivo"
+
+msgid "Logins"
+msgstr "Logins"
+
+msgid "Secure notes"
+msgstr "Notas seguras"
+
+msgid "Cards"
+msgstr "Cartões"
+
+msgid "Identities"
+msgstr "Identidades"
+
+msgid "SSH keys"
+msgstr "Chaves SSH"
+
+msgid "New folders"
+msgstr "Pastas novas"
+
+msgid "Already there, left out"
+msgstr "Já existem, ficam de fora"
+
+msgid "Not carried"
+msgstr "Não levado"
+
+msgid "{what} ({count})"
+msgstr "{what} ({count})"
+
+msgid "attachments"
+msgstr "anexos"
+
+msgid "passkeys"
+msgstr "passkeys"
+
+msgid "password history"
+msgstr "histórico de senhas"
+
+msgid "the master password re-prompt"
+msgstr "o novo pedido da senha mestra"
+
+msgid "linked custom fields"
+msgstr "campos personalizados vinculados"
+
+msgid "checkbox fields, kept as text"
+msgstr "campos de caixa de seleção, mantidos como texto"
+
+msgid "the favorite mark"
+msgstr "a marca de favorito"
+
+msgid "URI match types"
+msgstr "tipos de correspondência de URI"
+
+msgid "organization ownership"
+msgstr "a posse pela organização"
+
+msgid "items in the trash"
+msgstr "itens na lixeira"
+
+msgid "items of an unsupported type"
+msgstr "itens de um tipo sem suporte"
+
+msgid "CSV columns"
+msgstr "colunas do CSV"
+
+msgid "items holding a field reference"
+msgstr "itens com referência de campo"
+
+msgid "items the vault does not take"
+msgstr "itens que o cofre não aceita"
+
+msgid "SSH key settings looser than the default"
+msgstr "configurações de chave SSH mais permissivas que o padrão"
+
+msgid "something a newer agent names"
+msgstr "algo que um agente mais novo nomeia"
+
 msgid "Holds"
 msgstr "Contém"
 
@@ -767,9 +859,6 @@ msgstr "senha"
 
 msgid "the password"
 msgstr "a senha"
-
-msgid "password history"
-msgstr "histórico de senhas"
 
 msgid "the password history"
 msgstr "o histórico de senhas"
@@ -1384,6 +1473,9 @@ msgstr[1] "{amount} minutos"
 
 msgid "Passphrase for {name}"
 msgstr "Frase secreta de {name}"
+
+msgid "Password of the export file"
+msgstr "Senha do arquivo de exportação"
 
 msgid "Passphrase"
 msgstr "Frase secreta"

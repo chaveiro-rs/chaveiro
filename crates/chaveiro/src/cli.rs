@@ -11,8 +11,9 @@ use chaveiro_i18n::tr;
 use chaveiro_proto::{
     KeepassSettingsChanges, PasswordRules, SecretText, SshEnclaveAccess, SshKeyMaterial, VaultCard,
     VaultCardChanges, VaultCustomField, VaultIdentity, VaultIdentityChanges, VaultIdentityFields,
-    VaultLogin, VaultLoginChanges, VaultMergeKeep, VaultMergePick, VaultNewSshKey, VaultNote,
-    VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyPolicy,
+    VaultImportColumn, VaultImportFormat, VaultLogin, VaultLoginChanges, VaultMergeKeep,
+    VaultMergePick, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
+    VaultSshKeyPolicy,
 };
 use lexopt::prelude::*;
 use zeroize::Zeroizing;
@@ -154,6 +155,12 @@ pub fn usage() -> String {
                  An item other than a login needs its --type"),
         ),
         ("  vault rm <item>", tr!("Move an item to the trash")),
+        (
+            "  vault import <file>",
+            tr!("Add the items of a Bitwarden JSON export or a CSV file, approved\n\
+                 once; --dry-run only shows what it would add. Items the vault has\n\
+                 already are left out"),
+        ),
         (
             "  vault move <item> --to <vault>",
             tr!("Move an item to another vault, approved once; the original goes\n\
@@ -310,7 +317,8 @@ pub fn usage() -> String {
             "      --json",
             tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
                  ssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
-                 vault add, vault edit, vault rm, vault move, vault restore,\n\
+                 vault add, vault edit, vault rm, vault move, vault import,\n\
+                 vault restore,\n\
                  vault folder, vault trash empty, vault history, vault keepass,\n\
                  log)"),
         ),
@@ -335,6 +343,18 @@ pub fn usage() -> String {
             tr!("What a merge keeps of a field the two items hold differently: source,\n\
                  target or both; repeats, one per field (vault move --into)"),
         ),
+        (
+            "      --format <format>",
+            tr!("What vault import reads: bitwarden-json or csv; by default what\n\
+                 the file's extension says"),
+        ),
+        (
+            "      --column <field=header>",
+            tr!("The CSV column a field comes from, when its header is not the\n\
+                 usual one; repeats, one per field (vault import)"),
+        ),
+        ("      --duplicates", tr!("Import also the items the vault has already (vault import)")),
+        ("      --dry-run", tr!("Show what an import would add and write nothing (vault import)")),
         (
             "      --top-level",
             tr!("Move the folder to the top level, out of any folder (vault folder move)"),
@@ -794,6 +814,20 @@ pub enum Command {
         into: Option<String>,
         /// `--keep`: what to keep of each field the two items hold differently.
         keep: Vec<VaultMergePick>,
+    },
+    /// `chaveiro vault import <file> [--format bitwarden-json|csv] [--column field=header]...
+    /// [--duplicates] [--dry-run]`.
+    VaultImport {
+        /// The file, as given.
+        file: String,
+        /// How to read it.
+        format: VaultImportFormat,
+        /// `--column`: the CSV column each field comes from.
+        columns: Vec<VaultImportColumn>,
+        /// `--duplicates`: create what the vault has already, too.
+        duplicates: bool,
+        /// `--dry-run`: report and write nothing.
+        dry_run: bool,
     },
     /// `chaveiro vault restore <item>`.
     VaultRestore {
@@ -1618,6 +1652,76 @@ fn option_value(parser: &mut lexopt::Parser, option: &str, what: &str) -> Result
     value.into_string().map_err(|value| {
         format!("({option}): expected text | received: {value:?}, which is not UTF-8")
     })
+}
+
+/// The options of `vault import`.
+#[derive(Debug, Default)]
+struct ImportOptions {
+    format: Option<String>,
+    columns: Vec<VaultImportColumn>,
+    duplicates: bool,
+    dry_run: bool,
+}
+
+impl ImportOptions {
+    /// The first option given, for one given to another command.
+    fn given(&self) -> Option<&'static str> {
+        [
+            (self.format.is_some(), "--format"),
+            (!self.columns.is_empty(), "--column"),
+            (self.duplicates, "--duplicates"),
+            (self.dry_run, "--dry-run"),
+        ]
+        .into_iter()
+        .find_map(|(given, option)| given.then_some(option))
+    }
+
+    /// The command that imports `file` as these options say.
+    fn into_command(self, file: &str) -> Result<Command, String> {
+        let extension = std::path::Path::new(file)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        let format = match (self.format.as_deref(), extension.as_deref()) {
+            (Some("bitwarden-json"), _) | (None, Some("json")) => VaultImportFormat::BitwardenJson,
+            (Some("csv"), _) | (None, Some("csv")) => VaultImportFormat::Csv,
+            (Some(other), _) => {
+                return Err(format!(
+                    "(--format): expected bitwarden-json | csv | received: {other:?}"
+                ));
+            }
+            (None, _) => {
+                return Err(format!(
+                    "(vault import {file}): expected a .json or .csv file, or --format | \
+                     received: neither"
+                ));
+            }
+        };
+        if format != VaultImportFormat::Csv && !self.columns.is_empty() {
+            return Err("(--column): expected it with a CSV file | received: a Bitwarden \
+                        JSON export"
+                .to_owned());
+        }
+        Ok(Command::VaultImport {
+            file: file.to_owned(),
+            format,
+            columns: self.columns,
+            duplicates: self.duplicates,
+            dry_run: self.dry_run,
+        })
+    }
+}
+
+/// `field=header` as `--column` takes it.
+fn parse_column(text: &str) -> Result<VaultImportColumn, String> {
+    match text.split_once('=') {
+        Some((field, header)) if !field.is_empty() && !header.is_empty() => {
+            Ok(VaultImportColumn { field: field.to_owned(), header: header.to_owned() })
+        }
+        _ => Err(format!(
+            "(--column): expected field=header, such as name=Title | received: {text:?}"
+        )),
+    }
 }
 
 /// What `--keep field=source|target|both` says: the field, as the agent names it (`password`,
@@ -2555,6 +2659,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
+            | Command::VaultImport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
             | Command::VaultFolderRename { .. }
@@ -2624,6 +2729,7 @@ pub fn parse_invocation(
     let mut move_into: Option<String> = None;
     let mut keeps: Vec<VaultMergePick> = Vec::new();
     let mut top_level = false;
+    let mut import = ImportOptions::default();
     let (mut no_key_file, mut keep_password) = (false, false);
     // `--source` of `ssh new`, `--pin` for a TPM key and `--access` for a Secure Enclave key.
     let mut source: Option<String> = None;
@@ -2722,6 +2828,16 @@ pub fn parse_invocation(
                 keeps.push(parse_keep(&text)?);
             }
             Long("top-level") => top_level = true,
+            Long("format") => {
+                import.format =
+                    Some(option_value(&mut parser, "--format", "bitwarden-json or csv")?);
+            }
+            Long("column") => {
+                let text = option_value(&mut parser, "--column", "field=header")?;
+                import.columns.push(parse_column(&text)?);
+            }
+            Long("duplicates") => import.duplicates = true,
+            Long("dry-run") => import.dry_run = true,
             Long("keep-password") => keep_password = true,
             Long("source") => {
                 let value = option_value(&mut parser, "--source", "vault, tpm or secure-enclave")?;
@@ -2963,6 +3079,7 @@ pub fn parse_invocation(
         ["vault", "keepass", "change-key"] => {
             keepass_change_key(key_file.take(), no_key_file, keep_password)?
         }
+        ["vault", "import", file] => std::mem::take(&mut import).into_command(file)?,
         ["vault", "rm", item] => Command::VaultRm { item: (*item).to_owned() },
         ["vault", "move", item] => match move_to.take() {
             Some(to) => {
@@ -3088,6 +3205,7 @@ pub fn parse_invocation(
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
+            | Command::VaultImport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
             | Command::VaultFolderRename { .. }
@@ -3120,16 +3238,17 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 31] = [
+    let misplaced: [Option<(&str, &str)>; 32] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
-             vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, \
+             vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault restore, \
              vault folder, vault trash empty, vault history, vault keepass, log, update check, \
              update stage or update apply",
         )),
         move_into.is_some().then_some(("--into", "vault folder move")),
         top_level.then_some(("--top-level", "vault folder move")),
+        import.given().map(|option| (option, "vault import")),
         move_to.is_some().then_some(("--to", "vault move")),
         (!keeps.is_empty()).then_some(("--keep", "vault move")),
         key_file
@@ -3903,11 +4022,11 @@ mod tests {
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_line("stop --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with stop"
         );
         assert_eq!(
             parse_line("vault unlock --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with vault unlock"
         );
         assert_eq!(
             parse_line("status --public").unwrap_err(),
@@ -5700,5 +5819,56 @@ mod tests {
                   totp=<value>"
             )
         );
+    }
+
+    #[test]
+    fn vault_import_reads_the_format_off_the_file_and_takes_a_column_mapping() {
+        assert_eq!(
+            parse_line("vault import export.json --dry-run"),
+            Ok(Command::VaultImport {
+                file: "export.json".into(),
+                format: VaultImportFormat::BitwardenJson,
+                columns: Vec::new(),
+                duplicates: false,
+                dry_run: true,
+            })
+        );
+        assert_eq!(
+            parse_line("vault import dump.txt --format csv --column name=Title --duplicates"),
+            Ok(Command::VaultImport {
+                file: "dump.txt".into(),
+                format: VaultImportFormat::Csv,
+                columns: vec![VaultImportColumn { field: "name".into(), header: "Title".into() }],
+                duplicates: true,
+                dry_run: false,
+            })
+        );
+    }
+
+    #[test]
+    fn vault_import_refuses_what_it_cannot_read_and_options_of_other_commands() {
+        for (line, expected) in [
+            (
+                "vault import dump.txt",
+                "(vault import dump.txt): expected a .json or .csv file, or --format | received: \
+                 neither",
+            ),
+            (
+                "vault import a.csv --format xml",
+                "(--format): expected bitwarden-json | csv | received: \"xml\"",
+            ),
+            (
+                "vault import a.json --column name=Title",
+                "(--column): expected it with a CSV file | received: a Bitwarden JSON export",
+            ),
+            (
+                "vault import a.csv --column name",
+                "(--column): expected field=header, such as name=Title | received: \"name\"",
+            ),
+        ] {
+            assert_eq!(parse_line(line), Err(expected.to_owned()), "({line})");
+        }
+        let misplaced = parse_line("vault list --duplicates").unwrap_err();
+        assert!(misplaced.contains("vault import"), "{misplaced}");
     }
 }
