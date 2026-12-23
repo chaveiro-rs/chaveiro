@@ -36,9 +36,12 @@ const TARGET_SEPARATOR: &str = "/";
 /// SID follows the name, so two users in one session never wait on each other.
 const WRITE_MUTEX_NAME: &str = r"Local\chaveiro-credential-manager";
 
-/// Longest wait for [`WRITE_MUTEX_NAME`]. A change holds it for one write and one read,
-/// about a quarter of a second: the first read after a change waits that long.
-const WRITE_MUTEX_WAIT: Duration = Duration::from_secs(5);
+/// Longest wait for [`WRITE_MUTEX_NAME`], which only a holder that hangs should reach. A
+/// change holds it for one write and one read, about a quarter of a second, as the first
+/// read after a change waits that long, and most of a second on a machine whose disk is
+/// busy. Waiters are not served in order: with eight processes writing on such a machine,
+/// one waited more than 5 s.
+const WRITE_MUTEX_WAIT: Duration = Duration::from_secs(30);
 
 /// Writes or deletes of one entry before a change that does not read back is an error.
 const CHANGE_ATTEMPTS: usize = 3;
@@ -517,14 +520,30 @@ mod tests {
             std::thread::sleep(wait);
         }
         let store = CredentialManagerStore::with_target_prefix(prefix);
+        // How long each change took, waiting included: what a failure on a busy machine needs.
+        let mut took = Vec::new();
+        let mut change = |what: String, change: &dyn Fn() -> io::Result<bool>| {
+            let started = std::time::Instant::now();
+            let done = change();
+            took.push(started.elapsed().as_millis());
+            match done {
+                Ok(true) => {}
+                other => panic!(
+                    "({what}): expected it done | received: {other:?}; the changes took {took:?} ms"
+                ),
+            }
+        };
         for (name, _) in writer_entries(writer) {
-            store.set(&name, &writer_value(&name)).unwrap();
+            change(format!("set {name}"), &|| {
+                store.set(&name, &writer_value(&name)).map(|()| true)
+            });
         }
         for (name, kept) in writer_entries(writer) {
             if !kept {
-                assert!(store.delete(&name).unwrap(), "(delete {name}): expected true");
+                change(format!("delete {name}"), &|| store.delete(&name));
             }
         }
+        println!("writer {writer}: the changes took {took:?} ms");
     }
 
     /// Regression for issue #40: Credential Manager loses changes that several processes
@@ -563,16 +582,25 @@ mod tests {
             .into_iter()
             .map(|child| child.and_then(std::process::Child::wait_with_output))
             .collect();
-        for output in outputs {
+        let mut failures = Vec::new();
+        for (writer, output) in outputs.into_iter().enumerate() {
             let output = output.unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("test result: ok. 1 passed"),
-                "(writer process): expected one passing test | received: {}\n{stdout}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
+            if !(output.status.success() && stdout.contains("test result: ok. 1 passed")) {
+                // The child's panic first: a report that cuts a long message keeps its start.
+                failures.push(format!(
+                    "writer {writer}, {}:\n{}\n{stdout}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
         }
+        assert!(
+            failures.is_empty(),
+            "(writer processes): expected {WRITER_PROCESSES} passing | received: {} failed\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
 
         let mut lost = Vec::new();
         for writer in 0..WRITER_PROCESSES {
@@ -653,6 +681,26 @@ mod tests {
             STATE.set(State::default());
             CredentialManagerStore { target_prefix: "fake/".to_owned(), calls: &CALLS }
         }
+    }
+
+    /// Regression for a change that gave up while other processes, slow on a busy machine,
+    /// were taking their turns at the write mutex.
+    #[test]
+    fn a_write_waits_out_a_mutex_that_others_hold_for_longer_than_five_seconds() {
+        let (held, is_held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            CredentialManagerStore::while_holding_the_write_mutex(|| {
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(6));
+                Ok(())
+            })
+        });
+        is_held.recv().unwrap();
+
+        let written = losing_credential_manager::store().set("api-key", b"kept");
+
+        holder.join().unwrap().unwrap();
+        assert!(written.is_ok(), "(set): expected it to wait its turn | received: {written:?}");
     }
 
     #[test]
