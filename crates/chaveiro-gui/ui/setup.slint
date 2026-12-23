@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The form that sets up the first vault, on the screen of an agent without one. It only
+// collects what to ask for: the agent asks for approval and master passwords in its own
+// dialogs.
+
+import { Button, ComboBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "@chaveiro/theme.slint";
+import { Actions, App, Tone } from "globals.slint";
+import { Tones } from "widgets.slint";
+
+export component VaultSetupForm inherits VerticalLayout {
+    spacing: Theme.gap;
+
+    property <int> kind: kind-choice.current-index;
+    property <string> location;
+    property <string> extra;
+
+    function submit() {
+        if (!App.busy) {
+            Actions.set-up-vault(root.kind, root.location, root.extra);
+        }
+    }
+
+    kind-choice := ComboBox {
+        model: [@tr("A server"), @tr("An existing KeePass file"), @tr("A new KeePass database")];
+        current-index: 0;
+        enabled: !App.busy;
+        accessible-label: @tr("Kind of vault");
+        init => {
+            self.focus();
+        }
+        // The two fields mean other things now.
+        selected => {
+            root.location = "";
+            root.extra = "";
+            location-field.text = "";
+            extra-field.text = "";
+        }
+    }
+
+    location-field := LineEdit {
+        placeholder-text: root.kind == 0 ? @tr("Server address, such as https://vault.example.com") : @tr("Database path, such as ~/vault.kdbx");
+        accessible-label: root.kind == 0 ? @tr("Server address") : @tr("Database path");
+        enabled: !App.busy;
+        edited(text) => {
+            root.location = text;
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+
+    extra-field := LineEdit {
+        placeholder-text: root.kind == 0 ? @tr("Account email (optional)") : @tr("Key file (optional)");
+        accessible-label: root.kind == 0 ? @tr("Account email") : @tr("Key file");
+        enabled: !App.busy;
+        edited(text) => {
+            root.extra = text;
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        Button {
+            text: App.busy ? @tr("Waiting for the dialog…") : root.kind == 2 ? @tr("Create and set up") : @tr("Set up");
+            primary: true;
+            enabled: !App.busy;
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+
+    // Always laid out, so a message does not make the panel jump.
+    Text {
+        height: 72px;
+        text: App.busy ? App.busy-text : App.notice;
+        color: App.busy ? Theme.muted : Tones.color(App.notice-tone);
+        font-size: Theme.secondary;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}

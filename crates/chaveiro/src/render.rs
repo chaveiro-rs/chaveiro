@@ -660,14 +660,7 @@ pub fn quick_unlock_disabled() -> String {
 /// have the agent serve it.
 #[must_use]
 pub fn keepass_created(created: &KeepassCreated) -> String {
-    let mut text = tr!(
-        "Created the KeePass database {path} ({key_derivation}).\n",
-        path = created.path,
-        key_derivation = created.key_derivation
-    );
-    if let Some(key_file) = &created.key_file {
-        text.push_str(&key_file_line(key_file, created.key_file_created));
-    }
+    let mut text = keepass_made(created);
     let settings = match &created.key_file {
         Some(key_file) => format!(
             "[vault]\nkind = \"keepass\"\npath = {}\nkey_file = {}\n",
@@ -680,6 +673,31 @@ pub fn keepass_created(created: &KeepassCreated) -> String {
         "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
     ));
     text.push_str(&settings);
+    text
+}
+
+/// As [`keepass_created`], with `--save`: the agent added the database to `config_file` and
+/// opened it.
+#[must_use]
+pub fn keepass_created_and_saved(created: &KeepassCreated, config_file: &str) -> String {
+    let mut text = keepass_made(created);
+    text.push_str(&tr!(
+        "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n",
+        path = config_file
+    ));
+    text
+}
+
+/// The new database, and its key file.
+fn keepass_made(created: &KeepassCreated) -> String {
+    let mut text = tr!(
+        "Created the KeePass database {path} ({key_derivation}).\n",
+        path = created.path,
+        key_derivation = created.key_derivation
+    );
+    if let Some(key_file) = &created.key_file {
+        text.push_str(&key_file_line(key_file, created.key_file_created));
+    }
     text
 }
 

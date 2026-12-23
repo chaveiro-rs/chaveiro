@@ -57,6 +57,7 @@ use crate::vault::{
     commands, empty_trash, folders, history, items, keepass_settings, login, move_item,
     write as vault_write,
 };
+use crate::vault_setup;
 
 /// Control connections served at once: a GUI, a few CLI calls, and room to spare.
 const MAX_CONNECTIONS: usize = 16;
@@ -286,6 +287,7 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
             keepass_commands::create(state, caller, path, key_file.as_deref()),
             Response::KeepassCreated,
         ),
+        Request::VaultSetup { source } => vault_setup::set_up(state, caller, source),
         Request::VaultKeepassChangeKey { key_file, remove_key_file, keep_password } => {
             let request = KeyChangeRequest {
                 key_file: key_file.as_deref(),
@@ -564,7 +566,7 @@ pub(crate) fn note_context_of(
             relock_on(),
         ),
         credential_files: state
-            .vaults
+            .vaults()
             .iter()
             .find(|vault| vault.credential_store_in_files)
             .and_then(|vault| vault.credential_store.clone()),
@@ -632,7 +634,11 @@ fn status(state: &DaemonState) -> DaemonStatus {
         vault: state
             .default_or_first_vault()
             .map(|vault| commands::status_among(state, vault, &served)),
-        vaults: state.vaults.iter().map(|vault| commands::row_of(state, vault, &served)).collect(),
+        vaults: state
+            .vaults()
+            .iter()
+            .map(|vault| commands::row_of(state, vault, &served))
+            .collect(),
         credential_store: state
             .default_or_first_vault()
             .and_then(|vault| vault.credential_store.clone()),
@@ -682,7 +688,7 @@ fn lock(state: &DaemonState, key: Option<&str>, caller: &Caller<'_>) -> Response
     );
     // A vault key is at hand exactly while its vault is unlocked, so locking one means
     // locking that vault, and with it the vault's other keys.
-    for vault in &state.vaults {
+    for vault in state.vaults() {
         let asked_for_a_vault_key =
             served.of_vault(vault).any(|served| key.is_none_or(|name| served.name == name));
         if asked_for_a_vault_key && commands::lock_on_request(state, vault, caller) {

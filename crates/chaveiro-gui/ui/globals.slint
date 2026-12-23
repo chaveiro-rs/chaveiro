@@ -279,6 +279,8 @@ export global App {
     // button and no Ctrl+R.
     in property <bool> sync-offered;
     in property <bool> ask-email;
+    // The screen of an agent without a vault has the form that sets one up.
+    in property <bool> setup-offered;
     in property <bool> busy;
     in property <bool> syncing;
     in property <string> busy-text;
@@ -602,6 +604,9 @@ export global Actions {
     callback show-section(Section);
     callback login(string);
     callback unlock();
+    // The form that sets up the first vault: which of its choices, the server's address or
+    // the database's path, and the email or key file.
+    callback set-up-vault(int, string, string);
     callback lock();
     callback sync();
     // Turns quick unlock the other way: on through the agent's dialog, or off.

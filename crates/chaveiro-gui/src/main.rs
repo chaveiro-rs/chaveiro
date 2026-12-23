@@ -539,6 +539,13 @@ fn connect_actions(window: &AppWindow) {
     });
     actions.on_login(|email| act(|model| model.login(&email)));
     actions.on_unlock(|| act(AppModel::unlock));
+    actions.on_set_up_vault(|kind, location, extra| {
+        with_shell(|shell| {
+            shell.update(|model, _| {
+                model.set_up_vault(usize::try_from(kind).unwrap_or_default(), &location, &extra)
+            });
+        });
+    });
     actions.on_lock(|| act(AppModel::lock));
     actions.on_sync(|| act(AppModel::sync));
     actions.on_switch_quick_unlock(|| act(AppModel::switch_quick_unlock));
@@ -1215,6 +1222,7 @@ impl Shell {
         app.set_source(vault.source.as_str().into());
         app.set_sync_offered(vault.sync_offered);
         app.set_ask_email(vault.ask_email);
+        app.set_setup_offered(vault.setup_offered);
         app.set_busy(vault.busy.is_some());
         app.set_syncing(vault.busy == Some(model::VaultAction::Sync));
         app.set_busy_text(vault.busy_text.as_str().into());

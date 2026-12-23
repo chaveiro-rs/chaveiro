@@ -302,6 +302,9 @@ msgstr "Remove o campo chaveiro.* de um ajuste da política, como gate ou\nmax-r
 msgid "The key file the database opens with, besides the password;\nmade now when it does not exist (vault keepass create,\nchange-key)"
 msgstr "O arquivo de chave com que o banco de dados abre, além da senha;\ncriado agora quando não existe (vault keepass create,\nchange-key)"
 
+msgid "Add the new database to the configuration as the vault, when\nit names none; the agent's dialog asks first (vault keepass\ncreate)"
+msgstr "Adiciona o novo banco de dados à configuração como cofre, quando\nela não tem nenhum; o diálogo do agente pergunta antes (vault\nkeepass create)"
+
 msgid "Open the database with the password alone from now on\n(vault keepass change-key)"
 msgstr "Abre o banco de dados só com a senha daqui em diante\n(vault keepass change-key)"
 
@@ -767,11 +770,14 @@ msgstr "Desbloqueio rápido ativado: o cofre desbloqueia com o {mechanism}. Ele 
 msgid "Quick unlock is off and its {mechanism} key is deleted.\n"
 msgstr "Desbloqueio rápido desativado e a chave dele no {mechanism} foi excluída.\n"
 
-msgid "Created the KeePass database {path} ({key_derivation}).\n"
-msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
-
 msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
 msgstr "Para o agente servi-lo, ponha estas linhas na configuração e reinicie o agente:\n"
+
+msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
+msgstr "Adicionado a {path} como cofre. Desbloqueie com `chaveiro vault unlock`.\n"
+
+msgid "Created the KeePass database {path} ({key_derivation}).\n"
+msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
 
 msgid "no limit"
 msgstr "sem limite"
@@ -1417,6 +1423,15 @@ msgid "The code is good for {seconds} more second."
 msgid_plural "The code is good for {seconds} more seconds."
 msgstr[0] "O código vale por mais {seconds} segundo."
 msgstr[1] "O código vale por mais {seconds} segundos."
+
+msgid "Approve the new vault in the chaveiro dialog."
+msgstr "Aprove o novo cofre no diálogo do chaveiro."
+
+msgid "(--save): expected an agent without a vault | received: one with a vault; create the database without --save and change the configuration file"
+msgstr "(--save): esperado um agente sem cofre | recebido: um com cofre; crie o banco de dados sem --save e altere o arquivo de configuração"
+
+msgid "(--save): expected an agent that can add a vault | received: an older one; restart it with the new version"
+msgstr "(--save): esperado um agente capaz de adicionar um cofre | recebido: um mais antigo; reinicie-o com a nova versão"
 
 msgid "Type the new database's master password twice in the chaveiro dialog."
 msgstr "Digite duas vezes a senha mestra do novo banco de dados no diálogo do chaveiro."

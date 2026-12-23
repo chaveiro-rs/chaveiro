@@ -221,3 +221,45 @@ fn a_file_names_a_setting_of_a_named_vault_and_nothing_that_does_not_parse() {
     assert!(!file_names_setting("[update\nchannel = 1", "update.channel"), "(broken file)");
     assert!(!file_names_setting(text, "nodot"), "(no table in the name)");
 }
+
+#[test]
+fn a_first_vault_is_added_at_the_end_and_the_rest_of_the_file_stays() {
+    let original = "# mine\n[agent]\nburst = \"5s\"\n";
+    let database = FirstVault::Keepass { path: "~/vault.kdbx".to_owned(), key_file: None };
+    let added = add_first_vault(original, &database).unwrap();
+    assert_text(
+        "a KeePass database",
+        &added.text,
+        &format!("{original}\n[vault]\nkind = \"keepass\"\npath = \"~/vault.kdbx\"\n"),
+    );
+    let account = FirstVault::Bitwarden {
+        server: "https://vault.example.com".to_owned(),
+        email: Some("ana@example.com".to_owned()),
+    };
+    assert_text(
+        "an account into an empty file",
+        &add_first_vault("", &account).unwrap().text,
+        "[vault]\nserver = \"https://vault.example.com\"\nemail = \"ana@example.com\"\n",
+    );
+}
+
+#[test]
+fn a_first_vault_is_refused_beside_a_vault_and_with_a_value_the_file_would_refuse() {
+    let database = FirstVault::Keepass { path: "relative.kdbx".to_owned(), key_file: None };
+    let refused = add_first_vault("[vaults.work]\nserver = \"https://v.example\"\n", &database);
+    assert_eq!(refused.unwrap_err(), SettingsEditError::VaultAlreadyNamed, "(named vault)");
+    let refused = add_first_vault("", &database).unwrap_err().to_string();
+    assert!(refused.contains("relative.kdbx"), "(relative path): received: {refused}");
+}
+
+#[test]
+fn a_first_vault_goes_after_the_comments_of_a_file_that_holds_nothing_else() {
+    let database = FirstVault::Keepass { path: "~/vault.kdbx".to_owned(), key_file: None };
+    assert_text(
+        "a file of comments, no newline at its end",
+        &add_first_vault("# [vault]\n# mine", &database).unwrap().text,
+        "# [vault]\n# mine\n\n[vault]\nkind = \"keepass\"\npath = \"~/vault.kdbx\"\n",
+    );
+    let crlf = add_first_vault("# mine\r\n", &database).unwrap().text;
+    assert_eq!(crlf.matches('\n').count(), crlf.matches("\r\n").count(), "(CRLF): {crlf:?}");
+}

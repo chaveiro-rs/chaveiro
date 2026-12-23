@@ -455,7 +455,8 @@ The agent reads the file, and writes to it when you add, edit, trash or restore 
 create or import an SSH key ([command line](command-line.md#a-keepass-database)), and
 re-keys it on `chaveiro vault keepass change-key`;
 [`vault keepass create`](command-line.md#a-new-database-or-a-new-master-key) makes a new
-database to point `path` at. A KDBX 3.1 file stays KDBX 3.1. A file you made read-only is
+database to point `path` at. With no vault configured, the
+[window](window.md) and `vault keepass create --save` write the table for you. A KDBX 3.1 file stays KDBX 3.1. A file you made read-only is
 not written: the
 status reports no writes, the window hides its write controls and a command that writes is
 refused until you make the file writable. Each save keeps what chaveiro does not use, and is

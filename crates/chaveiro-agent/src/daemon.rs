@@ -282,6 +282,40 @@ impl OpenVault {
     }
 }
 
+/// The vaults the daemon took from the configuration.
+#[derive(Default)]
+pub(crate) struct VaultSet {
+    /// Those that could be opened, in the order of the file.
+    vaults: Vec<OpenVault>,
+    /// Why configured vaults are not there.
+    failures: Vec<VaultFailure>,
+    /// The names of all of them, opened or not, in the order of the file: which one is the
+    /// default does not change when one fails to open.
+    names: Vec<String>,
+    /// The setting that named each one's source, by the vault's name, under the table the
+    /// file wrote: `vault.server`, `vaults.work.path`.
+    source_settings: BTreeMap<String, String>,
+}
+
+impl VaultSet {
+    /// The set of the vaults `configured` names, of which `vaults` opened.
+    fn new(
+        configured: &[VaultConfig],
+        vaults: Vec<OpenVault>,
+        failures: Vec<VaultFailure>,
+    ) -> Self {
+        Self {
+            vaults,
+            failures,
+            names: configured.iter().map(|vault| vault.name.clone()).collect(),
+            source_settings: configured
+                .iter()
+                .map(|vault| (vault.name.clone(), source_setting(vault)))
+                .collect(),
+        }
+    }
+}
+
 /// The served keys as one request reads them. Building the list takes every vault's lock,
 /// so a request builds it once and hands it to each part of its answer.
 pub(crate) struct ServedKeys<'vaults> {
@@ -312,17 +346,15 @@ pub(crate) struct DaemonState {
     hosts: Arc<KnownHostsFiles>,
     /// The prompter program in use. It is fixed at start.
     pub(crate) prompter: PathBuf,
-    /// The vaults the configuration named at start and that could be opened, in the
-    /// order of the file.
-    pub(crate) vaults: Vec<OpenVault>,
-    /// Why configured vaults are not there. They are fixed at start, like the vaults.
-    vault_failures: Vec<VaultFailure>,
-    /// The names of the vaults the configuration named at start, opened or not, in the
-    /// order of the file: which one is the default does not change when one fails to open.
-    vault_names: Vec<String>,
-    /// The setting that named each of those vaults' source at start, by the vault's name,
-    /// under the table the file wrote: `vault.server`, `vaults.work.path`.
-    source_settings_at_start: BTreeMap<String, String>,
+    /// The vaults the configuration named, fixed once set: at start when the file names
+    /// one, else when [`DaemonState::add_first_vault`] sets up the first.
+    vault_set: OnceLock<VaultSet>,
+    /// The account a test gave for the first vault set up while the daemon runs.
+    spare_vault_account: Mutex<Option<Box<dyn VaultAccount>>>,
+    /// The quick unlock system a test gave, for that vault.
+    quick_unlock_replacement: Option<Arc<dyn QuickUnlockSystem>>,
+    /// The clock a vault's idle lock runs on.
+    idle_clock: Arc<dyn Clock>,
     /// The configuration in effect. Held while the key list is rebuilt, so a reload and a
     /// change of the vault cannot interleave.
     config: Mutex<Config>,
@@ -402,6 +434,63 @@ enum Serving {
 }
 
 impl DaemonState {
+    /// The vaults that are open.
+    pub(crate) fn vaults(&self) -> &[OpenVault] {
+        self.vault_set.get().map_or(&[], |set| set.vaults.as_slice())
+    }
+
+    fn vault_failures(&self) -> &[VaultFailure] {
+        self.vault_set.get().map_or(&[], |set| set.failures.as_slice())
+    }
+
+    fn vault_names(&self) -> &[String] {
+        self.vault_set.get().map_or(&[], |set| set.names.as_slice())
+    }
+
+    /// Whether the daemon took any vault from a configuration, opened or not.
+    pub(crate) fn has_vaults(&self) -> bool {
+        self.vault_set.get().is_some()
+    }
+
+    /// Takes the vault `configured`, the first of a file that named none until now: opens
+    /// it and follows it as a vault the daemon found at start. The caller then loads the
+    /// configuration that names it. Holds `policy_edit`, so this happens once.
+    ///
+    /// The vault's own failure to open is returned as words, and kept as one of the
+    /// daemon's problems.
+    pub(crate) fn add_first_vault(&self, configured: &VaultConfig) -> Result<(), String> {
+        let Some(myself) = self.myself.get().and_then(std::sync::Weak::upgrade) else {
+            return Err("(vault): expected a running agent | received: one that stops".to_owned());
+        };
+        let replacement =
+            self.spare_vault_account.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let opened = open_vault(
+            configured,
+            &self.options,
+            replacement.map(Ok),
+            self.quick_unlock_replacement.clone(),
+        );
+        let (vaults, failures, changes, problem) = match opened {
+            VaultAtStart::Opened { vault, changes } => {
+                (vec![vault], Vec::new(), Some(changes), None)
+            }
+            VaultAtStart::Failed(failure) => {
+                let problem = failure.problem.message.clone();
+                (Vec::new(), vec![failure], None, Some(problem))
+            }
+        };
+        let set = VaultSet::new(std::slice::from_ref(configured), vaults, failures);
+        if self.vault_set.set(set).is_err() {
+            return Err("(vault): expected no vault yet | received: one".to_owned());
+        }
+        if let Some(changes) = changes {
+            record_network_refusals(&myself, 0);
+            follow_vault(&myself, 0, changes, Arc::clone(&self.idle_clock))
+                .map_err(|error| error.to_string())?;
+        }
+        problem.map_or(Ok(()), Err)
+    }
+
     /// Keys of the configuration that are not served, and why.
     pub(crate) fn problems(&self) -> Vec<KeyProblem> {
         self.problems.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -448,7 +537,7 @@ impl DaemonState {
     /// the user can tell which one is meant; none beside a single vault, whose dialog reads
     /// as it did before there could be several.
     pub(crate) fn vault_name_for_dialog(&self, vault: &OpenVault) -> Option<String> {
-        (self.vaults.len() > 1).then(|| vault.name.clone())
+        (self.vaults().len() > 1).then(|| vault.name.clone())
     }
 
     /// The vault a request is for: the one called `name`, or without a name the default
@@ -460,7 +549,8 @@ impl DaemonState {
             if let Some(open) = self.open_vault_named(wanted) {
                 return Ok(open);
             }
-            if let Some(failure) = self.vault_failures.iter().find(|failure| failure.name == wanted)
+            if let Some(failure) =
+                self.vault_failures().iter().find(|failure| failure.name == wanted)
             {
                 return Err(ControlError::new(
                     ErrorCode::NoVault,
@@ -474,16 +564,20 @@ impl DaemonState {
             }
         }
         let names = || {
-            self.vault_names.iter().map(|name| format!("{name:?}")).collect::<Vec<_>>().join(" | ")
+            self.vault_names()
+                .iter()
+                .map(|name| format!("{name:?}"))
+                .collect::<Vec<_>>()
+                .join(" | ")
         };
-        Err(match (name, self.vault_names.as_slice()) {
+        Err(match (name, self.vault_names()) {
             (_, []) => ControlError::new(
                 ErrorCode::NoVault,
                 format!(
                     // The file this agent reads, which `--config` may have moved.
                     "(vault): expected a [vault] section the agent read at start | received: \
-                     none; add `server = \"<url>\"` under [vault] in {} and restart the agent \
-                     (`chaveiro stop`, then `chaveiro-agent`)",
+                     none; set one up in the window, or add `server = \"<url>\"` under [vault] \
+                     in {} and restart the agent (`chaveiro stop`, then `chaveiro-agent`)",
                     self.options.config_file.display()
                 ),
             ),
@@ -505,14 +599,14 @@ impl DaemonState {
 
     /// The vault called `name`, when it opened at start.
     fn open_vault_named(&self, name: &str) -> Option<&OpenVault> {
-        self.vaults.iter().find(|vault| vault.name == name)
+        self.vaults().iter().find(|vault| vault.name == name)
     }
 
     /// The name of the vault a request that names none is for: the only one the file named
     /// at start, or the one called `default`. Decided from the file, so a default vault
     /// that did not open is not replaced by another one.
     fn default_vault_name(&self) -> Option<&str> {
-        match self.vault_names.as_slice() {
+        match self.vault_names() {
             [only] => Some(only),
             several => {
                 several.iter().map(String::as_str).find(|name| *name == VaultConfig::DEFAULT_NAME)
@@ -530,7 +624,7 @@ impl DaemonState {
     /// seals the baseline, and the one `chaveiro status` shows.
     pub(crate) fn default_or_first_vault(&self) -> Option<&OpenVault> {
         let name =
-            self.default_vault_name().or_else(|| self.vault_names.first().map(String::as_str))?;
+            self.default_vault_name().or_else(|| self.vault_names().first().map(String::as_str))?;
         self.open_vault_named(name)
     }
 
@@ -541,14 +635,14 @@ impl DaemonState {
 
     /// Whether `vault` is the first the file named at start.
     fn is_first_vault(&self, vault: &OpenVault) -> bool {
-        self.vault_names.first() == Some(&vault.name)
+        self.vault_names().first() == Some(&vault.name)
     }
 
     /// The vault that serves the key with `fingerprint`: of the vaults that hold it, the
     /// first whose entries select it, else the first, as [`DaemonState::keys_of`] serves
     /// it.
     pub(crate) fn vault_of_key(&self, fingerprint: &str) -> Option<&OpenVault> {
-        let holders = self.vaults.iter().filter(|vault| vault.holds_key(fingerprint));
+        let holders = self.vaults().iter().filter(|vault| vault.holds_key(fingerprint));
         self.serving_vault(fingerprint, holders)
     }
 
@@ -576,7 +670,7 @@ impl DaemonState {
     pub(crate) fn served_keys(&self) -> ServedKeys<'_> {
         let all = self.agent.statuses();
         let held: Vec<(&OpenVault, BTreeSet<String>)> = self
-            .vaults
+            .vaults()
             .iter()
             .map(|vault| (vault, vault.service.public_key_fingerprints()))
             .collect();
@@ -663,8 +757,8 @@ impl DaemonState {
         event: RelockEvent,
         served: &ServedKeys<'_>,
     ) -> Option<bool> {
-        (!self.vaults.is_empty())
-            .then(|| self.vaults.iter().all(|vault| self.vault_relocks_on(vault, event, served)))
+        (!self.vaults().is_empty())
+            .then(|| self.vaults().iter().all(|vault| self.vault_relocks_on(vault, event, served)))
     }
 
     /// Whether `event` locks at least one vault the daemon has, for a note on what a
@@ -674,8 +768,8 @@ impl DaemonState {
         event: RelockEvent,
         served: &ServedKeys<'_>,
     ) -> Option<bool> {
-        (!self.vaults.is_empty())
-            .then(|| self.vaults.iter().any(|vault| self.vault_relocks_on(vault, event, served)))
+        (!self.vaults().is_empty())
+            .then(|| self.vaults().iter().any(|vault| self.vault_relocks_on(vault, event, served)))
     }
 
     /// How long the daemon has been running.
@@ -718,6 +812,19 @@ impl DaemonState {
         self.baseline.is_held_back()
     }
 
+    /// Tells the baseline about a first vault set up while the daemon runs: see
+    /// [`ConfigBaseline::first_vault_added`].
+    pub(crate) fn baseline_first_vault(&self, config: &Config, vault: &VaultConfig) -> bool {
+        self.baseline.first_vault_added(config, vault)
+    }
+
+    /// Loads the text a setup wrote where no key had checked a baseline: as a start loads
+    /// it, held to the baseline until an unlock checks it.
+    pub(crate) fn load_as_at_start(&self, config: Config, text: String) {
+        self.apply_at_start(config, Some(text));
+        self.events.publish(&Event::Reloaded);
+    }
+
     /// Takes a key an unlock produced, which authenticates the baseline or signs what the
     /// user approved. Called from the thread that follows the unlocks.
     fn offer_baseline_key(&self, key: MacKey) {
@@ -746,7 +853,7 @@ impl DaemonState {
         path: &Path,
     ) -> Option<chaveiro_prompt_proto::UnapprovedVaultSource> {
         let wanted = database_key(&canonical_file(path).to_string_lossy());
-        self.vaults
+        self.vaults()
             .iter()
             .find(|vault| {
                 database_file_key(&vault.configured_source, &self.options.home).as_ref()
@@ -786,7 +893,7 @@ impl DaemonState {
     pub(crate) fn follow_source_approvals(&self) {
         let _one_at_a_time = self.source_approvals.lock().unwrap_or_else(PoisonError::into_inner);
         let approved_warnings = self.baseline.take_approved_warnings();
-        for vault in &self.vaults {
+        for vault in self.vaults() {
             // A warned dialog the user approved approves the vault it unlocked, by its
             // source: another vault shown in the same words stays warned, since the words
             // are cut to fit the dialog and two sources may read alike (#323).
@@ -816,11 +923,11 @@ impl DaemonState {
             // held back: the first sync after a restart can come before the unlock's key
             // checks the baseline. Apart from this thread, which may be a dialog's.
             if vault.service.take_held_back_sync() {
-                let index = self.vaults.iter().position(|open| std::ptr::eq(open, vault));
+                let index = self.vaults().iter().position(|open| std::ptr::eq(open, vault));
                 if let (Some(index), Some(state)) = (index, self.myself()) {
                     let _ = chaveiro_core::secret::scrubbing_thread("vault-held-sync").spawn(
                         move || {
-                            if let Some(vault) = state.vaults.get(index) {
+                            if let Some(vault) = state.vaults().get(index) {
                                 commands::sync_unattended(vault);
                             }
                         },
@@ -1058,14 +1165,14 @@ impl DaemonState {
             })
             .collect();
         let claims: Vec<BTreeSet<String>> = self
-            .vaults
+            .vaults()
             .iter()
             .map(|vault| {
                 let scope = vault_scope(config, vault, self.is_first_vault(vault));
                 claimed_fingerprints(&vault.service, config, scope)
             })
             .collect();
-        for (index, (vault, own)) in self.vaults.iter().zip(&claims).enumerate() {
+        for (index, (vault, own)) in self.vaults().iter().zip(&claims).enumerate() {
             let quick_unlock = Arc::new(VaultKeyQuickUnlock {
                 system: Arc::clone(&vault.quick_unlock),
                 settings: QuickUnlockSettings::of(config, &vault.name),
@@ -1113,11 +1220,11 @@ impl DaemonState {
                 },
             ));
         }
-        problems.extend(self.vault_failures.iter().map(|failure| failure.problem.clone()));
+        problems.extend(self.vault_failures().iter().map(|failure| failure.problem.clone()));
         // Each vault by its name, those of the file and those opened at start.
         let at_start =
-            self.vaults.iter().map(|vault| (vault.name.as_str(), vault.source.as_str())).chain(
-                self.vault_failures
+            self.vaults().iter().map(|vault| (vault.name.as_str(), vault.source.as_str())).chain(
+                self.vault_failures()
                     .iter()
                     .map(|failure| (failure.name.as_str(), failure.source.as_str())),
             );
@@ -1134,7 +1241,12 @@ impl DaemonState {
             // The setting that names the source the file now asks for, or named the one
             // the daemon keeps, under the table the file wrote it in then.
             let setting = configured.map_or_else(
-                || self.source_settings_at_start.get(name).cloned().unwrap_or_default(),
+                || {
+                    self.vault_set
+                        .get()
+                        .and_then(|set| set.source_settings.get(name).cloned())
+                        .unwrap_or_default()
+                },
                 source_setting,
             );
             let why = Explanation::VaultSourceChanged {
@@ -2112,14 +2224,11 @@ impl Daemon {
             audit,
             hosts,
             prompter,
-            vault_names: config.vaults.iter().map(|vault| vault.name.clone()).collect(),
-            source_settings_at_start: config
-                .vaults
-                .iter()
-                .map(|vault| (vault.name.clone(), source_setting(vault)))
-                .collect(),
-            vaults,
-            vault_failures,
+            vault_set: OnceLock::new(),
+            // Left unused only when the file names no vault: it serves the first one set up.
+            spare_vault_account: Mutex::new(first_account),
+            quick_unlock_replacement: quick_unlock_system,
+            idle_clock: idle_clock.unwrap_or_else(|| Arc::new(SystemClock)),
             config: Mutex::new(Config::default()),
             config_text: Mutex::new(None),
             policy_edit: Mutex::new(()),
@@ -2150,16 +2259,13 @@ impl Daemon {
             moves_in_progress: Mutex::new(Vec::new()),
         });
         let _ = state.myself.set(Arc::downgrade(&state));
-        // A refused sync or write is recorded as it is refused.
-        for (index, vault) in state.vaults.iter().enumerate() {
-            let auditor = Arc::downgrade(&state);
-            vault.service.on_network_refusal(Box::new(move |refused, _| {
-                if let Some(state) = auditor.upgrade()
-                    && let Some(vault) = state.vaults.get(index)
-                {
-                    state.record_network_refusal(vault, refused);
-                }
-            }));
+        if !config.vaults.is_empty() {
+            let set = VaultSet::new(&config.vaults, vaults, vault_failures);
+            // Nothing else has seen the state yet.
+            let _ = state.vault_set.set(set);
+        }
+        for index in 0..state.vaults().len() {
+            record_network_refusals(&state, index);
         }
         // An approved warned dialog approves the vault it unlocked, and every dialog's
         // warning is refreshed at once, the ssh-sign path's included.
@@ -2190,9 +2296,8 @@ impl Daemon {
         state.apply_at_start(config, config_text);
         start_window_in_tray(&state);
 
-        let idle_clock: Arc<dyn Clock> = idle_clock.unwrap_or_else(|| Arc::new(SystemClock));
         for (index, changes) in vault_changes {
-            follow_vault(&state, index, changes, Arc::clone(&idle_clock))?;
+            follow_vault(&state, index, changes, Arc::clone(&state.idle_clock))?;
         }
 
         let mut listeners =
@@ -2271,7 +2376,7 @@ impl Daemon {
         // Told first, so the subscribers write it while the keys are wiped below.
         let announcement = self.state.events.announce_stop();
         self.state.agent.lock_recording(None, lock_event(LOCKED_BY_STOP));
-        for vault in &self.state.vaults {
+        for vault in self.state.vaults() {
             // Wipes the vault's keys, as the line above wiped the ones from files, and
             // records it as the keys' lock is.
             commands::lock_unattended(&self.state, vault, LOCKED_BY_STOP);
@@ -2332,7 +2437,7 @@ fn on_session_event(state: &DaemonState, event: SessionEvent) {
     // Asked before the keys lock: a key's policy is read from the list as it stands.
     let served = state.served_keys();
     let locks_the_vaults: Vec<&OpenVault> = state
-        .vaults
+        .vaults()
         .iter()
         .filter(|vault| state.vault_relocks_on(vault, relock, &served))
         .collect();
@@ -2407,6 +2512,20 @@ fn follow_changes(changes: &mpsc::Receiver<VaultChange>, follower: &mut impl Cha
 /// rebuilds the key list when `changes` tells of a change, one that locks the vault when
 /// it goes unused, one that syncs it. Each vault has its own, so one vault's lock or sync
 /// waits for nothing of another's. The idle lock reads the time from `idle_clock`.
+/// Records a sync or a write of the vault at `index` that its server's certificate, or
+/// another network rule, refused, as it is refused.
+fn record_network_refusals(state: &Arc<DaemonState>, index: usize) {
+    let Some(vault) = state.vaults().get(index) else { return };
+    let auditor = Arc::downgrade(state);
+    vault.service.on_network_refusal(Box::new(move |refused, _| {
+        if let Some(state) = auditor.upgrade()
+            && let Some(vault) = state.vaults().get(index)
+        {
+            state.record_network_refusal(vault, refused);
+        }
+    }));
+}
+
 fn follow_vault(
     state: &Arc<DaemonState>,
     index: usize,
@@ -2417,7 +2536,7 @@ fn follow_vault(
     let (idle_changed, idle_wake) = mpsc::channel();
     let follower = Arc::clone(state);
     // Each event names its vault, so a client reads again only that one's items.
-    let vault_name = state.vaults.get(index).map(|vault| vault.name.clone());
+    let vault_name = state.vaults().get(index).map(|vault| vault.name.clone());
     chaveiro_core::secret::scrubbing_thread("vault-changes")
         .spawn(move || {
             let mut follower =
@@ -2429,7 +2548,7 @@ fn follow_vault(
     thread::Builder::new()
         .name("vault-idle".to_owned())
         .spawn(move || {
-            if let Some(vault) = idle_watcher.vaults.get(index) {
+            if let Some(vault) = idle_watcher.vaults().get(index) {
                 lock_vault_when_idle(&idle_watcher, vault, &idle_wake, &*idle_clock);
             }
         })
@@ -2437,7 +2556,7 @@ fn follow_vault(
     let syncer = Arc::clone(state);
     chaveiro_core::secret::scrubbing_thread("vault-sync")
         .spawn(move || {
-            let Some(vault) = syncer.vaults.get(index) else { return };
+            let Some(vault) = syncer.vaults().get(index) else { return };
             while sync_is_due(&sync_wake, syncer.vault_sync_look_interval(vault)) {
                 commands::sync_unattended(vault);
                 // A sync opens the user key and reads every item with it.

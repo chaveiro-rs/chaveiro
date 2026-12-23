@@ -3467,3 +3467,96 @@ fn an_address_the_system_cannot_open_says_why() {
         (Tone::Danger, "Could not open the address: xdg-open: exit status: 3".to_owned())
     );
 }
+
+/// A model on the screen of an agent without a vault.
+fn model_without_vault() -> (AppModel, FixtureDaemon, Instant) {
+    let daemon = fixture("no-vault");
+    let (mut model, _, now) = new_model();
+    model.apply(poll_once(&daemon), now);
+    (model, daemon, now)
+}
+
+/// Carries out the job `effects` asks for and gives what follows.
+fn run_setup_step(
+    model: &mut AppModel,
+    daemon: &FixtureDaemon,
+    effects: &[Effect],
+    now: Instant,
+) -> Vec<Effect> {
+    let [Effect::Run(job)] = effects else {
+        panic!("(setup): expected one job to run | received: {effects:?}");
+    };
+    answer(model, daemon, job, now)
+}
+
+#[test]
+fn a_new_database_is_made_then_set_up_and_the_unlock_follows_on_the_same_screen() {
+    let (mut model, daemon, now) = model_without_vault();
+    assert!(model.view(now).vault.setup_offered, "(no vault): expected the form");
+    let path = std::env::temp_dir().join("new.kdbx").to_string_lossy().into_owned();
+
+    let creating = model.set_up_vault(2, &path, "");
+    assert_eq!(model.view(now).vault.busy, Some(VaultAction::SetUp(true)));
+    let adding = run_setup_step(&mut model, &daemon, &creating, now);
+    assert_eq!(model.view(now).vault.busy, Some(VaultAction::SetUp(false)), "(made)");
+    let after = run_setup_step(&mut model, &daemon, &adding, now);
+    assert_eq!(after, [Effect::PollNow], "(set up): expected a poll");
+    model.apply(poll_once(&daemon), now);
+
+    let view = model.view(now).vault;
+    assert_eq!(view.screen, VaultScreen::Locked, "(database set up): {view:?}");
+    assert_eq!((view.busy, view.setup_offered), (None, false), "(form gone)");
+}
+
+#[test]
+fn a_server_is_set_up_and_its_login_follows() {
+    let (mut model, daemon, now) = model_without_vault();
+    let adding = model.set_up_vault(0, "https://vault.example.com", "ana@example.com");
+    run_setup_step(&mut model, &daemon, &adding, now);
+    model.apply(poll_once(&daemon), now);
+    assert_eq!(model.view(now).vault.screen, VaultScreen::LoggedOut);
+}
+
+#[test]
+fn a_form_that_cannot_be_sent_says_why_and_sends_nothing() {
+    let (mut model, _, now) = model_without_vault();
+    assert!(model.set_up_vault(1, "  ", "").is_empty(), "(empty path): expected nothing sent");
+    let notice = model.view(now).vault.notice.map(|(_, words)| words).unwrap_or_default();
+    assert!(notice.contains("path"), "(empty path): received: {notice:?}");
+
+    let (mut unlocked, _, _) = unlocked_model();
+    assert!(
+        unlocked.set_up_vault(0, "https://v.example", "").is_empty(),
+        "(agent with a vault): expected nothing sent"
+    );
+}
+
+#[test]
+fn a_setup_that_fails_after_the_database_was_made_says_the_file_is_there() {
+    let (mut model, daemon, now) = model_without_vault();
+    let path = std::env::temp_dir().join("new.kdbx").to_string_lossy().into_owned();
+    let creating = model.set_up_vault(2, &path, "");
+    let adding = run_setup_step(&mut model, &daemon, &creating, now);
+    let [Effect::Run(job)] = adding.as_slice() else { panic!("(setup job): {adding:?}") };
+    let denied = Err(DaemonError::Refused(ControlError::new(
+        ErrorCode::NotApproved,
+        "(vault setup): expected an approval | received: denied",
+    )));
+    model.apply(Event::Finished { vault: None, job: job.clone(), outcome: denied }, now);
+
+    let view = model.view(now).vault;
+    let (tone, words) = view.notice.unwrap_or_default();
+    assert_eq!(tone, Tone::Neutral, "(denied): expected no alarm");
+    assert!(words.contains("existing KeePass file"), "(denied): received: {words:?}");
+    assert_eq!(view.busy, None);
+}
+
+#[test]
+fn an_agent_older_than_the_setup_keeps_the_words_to_edit_the_file() {
+    let (mut model, daemon, now) = model_without_vault();
+    model.apply(poll_without_list(&daemon), now);
+    let view = model.view(now).vault;
+    assert!(!view.setup_offered, "(older agent): expected no form");
+    assert_eq!(view.heading, "No vault configured");
+    assert!(model.set_up_vault(0, "https://v.example", "").is_empty());
+}

@@ -215,7 +215,7 @@ chaveiro vault quick-unlock enable [--yes]
                              Unlock it with Windows Hello from now on (Windows only)
 chaveiro vault quick-unlock disable
                              Stop that and delete the Windows Hello key
-chaveiro vault keepass create <file> [--key-file <file>]
+chaveiro vault keepass create <file> [--key-file <file>] [--save]
                              Make a new KeePass database; the agent asks for its password
 chaveiro vault keepass change-key [--key-file <file> | --no-key-file] [--keep-password]
                              Change the master key of the KeePass database of the vault
@@ -1055,7 +1055,11 @@ it. This change has no window; it is the command line only.
 #### A new database or a new master key
 
 `vault keepass create <file>` makes a new, empty database. It needs no `[vault]` section
-and no unlocked vault. The agent's dialog asks for the new master password twice and
+and no unlocked vault. It prints the `[vault]` table that serves the database; with
+`--save`, the agent adds that table itself and opens the database at once, after you
+approve it in its dialog ([Setting up the first vault](security.md#setting-up-the-first-vault)).
+`--save` is refused, before anything is made, when the agent already has a vault. If you
+deny the dialog or none can open, the database stays and the lines to add are printed. The agent's dialog asks for the new master password twice and
 sends it only once both match; the file is KDBX 4 with KeePassXC's settings (AES-256,
 Argon2id with 64 MiB, 10 passes and 2 lanes), opens in KeePassXC and KeePassXC opens it.
 With `--key-file <file>` the database also needs that key file: a file that exists is

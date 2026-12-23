@@ -76,6 +76,7 @@ pub mod policy_editor;
 pub mod rows;
 pub mod settings_page;
 pub mod tray;
+pub mod vault_setup;
 pub mod view;
 pub mod words;
 pub mod worker;

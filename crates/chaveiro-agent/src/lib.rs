@@ -60,6 +60,7 @@ mod test_support;
 mod tpm_keys;
 pub mod update_check;
 pub mod vault;
+mod vault_setup;
 pub mod window;
 mod wsl_listeners;
 

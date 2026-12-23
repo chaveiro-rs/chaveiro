@@ -126,7 +126,7 @@ struct StaleNotice {
 /// The vaults whose notice the daemon has not refreshed since the baseline last changed.
 fn stale_notices(state: &DaemonState) -> Vec<StaleNotice> {
     state
-        .vaults
+        .vaults()
         .iter()
         .filter_map(|vault| {
             let baseline_says =
