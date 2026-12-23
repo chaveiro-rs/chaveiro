@@ -2587,8 +2587,10 @@ What it does not cover:
   names of its custom fields. That is metadata, the same any Bitwarden client lists, and
   it takes an unlocked vault, or the master password, to get. It does say which accounts
   have a second factor.
-- The private key of an SSH key item never leaves the agent: reading it would go around
-  the gate of the key.
+- No command reads the private key of an SSH key item: that would go around the gate of
+  the key. It leaves the agent only in a [`vault export`](command-line.md#exporting-items),
+  which asks for the master password and writes the key into the file, encrypted under
+  the file's password, or in plain text with `--unencrypted`.
 - `chaveiro vault add`, `edit`, `rm` and `restore` create, edit, trash and restore
   personal logins, secure notes, cards and identities through the agent. Each write
   needs an unlocked vault and asks first, naming the item and the action ("Save the
