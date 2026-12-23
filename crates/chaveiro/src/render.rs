@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use crate::explanation::worded;
 use crate::offers::VaultOffers;
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::version_skew::Release;
@@ -137,7 +138,7 @@ fn machine_section(style: Style, notes: &[MachineNote]) -> String {
             vec![
                 (format!("  {}", note.setting), Some(Tone::Strong)),
                 (state.to_owned(), Some(tone)),
-                (note.detail.clone(), None),
+                (worded(note.explanation.as_ref(), &note.detail), None),
             ]
         })
         .collect();
@@ -157,8 +158,8 @@ fn problems_section(style: Style, problems: &[Problem]) -> String {
     }
     let mut out = format!("\n{}\n", style.paint(Tone::Warning, tr!("problems")));
     for problem in problems {
-        let _ =
-            writeln!(out, "  {}  {}", style.paint(Tone::Strong, &problem.subject), problem.message);
+        let message = worded(problem.explanation.as_ref(), &problem.message);
+        let _ = writeln!(out, "  {}  {message}", style.paint(Tone::Strong, &problem.subject));
     }
     out
 }
@@ -245,7 +246,10 @@ pub fn status(style: Style, status: &DaemonStatus) -> String {
     // says.
     if let Some(configuration) = &status.configuration {
         let tone = if configuration.verified { Tone::Good } else { Tone::Warning };
-        rows.push((tr!("row label" => "baseline"), style.paint(tone, &configuration.detail)));
+        rows.push((
+            tr!("row label" => "baseline"),
+            style.paint(tone, &worded(configuration.explanation.as_ref(), &configuration.detail)),
+        ));
     }
     rows.push((tr!("row label" => "prompter"), prompter));
     rows.push((tr!("row label" => "hardened"), hardening(style, &status.hardening)));
@@ -2666,6 +2670,7 @@ mod tests {
     fn status_says_whether_the_configuration_was_verified_and_why_not() {
         let unverified = DaemonStatus {
             configuration: Some(ConfigurationStatus {
+                explanation: None,
                 verified: false,
                 detail: "not verified: no baseline of the configuration yet".into(),
             }),
@@ -2679,6 +2684,7 @@ mod tests {
         );
         let verified = DaemonStatus {
             configuration: Some(ConfigurationStatus {
+                explanation: None,
                 verified: true,
                 detail: "verified against the baseline at the first unlock".into(),
             }),
@@ -2855,6 +2861,7 @@ mod tests {
             wsl_endpoint: Some(r"\\.\pipe\chaveiro-ana-wsl".into()),
             prompter_available: false,
             problems: vec![Problem {
+                explanation: None,
                 kind: Some(ProblemKind::Key),
                 subject: "old".into(),
                 message: "(key file): expected a readable file | received: not found".into(),
@@ -2897,6 +2904,7 @@ mod tests {
         );
         let failed = DaemonStatus {
             problems: vec![Problem {
+                explanation: None,
                 kind: Some(ProblemKind::Key),
                 subject: "work".into(),
                 message: "not found".into(),
@@ -2913,7 +2921,7 @@ mod tests {
     #[test]
     fn a_certificate_that_is_not_offered_is_listed_among_the_problems_of_the_status() {
         let status_with = DaemonStatus {
-            problems: vec![Problem {
+            problems: vec![Problem { explanation: None,
                 kind: Some(ProblemKind::Certificate),
                 subject: "work".into(),
                 message: "(certificate): expected one valid now | received: one that ended 2026-12-07 14:00:00 UTC (key id \"alice\", serial 7)".into(),
@@ -2934,6 +2942,7 @@ mod tests {
     #[test]
     fn machine_notes_get_a_section_of_their_own_before_the_problems() {
         let note = |setting: &str, state: &str, exposes: bool, detail: &str| MachineNote {
+            explanation: None,
             setting: setting.into(),
             state: state.into(),
             exposes,
@@ -2944,7 +2953,12 @@ mod tests {
                 note("disk-encryption", "off", true, "BitLocker is off on C:\\"),
                 note("hibernation", "unknown", false, "no answer"),
             ],
-            problems: vec![Problem { kind: None, subject: "old".into(), message: "gone".into() }],
+            problems: vec![Problem {
+                explanation: None,
+                kind: None,
+                subject: "old".into(),
+                message: "gone".into(),
+            }],
             ..sample_status()
         };
         let text = status(Style::PLAIN, &with_notes);
@@ -3412,6 +3426,7 @@ mod tests {
         assert_eq!(reloaded(Style::PLAIN, 2, &[]), "Configuration reloaded: 2 keys served.\n");
         assert_eq!(reloaded(Style::PLAIN, 1, &[]), "Configuration reloaded: 1 key served.\n");
         let problem = Problem {
+            explanation: None,
             kind: Some(ProblemKind::Key),
             subject: "old".into(),
             message: "not found".into(),
@@ -3952,6 +3967,31 @@ mod tests {
     }
 
     /// Renders `output` in `language`, the way the process would after startup.
+    #[test]
+    fn the_status_words_the_agents_reasons_in_the_readers_language() {
+        use chaveiro_proto::Explanation;
+        let why = Explanation::BitLockerOff { root: r"C:\".to_owned() };
+        let mut report = sample_status();
+        report.configuration = Some(ConfigurationStatus {
+            verified: false,
+            detail: Explanation::BaselineMissing.english(),
+            explanation: Some(Explanation::BaselineMissing),
+        });
+        report.machine = vec![MachineNote {
+            setting: "disk-encryption".to_owned(),
+            state: "off".to_owned(),
+            exposes: true,
+            detail: why.english(),
+            explanation: Some(why),
+        }];
+
+        let text = rendered_in(Language::BrazilianPortuguese, || status(Style::PLAIN, &report));
+
+        for expected in ["ainda não há referência", r"o BitLocker está desativado em C:\"] {
+            assert!(text.contains(expected), "(status): expected {expected:?} | received: {text}");
+        }
+    }
+
     fn rendered_in(language: Language, output: impl FnOnce() -> String) -> String {
         with_language(language, output)
     }

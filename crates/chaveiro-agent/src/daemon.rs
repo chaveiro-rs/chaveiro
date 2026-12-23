@@ -17,6 +17,7 @@ use chaveiro_core::config::{
     expand_home,
 };
 use chaveiro_core::engine::Protection;
+use chaveiro_core::explanation::Explanation;
 use chaveiro_core::policy::{Gate, RelockEvent};
 use chaveiro_core::source_words::Fit;
 use chaveiro_i18n::{Language, LanguageCell};
@@ -1097,15 +1098,13 @@ impl DaemonState {
         let mut problems = Vec::new();
         let prompter = prompter_program(config, &self.options.home);
         if prompter != self.prompter {
-            problems.push(KeyProblem {
-                kind: ProblemKind::Agent,
-                name: "agent.prompter".to_owned(),
-                message: format!(
-                    "changed to {}; the daemon keeps using {} until it is restarted",
-                    prompter.display(),
-                    self.prompter.display()
-                ),
-            });
+            problems.push(waits_for_restart(
+                "agent.prompter".to_owned(),
+                Explanation::PrompterChanged {
+                    now: prompter.display().to_string(),
+                    then: self.prompter.display().to_string(),
+                },
+            ));
         }
         problems.extend(self.vault_failures.iter().map(|failure| failure.problem.clone()));
         // Each vault by its name, those of the file and those opened at start.
@@ -1131,17 +1130,23 @@ impl DaemonState {
                 || self.source_settings_at_start.get(name).cloned().unwrap_or_default(),
                 source_setting,
             );
-            problems.push(KeyProblem {
-                kind: ProblemKind::Agent,
-                name: setting,
-                message: format!(
-                    "changed to {}; the daemon keeps {} until it is restarted",
-                    now.unwrap_or("no vault"),
-                    then.unwrap_or("no vault")
-                ),
-            });
+            let why = Explanation::VaultSourceChanged {
+                now: now.map(str::to_owned),
+                then: then.map(str::to_owned),
+            };
+            problems.push(waits_for_restart(setting, why));
         }
         problems
+    }
+}
+
+/// The notice that `setting` changed in a way a running daemon cannot follow.
+fn waits_for_restart(setting: String, why: Explanation) -> KeyProblem {
+    KeyProblem {
+        kind: ProblemKind::Agent,
+        name: setting,
+        message: why.english(),
+        explanation: Some(why),
     }
 }
 
@@ -1460,8 +1465,12 @@ fn open_vault(
         }
         Err(error) => {
             let message = format!("(vault {source}): expected to open it | received: {error}");
-            let problem =
-                KeyProblem { kind: ProblemKind::Vault, name: configured.table.clone(), message };
+            let problem = KeyProblem {
+                kind: ProblemKind::Vault,
+                name: configured.table.clone(),
+                message,
+                explanation: None,
+            };
             VaultAtStart::Failed(VaultFailure { name: configured.name.clone(), source, problem })
         }
     }
@@ -1522,6 +1531,7 @@ fn one_database_twice(configured: &VaultConfig, other: &str) -> VaultFailure {
             kind: ProblemKind::Vault,
             name: format!("{}.path", configured.table),
             message,
+            explanation: None,
         },
     }
 }

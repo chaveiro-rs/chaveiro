@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use chaveiro_core::explanation::Explanation;
 use chaveiro_core::policy::RelockEvent;
 use chaveiro_platform::machine_settings::{MachineSetting, SettingReading, SettingState};
 use chaveiro_prompt_proto::KeySource;
@@ -61,25 +62,44 @@ pub fn something_locks_on_suspend<'a>(
         })
 }
 
-/// The note for `wait`, when it is one to note.
-fn suspend_wait_note(wait: &SuspendWait) -> Option<MachineNote> {
-    let (state, exposes, detail) = match wait {
-        SuspendWait::Notification => return None,
-        SuspendWait::Inhibitor => (
-            SettingState::On,
-            false,
-            "logind waits for the lock before it sleeps, up to its InhibitDelayMaxSec".to_owned(),
-        ),
-        SuspendWait::Racing(reason) => {
-            (SettingState::Off, true, format!("{reason}: the lock may race the suspend"))
-        }
-    };
-    Some(MachineNote {
-        setting: SUSPEND_WAIT_SETTING.to_owned(),
+/// A note whose words are `why`.
+fn note(setting: &str, state: SettingState, exposes: bool, why: Explanation) -> MachineNote {
+    MachineNote {
+        setting: setting.to_owned(),
         state: state.as_str().to_owned(),
         exposes,
-        detail,
-    })
+        detail: why.english(),
+        explanation: Some(why),
+    }
+}
+
+/// Why the lock may race the suspend: the session monitor's own reasons have words in
+/// every language, and a diagnostic is shown as it is.
+fn racing_reason(reason: &str) -> Explanation {
+    [
+        Explanation::NoSystemBus,
+        Explanation::NoLogind,
+        Explanation::InhibitorReleased,
+        Explanation::MonitorStopped,
+        Explanation::MonitorNotStarted,
+    ]
+    .into_iter()
+    .find(|known| known.english() == reason)
+    .unwrap_or_else(|| Explanation::verbatim(reason))
+}
+
+/// The note for `wait`, when it is one to note.
+fn suspend_wait_note(wait: &SuspendWait) -> Option<MachineNote> {
+    let (state, exposes, why) = match wait {
+        SuspendWait::Notification => return None,
+        SuspendWait::Inhibitor => (SettingState::On, false, Explanation::LogindWaits),
+        SuspendWait::Racing(reason) => (
+            SettingState::Off,
+            true,
+            Explanation::SuspendRaces { reason: Box::new(racing_reason(reason)) },
+        ),
+    };
+    Some(note(SUSPEND_WAIT_SETTING, state, exposes, why))
 }
 
 /// Whether a suspend locks everything that holds a secret: the vault, when there is one
@@ -111,15 +131,16 @@ pub fn machine_notes(readings: &[SettingReading], context: &NoteContext) -> Vec<
             state: reading.state.as_str().to_owned(),
             exposes: reading.exposes(),
             detail: reading.detail.clone(),
+            explanation: Some(reading.explanation.clone()),
         })
         .collect();
     if let Some(files) = &context.credential_files {
-        notes.push(MachineNote {
-            setting: CREDENTIAL_STORE_SETTING.to_owned(),
-            state: SettingState::Off.as_str().to_owned(),
-            exposes: true,
-            detail: format!("{files}: its entries are not encrypted"),
-        });
+        notes.push(note(
+            CREDENTIAL_STORE_SETTING,
+            SettingState::Off,
+            true,
+            Explanation::CredentialFilesUnencrypted { store: files.clone() },
+        ));
     }
     notes.extend(context.suspend_wait.as_ref().and_then(suspend_wait_note));
     notes
@@ -143,7 +164,28 @@ mod tests {
     use super::*;
 
     fn reading(setting: MachineSetting, state: SettingState) -> SettingReading {
-        SettingReading { setting, state, detail: format!("{setting} {}", state.as_str()) }
+        let detail = format!("{setting} {}", state.as_str());
+        let explanation = Explanation::verbatim(&*detail);
+        SettingReading { setting, state, detail, explanation }
+    }
+
+    #[test]
+    fn every_reason_the_session_monitor_gives_has_a_code() {
+        let source = include_str!("../../chaveiro-session/src/linux.rs");
+        let reasons: Vec<&str> = source
+            .lines()
+            .filter(|line| line.starts_with("const ") && line.contains(": &str = "))
+            .filter_map(|line| line.split('"').nth(1))
+            // The reasons are written to follow a colon; what logind is told starts a sentence.
+            .filter(|text| text.starts_with(char::is_lowercase) && text.contains(' '))
+            .collect();
+        assert_eq!(reasons.len(), 4, "(session reasons): expected 4 | received: {reasons:?}");
+        for reason in reasons {
+            assert!(
+                !matches!(racing_reason(reason), Explanation::Verbatim { .. }),
+                "({reason}): expected a reason code | received: the text as it is"
+            );
+        }
     }
 
     #[test]

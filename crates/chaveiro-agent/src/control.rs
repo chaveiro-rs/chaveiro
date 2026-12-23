@@ -439,11 +439,13 @@ pub(crate) fn problems(keys: &[KeyProblem], hardening: Vec<String>) -> Vec<Probl
             kind: Some(problem.kind),
             subject: problem.name.clone(),
             message: problem.message.clone(),
+            explanation: problem.explanation.clone(),
         })
         .chain(hardening.into_iter().map(|message| Problem {
             kind: Some(ProblemKind::Hardening),
             subject: "hardening".to_owned(),
             message,
+            explanation: None,
         }))
         .collect()
 }
@@ -506,6 +508,7 @@ fn certificate_problems(keys: &[KeyStatus]) -> Vec<Problem> {
                 kind: Some(ProblemKind::Certificate),
                 subject: key.name.clone(),
                 message: problem,
+                explanation: None,
             })
         })
         .collect()
@@ -632,6 +635,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
         configuration: Some(chaveiro_proto::ConfigurationStatus {
             verified: baseline.verified,
             detail: baseline.detail,
+            explanation: Some(baseline.explanation),
         }),
         machine: machine_notes_of(state, &served),
         problems: problems(&key_problems, hardening::problems())
@@ -1366,6 +1370,7 @@ mod tests {
         let keys = [
             KeyProblem::key("hardening", "no such file"),
             KeyProblem {
+                explanation: None,
                 kind: ProblemKind::Agent,
                 name: "agent.prompter".into(),
                 message: "changed".into(),

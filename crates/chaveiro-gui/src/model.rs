@@ -27,6 +27,7 @@ use crate::activity::{ActivityFilter, ActivityLog};
 use crate::catalog::{Catalog, FolderFilter};
 use crate::custom_fields::CustomEdit;
 use crate::daemon::DaemonError;
+use crate::explanation::worded;
 use crate::fields::{FieldLook, FieldSource, FieldSpec, fields_of, item_type_words};
 use crate::folder_panel::{FolderAction, FolderGates, FolderPanel, FolderWriting};
 use crate::form_shell::{FormOffers, FormShell};
@@ -4796,12 +4797,10 @@ impl AppModel {
                     vault.warnings.iter().map(|warning| ("kdf".to_owned(), sentence(warning))),
                 );
             }
-            problems.extend(
-                status
-                    .problems
-                    .iter()
-                    .map(|problem| (problem.subject.clone(), problem.message.clone())),
-            );
+            problems.extend(status.problems.iter().map(|problem| {
+                let message = worded(problem.explanation.as_ref(), &problem.message);
+                (problem.subject.clone(), message)
+            }));
         }
         FooterView { agent, vault, problems }
     }
