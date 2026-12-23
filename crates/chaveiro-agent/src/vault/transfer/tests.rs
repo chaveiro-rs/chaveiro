@@ -185,10 +185,7 @@ fn a_csv_file_lands_in_a_keepass_database_once_however_often_it_is_imported() {
     let mut names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["Bank", "Forum", "Mail"]);
-    let folders: Vec<String> = reopened
-        .database_capability()
-        .unwrap()
-        .folders()
+    let folders: Vec<String> = VaultWriting::folders(&reopened)
         .unwrap()
         .into_iter()
         .map(|folder| folder.path.join("/"))

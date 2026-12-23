@@ -203,7 +203,7 @@ file again when it changes, and the list follows. Reading, searching and copying
 and the SSH keys of the file, work as for an account. With an agent that does not write
 to databases yet, the window offers none of the writes. The folders of the file, empty ones
 and those in the recycle bin included, can be renamed, moved, removed and restored; see
-[The folders of a KeePass database](#the-folders-of-a-keepass-database). An entry's earlier
+[Folders](#folders). An entry's earlier
 versions can be listed and brought back, and the recycle bin emptied for good; see [The
 earlier versions of an item](#earlier-versions-of-an-item) and [The trash](#the-trash).
 
@@ -252,7 +252,7 @@ field needs a name no other field has. A new field is Text, Hidden or Checkbox; 
 field kinds offers only Text and Hidden.
 
 The **Folder** field under the name puts the item in a folder, typed by its name: an
-account's folder as the web vault names it (the web vault makes new ones), or for a
+account's folder by its name (the [folders list](#folders) makes new ones), or for a
 KeePass database a group path such as `Work/Servers`. An edit starts from the folder the
 list shows; emptying the field takes the item out of its folder. The summary and the
 dialog name the folder. An agent older than `vault-folder` would save the item where it
@@ -455,17 +455,20 @@ items and folders were deleted. The button is absent for a Bitwarden account, fo
 an older agent only reads, and for an agent that does not list `vault-trash-empty`; it is
 off while another write waits.
 
-## The folders of a KeePass database
+## Folders
 
-The **Folders** button in the toolbar of an unlocked [KeePass
-database](#what-it-shows) opens a list of its folders in the detail's place,
-and closes it again (`Esc` does too). The folder filter beside the search is built from the
+The **Folders** button in the toolbar of an unlocked vault opens a list of its folders in the
+detail's place, and closes it again (`Esc` does too). The folder filter beside the search is built from the
 items, so it cannot show a folder with nothing in it or one in the recycle bin; this list is
-what the agent reads from the file, `chaveiro vault folder list` too. Subfolders sit under
+what the agent reads from the vault, `chaveiro vault folder list` too. Subfolders sit under
 their folder, each with the count of items it holds, subfolders included, and the folders in
 the recycle bin come last, marked as such. Opening the panel while the list is filtered to a
-folder selects that folder. A Bitwarden vault has no such button: its agent refuses the
-requests.
+folder selects that folder.
+
+**New folder** makes one, at the top level in a database. A Bitwarden account's folders are
+only names: a `/` shows one under another that exists, **Rename** takes the whole name,
+there is no **Move to** or **Restore**, and **Delete folder** deletes the folder, keeps its
+items in no folder and cannot be undone.
 
 Select a folder to change it:
 
@@ -485,7 +488,8 @@ what was done, or the agent's reason when it refused, for instance when another 
 changed the file meanwhile and nothing was written. A change that was withdrawn but already
 approved still shows its result. The buttons are off while a change waits, and in a vault
 that cannot be written to: a database an older agent only reads still lists its folders.
-Where the agent lacks one of the four requests, that button is off.
+Where the agent lacks one of the requests, that button is off; with an agent older than
+**New folder**, a Bitwarden vault has no Folders button.
 
 An item's form keeps the folder path it was opened with, which a rename or a move would
 leave behind. So the panel does not open, and no change goes through, while a form is open:

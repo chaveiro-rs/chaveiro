@@ -322,6 +322,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultExport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
+            | Command::VaultFolderCreate { .. }
             | Command::VaultFolderRename { .. }
             | Command::VaultFolderMove { .. }
             | Command::VaultFolderRemove { .. }
@@ -1377,6 +1378,7 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultMove { .. } => "vault move",
         Command::VaultImport { .. } => "vault import",
         Command::VaultRestore { .. } => "vault restore",
+        Command::VaultFolderCreate { .. } => "vault folder create",
         Command::VaultFolderRename { .. } => "vault folder rename",
         Command::VaultFolderMove { .. } => "vault folder move",
         Command::VaultFolderRemove { .. } => "vault folder remove",
@@ -1564,6 +1566,10 @@ fn release_request(item: &str, field: &str, previous: Option<u32>) -> Request {
 /// other command.
 fn folder_request(command: &Command) -> Option<(Request, render::FolderChange)> {
     Some(match command {
+        Command::VaultFolderCreate { name, into, .. } => (
+            Request::VaultFolderCreate { name: name.clone(), parent: into.clone() },
+            render::FolderChange::Created,
+        ),
         Command::VaultFolderRename { folder, name, .. } => (
             Request::VaultFolderRename { folder: folder.clone(), name: name.clone() },
             render::FolderChange::Renamed,
@@ -1952,6 +1958,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultMove { .. }
         | Command::VaultImport { .. }
         | Command::VaultRestore { .. }
+        | Command::VaultFolderCreate { .. }
         | Command::VaultFolderRename { .. }
         | Command::VaultFolderMove { .. }
         | Command::VaultFolderRemove { .. }
@@ -2530,6 +2537,7 @@ mod tests {
             now_at: now_at.map(str::to_owned),
             items: 2,
             deleted_for_good,
+            items_kept: false,
             sync_problem: None,
         })
     }

@@ -992,6 +992,8 @@ pub fn vault_folders(style: Style, folders: &[VaultFolder], trash: bool) -> Stri
 /// What a folder write did, for [`vault_folder_written`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderChange {
+    /// `vault folder create`.
+    Created,
     /// `vault folder rename`.
     Renamed,
     /// `vault folder move`.
@@ -1024,7 +1026,7 @@ fn command_word(text: &str) -> String {
     quoted
 }
 
-/// `chaveiro vault folder rename`, `move`, `remove` and `restore`.
+/// `chaveiro vault folder create`, `rename`, `move`, `remove` and `restore`.
 #[must_use]
 pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -> String {
     let folder = &answer.folder;
@@ -1033,6 +1035,15 @@ pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -
     let now_at = answer.now_at.as_deref().unwrap_or(folder);
     let count = u64::from(answer.items);
     let mut text = match change {
+        FolderChange::Created => tr!("Made the folder {folder}.", folder = folder),
+        // An account's folder is only deleted: the answer must not speak of its items going.
+        FolderChange::Removed if answer.items_kept => trn!(
+            "Deleted the folder {folder}; its {count} item is kept, in no folder.",
+            "Deleted the folder {folder}; its {count} items are kept, in no folder.",
+            count,
+            folder = folder,
+            count = answer.items
+        ),
         FolderChange::Renamed => {
             tr!("Renamed the folder {folder} to {now_at}.", folder = folder, now_at = now_at)
         }
@@ -4182,6 +4193,7 @@ mod tests {
                 now_at: now_at.map(str::to_owned),
                 items: 1,
                 deleted_for_good,
+                items_kept: false,
                 sync_problem: sync_problem.map(str::to_owned),
             }
         };
@@ -4952,6 +4964,27 @@ mod tests {
                 tag = language.tag()
             );
         }
+    }
+
+    #[test]
+    fn a_made_folder_and_one_deleted_with_its_items_kept_are_said_apart() {
+        let answer = |items_kept| VaultFolderWritten {
+            folder: "Mail".into(),
+            now_at: None,
+            items: 1,
+            deleted_for_good: false,
+            items_kept,
+            sync_problem: None,
+        };
+
+        assert_eq!(
+            vault_folder_written(FolderChange::Created, &answer(false)),
+            "Made the folder Mail.\n"
+        );
+        assert_eq!(
+            vault_folder_written(FolderChange::Removed, &answer(true)),
+            "Deleted the folder Mail; its 1 item is kept, in no folder.\n"
+        );
     }
 
     #[test]

@@ -395,7 +395,7 @@ pub enum Subject {
         /// Where the file is, as the daemon names it.
         path: String,
     },
-    /// A folder of a KeePass database, for an [`Action::RenameFolder`],
+    /// A folder of a vault, for an [`Action::CreateFolder`], [`Action::RenameFolder`],
     /// [`Action::MoveFolder`], [`Action::TrashFolder`], [`Action::DeleteFolder`] or
     /// [`Action::RestoreFolder`].
     ///
@@ -797,6 +797,20 @@ pub enum Action {
     /// than this action fails to read the request, which counts as a denial.
     DeleteFolder {
         /// How many items the folder and the folders under it hold.
+        items: u32,
+    },
+    /// Make the folder in the subject.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    CreateFolder,
+    /// Delete the folder in the subject from a Bitwarden account. Its items stay, in no
+    /// folder; the folder itself cannot be restored, which the prompter should mark.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    DeleteFolderKeepingItems {
+        /// How many items the folder holds.
         items: u32,
     },
     /// Bring the folder in the subject back from the recycle bin, with everything in it.
@@ -3585,6 +3599,11 @@ mod tests {
                 serde_json::json!({ "type": "move-folder", "into": "Home" }),
             ),
             (Action::MoveFolder { into: None }, serde_json::json!({ "type": "move-folder" })),
+            (
+                Action::DeleteFolderKeepingItems { items: 2 },
+                serde_json::json!({ "type": "delete-folder-keeping-items", "items": 2 }),
+            ),
+            (Action::CreateFolder, serde_json::json!({ "type": "create-folder" })),
             (
                 Action::TrashFolder { items: 3 },
                 serde_json::json!({ "type": "trash-folder", "items": 3 }),

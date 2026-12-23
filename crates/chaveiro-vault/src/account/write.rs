@@ -194,6 +194,34 @@ pub struct ImportCipher<'a> {
 /// default.
 pub const MAX_IMPORT_BODY: usize = 20 * 1024 * 1024;
 
+/// A change to the folders of the account. A folder is only a name: `Work/Mail` is one
+/// folder whose name holds a slash, which clients show as a tree.
+///
+/// The routes are those the official clients and Vaultwarden (`src/api/core/folders.rs`)
+/// share: `POST /api/folders`, `PUT /api/folders/{id}` and `DELETE /api/folders/{id}`, the
+/// body being the name encrypted under the user key. Deleting a folder deletes no item: the
+/// server takes its items out of the folder.
+#[derive(Debug, Clone, Copy)]
+pub enum FolderChange<'a> {
+    /// Make a folder called `name`.
+    Create {
+        /// Its name.
+        name: &'a str,
+    },
+    /// Give folder `id` another name.
+    Rename {
+        /// The folder.
+        id: &'a str,
+        /// Its new name.
+        name: &'a str,
+    },
+    /// Delete folder `id`; its items stay, in no folder.
+    Delete {
+        /// The folder.
+        id: &'a str,
+    },
+}
+
 /// What a write did.
 #[derive(Debug)]
 pub struct WriteOutcome {
@@ -214,15 +242,25 @@ struct PreparedWrite {
     item_id: Option<String>,
 }
 
+/// Where new folders are sent.
+const FOLDERS_PATH: &str = "/api/folders";
+
+/// What a create makes, by its name as it goes out: an EncString with a random IV, which
+/// the server stores as sent, so nothing else ever holds it.
+enum Created {
+    Item(String),
+    Folder(String),
+}
+
 impl PreparedWrite {
-    /// A create's name as it goes out: an EncString with a random IV, which the server
-    /// stores as sent, so no other item ever holds it.
-    fn created_name(&self) -> Option<String> {
+    /// What this create makes; `None` for any other write.
+    fn created(&self) -> Option<Created> {
         if self.item_id.is_some() || self.method != Method::Post {
             return None;
         }
         let body: Value = serde_json::from_slice(&self.body).ok()?;
-        body.get("name")?.as_str().map(str::to_owned)
+        let name = body.get("name")?.as_str()?.to_owned();
+        Some(if self.path == FOLDERS_PATH { Created::Folder(name) } else { Created::Item(name) })
     }
 }
 
@@ -252,8 +290,8 @@ pub struct FetchedWrite {
     written: Result<String, AccountError>,
     /// The request went out and no answer says whether the server took it.
     unknown: bool,
-    /// For a create: how to find the item in the sync, see [`PreparedWrite::created_name`].
-    created_name: Option<String>,
+    /// For a create: how to find what was made in the sync.
+    created: Option<Created>,
     /// The sync after the write; when the write failed, its error and any renewed session.
     sync: FetchedSync,
 }
@@ -275,7 +313,7 @@ impl<T: HttpTransport> WriteTicket<T> {
     pub fn send(self) -> FetchedWrite {
         let Self { sync: SyncTicket { client, mut session, api_key, now, origin }, request } = self;
         let mut renewed = false;
-        let created_name = request.created_name();
+        let created = request.created();
         let mut unknown = false;
         let sent = send_write(&client, &mut session, api_key.as_ref(), now, &mut renewed, request);
         let (written, outcome) = match sent {
@@ -304,7 +342,7 @@ impl<T: HttpTransport> WriteTicket<T> {
         FetchedWrite {
             written,
             unknown,
-            created_name,
+            created,
             sync: FetchedSync { origin, renewed: renewed.then_some(session), outcome },
         }
     }
@@ -457,6 +495,24 @@ where
         Ok(WriteTicket { sync, request })
     }
 
+    /// [`Account::start_write`] for a change to a folder; [`WriteOutcome::item_id`] is then
+    /// the folder's id.
+    ///
+    /// # Errors
+    /// [`AccountError::WriteRefused`] for an empty name or an unknown folder, and those of
+    /// [`Account::start_write`].
+    pub fn start_folder_write(
+        &mut self,
+        change: FolderChange<'_>,
+    ) -> Result<WriteTicket<T>, AccountError> {
+        let State::Unlocked { vault, .. } = &self.state else {
+            return Err(self.wrong_state("folder write", "unlocked"));
+        };
+        let request = prepare_folder(vault, change, &mut self.rng)?;
+        let sync = self.start_sync()?;
+        Ok(WriteTicket { sync, request })
+    }
+
     /// Takes the result of [`WriteTicket::send`]. When the write went through, applies the
     /// sync that followed as [`Account::finish_sync`] does, and reports its result in
     /// [`WriteOutcome::synced`]: a lock, logout or other change since
@@ -476,15 +532,20 @@ where
     /// [`AccountError::WriteOutcomeUnknown`]: sync before trying again, a create sent
     /// twice makes two items.
     pub fn finish_write(&mut self, fetched: FetchedWrite) -> Result<WriteOutcome, AccountError> {
-        let FetchedWrite { written, unknown, created_name, sync } = fetched;
+        let FetchedWrite { written, unknown, created, sync } = fetched;
         match written {
             Ok(item_id) => Ok(WriteOutcome { item_id, synced: self.finish_sync(sync) }),
             Err(error) if unknown => match self.finish_sync(sync) {
                 Ok(report) => {
-                    let created = created_name.and_then(|name| {
-                        self.vault()?.item_named_as_sent(&name).map(str::to_owned)
+                    let found = created.and_then(|created| {
+                        let vault = self.vault()?;
+                        match created {
+                            Created::Item(name) => vault.item_named_as_sent(&name),
+                            Created::Folder(name) => vault.folder_named_as_sent(&name),
+                        }
+                        .map(str::to_owned)
                     });
-                    match created {
+                    match found {
                         Some(item_id) => Ok(WriteOutcome { item_id, synced: Ok(report) }),
                         None => Err(error),
                     }
@@ -623,6 +684,51 @@ fn prepare(
             })
         }
     }
+}
+
+/// The request of `change`, the name encrypted.
+fn prepare_folder(
+    vault: &Vault,
+    change: FolderChange<'_>,
+    rng: &mut impl rand_core::CryptoRng,
+) -> Result<PreparedWrite, AccountError> {
+    check_format(vault)?;
+    let known = |id: &str| {
+        check_id(id)?;
+        if vault.folders().iter().any(|folder| folder.id == id) {
+            Ok(format!("/api/folders/{id}"))
+        } else {
+            Err(refused("the id of one of the vault's folders", format!("{id:?}")))
+        }
+    };
+    let mut named = |name: &str| {
+        if name.trim().is_empty() {
+            return Err(refused("a folder name", "an empty one"));
+        }
+        let mut body = Map::new();
+        body.insert("name".into(), json!(encrypt_field(&vault.keys().user_key()?, name, rng)?));
+        to_body(&body)
+    };
+    Ok(match change {
+        FolderChange::Create { name } => PreparedWrite {
+            method: Method::Post,
+            path: FOLDERS_PATH.into(),
+            body: named(name)?,
+            item_id: None,
+        },
+        FolderChange::Rename { id, name } => PreparedWrite {
+            method: Method::Put,
+            path: known(id)?,
+            body: named(name)?,
+            item_id: Some(id.to_owned()),
+        },
+        FolderChange::Delete { id } => PreparedWrite {
+            method: Method::Delete,
+            path: known(id)?,
+            body: Zeroizing::new(Vec::new()),
+            item_id: Some(id.to_owned()),
+        },
+    })
 }
 
 /// Whether a write wants its item in the trash.

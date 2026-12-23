@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The folders of a KeePass database, listed and changed over the control channel:
-//! `vault-folders`, `vault-folder-rename`, `vault-folder-move`, `vault-folder-remove` and
-//! `vault-folder-restore`.
+//! The folders of a vault, listed and changed over the control channel: `vault-folders`,
+//! `vault-folder-create`, `vault-folder-rename`, `vault-folder-move`, `vault-folder-remove`
+//! and `vault-folder-restore`.
 //!
-//! A folder is a group. A change goes through the same write path an item's does: the vault
+//! In a KeePass database a folder is a group. In a Bitwarden account it is only a name: it
+//! has no parent and no trash, so a move and a restore are refused, a name may hold slashes,
+//! which clients show as a tree, and removing a folder deletes it and keeps its items. A change goes through the same write path an item's does: the vault
 //! has to be unlocked and writable, the network and source gates apply, the user is asked
 //! in a dialog that names the folder, the write is recorded in the audit log as a write
 //! (the subject the folder's path), and the file is saved under the rule of the module
 //! `keepass::write`: a change that touches what another program saved meanwhile is refused.
 //!
 //! A folder is named as `vault folder list` shows it, by its path (`Work/Servers`) or by
-//! its id. The groups' names are all a request or an answer holds: no secret.
-//!
-//! Only a KeePass database keeps folders that can be changed from here. A Bitwarden
-//! account's folders are made in the web vault: the account's write path has no folder
-//! write, and these requests say so rather than do nothing.
+//! its id. The folders' names are all a request or an answer holds: no secret.
 
 use std::collections::BTreeSet;
 
 use chaveiro_core::audit::WritePurpose;
 use chaveiro_core::config::KeySource as ConfiguredSource;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, ErrorCode, VaultFolder, VaultFolderWritten};
+use chaveiro_proto::{ControlError, ErrorCode, VaultFolder, VaultFolderWritten, VaultKind};
 use chaveiro_vault::model::ItemType;
 
 use super::commands::{logged_out, open_vault, unlock};
@@ -93,7 +91,6 @@ pub(crate) fn list(
     prompt: bool,
 ) -> Result<Vec<VaultFolder>, ControlError> {
     let vault = open_vault(state, caller)?;
-    check_keepass(vault, "vault folder list", &FOLDER_CHANGES).map_err(|refusal| refusal.error)?;
     match vault.service.state() {
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list its folders")),
         VaultState::Locked { .. } if !prompt => {
@@ -123,6 +120,97 @@ pub(crate) fn list(
             trashed: folder.trashed,
         })
         .collect())
+}
+
+/// Answers `vault-folder-create`.
+pub(crate) fn create(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    name: &str,
+    parent: Option<&str>,
+) -> Result<VaultFolderWritten, ControlError> {
+    const OPERATION: &str = "vault folder create";
+    let vault = open_vault(state, caller)?;
+    let records = WriteRecords { state, caller };
+    let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
+    let asked = Target {
+        name: name.to_owned(),
+        id: None,
+        purpose: WritePurpose::CreateFolder.to_string(),
+        reprompt: false,
+    };
+    check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
+    let listings = vault.service.folders().map_err(|error| {
+        refuse(&asked, Refusal::new("unavailable", format!("({OPERATION}): {error}")))
+    })?;
+    let server = vault.kind != VaultKind::Keepass;
+    if server && parent.is_some() {
+        check_keepass(vault, OPERATION, &FOLDER_CHANGES)
+            .map_err(|refusal| refuse(&asked, refusal))?;
+    }
+    let parent = parent
+        .map(|parent| find_parent(&listings, parent, OPERATION))
+        .transpose()
+        .map_err(|refusal| refuse(&asked, refusal))?;
+    let path = parent
+        .map_or_else(|| name.to_owned(), |parent| format!("{}/{name}", parent.path.join("/")));
+    let target = Target { name: path.clone(), ..asked };
+    check_name(OPERATION, &path, name, server).map_err(|refusal| refuse(&target, refusal))?;
+    let parent = parent.map(|parent| parent.id.as_str());
+    if listings
+        .iter()
+        .any(|other| !other.trashed && other.parent.as_deref() == parent && other.name == name)
+    {
+        return Err(refuse(&target, name_taken(OPERATION, &path, name, "in the same folder")));
+    }
+
+    let subject = prompt::Subject::VaultFolder { folder: path.clone() };
+    let action = prompt::Action::CreateFolder;
+    let approval = approve_about(state, vault, caller, OPERATION, action, subject, &target)?;
+    let write = PlannedWrite::Folder(FolderWrite::Create { name, parent });
+    let written = write_approved(vault, &write, Recheck::Skipped);
+    let written = records.settled(vault, OPERATION, &target, approval, written)?;
+    records.allowed(&target, approval);
+    Ok(VaultFolderWritten {
+        folder: path.clone(),
+        now_at: Some(path),
+        items: 0,
+        deleted_for_good: false,
+        items_kept: false,
+        sync_problem: written.sync_problem,
+    })
+}
+
+/// Refuses a name no folder can have. A slash separates the groups of a path, so only an
+/// account's folder, which has no groups, may hold one.
+fn check_name(operation: &str, path: &str, name: &str, server: bool) -> Result<(), Refusal> {
+    let slashed =
+        if server { name.starts_with('/') || name.ends_with('/') } else { name.contains('/') };
+    if !name.trim().is_empty() && !slashed {
+        return Ok(());
+    }
+    let slashes = if server {
+        "neither starts nor ends with a slash"
+    } else {
+        "holds no slash, since a slash separates the groups of a path"
+    };
+    Err(Refusal::new(
+        "invalid-folder-name",
+        format!(
+            "({operation} {path:?}): expected a name that is not empty and {slashes} | received: \
+             {name:?}"
+        ),
+    ))
+}
+
+fn name_taken(operation: &str, path: &str, name: &str, under: &str) -> Refusal {
+    Refusal::new(
+        "name-taken",
+        format!(
+            "({operation} {path:?}): expected a name no folder {under} has | received: \
+             {name:?}, which one has; choose another name"
+        ),
+    )
 }
 
 /// Answers `vault-folder-rename`.
@@ -169,10 +257,12 @@ fn carry_out(
     wanted: &Wanted<'_>,
 ) -> Result<VaultFolderWritten, ControlError> {
     let vault = open_vault(state, caller)?;
+    let server = vault.kind != VaultKind::Keepass;
+    let removes = matches!(wanted, Wanted::Remove { .. });
     // Asked once, before the dialog and the audit record, so the dialog, the log and the
     // answer say the same thing. `false` while the vault is locked, when no dialog follows.
-    let deletes_for_good =
-        matches!(wanted, Wanted::Remove { .. }) && vault.service.trash_deletes_for_good();
+    // An account has no trash: its folder is deleted, and no item with it.
+    let deletes_for_good = removes && (server || vault.service.trash_deletes_for_good());
     let records = WriteRecords { state, caller };
     let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     // The folder as the request names it, until it is found.
@@ -182,8 +272,10 @@ fn carry_out(
         purpose: wanted.purpose(deletes_for_good).to_string(),
         reprompt: false,
     };
-    check_keepass(vault, wanted.operation(), &FOLDER_CHANGES)
-        .map_err(|refusal| refuse(&asked, refusal))?;
+    if matches!(wanted, Wanted::Move { .. } | Wanted::Restore { .. }) {
+        check_keepass(vault, wanted.operation(), &FOLDER_CHANGES)
+            .map_err(|refusal| refuse(&asked, refusal))?;
+    }
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
     let listings = vault.service.folders().map_err(|error| {
@@ -205,19 +297,22 @@ fn carry_out(
         ),
         _ => None,
     };
-    check_change(wanted, &listings, &found, parent.as_ref())
+    check_change(wanted, &listings, &found, parent.as_ref(), server)
         .map_err(|refusal| refuse(&target, refusal))?;
     let items = count(items_under(&listings, &found.id));
     // What a removal takes, to compare with what it would take when it is written.
-    let shown = if matches!(wanted, Wanted::Remove { .. }) {
-        check_no_entry_names(state, vault, &listings, &found)
-            .map_err(|refusal| refuse(&target, refusal))?;
+    let shown = if removes {
+        // An account's items stay where they are served from; only their folder goes.
+        if !server {
+            check_no_entry_names(state, vault, &listings, &found)
+                .map_err(|refusal| refuse(&target, refusal))?;
+        }
         Some(contents_of(vault, &listings, &found.id).map_err(|refusal| refuse(&target, refusal))?)
     } else {
         None
     };
     // A delete for good leaves nothing to restore: what it takes is compared too.
-    let seen = deletes_for_good
+    let seen = (deletes_for_good && !server)
         .then(|| SeenDeletion::take(vault, wanted.operation(), Deletion::Folder(&found.id)))
         .transpose()
         .map_err(|refusal| refuse(&target, refusal))?;
@@ -227,6 +322,7 @@ fn carry_out(
         Wanted::Move { .. } => {
             prompt::Action::MoveFolder { into: parent.as_ref().map(|parent| parent.path.join("/")) }
         }
+        Wanted::Remove { .. } if server => prompt::Action::DeleteFolderKeepingItems { items },
         Wanted::Remove { .. } if deletes_for_good => prompt::Action::DeleteFolder { items },
         Wanted::Remove { .. } => prompt::Action::TrashFolder { items },
         Wanted::Restore { .. } => prompt::Action::RestoreFolder { items },
@@ -258,7 +354,9 @@ fn carry_out(
                  renamed, moved or removed meanwhile; nothing was removed, run the command again"
             ));
         };
-        check_deletes_as_shown(vault, wanted.operation(), &target.name, deletes_for_good)?;
+        if !server {
+            check_deletes_as_shown(vault, wanted.operation(), &target.name, deletes_for_good)?;
+        }
         let contents =
             contents_of(vault, &listings, &found.id).map_err(|refusal| refusal.error.message)?;
         if contents != *shown {
@@ -269,8 +367,10 @@ fn carry_out(
                 contents.count
             ));
         }
-        check_no_entry_names(state, vault, &listings, now)
-            .map_err(|refusal| refusal.error.message)?;
+        if !server {
+            check_no_entry_names(state, vault, &listings, now)
+                .map_err(|refusal| refusal.error.message)?;
+        }
         seen.as_ref().map_or(Ok(()), |seen| seen.check_unchanged(vault, wanted.operation()))
     };
     let removal = shown.as_ref().map(|shown| move || unchanged(shown));
@@ -292,7 +392,8 @@ fn carry_out(
         folder: target.name,
         now_at,
         items,
-        deleted_for_good: deletes_for_good,
+        deleted_for_good: deletes_for_good && !server,
+        items_kept: server && removes,
         sync_problem: written.sync_problem,
     })
 }
@@ -398,6 +499,7 @@ fn check_change(
     listings: &[FolderListing],
     found: &FolderListing,
     parent: Option<&FolderListing>,
+    server: bool,
 ) -> Result<(), Refusal> {
     let operation = wanted.operation();
     let path = found.path.join("/");
@@ -411,32 +513,14 @@ fn check_change(
                 && other.name == name
         })
     };
-    let name_taken = |name: &str, under: &str| {
-        Refusal::new(
-            "name-taken",
-            format!(
-                "({operation} {path:?}): expected a name no folder {under} has | received: \
-                 {name:?}, which one has; choose another name"
-            ),
-        )
-    };
     match wanted {
         Wanted::Rename { name, .. } => {
-            if name.trim().is_empty() || name.contains('/') {
-                return Err(Refusal::new(
-                    "invalid-folder-name",
-                    format!(
-                        "({operation} {path:?}): expected a name that is not empty and holds no \
-                         slash, since a slash separates the groups of a path | received: \
-                         {name:?}"
-                    ),
-                ));
-            }
+            check_name(operation, &path, name, server)?;
             if *name == found.name {
                 return Err(nothing_to_change(operation, &path, "the name it has"));
             }
             if taken(name, found.parent.as_deref()).is_some() {
-                return Err(name_taken(name, "in the same folder"));
+                return Err(name_taken(operation, &path, name, "in the same folder"));
             }
         }
         Wanted::Move { .. } => {
@@ -457,7 +541,12 @@ fn check_change(
                 ));
             }
             if taken(&found.name, into).is_some() {
-                return Err(name_taken(&found.name, "in the folder it goes into"));
+                return Err(name_taken(
+                    operation,
+                    &path,
+                    &found.name,
+                    "in the folder it goes into",
+                ));
             }
         }
         Wanted::Remove { .. } | Wanted::Restore { .. } => {}
@@ -718,7 +807,9 @@ mod tests {
         let tree = tree();
         let found = |id: &str| tree.iter().find(|folder| folder.id == id).unwrap();
         let reason = |wanted: Wanted<'_>, id: &str, parent: Option<&str>| {
-            check_change(&wanted, &tree, found(id), parent.map(found)).err().map(|r| r.reason)
+            check_change(&wanted, &tree, found(id), parent.map(found), false)
+                .err()
+                .map(|r| r.reason)
         };
 
         assert_eq!(reason(Wanted::Rename { folder: "", name: "Renamed" }, "home", None), None);

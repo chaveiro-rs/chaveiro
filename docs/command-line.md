@@ -202,13 +202,15 @@ chaveiro vault import <file> [--format bitwarden-json|csv] [--column <field=head
                              Add the items of a Bitwarden JSON export or a CSV file,
                              approved once; see below
 chaveiro vault folder list [--trash]
-                             The folders of a KeePass database and what each holds
+                             The folders of the vault and what each holds
+chaveiro vault folder create <name> [--into <folder>]
+                             Make a folder
 chaveiro vault folder rename <folder> <name>
-                             Rename a folder of a KeePass database
+                             Rename a folder
 chaveiro vault folder move <folder> (--into <folder> | --top-level)
                              Move a folder into another one, or to the top level
 chaveiro vault folder remove <folder>
-                             Move a folder and what it holds to the recycle bin
+                             Remove a folder: a Bitwarden account keeps its items
 chaveiro vault folder restore <folder>
                              Bring a folder back from the recycle bin
 chaveiro vault trash empty   Delete everything in a KeePass database's recycle bin for good
@@ -862,6 +864,29 @@ Each save is atomic and checked, and meets another program's save the way
 stops, writes nothing and names the fields both touched. The agent reads the file again
 by itself, so look at the entry and run the command again.
 
+#### Folders of a Bitwarden account
+
+An account's folder is only a name, and has no folder above it and no trash. A `/` in a
+name (`Work/Mail`) is how clients show one folder under another; the two stay separate
+folders, and renaming `Work` leaves `Work/Mail` as it is. `vault folder list`, `create`,
+`rename` and `remove` work as below; `move`, `restore`, `--trash` and `--into` are refused,
+`not-a-keepass-database`.
+
+```console
+$ chaveiro vault folder create Work/Mail
+Approve the change in the chaveiro dialog.
+Made the folder Work/Mail.
+
+$ chaveiro vault folder remove Work/Mail
+Approve the change in the chaveiro dialog.
+Deleted the folder Work/Mail; its 3 items are kept, in no folder.
+```
+
+`remove` deletes the folder and no item: the server takes the items out of it. The folder
+cannot be brought back, so the dialog says that and starts on Deny. A new name is refused
+when it is empty, starts or ends with a `/`, or is one a folder already has. `--json` has
+`"items_kept": true` for a removal.
+
 #### Folders of a KeePass database
 
 A folder is a group. `vault folder list` shows the groups below the root group, with the
@@ -878,7 +903,8 @@ Work          3
 Work/Servers  1
 ```
 
-The other four change the file, after the dialog every write asks (one click with
+`create <name>` makes a group at the top level, or in the group `--into` names. It and the
+other four change the file, after the dialog every write asks (one click with
 `cli_gate` at `confirm` or `none`, the master password with `master`; the dialog names the
 folder and what the change does to it and to what it holds). Each is recorded in the audit
 log as a write, with the folder's path as its subject and the group's id as its subject id.
@@ -937,8 +963,6 @@ Brought the folder Racks back from the recycle bin; it is now Racks.
   meanwhile to another one, a move when the group was moved elsewhere, binned or
   deleted, or the group it goes into was binned or deleted, a removal when the group was
   binned or deleted, and a removal for good also when what the group holds changed.
-- A Bitwarden account's folders are made in the web vault: the agent has no write for them,
-  and the five commands are refused there with that said, `not-a-keepass-database`.
 
 The reasons a refused folder command gives: `not-a-keepass-database`, `folder-not-found`,
 `folder-not-trashed` (a restore of a group that is not in the bin), `folder-trashed` (a

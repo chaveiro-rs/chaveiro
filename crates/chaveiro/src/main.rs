@@ -800,6 +800,7 @@ fn main() -> ExitCode {
         | Command::VaultMove { .. }
         | Command::VaultImport { .. }
         | Command::VaultRestore { .. }
+        | Command::VaultFolderCreate { .. }
         | Command::VaultFolderRename { .. }
         | Command::VaultFolderMove { .. }
         | Command::VaultFolderRemove { .. }

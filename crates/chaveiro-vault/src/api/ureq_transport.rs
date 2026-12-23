@@ -130,7 +130,7 @@ impl HttpTransport for UreqTransport {
         }
         let agent = if bypasses_proxy(&request.url) { &self.direct } else { &self.agent };
         let response = match request.method {
-            Method::Get => builder.body(()).map(|built| agent.run(built)),
+            Method::Get | Method::Delete => builder.body(()).map(|built| agent.run(built)),
             Method::Post | Method::Put => {
                 builder.body(request.body.as_slice()).map(|built| agent.run(built))
             }

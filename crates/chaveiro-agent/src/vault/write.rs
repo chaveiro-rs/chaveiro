@@ -4720,14 +4720,12 @@ mod tests {
         }
 
         #[test]
-        fn a_bitwarden_vault_refuses_every_folder_request_and_says_where_its_folders_are_changed() {
+        fn a_bitwarden_vault_refuses_to_move_or_restore_a_folder_and_says_why() {
             let running = Running::start("folders-bitwarden", "", unlocked_account(), &[]);
             let requests = [
-                Request::VaultFolders { prompt: false },
-                Request::VaultFolderRename { folder: "Work".into(), name: "Office".into() },
                 Request::VaultFolderMove { folder: "Work".into(), parent: None },
-                Request::VaultFolderRemove { folder: "Work".into() },
                 Request::VaultFolderRestore { folder: "Work".into() },
+                Request::VaultFolderCreate { name: "Mail".into(), parent: Some("Work".into()) },
             ];
 
             for request in &requests {
@@ -4735,11 +4733,7 @@ mod tests {
                     panic!("({}): expected a refusal", request.name());
                 };
                 assert!(
-                    error.message.contains(
-                        "expected a KeePass database, whose folders are groups | received: vault"
-                    ) && error
-                        .message
-                        .contains("a Bitwarden account; its folders are changed in the web vault"),
+                    error.message.contains("a Bitwarden account; rename one to `parent/name`"),
                     "({}): received: {}",
                     request.name(),
                     error.message
@@ -4747,13 +4741,60 @@ mod tests {
             }
 
             assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
-            assert_eq!(running.server.writes(), Vec::<String>::new());
-            // The list is no write; each of the four writes is recorded as refused.
             let audit = running.writes_audited();
-            assert_eq!(audit.len(), 4, "(audit): received: {audit:?}");
+            assert_eq!(audit.len(), 3, "(audit): received: {audit:?}");
             assert!(
                 audit.iter().all(|line| line.contains(r#""outcome":"refused""#)
                     && line.contains(r#""reason":"not-a-keepass-database""#)),
+                "(audit): received: {audit:?}"
+            );
+        }
+
+        #[test]
+        fn a_bitwarden_folder_is_made_renamed_and_deleted_keeping_its_items() {
+            let item = VaultItem { folder: Some("Old".into()), ..login_item("login-3", "Filed") };
+            let account = unlocked_account().with_item_of(item, &[]).with_folders(&["Old"]);
+            let running = Running::start(
+                "folders-bitwarden-write",
+                "",
+                account,
+                &[DialogAnswer::Approve, DialogAnswer::Approve, DialogAnswer::Approve],
+            );
+            let folders = || match running.call(&Request::VaultFolders { prompt: false }) {
+                Response::VaultFolders { folders } => folders
+                    .into_iter()
+                    .map(|folder| (folder.path, folder.items))
+                    .collect::<Vec<_>>(),
+                other => panic!("(vault-folders): expected the folders | received: {other:?}"),
+            };
+            let written = |request: Request| match running.call(&request) {
+                Response::VaultFolderWritten(written) => written,
+                other => panic!("({}): expected it written | received: {other:?}", request.name()),
+            };
+
+            let made =
+                written(Request::VaultFolderCreate { name: "Work/Mail".into(), parent: None });
+            assert_eq!(made.now_at.as_deref(), Some("Work/Mail"));
+            let renamed = written(Request::VaultFolderRename {
+                folder: "Work/Mail".into(),
+                name: "Work/Letters".into(),
+            });
+            assert_eq!(renamed.now_at.as_deref(), Some("Work/Letters"));
+            assert_eq!(folders(), [("Old".to_owned(), 1), ("Work/Letters".to_owned(), 0)]);
+            let removed = written(Request::VaultFolderRemove { folder: "Old".into() });
+
+            assert_eq!(
+                (removed.items, removed.items_kept, removed.deleted_for_good),
+                (1, true, false)
+            );
+            let shown = running.dialog.shown();
+            assert_eq!(
+                shown.last().unwrap().action,
+                prompt::Action::DeleteFolderKeepingItems { items: 1 }
+            );
+            let audit = running.writes_audited();
+            assert!(
+                audit.len() == 3 && audit[2].contains("delete folder"),
                 "(audit): received: {audit:?}"
             );
         }

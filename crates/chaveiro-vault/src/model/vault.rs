@@ -88,6 +88,8 @@ pub struct Vault {
     /// each item up several times over.
     positions: HashMap<String, usize>,
     folders: Vec<Folder>,
+    /// Each folder's name as the server holds it, still encrypted, and its id.
+    folder_names_as_sent: Vec<(String, String)>,
     collections: Vec<Collection>,
     warnings: Vec<String>,
 }
@@ -169,6 +171,11 @@ impl Vault {
                 name: decrypt_name(folder.name.as_deref(), user_key, &mut warnings, &folder.id),
             })
             .collect();
+        let folder_names_as_sent = sync
+            .folders
+            .iter()
+            .filter_map(|folder| Some((folder.name.clone()?, folder.id.clone())))
+            .collect();
         let collections = sync
             .collections
             .iter()
@@ -205,7 +212,7 @@ impl Vault {
         }
         let keys = SealedAccountKeys::seal(reading.account, reading.organization_keys)
             .map_err(VaultError::Sealing)?;
-        Ok(Self { keys, items, positions, folders, collections, warnings })
+        Ok(Self { keys, items, positions, folders, folder_names_as_sent, collections, warnings })
     }
 
     /// The item with `id`, as held.
@@ -419,6 +426,12 @@ impl Vault {
             .iter()
             .find(|item| item.raw.get("name").and_then(Value::as_str) == Some(sent))
             .map(|item| item.summary.id.as_str())
+    }
+
+    /// The id of the folder whose encrypted name is `sent`, as
+    /// [`Vault::item_named_as_sent`] finds an item.
+    pub(crate) fn folder_named_as_sent(&self, sent: &str) -> Option<&str> {
+        self.folder_names_as_sent.iter().find(|(name, _)| name == sent).map(|(_, id)| id.as_str())
     }
 
     /// Whether the organization that owns item `id` hides its passwords from this member:

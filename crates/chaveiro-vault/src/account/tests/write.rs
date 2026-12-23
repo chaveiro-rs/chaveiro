@@ -1088,6 +1088,49 @@ fn a_create_with_a_lost_answer_is_found_in_the_sync_that_follows() {
 }
 
 #[test]
+fn a_new_folder_with_a_lost_answer_is_found_in_the_sync_that_follows() {
+    let harness = Harness::new("write-folder-lost-answer");
+    let mut account = logged_in_with(&harness, &[]);
+    let base = sync_with(&harness.remote(), &[]);
+    harness.server.expect_failure(Method::Post, "/api/folders", TransportError::Timeout);
+    harness.server.expect_echo(Method::Get, SYNC, move |requests| {
+        let sent = requests.iter().find(|request| request.path == "/api/folders").unwrap();
+        let mut sync: Value = serde_json::from_str(&base).unwrap();
+        let folder = json!({"id": "folder-9", "name": sent.json()["name"]});
+        sync["folders"].as_array_mut().unwrap().push(folder);
+        sync.to_string()
+    });
+
+    let fetched = account.start_folder_write(FolderChange::Create { name: "Mail" }).unwrap().send();
+    let outcome = account.finish_write(fetched).unwrap();
+
+    assert_eq!(outcome.item_id, "folder-9", "(lost answer): expected the folder found");
+    assert!(outcome.synced.is_ok(), "{:?}", outcome.synced);
+    harness.server.assert_done();
+}
+
+#[test]
+fn a_new_folder_the_server_does_not_hold_after_a_server_error_fails_with_that_error() {
+    let harness = Harness::new("write-folder-not-there");
+    let mut account = logged_in_with(&harness, &[]);
+    harness.server.expect(Method::Post, "/api/folders", 502, "").expect(
+        Method::Get,
+        SYNC,
+        200,
+        &sync_with(&harness.remote(), &[]),
+    );
+
+    let fetched = account.start_folder_write(FolderChange::Create { name: "Mail" }).unwrap().send();
+    let error = account.finish_write(fetched).unwrap_err();
+
+    assert!(
+        matches!(error, AccountError::Api(ApiError::Rejected { status: 502, .. })),
+        "(not in the sync): expected the write's own error | received: {error}"
+    );
+    harness.server.assert_done();
+}
+
+#[test]
 fn a_create_the_server_does_not_hold_after_a_server_error_fails_with_that_error() {
     let harness = Harness::new("write-create-not-there");
     let mut account = logged_in_with(&harness, &[]);
@@ -1138,6 +1181,51 @@ fn a_write_with_a_lost_answer_and_no_sync_says_it_may_have_been_saved() {
             "(trash: {trash}): expected the outcome unknown | received: {error:?}"
         );
         harness.server.assert_done();
+    }
+}
+
+#[test]
+fn folders_are_made_renamed_and_deleted_with_their_names_encrypted() {
+    let harness = Harness::new("write-folders");
+    let mut account = logged_in_with(&harness, &[]);
+    let sync = sync_with(&harness.remote(), &[]);
+    let user_key = harness.remote().user_key.duplicate();
+    let cases = [
+        (FolderChange::Create { name: "Work/Mail" }, Method::Post, "/api/folders", "new-folder"),
+        (
+            FolderChange::Rename { id: "folder-1", name: "Work/Mail" },
+            Method::Put,
+            "/api/folders/folder-1",
+            "folder-1",
+        ),
+        (
+            FolderChange::Delete { id: "folder-1" },
+            Method::Delete,
+            "/api/folders/folder-1",
+            "folder-1",
+        ),
+    ];
+    for (change, method, path, id) in cases {
+        harness.server.expect(method, path, 200, r#"{"id":"new-folder"}"#).expect(
+            Method::Get,
+            SYNC,
+            200,
+            &sync,
+        );
+
+        let fetched = account.start_folder_write(change).unwrap().send();
+        let outcome = account.finish_write(fetched).unwrap();
+
+        assert_eq!(outcome.item_id, id, "({change:?})");
+        let sent = harness.server.requests();
+        let body = sent[sent.len() - 2].body.clone();
+        if method == Method::Delete {
+            assert!(body.is_empty(), "({change:?}): expected no body | received: {body}");
+        } else {
+            assert_no_plaintext(&body, &["Work", "Mail"]);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(text(&user_key, &body["name"]), "Work/Mail", "({change:?})");
+        }
     }
 }
 
@@ -1198,4 +1286,23 @@ fn an_import_of_nothing_is_refused_before_anything_is_sent() {
 
     assert!(error.to_string().contains("items to import"), "{error}");
     assert_eq!(harness.server.requests().len(), before);
+}
+
+#[test]
+fn a_folder_write_without_a_name_or_a_folder_is_refused_before_sending() {
+    let harness = Harness::new("write-folders-refused");
+    let mut account = logged_in_with(&harness, &[]);
+    let sent = harness.server.requests().len();
+
+    for change in [
+        FolderChange::Create { name: " " },
+        FolderChange::Rename { id: "folder-1", name: "" },
+        FolderChange::Rename { id: "folder-9", name: "Home" },
+        FolderChange::Delete { id: "folder-9" },
+    ] {
+        let refused = account.start_folder_write(change).map(|_| ()).unwrap_err();
+        assert!(matches!(refused, AccountError::WriteRefused { .. }), "({change:?}): {refused}");
+    }
+
+    assert_eq!(harness.server.requests().len(), sent);
 }

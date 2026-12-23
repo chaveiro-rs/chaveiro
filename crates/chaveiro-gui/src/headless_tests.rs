@@ -1063,6 +1063,68 @@ fn custom_field_inputs_keep_their_widths_whatever_they_hold_in_one_language() {
     }
 }
 
+/// The window widths the toolbar is measured at: the narrowest, the default, a wide one, and
+/// each side of where the sidebar widens and where a button's words come or go.
+const WIDTHS_OF_THE_TOOLBAR: [u32; 20] = [
+    800, 866, 884, 899, 900, 906, 929, 949, 999, 1009, 1039, 1040, 1049, 1110, 1150, 1230, 1249,
+    1270, 1400, 1600,
+];
+
+/// Every button a vault of each kind can have at once stays inside the window, from its
+/// narrowest width to a wide one. A test for each kind, so that neither runs long.
+#[test]
+fn the_toolbar_of_an_account_fits_its_pane_with_every_button() {
+    in_each_language(|| the_vault_toolbar_fits_its_pane("vault"));
+}
+
+#[test]
+fn the_toolbar_of_a_database_fits_its_pane_with_every_button() {
+    in_each_language(|| the_vault_toolbar_fits_its_pane("keepass"));
+}
+
+fn the_vault_toolbar_fits_its_pane(fixture: &str) {
+    let display = HeadlessDisplay::install().or_panic();
+    let mut failures = Vec::new();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(fixture);
+    let window = FixtureWindow::open(&display, &directory).or_panic();
+    window
+        .settle("vault list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
+        })
+        .or_panic();
+    let app = window.window.global::<App>();
+    let state = window.window.global::<ui::UiState>();
+    app.set_folder_choices(ModelRc::new(VecModel::from(vec![SharedString::from("All")])));
+    app.set_folders_offered(true);
+    app.set_writes_offered(true);
+    app.set_quick_unlock_shown(true);
+    app.set_sync_offered(true);
+    app.set_history_offered(true);
+    app.set_history_server(fixture == "vault");
+    for (trash, busy) in [(false, false), (false, true), (true, false), (true, true)] {
+        app.set_trash_shown(trash);
+        app.set_trash_empty_offered(trash);
+        app.set_trash_emptying(trash && busy);
+        app.set_syncing(busy);
+        for width in WIDTHS_OF_THE_TOOLBAR {
+            display.render(width, HEIGHT).or_panic();
+            slint::platform::update_timers_and_animations();
+            let right = state.get_toolbar_right();
+            // The toolbar's own padding is kept after its last button.
+            if right > width as f32 - 15.5 {
+                failures
+                    .push(format!("{fixture}, trash {trash}, busy {busy}, {width} px: {right}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "(toolbar): expected its last button inside the window | received right edges past \
+         it:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// The window over the `vault` fixture, unlocked and listing its items, its quick unlock
 /// toggle up: a toggle that came up later would change the pictures a test compares.
 fn unlocked_vault_window(display: &HeadlessDisplay) -> FixtureWindow<'_> {
@@ -3221,15 +3283,15 @@ fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_
     window.settle("withdrawn", |app| !app.get_write_waiting()).or_panic();
 }
 
-/// A Bitwarden vault shows no Folders button, and an older agent that only reads the database
+/// A Bitwarden vault shows the Folders button, and an older agent that only reads the database
 /// shows the folders without a control that changes them.
 #[test]
-fn a_bitwarden_vault_has_no_folders_button_and_a_read_only_database_has_no_folder_action() {
+fn a_bitwarden_vault_has_a_folders_button_and_a_read_only_database_has_no_folder_action() {
     let display = HeadlessDisplay::install().or_panic();
     let window = unlocked_vault_window(&display);
     assert!(
-        !window.window.global::<App>().get_folders_offered(),
-        "(Bitwarden vault): expected no Folders button"
+        window.window.global::<App>().get_folders_offered(),
+        "(Bitwarden vault): expected the Folders button"
     );
     drop(window);
 

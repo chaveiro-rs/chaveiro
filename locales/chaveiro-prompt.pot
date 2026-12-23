@@ -148,6 +148,10 @@ msgid "This database has its recycle bin turned off, so the folder and every ite
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
 msgstr ""
 
@@ -357,6 +361,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Move to trash"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete folder"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -673,6 +681,22 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete a folder for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create the folder “{folder}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Create a folder?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete the folder “{folder}” and keep its items?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Delete a folder and keep its items?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs

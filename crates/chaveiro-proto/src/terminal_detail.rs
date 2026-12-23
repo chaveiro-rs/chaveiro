@@ -226,6 +226,8 @@ pub enum TerminalDetail {
     },
     /// A folder and what is in it are deleted for good.
     FolderDeletedForGood,
+    /// The folder alone is deleted: its items stay, in no folder.
+    FolderItemsStay,
     /// What the recycle bin holds.
     RecycleBinHolds {
         /// Items.
@@ -510,6 +512,9 @@ impl TerminalDetail {
             Self::IntoFolder { folder } => format!("Into the folder {}.", quoted(folder)),
             Self::ToTopLevel => "To the top level.".to_owned(),
             Self::FolderHolds { items } => format!("The folder holds {items} item(s)."),
+            Self::FolderItemsStay => {
+                "The folder cannot be brought back. Its items stay, in no folder.".to_owned()
+            }
             Self::FolderDeletedForGood => "The database has no recycle bin turned on: the folder \
                  and everything in it are deleted for good."
                 .to_owned(),
@@ -755,6 +760,10 @@ mod tests {
             (TerminalDetail::IntoFolder { folder: own("Home") }, "Into the folder \"Home\"."),
             (TerminalDetail::ToTopLevel, "To the top level."),
             (TerminalDetail::FolderHolds { items: 3 }, "The folder holds 3 item(s)."),
+            (
+                TerminalDetail::FolderItemsStay,
+                "The folder cannot be brought back. Its items stay, in no folder.",
+            ),
             (
                 TerminalDetail::FolderDeletedForGood,
                 "The database has no recycle bin turned on: the folder and everything in it are \

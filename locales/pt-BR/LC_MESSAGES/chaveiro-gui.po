@@ -263,6 +263,18 @@ msgstr "Sem pasta"
 msgid "Optional, such as Work/Servers"
 msgstr "Opcional, como Trabalho/Servidores"
 
+msgid "Type the master password in the chaveiro dialog to make the folder {folder}…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para criar a pasta {folder}…"
+
+msgid "Approve in the chaveiro dialog to make the folder {folder}…"
+msgstr "Aprove no diálogo do chaveiro para criar a pasta {folder}…"
+
+msgid "Type the master password in the chaveiro dialog to delete the folder {folder} and keep its items…"
+msgstr "Digite a senha mestra no diálogo do chaveiro para apagar a pasta {folder} e manter os itens dela…"
+
+msgid "Approve in the chaveiro dialog to delete the folder {folder} and keep its items…"
+msgstr "Aprove no diálogo do chaveiro para apagar a pasta {folder} e manter os itens dela…"
+
 msgid "Type the master password in the chaveiro dialog to rename the folder {folder}…"
 msgstr "Digite a senha mestra no diálogo do chaveiro para renomear a pasta {folder}…"
 
@@ -296,6 +308,12 @@ msgstr "Aprove no diálogo do chaveiro para restaurar a pasta {folder}…"
 msgid "Top level"
 msgstr "Nível superior"
 
+msgid "The name cannot start or end with a /."
+msgstr "O nome não pode começar nem terminar com /."
+
+msgid "The name cannot contain a /: it is one name, not a path."
+msgstr "O nome não pode ter uma /: é um nome só, não um caminho."
+
 msgid "{count} item"
 msgid_plural "{count} items"
 msgstr[0] "{count} item"
@@ -304,14 +322,14 @@ msgstr[1] "{count} itens"
 msgid "The name cannot be empty."
 msgstr "O nome não pode ficar vazio."
 
-msgid "The name cannot contain a /: it is one name, not a path."
-msgstr "O nome não pode ter uma /: é um nome só, não um caminho."
-
 msgid "Another folder in the same place already has this name."
 msgstr "Outra pasta no mesmo lugar já tem este nome."
 
 msgid "There is no other folder to move it to."
 msgstr "Não há outra pasta para onde movê-la."
+
+msgid "This vault has no folders."
+msgstr "Este cofre não tem pastas."
 
 msgid "This database has no folders."
 msgstr "Este banco de dados não tem pastas."
@@ -320,6 +338,11 @@ msgid "In the recycle bin with {count} item. Restoring puts it back in the folde
 msgid_plural "In the recycle bin with {count} items. Restoring puts it back in the folder it was removed from."
 msgstr[0] "Na lixeira com {count} item. Restaurar a devolve à pasta de onde foi removida."
 msgstr[1] "Na lixeira com {count} itens. Restaurar a devolve à pasta de onde foi removida."
+
+msgid "Deletes the folder. Its {count} item stays, in no folder."
+msgid_plural "Deletes the folder. Its {count} items stay, in no folder."
+msgstr[0] "Apaga a pasta. O {count} item dela fica, fora de qualquer pasta."
+msgstr[1] "Apaga a pasta. Os {count} itens dela ficam, fora de qualquer pasta."
 
 msgid "Deletes the folder and the {count} item in it for good: this database has no recycle bin."
 msgid_plural "Deletes the folder and the {count} items in it for good: this database has no recycle bin."
@@ -1026,6 +1049,9 @@ msgstr "Retirado: nenhuma pasta foi apagada."
 msgid "Withdrawn: no folder restored."
 msgstr "Retirado: nenhuma pasta foi restaurada."
 
+msgid "Withdrawn: no folder made."
+msgstr "Retirado: nenhuma pasta criada."
+
 msgid "list the trash"
 msgstr "listar a lixeira"
 
@@ -1063,6 +1089,14 @@ msgstr "listar as pastas"
 
 msgid "Changed the folder {folder}, but this device shows the change only after the next sync: {problem}"
 msgstr "A pasta {folder} foi alterada, mas este dispositivo só mostra a mudança depois da próxima sincronização: {problem}"
+
+msgid "Made the folder {folder}."
+msgstr "Pasta {folder} criada."
+
+msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
+msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
+msgstr[0] "Pasta {folder} apagada; o {count} item dela foi mantido, fora de qualquer pasta."
+msgstr[1] "Pasta {folder} apagada; os {count} itens dela foram mantidos, fora de qualquer pasta."
 
 msgid "Renamed the folder {folder} to {now_at}."
 msgstr "Pasta {folder} renomeada para {now_at}."
@@ -2363,6 +2397,9 @@ msgstr "Criar o banco de dados {item}"
 msgid "Change the master key of {item}"
 msgstr "Alterar a chave mestra de {item}"
 
+msgid "Create the folder {item}"
+msgstr "Criar a pasta {item}"
+
 msgid "Rename the folder {item}"
 msgstr "Renomear a pasta {item}"
 
@@ -2494,6 +2531,9 @@ msgstr "renomear a pasta"
 
 msgid "move the folder"
 msgstr "mover a pasta"
+
+msgid "make the folder"
+msgstr "criar a pasta"
 
 msgid "move the folder to the recycle bin"
 msgstr "mover a pasta para a lixeira"
@@ -2661,11 +2701,20 @@ msgstr "Novo nome da pasta"
 msgid "Rename"
 msgstr "Renomear"
 
+msgid "Name of the new folder"
+msgstr "Nome da nova pasta"
+
+msgid "Create"
+msgstr "Criar"
+
 msgid "Folder to move it to"
 msgstr "Pasta para onde movê-la"
 
 msgid "Move"
 msgstr "Mover"
+
+msgid "Delete folder"
+msgstr "Apagar pasta"
 
 msgid "Delete for good"
 msgstr "Apagar de vez"
@@ -2685,17 +2734,32 @@ msgstr "Retirar a solicitação e fechar o diálogo"
 msgid "Folders"
 msgstr "Pastas"
 
+msgid "The folders of the account, empty ones included."
+msgstr "As pastas da conta, inclusive as vazias."
+
 msgid "The folders as the database holds them, empty ones and those in the recycle bin included."
 msgstr "As pastas como o banco de dados as guarda, com as vazias e as da lixeira."
 
 msgid "Reading the folders…"
 msgstr "Lendo as pastas…"
 
-msgid "Folders of the database"
-msgstr "Pastas do banco de dados"
+msgid "Folders of the vault"
+msgstr "Pastas do cofre"
+
+msgid "NEW FOLDER"
+msgstr "NOVA PASTA"
+
+msgid "A / in the name shows it under another folder."
+msgstr "Uma / no nome mostra a pasta dentro de outra."
+
+msgid "Made at the top level."
+msgstr "Criada no nível principal."
 
 msgid "RENAME"
 msgstr "RENOMEAR"
+
+msgid "The whole name, which may hold a /."
+msgstr "O nome inteiro, que pode ter /."
 
 msgid "One name: not empty, and no /."
 msgstr "Um nome só: não vazio e sem /."
@@ -3045,9 +3109,6 @@ msgstr "Esc fecha"
 msgid "Enter creates · Escape cancels"
 msgstr "Enter cria · Esc cancela"
 
-msgid "Create"
-msgstr "Criar"
-
 msgid "A duration such as 30m, 2h or 1h30m"
 msgstr "Uma duração como 30m, 2h ou 1h30m"
 
@@ -3263,6 +3324,9 @@ msgstr[1] "Buscar {n} itens"
 
 msgid "Search the vault"
 msgstr "Buscar no cofre"
+
+msgid "Create, rename and delete folders"
+msgstr "Criar, renomear e excluir pastas"
 
 msgid "Rename, move, remove and restore the database's folders"
 msgstr "Renomear, mover, remover e restaurar as pastas do banco de dados"

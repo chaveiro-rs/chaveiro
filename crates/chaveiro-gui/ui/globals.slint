@@ -372,6 +372,11 @@ export global App {
     in-out property <string> folder-rename-text;
     in property <string> folder-rename-problem;
     in property <bool> folder-can-rename;
+    // An account's folders are only names: no move and no restore.
+    in property <bool> folder-account;
+    in-out property <string> folder-new-name-text;
+    in property <string> folder-new-name-problem;
+    in property <bool> folder-can-create;
     // The places the selected folder may move to, and the chosen one.
     in property <[string]> folder-targets;
     in-out property <int> folder-target;
@@ -661,6 +666,7 @@ export global Actions {
     callback folders-open(bool);
     callback folder-select(int);
     callback folder-rename-text(string);
+    callback folder-new-name-text(string);
     callback folder-choose-target(int);
     callback folder-change(string);
     // The history panel: open (true) or close (false) it, select the version at an index

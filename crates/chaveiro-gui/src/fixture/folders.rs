@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The folders of a KeePass fixture: what `vault-folders` lists and the four requests that
-//! change them, answered as the agent answers them.
+//! The folders of a fixture: what `vault-folders` lists and the requests that change them,
+//! answered as the agent answers them. An account's folders are only names: they take no
+//! move and no restore, and removing one keeps its items.
 //!
 //! A scenario's `folders.json` names the folders outside the recycle bin in document order
 //! (`live`, the empty ones too) and the ones in the bin. An item's folder that the list
@@ -103,6 +104,7 @@ impl FolderTree {
 /// A change to a folder, as the four requests ask for it.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum FolderChange<'a> {
+    Create { name: &'a str },
     Rename { folder: &'a str, name: &'a str },
     Move { folder: &'a str, parent: Option<&'a str> },
     Remove { folder: &'a str },
@@ -113,6 +115,7 @@ impl FolderChange<'_> {
     /// The operation an error and the dialog name, as the agent names it.
     const fn operation(&self) -> &'static str {
         match self {
+            Self::Create { .. } => "vault folder create",
             Self::Rename { .. } => "vault folder rename",
             Self::Move { .. } => "vault folder move",
             Self::Remove { .. } => "vault folder remove",
@@ -123,6 +126,7 @@ impl FolderChange<'_> {
     /// What the audit log records as the purpose.
     const fn purpose(&self, deletes_for_good: bool) -> WritePurpose<'static> {
         match self {
+            Self::Create { .. } => WritePurpose::CreateFolder,
             Self::Rename { .. } => WritePurpose::RenameFolder,
             Self::Move { .. } => WritePurpose::MoveFolder,
             Self::Remove { .. } if deletes_for_good => WritePurpose::DeleteFolder,
@@ -133,6 +137,7 @@ impl FolderChange<'_> {
 
     const fn folder(&self) -> &str {
         match self {
+            Self::Create { name } => name,
             Self::Rename { folder, .. }
             | Self::Move { folder, .. }
             | Self::Remove { folder }
@@ -239,9 +244,22 @@ fn plan(
     tree: &FolderTree,
     items: &[VaultItem],
     wanted: &FolderChange<'_>,
+    account: bool,
 ) -> Result<Plan, DaemonError> {
     let operation = wanted.operation();
     let asked = wanted.folder();
+    if let FolderChange::Create { name } = wanted {
+        check_name(operation, name, name, account)?;
+        if tree.live.iter().any(|path| path == name) {
+            return Err(name_taken(operation, name, name, "in the same folder"));
+        }
+        return Ok(Plan {
+            path: (*name).to_owned(),
+            items: 0,
+            bin_index: None,
+            goes_to: Some((*name).to_owned()),
+        });
+    }
     let live: Vec<&str> = tree.live.iter().map(String::as_str).collect();
     let bin: Vec<&str> = tree.bin.iter().map(|binned| binned.path.as_str()).collect();
     let in_bin = matches!(wanted, FolderChange::Restore { .. });
@@ -279,39 +297,28 @@ fn plan(
         });
     }
     let path = live.get(found).copied().ok_or_else(|| not_found(operation, asked))?;
-    let name = name_of(path);
-    let parent = parent_of(path);
+    // An account's folder is one name, in no other folder.
+    let name = if account { path } else { name_of(path) };
+    let parent = if account { None } else { parent_of(path) };
     // Paths name folders, so two of one name below one folder could no longer be told apart.
     let taken = |name: &str, under: Option<&str>| {
-        live.iter()
-            .any(|other| *other != path && parent_of(other) == under && name_of(other) == name)
-    };
-    let name_taken = |name: &str, under: &str| {
-        failed(
-            "name-taken",
-            format!(
-                "({operation} {path:?}): expected a name no folder {under} has | received: \
-                 {name:?}, which one has; choose another name"
-            ),
-        )
+        live.iter().any(|other| {
+            *other != path
+                && if account {
+                    *other == name
+                } else {
+                    parent_of(other) == under && name_of(other) == name
+                }
+        })
     };
     let goes_to = match wanted {
         FolderChange::Rename { name: new, .. } => {
-            if new.trim().is_empty() || new.contains('/') {
-                return Err(failed(
-                    "invalid-folder-name",
-                    format!(
-                        "({operation} {path:?}): expected a name that is not empty and holds \
-                         no slash, since a slash separates the groups of a path | received: \
-                         {new:?}"
-                    ),
-                ));
-            }
+            check_name(operation, path, new, account)?;
             if *new == name {
                 return Err(nothing_to_change(operation, path, "the name it has"));
             }
             if taken(new, parent) {
-                return Err(name_taken(new, "in the same folder"));
+                return Err(name_taken(operation, path, new, "in the same folder"));
             }
             Some(joined(parent, new))
         }
@@ -352,13 +359,52 @@ fn plan(
                 ));
             }
             if taken(name, into) {
-                return Err(name_taken(name, "in the folder it goes into"));
+                return Err(name_taken(operation, path, name, "in the folder it goes into"));
             }
             Some(joined(into, name))
         }
-        FolderChange::Remove { .. } | FolderChange::Restore { .. } => None,
+        FolderChange::Create { .. }
+        | FolderChange::Remove { .. }
+        | FolderChange::Restore { .. } => None,
     };
-    Ok(Plan { path: path.to_owned(), items: count_items(items, path), bin_index: None, goes_to })
+    let held = if account {
+        let own = items.iter().filter(|item| item.folder.as_deref() == Some(path)).count();
+        u32::try_from(own).unwrap_or(u32::MAX)
+    } else {
+        count_items(items, path)
+    };
+    Ok(Plan { path: path.to_owned(), items: held, bin_index: None, goes_to })
+}
+
+/// Refuses a name no folder can have, as the agent does.
+fn check_name(operation: &str, path: &str, name: &str, account: bool) -> Result<(), DaemonError> {
+    let slashed =
+        if account { name.starts_with('/') || name.ends_with('/') } else { name.contains('/') };
+    if !name.trim().is_empty() && !slashed {
+        return Ok(());
+    }
+    let slashes = if account {
+        "neither starts nor ends with a slash"
+    } else {
+        "holds no slash, since a slash separates the groups of a path"
+    };
+    Err(failed(
+        "invalid-folder-name",
+        format!(
+            "({operation} {path:?}): expected a name that is not empty and {slashes} | received: \
+             {name:?}"
+        ),
+    ))
+}
+
+fn name_taken(operation: &str, path: &str, name: &str, under: &str) -> DaemonError {
+    failed(
+        "name-taken",
+        format!(
+            "({operation} {path:?}): expected a name no folder {under} has | received: \
+             {name:?}, which one has; choose another name"
+        ),
+    )
 }
 
 impl FixtureState {
@@ -371,6 +417,10 @@ impl FixtureState {
         deletes_for_good: bool,
     ) -> Option<String> {
         match wanted {
+            FolderChange::Create { .. } => {
+                self.folders.live.push(plan.path.clone());
+                plan.goes_to.clone()
+            }
             FolderChange::Rename { .. } | FolderChange::Move { .. } => {
                 let to = plan.goes_to.as_deref()?;
                 self.rebase_folders(&plan.path, to);
@@ -382,6 +432,29 @@ impl FixtureState {
             }
             FolderChange::Restore { .. } => plan.bin_index.map(|at| self.restore_folder(at)),
         }
+    }
+
+    /// [`FixtureState::change_folders`] for an account, whose folders are names of their own.
+    fn change_account_folders(&mut self, plan: &Plan, wanted: &FolderChange<'_>) -> Option<String> {
+        if matches!(wanted, FolderChange::Create { .. }) {
+            self.folders.live.push(plan.path.clone());
+            return plan.goes_to.clone();
+        }
+        let to = plan.goes_to.clone();
+        match &to {
+            Some(to) => {
+                for path in self.folders.live.iter_mut().filter(|path| **path == plan.path) {
+                    to.clone_into(path);
+                }
+            }
+            None => self.folders.live.retain(|path| *path != plan.path),
+        }
+        for item in self.items.iter_mut().chain(&mut self.trash) {
+            if item.folder.as_deref() == Some(plan.path.as_str()) {
+                item.folder.clone_from(&to);
+            }
+        }
+        to
     }
 
     /// Moves the folder `from` and everything below it to the path `to`.
@@ -477,7 +550,6 @@ impl FixtureDaemon {
 
     /// Answers `vault-folders`.
     pub(super) fn list_folders(&self) -> Result<Response, DaemonError> {
-        self.require_keepass("vault folder list")?;
         self.require_state(VaultState::Unlocked, "list its folders")?;
         let state = self.state();
         Ok(Response::VaultFolders { folders: state.folders.listed(&state.items) })
@@ -490,13 +562,18 @@ impl FixtureDaemon {
         withdrawal: Option<&Withdrawal>,
     ) -> Result<Response, DaemonError> {
         let operation = wanted.operation();
-        let vault = self.require_keepass(operation)?;
+        let vault = self.vault_status()?;
+        let account = vault.kind != VaultKind::Keepass;
+        if matches!(wanted, FolderChange::Move { .. } | FolderChange::Restore { .. }) {
+            self.require_keepass(operation)?;
+        }
         self.require_state(VaultState::Unlocked, "write to it")?;
-        let deletes_for_good = vault.trash_deletes_for_good;
+        let removes = matches!(wanted, FolderChange::Remove { .. });
+        let deletes_for_good = account || vault.trash_deletes_for_good;
         let purpose = wanted.purpose(deletes_for_good).to_string();
         let planned = {
             let state = self.state();
-            plan(&state.folders, &state.items, wanted)?
+            plan(&state.folders, &state.items, wanted, account)?
         };
         self.ask_in_dialog(operation, &purpose, &planned.path, withdrawal)?;
         if self.scenario.write_conflicts.contains(&planned.path) {
@@ -516,7 +593,11 @@ impl FixtureDaemon {
                 ),
             ));
         }
-        let now_at = self.state().change_folders(&planned, wanted, deletes_for_good);
+        let now_at = if account {
+            self.state().change_account_folders(&planned, wanted)
+        } else {
+            self.state().change_folders(&planned, wanted, deletes_for_good)
+        };
         self.publish_vault(chaveiro_proto::VaultChange::Replaced);
         self.record_audit(AuditEvent {
             subject: Some(planned.path.clone()),
@@ -528,7 +609,8 @@ impl FixtureDaemon {
             folder: planned.path,
             now_at,
             items: planned.items,
-            deleted_for_good: deletes_for_good && matches!(wanted, FolderChange::Remove { .. }),
+            deleted_for_good: deletes_for_good && removes && !account,
+            items_kept: account && removes,
             sync_problem: self.scenario.sync_problem.clone(),
         }))
     }
@@ -617,18 +699,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bitwarden_vault_refuses_every_folder_request_with_the_agents_reason() {
+    fn a_bitwarden_vault_takes_no_move_or_restore_and_keeps_the_items_of_a_removed_folder() {
         let daemon = FixtureDaemon::open(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vault"),
         )
         .unwrap_or_else(|message| panic!("(fixture vault): expected it to open | {message}"));
-        for request in [
-            Request::VaultFolders { prompt: false },
-            rename("Work", "Job"),
-            move_to("Work", None),
-            Request::VaultFolderRemove { folder: "Work".into() },
-            Request::VaultFolderRestore { folder: "Work".into() },
-        ] {
+        for request in
+            [move_to("Work", None), Request::VaultFolderRestore { folder: "Work".into() }]
+        {
             assert_eq!(
                 refused_with(&daemon, &request),
                 "not-a-keepass-database",
@@ -636,14 +714,18 @@ mod tests {
                 request.name()
             );
         }
-        let Err(DaemonError::Refused(error)) = daemon.call(&rename("Work", "Job")) else {
-            panic!("(rename): expected a refusal");
-        };
-        assert!(
-            error.message.contains("Bitwarden account") && error.message.contains("web vault"),
-            "(message): expected the agent's wording | received: {:?}",
-            error.message
+
+        let made = written(
+            &daemon,
+            &Request::VaultFolderCreate { name: "Bills/Home".into(), parent: None },
         );
+        let renamed = written(&daemon, &rename("Bills/Home", "Bills/House"));
+        let removed =
+            written(&daemon, &Request::VaultFolderRemove { folder: "Bills/House".into() });
+
+        assert_eq!(made.now_at.as_deref(), Some("Bills/Home"));
+        assert_eq!(renamed.now_at.as_deref(), Some("Bills/House"));
+        assert_eq!((removed.items_kept, removed.deleted_for_good), (true, false));
     }
 
     #[test]
