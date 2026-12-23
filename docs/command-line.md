@@ -1354,6 +1354,10 @@ An item with Bitwarden's master password re-prompt asks for the master password 
 secret field and for each change, whatever `cli_gate` says, and `vault list` marks it
 `(protected)` ([why](security.md#the-vault)).
 
+A collection can share a login with hidden passwords. Its password, hidden custom fields and
+password history are then refused with the reason `password-hidden`, before any dialog
+([why](security.md#the-vault)); the user name, addresses, notes and one-time codes are not.
+
 The private key of an SSH key item is never printed: it is used through `ssh`, under the
 key's own gate. `private-key` is refused before any dialog opens. Each `vault get` is one
 entry of the audit log, printed or not, and one that printed counts as a use of the vault

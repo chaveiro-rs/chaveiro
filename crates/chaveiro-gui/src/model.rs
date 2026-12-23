@@ -2722,7 +2722,9 @@ impl AppModel {
     /// request, no form is open and no write waits.
     fn history_gates(&self) -> HistoryGates {
         HistoryGates {
-            can_open: self.history_listed() && self.selected_item().is_some(),
+            // Every entry of a hidden password's history is refused, so there is no panel.
+            can_open: self.history_listed()
+                && self.selected_item().is_some_and(|item| !item.password_hidden),
             server: !self.offers().is_database(),
             restore_offered: self.history_listed()
                 && self.offers().is_database()
@@ -4624,6 +4626,14 @@ impl AppModel {
     ) -> Vec<Effect> {
         let Some(spec) = self.selected_fields().get(index).copied() else { return Vec::new() };
         let Some(item) = self.selected_item().cloned() else { return Vec::new() };
+        if hidden_by_organization(&item, &spec) {
+            // As below: only a shortcut gets here.
+            if purpose == FieldPurpose::Copy {
+                let text = tr!("The organization hides this password");
+                self.toast = Some(Notice::passing(Tone::Neutral, text, now));
+            }
+            return Vec::new();
+        }
         if known_empty(&item, &spec) {
             // Only a shortcut gets here: the row has no buttons.
             if purpose == FieldPurpose::Copy {
@@ -5626,6 +5636,12 @@ fn openable_addresses(item: &VaultItem) -> Vec<String> {
     item.uris.iter().filter(|uri| WebAddress::parse(uri).is_some()).cloned().collect()
 }
 
+/// Whether the field `spec` of `item` is one its organization keeps from this member, which
+/// the daemon refuses to release.
+fn hidden_by_organization(item: &VaultItem, spec: &FieldSpec) -> bool {
+    item.password_hidden && spec.name == "password"
+}
+
 /// Whether the daemon said `item` holds nothing in the field `spec`. A daemon older than
 /// the list of filled fields says nothing, and every field may hold a value.
 fn known_empty(item: &VaultItem, spec: &FieldSpec) -> bool {
@@ -5669,6 +5685,13 @@ fn field_view(
         countdown: None,
         shortcut: copy_shortcut(spec.name).to_owned(),
     };
+    if hidden_by_organization(item, spec) {
+        view.value = tr!("Hidden by the organization").to_owned();
+        view.can_reveal = false;
+        view.can_copy = false;
+        view.shortcut.clear();
+        return view;
+    }
     if known_empty(item, spec) {
         // Nothing to show or copy, so no buttons that would ask the daemon for nothing.
         view.value = tr!("Not set").to_owned();

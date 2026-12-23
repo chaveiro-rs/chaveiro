@@ -1194,3 +1194,19 @@ fn a_listed_login_carries_the_match_setting_of_each_uri() {
         assert_eq!(summary.uri_matches, [Some(expected), None], "({id})");
     }
 }
+
+#[test]
+fn only_an_item_the_server_marks_hides_its_password() {
+    let mut fixture = Fixture::new(false);
+    let mut hidden = fixture.field_item("hidden", 1, json!({"name": "A", "login": {}}), false);
+    hidden["viewPassword"] = json!(false);
+    let mut seen = fixture.field_item("seen", 1, json!({"name": "B", "login": {}}), false);
+    seen["viewPassword"] = json!(true);
+    let unmarked = fixture.field_item("unmarked", 1, json!({"name": "C", "login": {}}), false);
+    let vault = fixture.vault(vec![hidden, seen, unmarked]);
+
+    assert!(vault.hides_password("hidden"), "(viewPassword false): expected it hidden");
+    for id in ["seen", "unmarked", "nothing"] {
+        assert!(!vault.hides_password(id), "({id}): expected it not hidden");
+    }
+}

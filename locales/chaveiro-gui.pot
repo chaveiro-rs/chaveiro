@@ -1588,6 +1588,10 @@ msgid "The new database was made: add it as an existing KeePass file."
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "The organization hides this password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "No {label} on this item"
 msgstr ""
 
@@ -1920,6 +1924,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "Could not take {shortcut}: {message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Hidden by the organization"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs

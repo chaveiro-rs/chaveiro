@@ -2153,6 +2153,10 @@ pub struct VaultItem {
     /// copied or changed. Absent when it does not, and from an older daemon.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reprompt: bool,
+    /// The organization hides the item's password, hidden fields and password history
+    /// from this member, and `vault-get` refuses them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub password_hidden: bool,
 }
 
 /// The fields of a card a listing carries: never the number or the code.
@@ -5486,6 +5490,7 @@ mod tests {
             card: None,
             identity: None,
             reprompt: false,
+            password_hidden: false,
         }
     }
 

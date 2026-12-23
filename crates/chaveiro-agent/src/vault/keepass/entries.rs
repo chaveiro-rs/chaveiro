@@ -985,6 +985,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         card: (kind == Some(TypedKind::Card)).then(|| listed_card(entry)),
         identity: (kind == Some(TypedKind::Identity)).then(|| listed_identity(entry)),
         reprompt: false,
+        password_hidden: false,
     }
 }
 

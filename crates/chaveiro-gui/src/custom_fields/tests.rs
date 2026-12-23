@@ -26,6 +26,7 @@ fn visa() -> VaultItem {
         card: None,
         identity: None,
         reprompt: false,
+        password_hidden: false,
     }
 }
 

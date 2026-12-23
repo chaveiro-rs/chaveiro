@@ -22,8 +22,8 @@ use super::super::commands::{
 use super::super::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultState};
 use super::{
     FoundField, ItemField, PRIVATE_KEY_FIELD, Refusal, VaultItem, absent_field, find_field,
-    find_item, gate_question, is_filled, label_of_asked_field, may_be_named, plain_value,
-    reveal_event, shown_name,
+    find_item, gate_question, hidden_field, is_filled, label_of_asked_field, may_be_named,
+    plain_value, reveal_event, shown_name,
 };
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
@@ -147,6 +147,9 @@ pub(crate) fn run(
         if !is_filled(item, field.field) {
             let absent = absent_field(name, &field.name);
             return Err(refuse(name, Some(&item.id), &field.name, absent));
+        }
+        if let Some(refusal) = hidden_field(item, &field) {
+            return Err(refuse(name, Some(&item.id), &field.name, refusal));
         }
         wanted.push(Wanted { variable: &asked.variable, item, field });
     }

@@ -212,6 +212,7 @@ mod tests {
             card: None,
             identity: None,
             reprompt: false,
+            password_hidden: false,
         }
     }
 

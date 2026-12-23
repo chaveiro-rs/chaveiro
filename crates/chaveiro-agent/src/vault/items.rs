@@ -286,6 +286,35 @@ fn find_field(item: &VaultItem, asked: &str) -> Result<FoundField, Refusal> {
     }
 }
 
+/// Why `field` of `item` is not released: its organization hides it from this account.
+/// Everything that releases a value asks this first.
+fn hidden_field(item: &VaultItem, field: &FoundField) -> Option<Refusal> {
+    (item.password_hidden && is_hidden_by_organization(item, field.field)).then(|| {
+        Refusal::new(
+            "password-hidden",
+            format!(
+                "(vault item {:?}): expected {} this account may view | received: one its \
+                 organization hides from members of this collection",
+                shown_name(item),
+                field.name
+            ),
+        )
+    })
+}
+
+/// Whether `field` of `item` is one a `viewPassword: false` item keeps from the member, as
+/// the official clients do: the password, whose entry stands for the password history too,
+/// and hidden custom fields. A one-time code is not the secret it is made from and stays.
+fn is_hidden_by_organization(item: &VaultItem, field: ItemField) -> bool {
+    match field {
+        ItemField::Secret(SecretField::Password) => true,
+        ItemField::Secret(SecretField::CustomField(index)) => {
+            item.custom_fields.get(index).is_some_and(|custom| custom.kind == FieldKind::Hidden)
+        }
+        _ => false,
+    }
+}
+
 /// What `gate` asks before a secret field leaves the daemon, and the approval the audit
 /// log records for it. No question when the gate asks nothing.
 const fn gate_question(gate: Gate) -> (Option<prompt::Ask>, &'static str) {
@@ -594,6 +623,11 @@ fn release(
             }
         }
     };
+    // Before the gate: no dialog asks for what will not be given. The password history
+    // passes here too.
+    if let Some(refusal) = hidden_field(item, &field) {
+        return Err(refuse(name, Some(&item.id), &field.name, refusal));
+    }
     let event = |outcome| reveal_event(caller, outcome, name, Some(&item.id), &field.name);
 
     let approval = match approved_with {
@@ -873,6 +907,7 @@ fn listed(item: VaultItem) -> chaveiro_proto::VaultItem {
         card: item.card,
         identity: item.identity,
         reprompt: item.reprompt,
+        password_hidden: item.password_hidden,
     }
 }
 
@@ -1164,6 +1199,7 @@ mod tests {
                 card: None,
                 identity: None,
                 reprompt: false,
+                password_hidden: false,
             }
         );
         let kinds = [

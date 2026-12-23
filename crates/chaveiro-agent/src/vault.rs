@@ -184,6 +184,9 @@ pub struct VaultItem {
     /// Asks for the master password again before a secret of it is shown, copied or
     /// changed, whatever `cli_gate` says. Only an account item can.
     pub reprompt: bool,
+    /// The organization hides the password, the hidden fields and the password history
+    /// from this member: they are not released.
+    pub password_hidden: bool,
 }
 
 /// The content of an item of a type the daemon edits, secrets included: what a create
@@ -4527,6 +4530,7 @@ pub(crate) mod tests {
                 card: None,
                 identity: None,
                 reprompt: false,
+                password_hidden: false,
             }
         }
     }
@@ -4594,6 +4598,7 @@ pub(crate) mod tests {
             card: None,
             identity: None,
             reprompt: false,
+            password_hidden: false,
         }
     }
 
@@ -4924,6 +4929,7 @@ pub(crate) mod tests {
                 card: None,
                 identity: None,
                 reprompt: false,
+                password_hidden: false,
             },
             secrets,
             content: None,
