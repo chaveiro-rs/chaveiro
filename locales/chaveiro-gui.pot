@@ -2603,6 +2603,14 @@ msgid "{algorithm} · Secure Enclave"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "{policy} · signing sessions up to {duration}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "{program} signs without asking for {time} more"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "{policy} · locks on {events}"
 msgstr ""
 
