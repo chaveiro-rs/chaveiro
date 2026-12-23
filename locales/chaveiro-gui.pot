@@ -2689,6 +2689,10 @@ msgid "Could not {doing}: the agent is older than this window. Restart it: `chav
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Could not {doing}: {message}\nThis account signs in with single sign-on, which this window has no button for. Run `{command}` in a terminal."
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "Could not {doing}: {message}"
 msgstr ""
 

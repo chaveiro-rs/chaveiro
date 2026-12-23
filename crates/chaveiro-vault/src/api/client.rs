@@ -584,6 +584,17 @@ impl<T: HttpTransport> ApiClient<T> {
                 }
             }
             Grant::Password { with_second_factor } => {
+                // Vaultwarden's words, then the official server's. Neither sends a code
+                // of its own: the official one says `invalid_grant`, as for a password.
+                let vaultwarden = says("sso sign-in is required");
+                if vaultwarden || says("sso authentication is required") {
+                    let text = if message.is_empty() { description } else { message };
+                    return ApiError::SsoRequired {
+                        status: response.status,
+                        message: sanitize_message(text),
+                        argument: (!vaultwarden).then(|| sso_identifier(&value)),
+                    };
+                }
                 if description == "invalid_username_or_password"
                     || says("username or password is incorrect")
                 {
@@ -698,6 +709,19 @@ impl<T: HttpTransport> ApiClient<T> {
             HttpRequest { method, url: self.server.join(path), headers, body, response_limit };
         Ok(self.transport.send(request)?)
     }
+}
+
+/// The organization identifier the official server names, when it is safe to put in a
+/// command the user copies; else a placeholder for them to fill in.
+fn sso_identifier(value: &Value) -> String {
+    text_at(value, "/ssoOrganizationIdentifier")
+        .filter(|identifier| {
+            (1..=100).contains(&identifier.len())
+                && !identifier.starts_with('-')
+                && identifier.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        })
+        .unwrap_or("<identifier>")
+        .to_owned()
 }
 
 /// `TwoFactorRequired` from a token error body: provider ids from `TwoFactorProviders`

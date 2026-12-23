@@ -4792,6 +4792,10 @@ mod tests {
                 "Desbloqueio r\u{e1}pido desativado: este TPM n\u{e3}o abre mais o segredo dele, como depois de ser limpo. Ative de novo com o cofre desbloqueado.",
             ),
             (Rejection::VaultChangedDuringTpmPin, "O cofre mudou enquanto o PIN era pedido."),
+            (
+                Rejection::SingleSignOnRequired,
+                "Esta conta precisa usar o login \u{fa}nico (SSO). Feche esta janela e execute `chaveiro vault login --sso`, com o identificador da sua organiza\u{e7}\u{e3}o se o servidor precisar.",
+            ),
         ] {
             assert_eq!(
                 portuguese(reason.english()),

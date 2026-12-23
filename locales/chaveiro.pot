@@ -2069,6 +2069,10 @@ msgid "{refusal}\nNothing was sent to the server. If your account uses these set
 msgstr ""
 
 #: crates/chaveiro/src/run.rs
+msgid "{refusal}\nThis account signs in with single sign-on. Run `{command}`."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
 msgid "{refusal}\nThe agent is older than this chaveiro. Restart it to use this command: `chaveiro stop`, then start `chaveiro-agent` again."
 msgstr ""
 
@@ -3128,6 +3132,10 @@ msgstr ""
 
 #: shared/dialog-and-cli/rejection.rs
 msgid "The TPM did not unlock: the PIN was wrong."
+msgstr ""
+
+#: shared/dialog-and-cli/rejection.rs
+msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
 msgstr ""
 
 #: shared/window-and-cli/duration.rs

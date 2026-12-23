@@ -2042,6 +2042,9 @@ msgstr "{message}\nNada foi enviado ao servidor. Se sua conta usa essas configur
 msgid "Could not {doing}: the agent is older than this window. Restart it: `chaveiro stop`, then start `chaveiro-agent`."
 msgstr "Não foi possível {doing}: o agente é mais antigo que esta janela. Reinicie-o: `chaveiro stop` e, depois, inicie `chaveiro-agent`."
 
+msgid "Could not {doing}: {message}\nThis account signs in with single sign-on, which this window has no button for. Run `{command}` in a terminal."
+msgstr "Não foi possível {doing}: {message}\nEsta conta entra com login único (SSO), para o qual esta janela não tem botão. Execute `{command}` em um terminal."
+
 msgid "Could not {doing}: {message}"
 msgstr "Não foi possível {doing}: {message}"
 
