@@ -325,8 +325,8 @@ pub enum QuickUnlockError {
         max_age_seconds: u64,
     },
     /// The account changed while the system prompt was open (a lock, a logout, an unlock
-    /// by the password, a session that ended), so the result was thrown away. Nothing was
-    /// applied or deleted.
+    /// by the password, a session that ended, and for an enrolment new key settings), so
+    /// the result was thrown away. Nothing was applied or deleted.
     Superseded {
         /// What the account is now.
         received: String,

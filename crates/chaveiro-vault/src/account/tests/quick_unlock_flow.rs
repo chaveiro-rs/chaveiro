@@ -1059,6 +1059,57 @@ fn an_enrolment_from_before_a_logout_stores_nothing() {
     assert_eq!(stored_proof(&harness), None);
 }
 
+/// The agent syncs after an unlock, at intervals and when the server says so, any of which
+/// can end while the dialogs of an enrolment are open.
+#[test]
+fn an_enrolment_is_stored_after_a_sync_that_ended_meanwhile() {
+    let harness = Harness::new("qu-enable-sync");
+    let provider = FakeQuickUnlockProvider::new();
+    let mut account = harness.logged_in();
+    let ticket = account.start_enable_quick_unlock().unwrap();
+    let enabled = ticket.enrol(PASSWORD, &provider, &context()).unwrap();
+    harness.server.expect(Method::Get, SYNC, 200, &harness.remote().sync());
+    account.sync().unwrap();
+    let finished = account.finish_enable_quick_unlock(enabled);
+    assert!(finished.is_ok(), "(after a sync): expected it stored | received: {finished:?}");
+    assert!(stored_entry(&harness).is_some(), "(after a sync): expected an envelope");
+}
+
+#[test]
+fn an_enrolment_from_before_a_lock_a_disable_or_new_key_settings_stores_nothing() {
+    let harness = Harness::new("qu-enable-stale");
+    let provider = FakeQuickUnlockProvider::new();
+    let mut account = harness.logged_in();
+    let refused = |account: &mut TestAccount, enabled, case: &str| {
+        let finished = account.finish_enable_quick_unlock(enabled);
+        assert!(
+            matches!(finished, Err(AccountError::QuickUnlock(QuickUnlockError::Superseded { .. }))),
+            "({case}): expected it superseded | received: {finished:?}"
+        );
+        assert_eq!(stored_entry(&harness), None, "({case}): expected no envelope");
+    };
+    let enrol = |account: &mut TestAccount| {
+        let ticket = account.start_enable_quick_unlock().unwrap();
+        ticket.enrol(PASSWORD, &provider, &context()).unwrap()
+    };
+
+    let enabled = enrol(&mut account);
+    account.lock();
+    refused(&mut account, enabled, "a lock");
+    account.unlock(PASSWORD).unwrap();
+
+    let enabled = enrol(&mut account);
+    account.disable_quick_unlock(&provider).unwrap();
+    refused(&mut account, enabled, "turned off");
+
+    // The password was proved against settings that a sync has replaced since.
+    let enabled = enrol(&mut account);
+    harness.remote.borrow_mut().set_iterations(STRONGER_ITERATIONS);
+    harness.server.expect(Method::Get, SYNC, 200, &harness.remote().sync());
+    account.sync().unwrap();
+    refused(&mut account, enabled, "new key settings");
+}
+
 #[test]
 fn an_enrolment_with_a_wrong_password_never_reaches_the_provider() {
     let harness = Harness::new("qu-enable-ticket-password");
