@@ -82,8 +82,10 @@ fn creating_a_key_without_a_pin_asks_once_writes_the_entry_and_serves_the_key() 
 fn creating_a_key_with_a_pin_asks_for_it_twice_and_gives_it_to_the_tpm() {
     let sandbox = Sandbox::new("tpm-create-pin", PLAIN_CONFIG);
     let tpm = Arc::new(FakeTpmKeyStore::new());
-    let dialog =
-        ScriptedDialog::answering(&[DialogAnswer::Secret("2468"), DialogAnswer::Secret("2468")]);
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret("246813"),
+        DialogAnswer::Secret("246813"),
+    ]);
     let daemon = start(&sandbox, &dialog, &tpm);
 
     let response = ask(&daemon, &create_request("laptop", true));
@@ -102,13 +104,16 @@ fn creating_a_key_with_a_pin_asks_for_it_twice_and_gives_it_to_the_tpm() {
     );
     assert_eq!(
         tpm.pin_of(&provider_name("laptop")).as_deref(),
-        Some("2468"),
+        Some("246813"),
         "(PIN the key was made with): expected the typed one"
     );
     let text = config_text(&sandbox);
-    assert!(!text.contains("2468"), "(file): expected the PIN nowhere in it | received: {text}");
+    assert!(!text.contains("246813"), "(file): expected the PIN nowhere in it | received: {text}");
     let audit = policy_audit_lines(&sandbox).join("\n");
-    assert!(!audit.contains("2468"), "(audit): expected the PIN nowhere in it | received: {audit}");
+    assert!(
+        !audit.contains("246813"),
+        "(audit): expected the PIN nowhere in it | received: {audit}"
+    );
 }
 
 #[test]
@@ -116,9 +121,9 @@ fn a_pin_typed_differently_the_second_time_is_asked_again_and_never_used() {
     let sandbox = Sandbox::new("tpm-create-pin-mismatch", PLAIN_CONFIG);
     let tpm = Arc::new(FakeTpmKeyStore::new());
     let dialog = ScriptedDialog::answering(&[
-        DialogAnswer::Secret("2468"),
-        DialogAnswer::Secret("2469"),
-        DialogAnswer::Secret("2468"),
+        DialogAnswer::Secret("246813"),
+        DialogAnswer::Secret("246814"),
+        DialogAnswer::Secret("246813"),
     ]);
     let daemon = start(&sandbox, &dialog, &tpm);
 
@@ -126,7 +131,7 @@ fn a_pin_typed_differently_the_second_time_is_asked_again_and_never_used() {
 
     assert!(matches!(response, Response::SshTpmCreated { .. }), "received: {response:?}");
     assert_eq!(dialog.shown().len(), 2, "(dialogs): the repeat is one dialog with a retry");
-    assert_eq!(tpm.pin_of(&provider_name("laptop")).as_deref(), Some("2468"));
+    assert_eq!(tpm.pin_of(&provider_name("laptop")).as_deref(), Some("246813"));
 }
 
 #[test]
@@ -134,7 +139,7 @@ fn a_pin_that_never_matches_creates_nothing() {
     let sandbox = Sandbox::new("tpm-create-pin-never", PLAIN_CONFIG);
     let tpm = Arc::new(FakeTpmKeyStore::new());
     let dialog = ScriptedDialog::answering(&[
-        DialogAnswer::Secret("2468"),
+        DialogAnswer::Secret("246813"),
         DialogAnswer::Secret("1"),
         DialogAnswer::Secret("2"),
         DialogAnswer::Secret("3"),
@@ -152,6 +157,33 @@ fn a_pin_that_never_matches_creates_nothing() {
         tpm.key_names()
     );
     assert_eq!(config_text(&sandbox), before);
+}
+
+#[test]
+fn a_new_pin_shorter_than_six_characters_is_asked_again_and_an_empty_one_never_makes_a_key() {
+    let sandbox = Sandbox::new("tpm-create-pin-short", PLAIN_CONFIG);
+    let tpm = Arc::new(FakeTpmKeyStore::new());
+    // Five characters of two bytes each are five characters.
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret(""),
+        DialogAnswer::Secret("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"),
+        DialogAnswer::Secret("246813"),
+        DialogAnswer::Secret("246813"),
+    ]);
+    let daemon = start(&sandbox, &dialog, &tpm);
+
+    let response = ask(&daemon, &create_request("laptop", true));
+
+    assert!(
+        matches!(response, Response::SshTpmCreated { pin: true, .. }),
+        "(response): expected a key with a PIN | received: {response:?}"
+    );
+    assert_eq!(
+        dialog.refusals(),
+        [prompt::Rejection::TypePin.english(), prompt::Rejection::PinTooShort.english()],
+        "(lines of the first PIN dialog)"
+    );
+    assert_eq!(tpm.pin_of(&provider_name("laptop")).as_deref(), Some("246813"));
 }
 
 #[test]

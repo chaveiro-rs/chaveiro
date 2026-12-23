@@ -167,7 +167,12 @@ fn make(
         ask,
         prompt::Action::CreateTpmKey { pin: wants_pin, confirming_pin: false },
         &mut |response| {
-            first_pin = response.secret.as_ref().map(|pin| Zeroizing::new(pin.expose().to_owned()));
+            let pin = response.secret.as_ref().map_or("", prompt::Secret::expose);
+            // Refused before the TPM is asked. A key that exists keeps the PIN it has.
+            if wants_pin && pin.chars().count() < MIN_NEW_PIN_CHARS {
+                return Judgement::Wrong(prompt::Rejection::PinTooShort.into());
+            }
+            first_pin = wants_pin.then(|| Zeroizing::new(pin.to_owned()));
             Judgement::Accept
         },
     );
