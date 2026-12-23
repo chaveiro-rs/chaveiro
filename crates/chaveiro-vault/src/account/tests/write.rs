@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::account::MAX_DELETED_AT_ONCE;
+use crate::account::{ItemContent, MAX_DELETED_AT_ONCE};
 use crate::api::{ApiError, TransportError};
 use crate::crypto::cipher::decrypt_field;
 use crate::crypto::test_support::encrypt_to_test_private_key;
@@ -1448,6 +1448,145 @@ fn logged_in_to<'a>(harness: &'a Harness, sync: &str) -> TestAccount<'a> {
     let mut account = harness.open();
     account.login_with_password(EMAIL, PASSWORD, None, FIRST_LOGIN).unwrap();
     account
+}
+
+/// A sync of [`ORGANIZATION`] with a collection of each kind of access, and one of an
+/// organization this account holds no key of. Returns it with the organization key.
+fn organization_with_collections(remote: &mut ServerAccount) -> (String, SymmetricKey) {
+    let organization_key = SymmetricKey::generate_aes256_cbc_hmac(&mut remote.rng);
+    let wrapped = encrypt_to_test_private_key(organization_key.expose_for_tests(), &mut remote.rng);
+    let mut name = |text: &str| encrypt_field(&organization_key, text, &mut remote.rng).unwrap();
+    let collections = json!([
+        {"id": "col-1", "organizationId": ORGANIZATION, "name": name("Shared"), "readOnly": false},
+        {"id": "col-2", "organizationId": ORGANIZATION, "name": name("Ops"), "readOnly": false},
+        {"id": "col-read", "organizationId": ORGANIZATION, "name": name("Seen"), "readOnly": true},
+        {"id": "col-unsent", "organizationId": ORGANIZATION, "name": name("Unsaid")},
+        {"id": "col-elsewhere", "organizationId": "org-2", "name": null, "readOnly": false},
+    ]);
+    let mut sync: Value = serde_json::from_str(&sync_with(remote, &[])).unwrap();
+    sync["profile"]["organizations"] =
+        json!([{"id": ORGANIZATION, "name": "Acme", "key": wrapped}]);
+    sync["collections"] = collections;
+    (sync.to_string(), organization_key)
+}
+
+#[test]
+fn a_shared_item_is_created_in_collections_under_the_organizations_key() {
+    let harness = Harness::new("write-shared-create");
+    let (sync, organization_key) = organization_with_collections(&mut harness.remote.borrow_mut());
+    let mut account = logged_in_to(&harness, &sync);
+    let writable: Vec<(&str, bool)> = account
+        .vault()
+        .unwrap()
+        .collections()
+        .iter()
+        .map(|collection| (collection.id.as_str(), collection.writable))
+        .collect();
+    assert_eq!(
+        writable,
+        [
+            ("col-1", true),
+            ("col-2", true),
+            ("col-read", false),
+            ("col-unsent", false),
+            ("col-elsewhere", true),
+        ],
+        "(collections): expected only the ones sent as not read-only writable"
+    );
+    harness
+        .server
+        .expect(Method::Post, "/api/ciphers/create", 200, &json!({"id": "new-1"}).to_string())
+        .expect(Method::Get, SYNC, 200, &sync);
+    let item = sample_login();
+    let collections = ["col-1".to_owned(), "col-2".to_owned()];
+
+    let outcome = account
+        .write(VaultWrite::CreateShared {
+            content: ItemContent::Login(&item),
+            organization_id: ORGANIZATION,
+            collection_ids: &collections,
+        })
+        .unwrap();
+
+    assert_eq!(outcome.item_id, "new-1");
+    harness.server.assert_done();
+    let request = harness.server.requests()[3].clone();
+    assert_no_plaintext(&request.body, &["Mail account", "ana.user", "hunter2-secret"]);
+    let body = request.json();
+    assert_eq!(body["collectionIds"], json!(["col-1", "col-2"]));
+    let cipher = &body["cipher"];
+    assert_eq!(cipher["organizationId"], ORGANIZATION);
+    assert_eq!(cipher["encryptedFor"], "user-1");
+    let item_key =
+        crate::crypto::cipher::item_key(&organization_key, cipher["key"].as_str()).unwrap();
+    assert!(item_key.is_item_key(), "(shared create): expected an item key of its own");
+    assert_eq!(text(&item_key, &cipher["name"]), "Mail account");
+    assert_eq!(text(&item_key, &cipher["login"]["password"]), "hunter2-secret");
+    let user_key = harness.remote().user_key.duplicate();
+    assert!(
+        crate::crypto::cipher::item_key(&user_key, cipher["key"].as_str()).is_err(),
+        "(shared create): expected the item key closed to the user key"
+    );
+}
+
+#[test]
+fn a_collection_this_account_may_not_add_to_is_refused_before_sending() {
+    let harness = Harness::new("write-shared-refused");
+    let (sync, _) = organization_with_collections(&mut harness.remote.borrow_mut());
+    let mut account = logged_in_to(&harness, &sync);
+    let item = sample_login();
+    let cases: [(&str, &[&str], &str); 6] = [
+        (ORGANIZATION, &[], "received: none"),
+        (ORGANIZATION, &["col-read"], "which it may only read"),
+        (ORGANIZATION, &["col-unsent"], "which it may only read"),
+        (ORGANIZATION, &["col-1", "col-read"], "which it may only read"),
+        (ORGANIZATION, &["col-elsewhere"], "expected a collection of organization org-1"),
+        ("org-2", &["col-elsewhere"], "org-2"),
+    ];
+    for (organization_id, collections, expected) in cases {
+        let collection_ids: Vec<String> = collections.iter().map(|&id| id.to_owned()).collect();
+        let error = account
+            .write(VaultWrite::CreateShared {
+                content: ItemContent::Login(&item),
+                organization_id,
+                collection_ids: &collection_ids,
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(expected),
+            "({collections:?}): expected {expected:?} | received: {error}"
+        );
+    }
+    assert_eq!(harness.server.requests().len(), 3, "(refused): expected nothing sent");
+}
+
+#[test]
+fn a_shared_create_with_a_lost_answer_is_found_in_the_sync_that_follows() {
+    let harness = Harness::new("write-shared-lost-answer");
+    let (sync, _) = organization_with_collections(&mut harness.remote.borrow_mut());
+    let mut account = logged_in_to(&harness, &sync);
+    harness.server.expect_failure(Method::Post, "/api/ciphers/create", TransportError::Timeout);
+    harness.server.expect_echo(Method::Get, SYNC, move |requests| {
+        let sent = requests.iter().find(|request| request.path == "/api/ciphers/create").unwrap();
+        let mut made = sent.json()["cipher"].clone();
+        made["id"] = json!("new-9");
+        let mut sync: Value = serde_json::from_str(&sync).unwrap();
+        sync["ciphers"].as_array_mut().unwrap().push(made);
+        sync.to_string()
+    });
+    let collections = ["col-1".to_owned()];
+
+    let outcome = account
+        .write(VaultWrite::CreateShared {
+            content: ItemContent::Login(&sample_login()),
+            organization_id: ORGANIZATION,
+            collection_ids: &collections,
+        })
+        .unwrap();
+
+    assert_eq!(outcome.item_id, "new-9", "(lost answer): expected the item found");
+    harness.server.assert_done();
 }
 
 #[test]

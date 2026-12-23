@@ -73,6 +73,7 @@ pub mod merge_panel;
 pub mod minimized;
 pub mod model;
 pub mod offers;
+pub mod place_draft;
 pub mod policy_editor;
 pub mod rows;
 pub mod settings_page;

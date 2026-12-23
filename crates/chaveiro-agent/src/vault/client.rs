@@ -30,13 +30,13 @@ use zeroize::Zeroizing;
 
 use super::transfer::ImportedItem;
 use super::{
-    BrowserSignIn, ChosenFolder, CodeRequest, DerivedPassword, DownloadUnlock, EditableItem,
-    FetchedLogin, FetchedVault, FolderListing, FolderWrite, ItemExtras, KeyDerive, LoginCode,
-    LoginError, LoginStep, PasswordDerive, PasswordFinishError, PendingLogin, QuickUnlockEnrolment,
-    QuickUnlockFailure, QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SsoStart,
-    SyncError, VaultAccount, VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking,
-    VaultSshKey, VaultState, VaultSync, VaultWarning, VaultWriting, WriteDone, WriteError,
-    WriteSend, foreign_derivation,
+    BrowserSignIn, ChosenFolder, CodeRequest, CollectionListing, DerivedPassword, DownloadUnlock,
+    EditableItem, FetchedLogin, FetchedVault, FolderListing, FolderWrite, ItemExtras, KeyDerive,
+    LoginCode, LoginError, LoginStep, PasswordDerive, PasswordFinishError, PendingLogin,
+    QuickUnlockEnrolment, QuickUnlockFailure, QuickUnlockHandoff, QuickUnlockPrompt,
+    RevealedSecret, SentWrite, SsoStart, SyncError, VaultAccount, VaultError, VaultFetch,
+    VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync, VaultWarning,
+    VaultWriting, WriteDone, WriteError, WriteSend, foreign_derivation,
 };
 
 /// Most parts one token is stored in: 40 KiB, several times the largest session a server
@@ -882,6 +882,30 @@ impl VaultWriting for ClientAccount {
             .item_extras(item_id)
             .map_err(|error| VaultError::Unavailable(error.to_string()))?;
         Ok(move_extras(extras))
+    }
+
+    fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
+        let vault = self.account.vault().ok_or_else(|| {
+            WriteError::NotUnlocked(
+                "(collections): expected an unlocked vault | received: locked".to_owned(),
+            )
+        })?;
+        Ok(vault
+            .collections()
+            .iter()
+            .filter_map(|collection| {
+                let organization_id = collection.organization_id.clone()?;
+                let organization =
+                    vault.organization_name(&organization_id).unwrap_or_default().to_owned();
+                Some(CollectionListing {
+                    id: collection.id.clone(),
+                    name: collection.name.clone(),
+                    organization_id,
+                    organization,
+                    writable: collection.writable,
+                })
+            })
+            .collect())
     }
 
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {

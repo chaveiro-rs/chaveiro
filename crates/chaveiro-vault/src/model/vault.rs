@@ -212,6 +212,8 @@ impl Vault {
                     id: collection.id.clone(),
                     organization_id: collection.organization_id.clone(),
                     name,
+                    // Unsent counts as not given.
+                    writable: collection.read_only == Some(false),
                 }
             })
             .collect();

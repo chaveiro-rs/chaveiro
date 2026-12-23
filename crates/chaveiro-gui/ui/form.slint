@@ -112,6 +112,26 @@ export component FormHeading inherits VerticalLayout {
             }
         }
     }
+
+    if App.form-places.length > 0: Setting {
+        title: @tr("SAVE IN");
+
+        for place[index] in App.form-places: EditorCheck {
+            text: place.label;
+            checked: place.selected;
+            enabled: root.enabled && place.enabled;
+            toggled(on) => {
+                Actions.form-toggle("place", index, on);
+            }
+        }
+
+        Text {
+            text: @tr("Your own vault unless a collection is checked; everybody with access to a checked collection sees the item.");
+            color: Theme.muted;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+        }
+    }
 }
 
 // The input of a custom field's name or value, showing `held`, what the form holds for the

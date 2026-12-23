@@ -251,6 +251,15 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
                 organization = organization
             ),
         },
+        (
+            TerminalSecret::MasterPassword,
+            TerminalSubject::NewOrganizationItem { item, organization, collections },
+        ) => tr!(
+            "Master password, to save {item} of {organization} in {collections}, for everybody with access to see: ",
+            item = item,
+            organization = organization,
+            collections = collections.join(", ")
+        ),
         (TerminalSecret::MasterPassword, TerminalSubject::VaultItem { item }) => match ask.action {
             TerminalAction::Save => tr!("Master password, to save login {item}: ", item = item),
             TerminalAction::SaveSshKey => {
@@ -942,6 +951,20 @@ mod tests {
                     )
                 },
                 "Master password, to restore GitHub of Acme for all its members: ",
+            ),
+            (
+                TerminalAsk {
+                    action: TerminalAction::Save,
+                    ..ask(
+                        TerminalSecret::MasterPassword,
+                        TerminalSubject::NewOrganizationItem {
+                            item: "GitHub".into(),
+                            organization: "Acme".into(),
+                            collections: vec!["Ops".into(), "Shared".into()],
+                        },
+                    )
+                },
+                "Master password, to save GitHub of Acme in Ops, Shared, for everybody with access to see: ",
             ),
             (
                 TerminalAsk {

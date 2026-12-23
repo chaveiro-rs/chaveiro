@@ -208,6 +208,8 @@ pub struct Collection {
     pub organization_id: Option<String>,
     /// The name; empty when it did not decrypt.
     pub name: String,
+    /// Whether this member may add items to it: the server said it is not read-only.
+    pub writable: bool,
 }
 
 #[cfg(test)]

@@ -3731,6 +3731,14 @@ msgid "Folder"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/form.slint
+msgid "SAVE IN"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint
+msgid "Your own vault unless a collection is checked; everybody with access to a checked collection sees the item."
+msgstr ""
+
+#: crates/chaveiro-gui/ui/form.slint
 msgid "Move up"
 msgstr ""
 

@@ -303,6 +303,13 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
                 organization: organization.clone(),
             }
         }
+        prompt::Subject::NewOrganizationItem { item, organization, collections } => {
+            TerminalSubject::NewOrganizationItem {
+                item: item.clone(),
+                organization: organization.clone(),
+                collections: collections.clone(),
+            }
+        }
         prompt::Subject::Database { path } => TerminalSubject::Database { path: path.clone() },
         prompt::Subject::VaultFolder { folder } => {
             TerminalSubject::VaultFolder { folder: folder.clone() }

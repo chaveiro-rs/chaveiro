@@ -38,9 +38,9 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, FIELD_ORDER_TOUCHED, FOLDER_FIELD, PasswordRules, SecretText,
     SshKeyMaterial, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldKind, VaultIdentity,
-    VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges, VaultNewSshKey,
-    VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyCreated, VaultSshKeyPolicy,
-    VaultWritten,
+    VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges, VaultNewItem,
+    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyCreated,
+    VaultSshKeyPolicy, VaultWritten,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_ssh::key::{PublicKeyInfo, UnlockError};
@@ -54,6 +54,7 @@ use chaveiro_vault::model::{
 use prompt::ItemPart;
 use zeroize::Zeroizing;
 
+use super::collections;
 use super::commands::{
     audit_outcome_of, judge_master_password, keyring_advice, logged_out, not_answered,
     not_for_this_vault, open_vault, vault_event,
@@ -73,6 +74,24 @@ pub(crate) enum NewItem<'a> {
     Note(&'a VaultNote),
     Card(&'a VaultCard),
     Identity(&'a VaultIdentity),
+}
+
+impl<'a> From<&'a VaultNewItem> for NewItem<'a> {
+    fn from(item: &'a VaultNewItem) -> Self {
+        match item {
+            VaultNewItem::Login(login) => Self::Login(login),
+            VaultNewItem::Note(note) => Self::Note(note),
+            VaultNewItem::Card(card) => Self::Card(card),
+            VaultNewItem::Identity(identity) => Self::Identity(identity),
+        }
+    }
+}
+
+/// Where a client asked a new item of an organization to go, as it named it.
+#[derive(Clone, Copy)]
+pub(crate) struct AskedPlace<'a> {
+    organization: &'a str,
+    collections: &'a [String],
 }
 
 impl NewItem<'_> {
@@ -367,11 +386,21 @@ impl Changes<'_> {
 
 /// One write a client asked for.
 pub(crate) enum Wanted<'a> {
-    Create(NewItem<'a>),
-    Edit { item: &'a str, changes: Changes<'a> },
-    Trash { item: &'a str },
-    Restore { item: &'a str },
-    Delete { item: &'a str },
+    /// A new item: the user's own, or an organization's in the collections named.
+    Create(NewItem<'a>, Option<AskedPlace<'a>>),
+    Edit {
+        item: &'a str,
+        changes: Changes<'a>,
+    },
+    Trash {
+        item: &'a str,
+    },
+    Restore {
+        item: &'a str,
+    },
+    Delete {
+        item: &'a str,
+    },
 }
 
 impl Wanted<'_> {
@@ -383,7 +412,7 @@ impl Wanted<'_> {
     /// The command line's name for it, which error messages start with.
     const fn operation(&self) -> &'static str {
         match self {
-            Self::Create(_) => "vault add",
+            Self::Create(..) => "vault add",
             Self::Edit { .. } => Self::EDIT_OPERATION,
             Self::Trash { .. } => Self::TRASH_OPERATION,
             Self::Restore { .. } => Self::RESTORE_OPERATION,
@@ -398,10 +427,10 @@ impl Wanted<'_> {
     fn purpose(&self, deletes_for_good: bool) -> String {
         let fields;
         let purpose = match self {
-            Self::Create(NewItem::Login(_)) => WritePurpose::Create,
-            Self::Create(NewItem::Note(_)) => WritePurpose::CreateNote,
-            Self::Create(NewItem::Card(_)) => WritePurpose::CreateCard,
-            Self::Create(NewItem::Identity(_)) => WritePurpose::CreateIdentity,
+            Self::Create(NewItem::Login(_), _) => WritePurpose::Create,
+            Self::Create(NewItem::Note(_), _) => WritePurpose::CreateNote,
+            Self::Create(NewItem::Card(_), _) => WritePurpose::CreateCard,
+            Self::Create(NewItem::Identity(_), _) => WritePurpose::CreateIdentity,
             Self::Edit { changes, .. } => {
                 fields = changes.touched().join(", ");
                 WritePurpose::Edit(&fields)
@@ -434,7 +463,7 @@ impl Wanted<'_> {
         deletes_for_good: bool,
     ) -> prompt::Action {
         match self {
-            Self::Create(new) => new.dialog(),
+            Self::Create(new, _) => new.dialog(),
             Self::Edit { changes, .. } => changes.dialog(found, current),
             Self::Trash { .. } if deletes_for_good => prompt::Action::DeleteItem,
             Self::Trash { .. } => prompt::Action::TrashItem,
@@ -446,7 +475,7 @@ impl Wanted<'_> {
     /// The item types it may be about.
     fn types(&self) -> &'static [ItemType] {
         match self {
-            Self::Create(_) => &[],
+            Self::Create(..) => &[],
             Self::Edit { changes, .. } => match changes.item_type() {
                 ItemType::SecureNote => &[ItemType::SecureNote],
                 ItemType::Card => &[ItemType::Card],
@@ -1143,7 +1172,7 @@ pub(crate) fn create(
     caller: &Caller<'_>,
     login: &VaultLogin,
 ) -> Result<VaultWritten, ControlError> {
-    carry_out(state, caller, &Wanted::Create(NewItem::Login(login)))
+    carry_out(state, caller, &Wanted::Create(NewItem::Login(login), None))
 }
 
 /// Answers `vault-edit-login`.
@@ -1189,7 +1218,19 @@ pub(crate) fn create_item(
     caller: &Caller<'_>,
     new: NewItem<'_>,
 ) -> Result<VaultWritten, ControlError> {
-    carry_out(state, caller, &Wanted::Create(new))
+    carry_out(state, caller, &Wanted::Create(new, None))
+}
+
+/// Answers `vault-create-in-collections`.
+pub(crate) fn create_in_collections(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    item: &VaultNewItem,
+    organization: &str,
+    collections: &[String],
+) -> Result<VaultWritten, ControlError> {
+    let place = AskedPlace { organization, collections };
+    carry_out(state, caller, &Wanted::Create(item.into(), Some(place)))
 }
 
 /// Answers `vault-edit-note`, `vault-edit-card` and `vault-edit-identity`.
@@ -1854,7 +1895,7 @@ fn carry_out(
     // The item as the request names it, until it is found.
     let asked = Target {
         name: match wanted {
-            Wanted::Create(new) => new.name().to_owned(),
+            Wanted::Create(new, _) => new.name().to_owned(),
             Wanted::Edit { item, .. }
             | Wanted::Trash { item }
             | Wanted::Restore { item }
@@ -1866,9 +1907,15 @@ fn carry_out(
     };
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
+    // Where a new item of an organization goes, resolved before the dialog that names it.
+    let mut place = None;
     let (target, action, listed_folder, organization) = match wanted {
-        Wanted::Create(new) => {
+        Wanted::Create(new, asked_place) => {
             check_new_item(new).map_err(|refusal| refuse(&asked, refusal))?;
+            place = asked_place
+                .map(|to| collections::resolve(vault, to.organization, to.collections))
+                .transpose()
+                .map_err(|refusal| refuse(&asked, refusal))?;
             (asked, wanted.action(None, None, false), None, None)
         }
         Wanted::Edit { item, .. }
@@ -1946,7 +1993,7 @@ fn carry_out(
     let action = match &folder {
         Some(chosen) => {
             let name = chosen.as_ref().map(|folder| folder.name.clone());
-            let moves = matches!(wanted, Wanted::Create(_)) || name != listed_folder;
+            let moves = matches!(wanted, Wanted::Create(..)) || name != listed_folder;
             if !moves
                 && matches!(wanted, Wanted::Edit { changes, .. } if changes.touched() == [FOLDER_FIELD])
             {
@@ -1981,8 +2028,14 @@ fn carry_out(
     .transpose()
     .map_err(|refusal| refuse(&target, refusal))?;
 
-    let approval =
-        approve(state, vault, caller, wanted.operation(), action, organization, &target)?;
+    let operation = wanted.operation();
+    let approval = match &place {
+        Some(place) => {
+            let subject = place.subject(target.name.clone());
+            approve_about(state, vault, caller, operation, action, subject, &target)?
+        }
+        None => approve(state, vault, caller, operation, action, organization, &target)?,
+    };
 
     let id = target.id.as_deref().unwrap_or_default();
     // Checked again: a sync, a reload or another write may have come while the dialog was
@@ -1996,12 +2049,20 @@ fn carry_out(
     // The folder id an item is to take, when the write names a folder.
     let folder_id = folder.map(|chosen| chosen.map(|folder| folder.id));
     let written = match wanted {
-        Wanted::Create(new) => {
+        Wanted::Create(new, _) => {
             // Wiped when dropped, once the write is sent. The fields were checked before
             // the dialog, so building the item does not fail in practice.
             new.content().map_err(CheckedWriteError::Write).and_then(|mut item| {
                 item.set_folder_id(folder_id.flatten());
-                write_approved(vault, &PlannedWrite::Create(&item), Recheck::Skipped)
+                let plan = match &place {
+                    Some(place) => PlannedWrite::CreateShared {
+                        item: &item,
+                        organization_id: &place.organization_id,
+                        collection_ids: &place.collection_ids,
+                    },
+                    None => PlannedWrite::Create(&item),
+                };
+                write_approved(vault, &plan, Recheck::Skipped)
             })
         }
         Wanted::Edit { changes, .. } => {
@@ -2050,7 +2111,7 @@ fn carry_out(
     state.rebuild_keys();
     let name = match wanted {
         Wanted::Edit { changes, .. } => changes.name().cloned().unwrap_or(target.name),
-        Wanted::Create(_)
+        Wanted::Create(..)
         | Wanted::Trash { .. }
         | Wanted::Restore { .. }
         | Wanted::Delete { .. } => target.name,
@@ -2277,7 +2338,7 @@ fn chosen_folder(
     wanted: &Wanted<'_>,
 ) -> Result<Option<Option<ChosenFolder>>, Refusal> {
     let asked = match wanted {
-        Wanted::Create(new) => new.folder(),
+        Wanted::Create(new, _) => new.folder(),
         Wanted::Edit { changes, .. } => changes.folder(),
         Wanted::Trash { .. } | Wanted::Restore { .. } | Wanted::Delete { .. } => None,
     };
@@ -2336,7 +2397,7 @@ fn check_field_names(fields: &[VaultCustomField]) -> Result<(), Refusal> {
 /// not write, an item in the trash or, for a restore, outside it.
 fn check_type(item: &VaultItem, wanted: &Wanted<'_>) -> Result<(), Refusal> {
     let refusal = match wanted {
-        Wanted::Create(_) => &None,
+        Wanted::Create(..) => &None,
         Wanted::Edit { .. } => &item.edit_refusal,
         Wanted::Trash { .. } => &item.trash_refusal,
         // Deleted for good on the same terms as restored; `check_personal` asks for more.
@@ -4540,6 +4601,7 @@ mod tests {
         use crate::daemon::tests::{Sandbox, VAULT_SECTION, config_with_key};
         use crate::daemon::{Daemon, Replacements};
         use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
+        use crate::vault::CollectionListing;
         use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, login_item};
 
         /// The password of the login `GitHub` the fake vault holds.
@@ -4712,6 +4774,106 @@ mod tests {
                     ..VaultLogin::default()
                 },
             }
+        }
+
+        /// An account of the organization Acme, which may add to `Shared` and `Ops` and
+        /// only read `Seen`.
+        fn organization_account() -> FakeVaultAccount {
+            let collection = |id: &str, name: &str, writable| CollectionListing {
+                id: id.into(),
+                name: name.into(),
+                organization_id: "org-1".into(),
+                organization: "Acme".into(),
+                writable,
+            };
+            unlocked_account().with_collections(&[
+                collection("col-1", "Shared", true),
+                collection("col-2", "Ops", true),
+                collection("col-3", "Seen", false),
+            ])
+        }
+
+        fn create_shared(collections: &[&str]) -> Request {
+            let Request::VaultCreateLogin { login } = create("Mail") else {
+                panic!("(create): expected a login")
+            };
+            Request::VaultCreateInCollections {
+                organization: "Acme".into(),
+                collections: collections.iter().map(|&name| name.to_owned()).collect(),
+                item: VaultNewItem::Login(login),
+            }
+        }
+
+        #[test]
+        fn a_create_in_collections_is_approved_naming_them_and_audited_without_a_value() {
+            let running = Running::start(
+                "write-shared",
+                "",
+                organization_account(),
+                &[DialogAnswer::Approve],
+            );
+
+            let written = written(running.call(&create_shared(&["Ops", "col-1"])));
+
+            assert_eq!(written.item_id, "new-login-1");
+            assert_eq!(
+                running.dialog.shown()[0].subject,
+                prompt::Subject::NewOrganizationItem {
+                    item: "Mail".into(),
+                    organization: "Acme".into(),
+                    collections: vec!["Ops".into(), "Shared".into()],
+                }
+            );
+            assert_eq!(
+                running.server.placed(),
+                [("org-1".to_owned(), vec!["col-2".to_owned(), "col-1".to_owned()])]
+            );
+            let audit = running.writes_audited();
+            assert_eq!(audit.len(), 1, "received: {audit:?}");
+            for part in [r#""outcome":"allowed""#, r#""purpose":"create""#] {
+                assert!(audit[0].contains(part), "(audit): expected {part} | received: {audit:?}");
+            }
+            assert_no_secret(&audit[0]);
+        }
+
+        #[test]
+        fn a_collection_that_may_only_be_read_is_refused_before_the_dialog() {
+            let running = Running::start(
+                "write-shared-reader",
+                "",
+                organization_account(),
+                &[DialogAnswer::Approve],
+            );
+
+            let response = running.call(&create_shared(&["Shared", "Seen"]));
+
+            let Response::Error(error) = response else {
+                panic!("(response): expected a refusal | received: {response:?}")
+            };
+            assert_eq!(error.reason.as_deref(), Some("read-only-collection"), "{error:?}");
+            assert_eq!(running.dialog.shown().len(), 0, "(dialog): expected none");
+            assert_eq!(running.server.writes(), Vec::<String>::new());
+            let audit = running.writes_audited();
+            assert!(
+                audit.len() == 1 && audit[0].contains("read-only-collection"),
+                "(audit): expected the refusal | received: {audit:?}"
+            );
+        }
+
+        #[test]
+        fn the_collections_listed_are_the_ones_the_account_may_add_to() {
+            let running = Running::start("collections-list", "", organization_account(), &[]);
+
+            let response = running.call(&Request::VaultCollections { prompt: false });
+
+            let Response::VaultCollections { collections } = response else {
+                panic!("(response): expected the collections | received: {response:?}")
+            };
+            let listed: Vec<(&str, &str)> = collections
+                .iter()
+                .map(|collection| (collection.organization.as_str(), collection.name.as_str()))
+                .collect();
+            assert_eq!(listed, [("Acme", "Shared"), ("Acme", "Ops")]);
         }
 
         fn change_password(item: &str) -> Request {

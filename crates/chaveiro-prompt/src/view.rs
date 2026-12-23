@@ -414,11 +414,19 @@ fn reload_warning() -> &'static str {
 /// Who else a write to an organization's item reaches, before `other`, the warning the
 /// request has anyway.
 fn with_organization_warning(subject: &Subject, other: String) -> String {
-    if !matches!(subject, Subject::OrganizationItem { .. }) {
-        return other;
-    }
-    let shared = tr!("The item belongs to an organization: the change reaches its other members.");
-    if other.is_empty() { shared.to_owned() } else { format!("{shared} {other}") }
+    let shared = match subject {
+        Subject::OrganizationItem { .. } => {
+            tr!("The item belongs to an organization: the change reaches its other members.")
+                .to_owned()
+        }
+        Subject::NewOrganizationItem { collections, .. } => trn!(
+            "Everybody with access to this collection will see the item.",
+            "Everybody with access to these collections will see the item.",
+            u64::try_from(collections.len()).unwrap_or(u64::MAX)
+        ),
+        _ => return other,
+    };
+    if other.is_empty() { shared } else { format!("{shared} {other}") }
 }
 
 /// What the dialog of a vault whose source the user has not approved warns of, before
@@ -708,6 +716,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             ),
             caution: false,
         });
+    }
+    // Where a new item of an organization goes decides who sees it: before what it holds.
+    if let Subject::NewOrganizationItem { collections, .. } = &request.subject {
+        facts.insert(0, collections_fact(collections));
     }
     // Beside several vaults the daemon names the one meant: first, since the rest of the
     // dialog is about something in it.
@@ -1189,6 +1201,7 @@ fn item_name(subject: &Subject) -> Option<&str> {
     match subject {
         Subject::VaultItem { item }
         | Subject::OrganizationItem { item, .. }
+        | Subject::NewOrganizationItem { item, .. }
         | Subject::VaultField { item, .. } => Some(item),
         _ => None,
     }
@@ -1890,6 +1903,16 @@ fn login_change_facts(changes: &[LoginChange]) -> Vec<Fact> {
     kinds
 }
 
+/// The names of the collections a new item of an organization goes in.
+fn collections_fact(collections: &[String]) -> Fact {
+    let names: Vec<String> = collections.iter().map(|name| quoted(name)).collect();
+    Fact {
+        label: if names.len() == 1 { tr!("Collection") } else { tr!("Collections") },
+        value: names.join(", "),
+        caution: false,
+    }
+}
+
 /// `text` between curly quotes.
 fn quoted(text: &str) -> String {
     format!("\u{201c}{text}\u{201d}")
@@ -2214,7 +2237,8 @@ fn subject_line(subject: &Subject) -> String {
             format!("{item} \u{b7} {}", field_words(field).bare)
         }
         Subject::VaultItem { item } => tr!("{item} \u{b7} vault", item = item),
-        Subject::OrganizationItem { item, organization } => tr!(
+        Subject::OrganizationItem { item, organization }
+        | Subject::NewOrganizationItem { item, organization, .. } => tr!(
             "{item} \u{b7} organization {organization}",
             item = item,
             organization = organization
@@ -2840,6 +2864,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }
             | Subject::OrganizationItem { .. }
+            | Subject::NewOrganizationItem { .. }
             | Subject::VaultFolder { .. }
             | Subject::Program { .. }
             | Subject::Configuration { .. } => tr!("Master password").to_owned(),
@@ -4192,6 +4217,34 @@ mod tests {
         );
         let personal = describe(&vault_write_request(Ask::Confirm, Action::TrashItem));
         assert_eq!(personal.warning, "", "(a personal item): expected no warning");
+    }
+
+    #[test]
+    fn a_new_organization_item_names_its_collections_and_who_will_see_it() {
+        let shared = |collections: &[&str]| {
+            describe(&PromptRequest {
+                subject: Subject::NewOrganizationItem {
+                    item: "GitHub".into(),
+                    organization: "Acme".into(),
+                    collections: collections.iter().map(|&name| name.to_owned()).collect(),
+                },
+                ..vault_write_request(
+                    Ask::Confirm,
+                    Action::SaveLogin { new: true, changes: Vec::new() },
+                )
+            })
+        };
+        let view = shared(&["Shared", "Ops"]);
+        assert_eq!(view.headline, "Save the new login \u{201c}GitHub\u{201d}?");
+        assert_eq!(view.subject, "GitHub \u{b7} organization Acme");
+        assert_eq!(view.warning, "Everybody with access to these collections will see the item.");
+        let fact = view.facts.first().map(|fact| (fact.label, fact.value.as_str()));
+        let expected = "\u{201c}Shared\u{201d}, \u{201c}Ops\u{201d}";
+        assert_eq!(fact, Some(("Collections", expected)), "(facts): expected the collections");
+        assert_eq!(
+            shared(&["Shared"]).warning,
+            "Everybody with access to this collection will see the item."
+        );
     }
 
     #[test]

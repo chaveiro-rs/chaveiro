@@ -1123,6 +1123,13 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         VaultWrite::Delete { .. } => {
             return Err(refused("the permanent delete", "a server account", "a KeePass database"));
         }
+        VaultWrite::CreateShared { .. } => {
+            return Err(refused(
+                "an organization's new item",
+                "a server account",
+                "a KeePass database",
+            ));
+        }
         // Planned item by item, by `start_import`.
         VaultWrite::Import { .. } => {
             return Err(refused("the import", "one write", "an import of many items"));

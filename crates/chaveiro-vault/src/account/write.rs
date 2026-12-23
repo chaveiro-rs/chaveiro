@@ -156,6 +156,19 @@ pub enum VaultWrite<'a> {
         /// Its new name, notes, custom fields and folder.
         item: &'a NoteItem,
     },
+    /// Create an item of organization `organization_id` in the collections
+    /// `collection_ids`, under a new item key the organization key wraps: `POST
+    /// /api/ciphers/create`, as the official clients do. Everybody with access to those
+    /// collections gets it. A collection the server did not say this member may write to is
+    /// refused.
+    CreateShared {
+        /// What the item holds; its folder and favorite mark are this member's own.
+        content: ItemContent<'a>,
+        /// The organization.
+        organization_id: &'a str,
+        /// Its collections the item goes in, at least one.
+        collection_ids: &'a [String],
+    },
     /// Create many personal items at once, with the folders they go in: `POST
     /// /api/ciphers/import`, the route the official clients' importer uses. The official
     /// server takes the whole request or none of it. Vaultwarden checks the request first
@@ -184,6 +197,19 @@ pub enum VaultWrite<'a> {
         /// The items.
         ids: &'a [String],
     },
+}
+
+/// The content of an item to write, of any type this client edits.
+#[derive(Debug, Clone, Copy)]
+pub enum ItemContent<'a> {
+    /// A login.
+    Login(&'a LoginItem),
+    /// A secure note.
+    Note(&'a NoteItem),
+    /// A card.
+    Card(&'a CardItem),
+    /// An identity.
+    Identity(&'a IdentityItem),
 }
 
 /// The most items one [`VaultWrite::Delete`] names, the official server's limit.
@@ -288,7 +314,9 @@ impl PreparedWrite {
             return None;
         }
         let body: Value = serde_json::from_slice(&self.body).ok()?;
-        let name = body.get("name")?.as_str()?.to_owned();
+        // A shared item's create wraps the item beside its collections.
+        let item = body.get("cipher").unwrap_or(&body);
+        let name = item.get("name")?.as_str()?.to_owned();
         Some(if self.path == FOLDERS_PATH { Created::Folder(name) } else { Created::Item(name) })
     }
 }
@@ -688,29 +716,32 @@ fn prepare(
                 item_id: None,
             })
         }
+        VaultWrite::CreateShared { content, organization_id, collection_ids } => {
+            prepare_shared_create(vault, user_id, content, organization_id, collection_ids, rng)
+        }
         VaultWrite::Import { items } => prepare_import(vault, user_id, items, now, rng),
         VaultWrite::UpdateLogin { id, item } => {
-            prepare_update(vault, user_id, id, Content::Login(item), None, now, rng)
+            prepare_update(vault, user_id, id, ItemContent::Login(item), None, now, rng)
         }
         VaultWrite::UpdateLoginWithEarlierPassword { id, item, earlier_password } => {
             prepare_update(
                 vault,
                 user_id,
                 id,
-                Content::Login(item),
+                ItemContent::Login(item),
                 Some(earlier_password),
                 now,
                 rng,
             )
         }
         VaultWrite::UpdateNote { id, item } => {
-            prepare_update(vault, user_id, id, Content::Note(item), None, now, rng)
+            prepare_update(vault, user_id, id, ItemContent::Note(item), None, now, rng)
         }
         VaultWrite::UpdateCard { id, item } => {
-            prepare_update(vault, user_id, id, Content::Card(item), None, now, rng)
+            prepare_update(vault, user_id, id, ItemContent::Card(item), None, now, rng)
         }
         VaultWrite::UpdateIdentity { id, item } => {
-            prepare_update(vault, user_id, id, Content::Identity(item), None, now, rng)
+            prepare_update(vault, user_id, id, ItemContent::Identity(item), None, now, rng)
         }
         // The same refusal `check_editable` gives an SSH key item, before any dialog.
         VaultWrite::UpdateSshKey { id, .. } => {
@@ -827,10 +858,10 @@ fn create_body(
     rng: &mut impl rand_core::CryptoRng,
 ) -> Result<Map<String, Value>, AccountError> {
     let content = match write {
-        VaultWrite::CreateLogin(item) => Content::Login(item),
-        VaultWrite::CreateNote(item) => Content::Note(item),
-        VaultWrite::CreateCard(item) => Content::Card(item),
-        VaultWrite::CreateIdentity(item) => Content::Identity(item),
+        VaultWrite::CreateLogin(item) => ItemContent::Login(item),
+        VaultWrite::CreateNote(item) => ItemContent::Note(item),
+        VaultWrite::CreateCard(item) => ItemContent::Card(item),
+        VaultWrite::CreateIdentity(item) => ItemContent::Identity(item),
         VaultWrite::CreateSshKey(item) => {
             check_content(vault, &item.name, item.folder_id.as_deref())?;
             check_ssh_key_item(item).map_err(|reason| {
@@ -841,7 +872,7 @@ fn create_body(
                 folder_id: item.folder_id.as_deref(),
                 favorite: item.favorite,
             };
-            return prepare_create(vault, user_id, &new, rng, |key, rng| {
+            return prepare_create(&vault.keys().user_key()?, user_id, &new, rng, |key, rng| {
                 encrypt_ssh_key(item, key, rng)
             });
         }
@@ -922,16 +953,17 @@ fn prepare_import(
     })
 }
 
-/// The body that creates `new`, whose parts `encrypt` encrypts under a fresh item key.
+/// The body that creates `new`, whose parts `encrypt` encrypts under a fresh item key,
+/// itself wrapped by `owner`: the user key, or an organization's.
 fn prepare_create<R: rand_core::CryptoRng>(
-    vault: &Vault,
+    owner: &SymmetricKey,
     user_id: &str,
     new: &NewItem<'_>,
     rng: &mut R,
     encrypt: impl FnOnce(&SymmetricKey, &mut R) -> Result<Map<String, Value>, CryptoError>,
 ) -> Result<Map<String, Value>, AccountError> {
     let item_key = SymmetricKey::generate_aes256_cbc_hmac(rng);
-    let wrapped_key = item_key.wrap_with(&vault.keys().user_key()?, rng)?.to_string();
+    let wrapped_key = item_key.wrap_with(owner, rng)?.to_string();
     let mut body = encrypt(&item_key, rng)?;
     common_fields(&mut body, new, user_id);
     body.insert("key".into(), Value::String(wrapped_key));
@@ -941,16 +973,7 @@ fn prepare_create<R: rand_core::CryptoRng>(
     Ok(body)
 }
 
-/// The content of an item to write, of any type this client edits.
-#[derive(Clone, Copy)]
-enum Content<'a> {
-    Login(&'a LoginItem),
-    Note(&'a NoteItem),
-    Card(&'a CardItem),
-    Identity(&'a IdentityItem),
-}
-
-impl<'a> Content<'a> {
+impl<'a> ItemContent<'a> {
     fn item_type(self) -> ItemType {
         match self {
             Self::Login(_) => ItemType::Login,
@@ -1013,23 +1036,89 @@ impl<'a> Content<'a> {
     }
 }
 
+/// Refuses a create in these collections of `organization_id` that the server would not
+/// take from this member, before anything is encrypted or asked: none named, one the
+/// organization does not have, or one the server did not say this member may write to.
+///
+/// # Errors
+/// [`AccountError::WriteRefused`] naming what was expected and what was found.
+fn check_collections(
+    vault: &Vault,
+    organization_id: &str,
+    collection_ids: &[String],
+) -> Result<(), AccountError> {
+    if collection_ids.is_empty() {
+        return Err(refused("a collection for the organization's item", "none"));
+    }
+    for id in collection_ids {
+        let collection = vault.collections().iter().find(|collection| {
+            collection.id == *id && collection.organization_id.as_deref() == Some(organization_id)
+        });
+        match collection {
+            Some(collection) if collection.writable => {}
+            Some(_) => {
+                return Err(refused(
+                    "a collection this account may add items to",
+                    format!("collection {id:?}, which it may only read"),
+                ));
+            }
+            None => {
+                return Err(refused(
+                    format!("a collection of organization {organization_id}"),
+                    format!("{id:?}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The request of a [`VaultWrite::CreateShared`].
+fn prepare_shared_create(
+    vault: &Vault,
+    user_id: &str,
+    content: ItemContent<'_>,
+    organization_id: &str,
+    collection_ids: &[String],
+    rng: &mut impl rand_core::CryptoRng,
+) -> Result<PreparedWrite, AccountError> {
+    check_collections(vault, organization_id, collection_ids)?;
+    let new = content.new_item();
+    check_content(vault, content.name(), new.folder_id)?;
+    // Fails without the organization's key, before anything is written.
+    let owner = vault.keys().owner_key(Some(organization_id))?;
+    let mut item =
+        prepare_create(&owner, user_id, &new, rng, |key, rng| content.encrypt(key, rng))?;
+    item.insert("organizationId".into(), Value::String(organization_id.to_owned()));
+    let mut request = Map::new();
+    request.insert("cipher".into(), Value::Object(item));
+    request.insert("collectionIds".into(), json!(collection_ids));
+    Ok(PreparedWrite {
+        method: Method::Post,
+        path: "/api/ciphers/create".into(),
+        body: to_body(&request)?,
+        item_id: None,
+    })
+}
+
 /// The body that creates `content`, after the checks every new item gets.
 fn prepare_create_content(
     vault: &Vault,
     user_id: &str,
-    content: Content<'_>,
+    content: ItemContent<'_>,
     rng: &mut impl rand_core::CryptoRng,
 ) -> Result<Map<String, Value>, AccountError> {
     let new = content.new_item();
     check_content(vault, content.name(), new.folder_id)?;
-    prepare_create(vault, user_id, &new, rng, |key, rng| content.encrypt(key, rng))
+    let owner = vault.keys().user_key()?;
+    prepare_create(&owner, user_id, &new, rng, |key, rng| content.encrypt(key, rng))
 }
 
 fn prepare_update(
     vault: &Vault,
     user_id: &str,
     id: &str,
-    content: Content<'_>,
+    content: ItemContent<'_>,
     earlier_password: Option<&str>,
     now: u64,
     rng: &mut impl rand_core::CryptoRng,
@@ -1058,7 +1147,7 @@ fn prepare_update(
     }
     // Older servers mirror the first URI of a login in a flat `uri`; keep it in step when
     // present.
-    if let Content::Login(_) = content
+    if let ItemContent::Login(_) = content
         && data.contains_key("uri")
     {
         let first = data.get("uris").and_then(|uris| uris.get(0)).and_then(|uri| uri.get("uri"));
@@ -1066,8 +1155,8 @@ fn prepare_update(
         data.insert("uri".into(), first);
     }
     let new_password = match content {
-        Content::Login(item) => Some(item.password.as_deref().map(String::as_str)),
-        Content::Note(_) | Content::Card(_) | Content::Identity(_) => None,
+        ItemContent::Login(item) => Some(item.password.as_deref().map(String::as_str)),
+        ItemContent::Note(_) | ItemContent::Card(_) | ItemContent::Identity(_) => None,
     };
     let now = timestamp(now);
     let (history, password_changed) =

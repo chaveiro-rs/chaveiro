@@ -2825,6 +2825,12 @@ msgstr "PASTA"
 msgid "Folder"
 msgstr "Pasta"
 
+msgid "SAVE IN"
+msgstr "SALVAR EM"
+
+msgid "Your own vault unless a collection is checked; everybody with access to a checked collection sees the item."
+msgstr "No seu próprio cofre, a menos que uma coleção esteja marcada; todos com acesso a uma coleção marcada veem o item."
+
 msgid "Move up"
 msgstr "Mover para cima"
 

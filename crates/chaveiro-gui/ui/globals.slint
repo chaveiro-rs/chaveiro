@@ -467,6 +467,8 @@ export global App {
     in-out property <string> form-folder;
     in property <bool> form-folder-shown;
     in property <string> form-folder-placeholder;
+    // The collections of organizations a new item may go in; empty for an edit.
+    in property <[Choice]> form-places;
     // The secrets typed or generated in the form; the host clears them when it closes.
     in-out property <string> form-password;
     in-out property <string> form-totp;

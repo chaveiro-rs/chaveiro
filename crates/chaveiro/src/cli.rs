@@ -500,6 +500,16 @@ pub fn usage() -> String {
                  --no-folder those in none"),
         ),
         (
+            "      --organization <name>",
+            tr!("With --collection, save the new item in an organization\n\
+                 instead of your own vault (vault add); a name or an id"),
+        ),
+        (
+            "      --collection <name>",
+            tr!("A collection of --organization for the new item, one option\n\
+                 each (vault add); everybody with access to it sees the item"),
+        ),
+        (
             "      --password",
             tr!("Type a new password (vault edit; vault add asks unless told\n\
                  otherwise)"),
@@ -843,6 +853,8 @@ pub enum Command {
         /// `--secrets-stdin`: the secrets come from standard input, one `name=value`
         /// per line, instead of the terminal.
         secrets_stdin: bool,
+        /// `--organization` and `--collection`; `None` for the user's own item.
+        place: Option<ItemPlace>,
     },
     /// `chaveiro vault edit <item>`.
     VaultEdit {
@@ -867,6 +879,8 @@ pub enum Command {
         /// `--secrets-stdin`: the secrets come from standard input, one `name=value`
         /// per line, instead of the terminal.
         secrets_stdin: bool,
+        /// `--organization` and `--collection`; `None` for the user's own item.
+        place: Option<ItemPlace>,
     },
     /// `chaveiro vault edit <item> --type note | card | identity`.
     VaultEditItem {
@@ -1128,6 +1142,15 @@ impl Command {
         let typed_password = (password == Some(PasswordSource::Prompt)).then(|| "password".into());
         Some(typed_password.into_iter().chain(asked.iter().map(AskedSecret::stdin_name)).collect())
     }
+}
+
+/// Where `vault add` puts an organization's item, as given: names or ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemPlace {
+    /// `--organization`.
+    pub organization: String,
+    /// Each `--collection`, at least one.
+    pub collections: Vec<String>,
 }
 
 /// Where the password of a login written to the vault comes from. Never an argument:
@@ -1714,6 +1737,9 @@ struct WriteOptions {
     favorite: Option<bool>,
     /// `--folder <path>`, or `--no-folder` as an empty one.
     folder: Option<String>,
+    organization: Option<String>,
+    /// Each `--collection`, in turn.
+    collections: Vec<String>,
     password_prompt: bool,
     password_stdin: bool,
     /// `--secrets-stdin`.
@@ -1954,6 +1980,7 @@ impl WriteOptions {
             .chain(&CARD_OPTIONS)
             .chain(&IDENTITY_OPTIONS)
             .chain(&EDIT_ONLY_OPTIONS)
+            .chain(&PLACE_OPTIONS)
             .chain(&RULE_OPTIONS)
             .find(|option| option.strip_prefix("--") == Some(long))
             .copied()
@@ -2100,6 +2127,12 @@ impl WriteOptions {
             "--no-favorite" => self.favorite = Some(false),
             "--folder" => self.folder = Some(option_value(parser, name, "a folder")?),
             "--no-folder" => self.folder = Some(String::new()),
+            "--organization" => {
+                self.organization = Some(option_value(parser, name, "an organization")?);
+            }
+            "--collection" => {
+                self.collections.push(option_value(parser, name, "a collection")?);
+            }
             "--password" => self.password_prompt = true,
             "--password-stdin" => self.password_stdin = true,
             "--secrets-stdin" => self.secrets_stdin = true,
@@ -2193,6 +2226,23 @@ impl WriteOptions {
         self.folder.take()
     }
 
+    /// Where `--organization` and `--collection` put a new item; `None` without either.
+    fn place(&self) -> Result<Option<ItemPlace>, String> {
+        match (&self.organization, self.collections.is_empty()) {
+            (None, true) => Ok(None),
+            (Some(organization), false) => Ok(Some(ItemPlace {
+                organization: organization.clone(),
+                collections: self.collections.clone(),
+            })),
+            (Some(_), true) => Err("(--organization): expected --collection <name> with it, \
+                                    once per collection | received: none"
+                .to_owned()),
+            (None, false) => Err("(--collection): expected --organization <name> with it | \
+                                  received: none"
+                .to_owned()),
+        }
+    }
+
     /// Refuses the first option given that is not in `takes`, naming the commands that
     /// take it.
     fn refuse_others(&self, takes: &[&str], words: &[String]) -> Result<(), String> {
@@ -2217,6 +2267,9 @@ const CARD_OPTIONS: [&str; 6] =
 
 /// The options only an identity takes.
 const IDENTITY_OPTIONS: [&str; 1] = ["--identity"];
+
+/// The options only `vault add` takes, which save an organization's item.
+const PLACE_OPTIONS: [&str; 2] = ["--organization", "--collection"];
 
 /// The options only `vault edit` takes.
 const EDIT_ONLY_OPTIONS: [&str; 5] =
@@ -2269,7 +2322,8 @@ fn write_command(
     };
     match words {
         ["vault", "add", name] => {
-            options.refuse_others(&with_rules(&[]), all_words)?;
+            options.refuse_others(&with_rules(&PLACE_OPTIONS), all_words)?;
+            let place = options.place()?;
             let password = options.password()?.unwrap_or(PasswordSource::Prompt);
             let secrets_stdin = options.secrets_stdin(Some(&password))?;
             let login = VaultLogin {
@@ -2283,7 +2337,7 @@ fn write_command(
                 favorite: options.favorite.unwrap_or(false),
                 folder: options.folder,
             };
-            Ok(Command::VaultAdd { login, password, asked: options.asked, secrets_stdin })
+            Ok(Command::VaultAdd { login, password, asked: options.asked, secrets_stdin, place })
         }
         ["vault", "edit", item] => {
             options.refuse_others(&with_rules(&EDIT_ONLY_OPTIONS), all_words)?;
@@ -2338,9 +2392,14 @@ fn other_item_command(
     let (favorite, folder) = (options.favorite, options.folder.clone());
     match words {
         ["vault", "add", name] => {
-            let takes: Vec<&str> =
-                COMMON_ITEM_OPTIONS.iter().chain(kind.own_options()).copied().collect();
+            let takes: Vec<&str> = COMMON_ITEM_OPTIONS
+                .iter()
+                .chain(kind.own_options())
+                .chain(&PLACE_OPTIONS)
+                .copied()
+                .collect();
             options.refuse_others(&takes, all_words)?;
+            let place = options.place()?;
             let secrets_stdin = options.secrets_stdin(None)?;
             let name = (*name).to_owned();
             let (notes, fields, favorite) =
@@ -2371,7 +2430,7 @@ fn other_item_command(
                     NewItem::Note(VaultNote { name, notes, fields, favorite, folder })
                 }
             };
-            Ok(Command::VaultAddItem { item, asked: options.asked, secrets_stdin })
+            Ok(Command::VaultAddItem { item, asked: options.asked, secrets_stdin, place })
         }
         ["vault", "edit", item] => {
             let takes: Vec<&str> = COMMON_ITEM_OPTIONS
@@ -2468,6 +2527,8 @@ fn write_option_commands(option: &str) -> &'static str {
         "vault generate, or --generate"
     } else if option == "--no-folder" {
         "vault edit or vault list"
+    } else if PLACE_OPTIONS.contains(&option) {
+        "vault add"
     } else if EDIT_ONLY_OPTIONS.contains(&option) {
         "vault edit"
     } else {
@@ -4658,6 +4719,36 @@ mod tests {
     }
 
     #[test]
+    fn vault_add_takes_an_organization_and_its_collections() {
+        let place = |organization: &str, collections: &[&str]| {
+            Some(ItemPlace {
+                organization: organization.into(),
+                collections: collections.iter().map(|&name| name.into()).collect(),
+            })
+        };
+        let login =
+            parse_line("vault add Mail --organization Acme --collection Shared --collection Ops");
+        let Ok(Command::VaultAdd { place: of_login, .. }) = login else {
+            panic!("(vault add): expected a login | received: {login:?}")
+        };
+        assert_eq!(of_login, place("Acme", &["Shared", "Ops"]));
+        let note = parse_line("vault add Wifi --type note --organization org-1 --collection col-1");
+        let Ok(Command::VaultAddItem { place: of_note, .. }) = note else {
+            panic!("(vault add --type note): expected a note | received: {note:?}")
+        };
+        assert_eq!(of_note, place("org-1", &["col-1"]));
+        for (line, words) in [
+            ("vault add Mail --collection Shared", "expected --organization"),
+            ("vault add Mail --organization Acme", "expected --collection"),
+            ("vault edit Mail --collection Shared", "expected it with vault add"),
+            ("vault rm Mail --organization Acme", "expected it with vault add"),
+        ] {
+            let error = parse_line(line).unwrap_err();
+            assert!(error.contains(words), "({line}): expected {words:?} | received: {error}");
+        }
+    }
+
+    #[test]
     fn vault_add_takes_the_login_and_asks_for_the_password_by_default() {
         let added = parse_all(&[
             "vault",
@@ -4701,6 +4792,7 @@ mod tests {
                 password: PasswordSource::Prompt,
                 asked: Vec::new(),
                 secrets_stdin: false,
+                place: None,
             })
         );
         let stdin = parse_line("vault add Mail --password-stdin").unwrap();
@@ -5408,6 +5500,7 @@ mod tests {
                 }),
                 asked: Vec::new(),
                 secrets_stdin: false,
+                place: None,
             })
         );
         let card = parse_line(
@@ -5425,6 +5518,7 @@ mod tests {
                 }),
                 asked: vec![AskedSecret::CardNumber, AskedSecret::CardCode],
                 secrets_stdin: false,
+                place: None,
             })
         );
         let identity = parse_line(
@@ -5444,6 +5538,7 @@ mod tests {
                 })),
                 asked: vec![AskedSecret::IdentityField(IdentitySecret::Ssn)],
                 secrets_stdin: false,
+                place: None,
             })
         );
     }
