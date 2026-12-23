@@ -99,11 +99,12 @@
 
 mod terminal_detail;
 
+/// The part of an item a merge names and the reason an answer was refused travel as the
+/// prompt contract has them: values with no secret, for a client to word.
+pub use chaveiro_core::explanation::Explanation;
 /// Where a key is stored and what a Secure Enclave key asks of the person are written the
 /// same way on both channels: one definition each, the prompt contract's.
 pub use chaveiro_prompt_proto::{EnclaveAccess as SshEnclaveAccess, KeySource as SshKeySource};
-/// The part of an item a merge names and the reason an answer was refused travel as the
-/// prompt contract has them: values with no secret, for a client to word.
 pub use chaveiro_prompt_proto::{ItemPart, Rejection};
 pub use terminal_detail::{TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
 
@@ -1433,6 +1434,10 @@ pub struct MachineNote {
     pub exposes: bool,
     /// What was read, or why nothing could be.
     pub detail: String,
+    /// The reason behind [`detail`](Self::detail), for a client that words it in its own
+    /// language. Absent from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<Explanation>,
 }
 
 /// Where the configuration in force stands against the baseline of what the user last
@@ -1446,6 +1451,10 @@ pub struct ConfigurationStatus {
     /// Why, in words: what the daemon is waiting for, what it serves meanwhile, or what
     /// was wrong with the baseline.
     pub detail: String,
+    /// The reason behind [`detail`](Self::detail), for a client that words it in its own
+    /// language. Absent from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<Explanation>,
 }
 
 /// The settings outside the keys, as [`Request::Settings`] reports them. Durations are
@@ -3356,6 +3365,11 @@ pub struct Problem {
     pub subject: String,
     /// What is wrong.
     pub message: String,
+    /// The reason behind [`message`](Self::message), where the daemon explains it in a
+    /// sentence a client can word in its own language. Absent for a diagnostic, and from
+    /// a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<Explanation>,
 }
 
 /// What a [`Problem`] is about.
@@ -6631,16 +6645,19 @@ mod tests {
             vaults: Vec::new(),
             credential_store: Some("Secret Service, collection \"Login\"".into()),
             configuration: Some(ConfigurationStatus {
+                explanation: None,
                 verified: true,
                 detail: "verified against the baseline at the first unlock".into(),
             }),
             machine: vec![MachineNote {
+                explanation: None,
                 setting: "ptrace-restriction".into(),
                 state: "off".into(),
                 exposes: true,
                 detail: "ptrace_scope 0".into(),
             }],
             problems: vec![Problem {
+                explanation: None,
                 kind: Some(ProblemKind::Key),
                 subject: "old".into(),
                 message: "no such file".into(),
@@ -6750,7 +6767,12 @@ mod tests {
             (ProblemKind::Configuration, "configuration"),
         ];
         for (kind, word) in kinds {
-            let problem = Problem { kind: Some(kind), subject: "s".into(), message: "m".into() };
+            let problem = Problem {
+                explanation: None,
+                kind: Some(kind),
+                subject: "s".into(),
+                message: "m".into(),
+            };
             let json = serde_json::to_string(&problem).unwrap();
             assert_eq!(
                 json,
@@ -6761,6 +6783,7 @@ mod tests {
         }
         // Whatever name a key has, the kind is what tells it from a notice.
         let notice = Problem {
+            explanation: None,
             kind: Some(ProblemKind::Hardening),
             subject: "hardening".into(),
             message: "m".into(),
@@ -6773,7 +6796,15 @@ mod tests {
     fn a_problem_from_an_older_daemon_has_no_kind_and_none_is_written_back() {
         let older = r#"{"subject":"work","message":"gone"}"#;
         let read: Problem = serde_json::from_str(older).unwrap();
-        assert_eq!(read, Problem { kind: None, subject: "work".into(), message: "gone".into() });
+        assert_eq!(
+            read,
+            Problem {
+                explanation: None,
+                kind: None,
+                subject: "work".into(),
+                message: "gone".into()
+            }
+        );
         assert_eq!(serde_json::to_string(&read).unwrap(), older);
     }
 

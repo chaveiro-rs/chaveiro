@@ -24,6 +24,7 @@ use chaveiro_proto::{
 };
 
 use crate::daemon::DaemonError;
+use crate::explanation::worded;
 use crate::view::Tone;
 
 /// The session events a vault can lock on, as the file names them.
@@ -828,13 +829,14 @@ fn security_rows(loaded: &ConfigSettings, status: Option<&DaemonStatus>) -> Vec<
             } else {
                 tr!("Not checked yet").to_owned()
             },
-            configuration.detail.clone(),
+            worded(configuration.explanation.as_ref(), &configuration.detail),
         );
         row.caution = !configuration.verified;
         rows.push(row);
     }
     for problem in &status.problems {
-        let mut row = Row::fact(problem.subject.clone(), problem.message.clone(), String::new());
+        let message = worded(problem.explanation.as_ref(), &problem.message);
+        let mut row = Row::fact(problem.subject.clone(), message, String::new());
         row.caution = true;
         rows.push(row);
     }

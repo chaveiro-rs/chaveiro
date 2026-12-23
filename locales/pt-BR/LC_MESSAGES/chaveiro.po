@@ -2033,6 +2033,171 @@ msgstr "{days}d"
 msgid "{days}d {hours}h"
 msgstr "{days}d {hours}h"
 
+msgid "{first}; {second}"
+msgstr "{first}; {second}"
+
+msgid "not verified: there is no baseline of the configuration yet; the first unlock records one"
+msgstr "não verificada: ainda não há referência da configuração; o primeiro desbloqueio grava uma"
+
+msgid "not verified: no key file with a passphrase and no vault to authenticate a baseline with; the configuration is served as the file says"
+msgstr "não verificada: não há arquivo de chave com frase secreta nem cofre para autenticar uma referência; a configuração é aplicada como está no arquivo"
+
+msgid "not verified: there is a baseline and no key file with a passphrase and no vault to authenticate it with, so each key is served with the stricter of the file and the baseline until `chaveiro reload` loads what you approve"
+msgstr "não verificada: há uma referência, mas não há arquivo de chave com frase secreta nem cofre para autenticá-la, então cada chave é servida com o mais restrito entre o arquivo e a referência até que `chaveiro reload` carregue o que você aprovar"
+
+msgid "not verified: the baseline cannot be used, so the configuration is served as the file says: {why}"
+msgstr "não verificada: a referência não pode ser usada, então a configuração é aplicada como está no arquivo: {why}"
+
+msgid "not verified: the baseline waits for {what} ({key_id}), which no vault or key file of this configuration unlocks, so it is never checked and what you approve is not recorded; run `chaveiro reload` to load what you approve"
+msgstr "não verificada: a referência espera por {what} ({key_id}), que nenhum cofre ou arquivo de chave desta configuração desbloqueia, então ela nunca é conferida e o que você aprova não é gravado; execute `chaveiro reload` para carregar o que você aprovar"
+
+msgid "not verified: waiting for the first unlock of {what}; until then each key is served with the stricter of the file and the baseline"
+msgstr "não verificada: aguardando o primeiro desbloqueio de {what}; até lá cada chave é servida com o mais restrito entre o arquivo e a referência"
+
+msgid "not verified: the baseline does not match its authentication code ({key_id}), so it or the key was changed; the stricter of the file and the baseline is served until `chaveiro reload` loads what you approve"
+msgstr "não verificada: a referência não confere com seu código de autenticação ({key_id}), então ela ou a chave foi alterada; vale o mais restrito entre o arquivo e a referência até que `chaveiro reload` carregue o que você aprovar"
+
+msgid "verified against the last baseline this device kept, at an unlock"
+msgstr "verificada contra a última referência guardada neste dispositivo, em um desbloqueio"
+
+msgid "not verified: the baseline was recorded in this run and checks the next start"
+msgstr "não verificada: a referência foi gravada nesta execução e confere o próximo início"
+
+msgid "not verified: what you approved is recorded at the next unlock"
+msgstr "não verificada: o que você aprovou é gravado no próximo desbloqueio"
+
+msgid "matches the last baseline this device kept, but the file loosens what you approved ({summary}) and it was not loaded, so the stricter configuration is served; `chaveiro reload` asks again"
+msgstr "confere com a última referência guardada neste dispositivo, mas o arquivo afrouxa o que você aprovou ({summary}) e isso não foi carregado, então vale a configuração mais restrita; `chaveiro reload` pergunta de novo"
+
+msgid "{sentence}; the dialog is the bundled chaveiro-prompt until then"
+msgstr "{sentence}; até lá o diálogo é o chaveiro-prompt que vem com o programa"
+
+msgid "the vault"
+msgstr "cofre"
+
+msgid "the key {name}"
+msgstr "chave {name}"
+
+msgid "the key file {fingerprint}"
+msgstr "arquivo de chave {fingerprint}"
+
+msgid "no directory to read"
+msgstr "nenhum diretório para ler"
+
+msgid "{directory} is on the share {root}"
+msgstr "{directory} está no compartilhamento {root}"
+
+msgid "BitLocker on {root}"
+msgstr "BitLocker ativado em {root}"
+
+msgid "BitLocker is still encrypting {root}"
+msgstr "o BitLocker ainda está criptografando {root}"
+
+msgid "BitLocker is off on {root}"
+msgstr "o BitLocker está desativado em {root}"
+
+msgid "BitLocker is decrypting {root}"
+msgstr "o BitLocker está descriptografando {root}"
+
+msgid "BitLocker is suspended on {root}"
+msgstr "o BitLocker está suspenso em {root}"
+
+msgid "BitLocker waits for activation on {root}: its key is kept in the clear"
+msgstr "o BitLocker aguarda ativação em {root}: a chave dele fica sem proteção"
+
+msgid "{root} cannot use BitLocker"
+msgstr "{root} não pode usar o BitLocker"
+
+msgid "the shell gives {root} the BitLocker value {value}"
+msgstr "o shell informa para {root} o valor {value} do BitLocker"
+
+msgid "the shell has no BitLocker value for {root}"
+msgstr "o shell não tem valor do BitLocker para {root}"
+
+msgid "memory is written to hiberfil.sys"
+msgstr "a memória é gravada em hiberfil.sys"
+
+msgid "this machine cannot hibernate"
+msgstr "este computador não pode hibernar"
+
+msgid "turned off"
+msgstr "desativada"
+
+msgid "{path} cannot be read: {error}"
+msgstr "não foi possível ler {path}: {error}"
+
+msgid "{directory} is on a file system without a block device of its own"
+msgstr "{directory} está em um sistema de arquivos sem dispositivo de bloco próprio"
+
+msgid "no dm-crypt under {device}"
+msgstr "não há dm-crypt sob {device}"
+
+msgid "no swap"
+msgstr "sem swap"
+
+msgid "not encrypted: {areas}"
+msgstr "sem criptografia: {areas}"
+
+msgid "cannot tell what lies under: {areas}"
+msgstr "não é possível saber o que há sob: {areas}"
+
+msgid "every swap area is encrypted or in memory"
+msgstr "toda área de swap é criptografada ou fica na memória"
+
+msgid "ptrace_scope reads {value}"
+msgstr "ptrace_scope contém {value}"
+
+msgid "Yama is not in this kernel"
+msgstr "este kernel não tem o Yama"
+
+msgid "FileVault is not read: only a program (fdesetup) tells it"
+msgstr "o FileVault não é consultado: só um programa (fdesetup) informa"
+
+msgid "allows {allowed}"
+msgstr "permite {allowed}"
+
+msgid "logind waits for the lock before it sleeps, up to its InhibitDelayMaxSec"
+msgstr "o logind espera o bloqueio antes de suspender, até o InhibitDelayMaxSec dele"
+
+msgid "{reason}: the lock may race the suspend"
+msgstr "{reason}: o bloqueio pode não terminar antes da suspensão"
+
+msgid "the system bus could not be reached"
+msgstr "não foi possível acessar o barramento do sistema"
+
+msgid "logind is not running"
+msgstr "o logind não está em execução"
+
+msgid "released for the suspend or shutdown in progress"
+msgstr "liberado para a suspensão ou o desligamento em andamento"
+
+msgid "the session monitor has stopped"
+msgstr "o monitor de sessão parou"
+
+msgid "the session monitor did not start"
+msgstr "o monitor de sessão não iniciou"
+
+msgid "{store}: its entries are not encrypted"
+msgstr "{store}: as entradas não são criptografadas"
+
+msgid "{first} and {second}"
+msgstr "{first} e {second}"
+
+msgid "{directory} can be written by your programs, so one of them can replace {programs}; install to a directory only an administrator can write"
+msgstr "seus programas podem gravar em {directory}, então um deles pode substituir {programs}; instale em um diretório em que só um administrador possa gravar"
+
+msgid "{program} can be written by your programs, so one of them can change what it does"
+msgstr "seus programas podem gravar em {program}, então um deles pode mudar o que ele faz"
+
+msgid "changed to {now}; the daemon keeps using {then} until it is restarted"
+msgstr "mudou para {now}; o daemon continua usando {then} até ser reiniciado"
+
+msgid "no vault"
+msgstr "nenhum cofre"
+
+msgid "changed to {now}; the daemon keeps {then} until it is restarted"
+msgstr "mudou para {now}; o daemon mantém {then} até ser reiniciado"
+
 msgid "URL"
 msgstr "URL"
 

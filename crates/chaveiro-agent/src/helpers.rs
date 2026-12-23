@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
+use chaveiro_core::explanation::Explanation;
 use chaveiro_platform::file_identity::FileStamp;
 use chaveiro_platform::helper_file::{self, HelperFingerprint};
 use chaveiro_proto::{Problem, ProblemKind};
@@ -435,7 +436,12 @@ impl HelperGuard {
             .clone()
             .or_else(|| self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone())
             .or_else(|| self.changed_by_look())?;
-        Some(Problem { kind: Some(ProblemKind::Helper), subject: self.name.clone(), message })
+        Some(Problem {
+            explanation: None,
+            kind: Some(ProblemKind::Helper),
+            subject: self.name.clone(),
+            message,
+        })
     }
 
     fn changed_by_look(&self) -> Option<String> {
@@ -516,11 +522,24 @@ pub struct InstallWarning {
     pub subject: String,
     /// Why it matters.
     pub message: String,
+    /// [`message`](Self::message) as a reason a client words in its own language.
+    pub explanation: Explanation,
+}
+
+impl InstallWarning {
+    fn new(subject: String, why: Explanation) -> Self {
+        Self { subject, message: why.english(), explanation: why }
+    }
 }
 
 impl From<InstallWarning> for Problem {
     fn from(warning: InstallWarning) -> Self {
-        Self { kind: Some(ProblemKind::Helper), subject: warning.subject, message: warning.message }
+        Self {
+            kind: Some(ProblemKind::Helper),
+            subject: warning.subject,
+            message: warning.message,
+            explanation: Some(warning.explanation),
+        }
     }
 }
 
@@ -549,25 +568,20 @@ pub fn install_warnings(access: &dyn InstallAccess, programs: &[PathBuf]) -> Vec
             .filter(|program| program.parent() == Some(directory))
             .map(|program| file_name_of(program))
             .collect();
-        warnings.push(InstallWarning {
-            subject: "install directory".to_owned(),
-            message: format!(
-                "{} can be written by your programs, so one of them can replace {}; install \
-                 to a directory only an administrator can write",
-                directory.display(),
-                names.join(" and ")
-            ),
-        });
+        warnings.push(InstallWarning::new(
+            "install directory".to_owned(),
+            Explanation::WritableDirectory {
+                directory: directory.display().to_string(),
+                programs: names,
+            },
+        ));
     }
     for program in programs {
         if access.can_write(program).unwrap_or(false) {
-            warnings.push(InstallWarning {
-                subject: file_name_of(program),
-                message: format!(
-                    "{} can be written by your programs, so one of them can change what it does",
-                    program.display()
-                ),
-            });
+            warnings.push(InstallWarning::new(
+                file_name_of(program),
+                Explanation::WritableProgram { program: program.display().to_string() },
+            ));
         }
     }
     warnings

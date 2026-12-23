@@ -17,6 +17,8 @@
 use std::fmt;
 use std::path::Path;
 
+use chaveiro_core::explanation::Explanation;
+
 pub mod linux;
 pub mod macos;
 pub mod windows;
@@ -106,11 +108,13 @@ pub struct SettingReading {
     /// What was read, such as `BitLocker on C:\` or `ptrace_scope 0`, or why nothing could
     /// be.
     pub detail: String,
+    /// [`detail`](Self::detail) as a reason a client words in its own language.
+    pub explanation: Explanation,
 }
 
 impl SettingReading {
-    fn new(setting: MachineSetting, state: SettingState, detail: impl Into<String>) -> Self {
-        Self { setting, state, detail: detail.into() }
+    fn new(setting: MachineSetting, state: SettingState, why: Explanation) -> Self {
+        Self { setting, state, detail: why.english(), explanation: why }
     }
 
     /// Whether the state leaves a protection without the setting it depends on.
@@ -145,15 +149,23 @@ pub fn weakest_reading(
     let Some(state) =
         readings.iter().map(|reading| reading.state).min_by_key(|state| strength(*state))
     else {
-        return SettingReading::new(setting, SettingState::Unknown, "no directory to read");
+        return SettingReading::new(setting, SettingState::Unknown, Explanation::NoDirectory);
     };
-    let mut details: Vec<&str> = Vec::new();
+    let mut reasons: Vec<&Explanation> = Vec::new();
     for reading in readings.iter().filter(|reading| reading.state == state) {
-        if !details.contains(&reading.detail.as_str()) {
-            details.push(&reading.detail);
+        if !reasons.contains(&&reading.explanation) {
+            reasons.push(&reading.explanation);
         }
     }
-    SettingReading::new(setting, state, details.join("; "))
+    let why = reasons
+        .into_iter()
+        .cloned()
+        .reduce(|first, second| Explanation::Both {
+            first: Box::new(first),
+            second: Box::new(second),
+        })
+        .unwrap_or(Explanation::NoDirectory);
+    SettingReading::new(setting, state, why)
 }
 
 /// The settings of this system, read now. The encryption read is that of the volumes
@@ -226,9 +238,18 @@ mod tests {
     #[test]
     fn the_weakest_directory_stands_for_all() {
         let disk = MachineSetting::DiskEncryption;
-        let on_c = SettingReading::new(disk, SettingState::On, "BitLocker on C:\\");
-        let off_d = SettingReading::new(disk, SettingState::Off, "BitLocker is off on D:\\");
-        let unknown = SettingReading::new(disk, SettingState::Unknown, "the shell has no value");
+        let on_c =
+            SettingReading::new(disk, SettingState::On, Explanation::verbatim("BitLocker on C:\\"));
+        let off_d = SettingReading::new(
+            disk,
+            SettingState::Off,
+            Explanation::verbatim("BitLocker is off on D:\\"),
+        );
+        let unknown = SettingReading::new(
+            disk,
+            SettingState::Unknown,
+            Explanation::verbatim("the shell has no value"),
+        );
         let cases = [
             (vec![on_c.clone(), on_c.clone()], SettingState::On, "BitLocker on C:\\"),
             (vec![on_c.clone(), unknown.clone()], SettingState::Unknown, "the shell has no value"),
@@ -249,8 +270,16 @@ mod tests {
         let two_off = weakest_reading(
             disk,
             [
-                SettingReading::new(disk, SettingState::Off, "no dm-crypt under 8:2"),
-                SettingReading::new(disk, SettingState::Off, "no dm-crypt under 8:3"),
+                SettingReading::new(
+                    disk,
+                    SettingState::Off,
+                    Explanation::verbatim("no dm-crypt under 8:2"),
+                ),
+                SettingReading::new(
+                    disk,
+                    SettingState::Off,
+                    Explanation::verbatim("no dm-crypt under 8:3"),
+                ),
             ],
         );
         assert_eq!(two_off.detail, "no dm-crypt under 8:2; no dm-crypt under 8:3");

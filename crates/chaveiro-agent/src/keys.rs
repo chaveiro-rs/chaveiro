@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chaveiro_core::config::{Config, KeySource, expand_home};
+use chaveiro_core::explanation::Explanation;
 use chaveiro_core::policy::KeyPolicy;
 use chaveiro_platform::enclave_key::{EnclaveFailure, EnclaveKeys};
 use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
@@ -30,12 +31,20 @@ pub struct KeyProblem {
     pub name: String,
     /// What was expected and what was found.
     pub message: String,
+    /// [`message`](Self::message) as a reason a client words in its own language, where
+    /// it is a sentence and not a diagnostic.
+    pub explanation: Option<Explanation>,
 }
 
 impl KeyProblem {
     /// A key, named `name`, that is not served.
     pub fn key(name: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { kind: ProblemKind::Key, name: name.into(), message: message.into() }
+        Self {
+            kind: ProblemKind::Key,
+            name: name.into(),
+            message: message.into(),
+            explanation: None,
+        }
     }
 }
 

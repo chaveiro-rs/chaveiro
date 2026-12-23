@@ -4,6 +4,7 @@
 //! `/proc/swaps`, and Yama from `/proc/sys/kernel/yama/ptrace_scope`. All of them are
 //! readable by any user.
 
+use chaveiro_core::explanation::Explanation;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -98,30 +99,35 @@ fn stands_on_dm_crypt(files: &dyn SystemFiles, device: &Path, depth: usize) -> b
 #[must_use]
 pub fn disk_encryption(files: &dyn SystemFiles, directory: &Path) -> SettingReading {
     let setting = MachineSetting::DiskEncryption;
-    let unknown = |detail: String| SettingReading::new(setting, SettingState::Unknown, detail);
+    let unknown = |why: Explanation| SettingReading::new(setting, SettingState::Unknown, why);
     let (major, minor) = match files.device_of(directory) {
         Ok(device) => device,
-        Err(error) => return unknown(format!("{} cannot be read: {error}", directory.display())),
+        Err(error) => {
+            return unknown(Explanation::CannotRead {
+                path: directory.display().to_string(),
+                error: error.to_string(),
+            });
+        }
     };
     // Major 0 is a file system without a block device of its own: btrfs, tmpfs, an
     // overlay. The device number does not tell what lies under it.
     if major == 0 {
-        return unknown(format!(
-            "{} is on a file system without a block device of its own",
-            directory.display()
-        ));
+        return unknown(Explanation::NoBlockDevice { directory: directory.display().to_string() });
     }
     let device = PathBuf::from(format!("/sys/dev/block/{major}:{minor}"));
     if let Err(error) = files.read_text(&device.join("dev")) {
-        return unknown(format!("{} cannot be read: {error}", device.display()));
+        return unknown(Explanation::CannotRead {
+            path: device.display().to_string(),
+            error: error.to_string(),
+        });
     }
     if stands_on_dm_crypt(files, &device, 0) {
-        SettingReading::new(setting, SettingState::On, "dm-crypt")
+        SettingReading::new(setting, SettingState::On, Explanation::verbatim("dm-crypt"))
     } else {
         SettingReading::new(
             setting,
             SettingState::Off,
-            format!("no dm-crypt under {major}:{minor}"),
+            Explanation::NoDmCrypt { device: format!("{major}:{minor}") },
         )
     }
 }
@@ -136,7 +142,10 @@ pub fn swap_encryption(files: &dyn SystemFiles) -> SettingReading {
             return SettingReading::new(
                 setting,
                 SettingState::Unknown,
-                format!("/proc/swaps cannot be read: {error}"),
+                Explanation::CannotRead {
+                    path: "/proc/swaps".to_owned(),
+                    error: error.to_string(),
+                },
             );
         }
     };
@@ -151,7 +160,7 @@ pub fn swap_encryption(files: &dyn SystemFiles) -> SettingReading {
         })
         .collect();
     if areas.is_empty() {
-        return SettingReading::new(setting, SettingState::On, "no swap");
+        return SettingReading::new(setting, SettingState::On, Explanation::NoSwap);
     }
     let mut exposed = Vec::new();
     let mut untold = Vec::new();
@@ -168,16 +177,16 @@ pub fn swap_encryption(files: &dyn SystemFiles) -> SettingReading {
         SettingReading::new(
             setting,
             SettingState::Off,
-            format!("not encrypted: {}", exposed.join(", ")),
+            Explanation::SwapExposed { areas: exposed.join(", ") },
         )
     } else if !untold.is_empty() {
         SettingReading::new(
             setting,
             SettingState::Unknown,
-            format!("cannot tell what lies under: {}", untold.join(", ")),
+            Explanation::SwapUntold { areas: untold.join(", ") },
         )
     } else {
-        SettingReading::new(setting, SettingState::On, "every swap area is encrypted or in memory")
+        SettingReading::new(setting, SettingState::On, Explanation::SwapSafe)
     }
 }
 
@@ -241,23 +250,29 @@ pub fn ptrace_restriction(files: &dyn SystemFiles) -> SettingReading {
     let setting = MachineSetting::PtraceRestriction;
     match files.read_text(Path::new("/proc/sys/kernel/yama/ptrace_scope")) {
         Ok(text) => match text.trim() {
-            "0" => SettingReading::new(setting, SettingState::Off, "ptrace_scope 0"),
-            scope @ ("1" | "2" | "3") => {
-                SettingReading::new(setting, SettingState::On, format!("ptrace_scope {scope}"))
-            }
+            "0" => SettingReading::new(
+                setting,
+                SettingState::Off,
+                Explanation::verbatim("ptrace_scope 0"),
+            ),
+            scope @ ("1" | "2" | "3") => SettingReading::new(
+                setting,
+                SettingState::On,
+                Explanation::verbatim(format!("ptrace_scope {scope}")),
+            ),
             other => SettingReading::new(
                 setting,
                 SettingState::Unknown,
-                format!("ptrace_scope reads {other:?}"),
+                Explanation::PtraceScopeReads { value: format!("{other:?}") },
             ),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            SettingReading::new(setting, SettingState::Off, "Yama is not in this kernel")
+            SettingReading::new(setting, SettingState::Off, Explanation::NoYama)
         }
         Err(error) => SettingReading::new(
             setting,
             SettingState::Unknown,
-            format!("ptrace_scope cannot be read: {error}"),
+            Explanation::CannotRead { path: "ptrace_scope".to_owned(), error: error.to_string() },
         ),
     }
 }
@@ -278,7 +293,7 @@ pub fn kernel_lockdown(files: &dyn SystemFiles) -> SettingReading {
             return SettingReading::new(
                 setting,
                 SettingState::Unknown,
-                format!("{LOCKDOWN} cannot be read: {error}"),
+                Explanation::CannotRead { path: LOCKDOWN.to_owned(), error: error.to_string() },
             );
         }
     };
@@ -286,20 +301,24 @@ pub fn kernel_lockdown(files: &dyn SystemFiles) -> SettingReading {
         .split_whitespace()
         .filter_map(|mode| mode.strip_prefix('[').and_then(|mode| mode.strip_suffix(']')));
     match (selected.next(), selected.next()) {
-        (Some("confidentiality"), None) => {
-            SettingReading::new(setting, SettingState::On, "lockdown confidentiality")
-        }
-        (Some(mode @ ("none" | "integrity")), None) => {
-            SettingReading::new(setting, SettingState::Off, format!("lockdown {mode}"))
-        }
+        (Some("confidentiality"), None) => SettingReading::new(
+            setting,
+            SettingState::On,
+            Explanation::verbatim("lockdown confidentiality"),
+        ),
+        (Some(mode @ ("none" | "integrity")), None) => SettingReading::new(
+            setting,
+            SettingState::Off,
+            Explanation::verbatim(format!("lockdown {mode}")),
+        ),
         _ => SettingReading::new(
             setting,
             SettingState::Unknown,
-            format!(
+            Explanation::verbatim(format!(
                 "(lockdown): expected one of none, integrity or confidentiality in brackets | \
                  received: {:?}",
                 text.trim()
-            ),
+            )),
         ),
     }
 }
