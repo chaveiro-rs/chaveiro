@@ -659,7 +659,13 @@ fn release(
                 item_id: item.id.clone(),
                 field: field.name.clone(),
             };
-            let lineage = caller.requester.lineage.as_ref();
+            // An entry of the history is named by a number that moves when the password
+            // changes, so an approval of one covers no later request.
+            let lineage = caller
+                .requester
+                .lineage
+                .as_ref()
+                .filter(|_| !matches!(asked, Asked::Previous { .. }));
             // Only a click is remembered: a gate that wants the master password, and an
             // item with the re-prompt, ask every time.
             if ask == Some(prompt::Ask::Confirm)

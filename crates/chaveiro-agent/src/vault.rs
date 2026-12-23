@@ -3595,9 +3595,9 @@ impl VaultService {
         item_id: &str,
     ) -> Result<Vec<Option<String>>, VaultError> {
         let dates = self.account().password_history(item_id);
-        let dates = self.sealer_checked(dates)?;
-        self.mark_used();
-        Ok(dates)
+        // No use of the vault, as a list of its items is none: a release asks for the
+        // dates before its gate, and a refused one must not put off the idle lock.
+        self.sealer_checked(dates)
     }
 
     /// One entry of that history, as [`VaultAccount::previous_password`].
