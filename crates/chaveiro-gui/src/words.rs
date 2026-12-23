@@ -8,8 +8,8 @@ use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, CERTIFICATE_EXPIRY_WARNING_SECONDS, ControlError,
-    ErrorCode, SshKey, SshKeyCertificateState, SshKeySource, SshKeyState, VaultItemType,
-    VaultQuickUnlock, local_time_words, sso_login_command, utc_time_words,
+    ErrorCode, SignSessionStatus, SshKey, SshKeyCertificateState, SshKeySource, SshKeyState,
+    VaultItemType, VaultQuickUnlock, local_time_words, sso_login_command, utc_time_words,
 };
 
 use crate::daemon::DaemonError;
@@ -78,10 +78,33 @@ pub fn key_origin_words(key: &SshKey) -> String {
     }
 }
 
-/// The policy of a key in one line: "One click per use · kept unlocked 8h". A security key
-/// or a TPM key is never unlocked or locked, so its line is its approval alone.
+/// The policy of a key: "One click per use · kept unlocked 8h", with the longest signing
+/// session the key offers, and a line for each of `sessions` that is this key's: what may
+/// sign without asking is said where the key is read.
 #[must_use]
-pub fn policy_words(key: &SshKey) -> String {
+pub fn policy_words(key: &SshKey, sessions: &[SignSessionStatus]) -> String {
+    let mut words = standing_policy_words(key);
+    if key.policy.sign_session != "off" {
+        words = tr!(
+            "{policy} · signing sessions up to {duration}",
+            policy = words,
+            duration = key.policy.sign_session
+        );
+    }
+    for session in sessions.iter().filter(|session| session.key == key.name) {
+        words.push('\n');
+        words.push_str(&tr!(
+            "{program} signs without asking for {time} more",
+            program = session.program,
+            time = human_duration(session.remaining_seconds)
+        ));
+    }
+    words
+}
+
+/// The policy without its signing sessions. A security key or a TPM key is never unlocked or
+/// locked, so this is its approval alone.
+fn standing_policy_words(key: &SshKey) -> String {
     if key.source.is_device() {
         return gate_words(&key.policy.gate);
     }
@@ -1566,7 +1589,7 @@ mod tests {
         );
         assert_eq!(key_origin_words(&key), "ED25519 · key file");
         assert_eq!(
-            policy_words(&key),
+            policy_words(&key, &[]),
             "One click per use · kept unlocked 8h · locks on screen-lock"
         );
         assert_eq!(origins_words(&key), "local, forwarded:*.example.com");
@@ -1581,6 +1604,27 @@ mod tests {
         };
         assert_eq!(key_origin_words(&vault_key), "ED25519 · vault");
         assert_eq!(origins_words(&vault_key), "nowhere");
+    }
+
+    /// Regression: a key that may sign without asking read as one that asks every time.
+    #[test]
+    fn a_key_says_the_signing_sessions_it_offers_and_those_in_force() {
+        let mut key = sample_key();
+        key.policy.relock_on.clear();
+        key.policy.sign_session = "1h".to_owned();
+        let session = |key: &str| SignSessionStatus {
+            key: key.to_owned(),
+            origin: "local".into(),
+            namespace: "git".into(),
+            program: "bash".into(),
+            pid: 4242,
+            remaining_seconds: 3540,
+        };
+        assert_eq!(
+            policy_words(&key, &[session("work"), session("another")]),
+            "One click per use · kept unlocked 8h · signing sessions up to 1h\n\
+             bash signs without asking for 59m more",
+        );
     }
 
     #[test]
@@ -1599,12 +1643,12 @@ mod tests {
         let enclave_key = SshKey { source: SshKeySource::SecureEnclave, ..security_key.clone() };
         assert_eq!(key_origin_words(&enclave_key), "ED25519 · Secure Enclave");
         assert_eq!(
-            policy_words(&enclave_key),
+            policy_words(&enclave_key, &[]),
             "One click per use",
             "(Secure Enclave policy): expected the approval alone, nothing kept unlocked or locked"
         );
         assert_eq!(
-            policy_words(&security_key),
+            policy_words(&security_key, &[]),
             "One click per use",
             "(security key policy): expected the approval alone, nothing kept unlocked or locked"
         );
@@ -2331,7 +2375,7 @@ mod tests {
                 "ED25519 · chave de segurança"
             );
             assert_eq!(
-                policy_words(&key),
+                policy_words(&key, &[]),
                 "Um clique por uso · mantida desbloqueada por 8h · bloqueia em screen-lock"
             );
             assert_eq!(

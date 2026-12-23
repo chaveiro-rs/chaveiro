@@ -5494,7 +5494,10 @@ impl AppModel {
                         unlocking: self.key_unlocking.as_deref() == Some(key.name.as_str()),
                         can_unlock: can_unlock(key),
                         state: words::key_state_words(key),
-                        policy: words::policy_words(key),
+                        policy: words::policy_words(
+                            key,
+                            self.status.as_ref().map_or(&[], |status| &status.sign_sessions),
+                        ),
                         origins: words::origins_words(key),
                         // An agent older than policy editing says nothing of it.
                         editable: key.policy_edit.is_some(),

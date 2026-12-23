@@ -217,7 +217,9 @@ earlier versions of an item](#earlier-versions-of-an-item) and [The trash](#the-
 
 **SSH keys.** Every key the agent serves: its name, type and fingerprint, whether it lives in
 a key file or the vault, whether it is unlocked and for how long, what each use requires,
-and where requests may come from. Each key has buttons to copy its public key or
+and where requests may come from. A key that offers [signing
+sessions](configuration.md#signing-sessions) says so with the longest one, and a session in
+force says which program signs without asking and for how long. Each key has buttons to copy its public key or
 fingerprint, and to lock it; **Lock all** locks every key. A locked key file that its policy
 keeps unlocked for a while has an **Unlock** button: the agent asks for its passphrase in its
 dialog, the window waits without a timeout of its own, and the card then shows how long the
