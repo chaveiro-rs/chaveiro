@@ -465,6 +465,12 @@ pub fn usage() -> String {
                  change-key)"),
         ),
         (
+            "      --save",
+            tr!("Add the new database to the configuration as the vault, when\n\
+                 it names none; the agent's dialog asks first (vault keepass\n\
+                 create)"),
+        ),
+        (
             "      --no-key-file",
             tr!("Open the database with the password alone from now on\n\
                  (vault keepass change-key)"),
@@ -810,12 +816,14 @@ pub enum Command {
         /// The version to delete, 1 for the oldest; `None` for every version.
         number: Option<u32>,
     },
-    /// `chaveiro vault keepass create <file> [--key-file <file>]`.
+    /// `chaveiro vault keepass create <file> [--key-file <file>] [--save]`.
     VaultKeepassCreate {
         /// The new database's file, as given.
         path: String,
         /// The key file, as given: used when it exists, made when it does not.
         key_file: Option<String>,
+        /// Add the database to a configuration that names no vault: `--save`.
+        save: bool,
     },
     /// `chaveiro vault keepass change-key [--key-file <file> | --no-key-file]
     /// [--keep-password]`.
@@ -2530,6 +2538,7 @@ pub fn parse_invocation(
     let mut yes = false;
     let (mut copy, mut show) = (false, false);
     let mut key_file: Option<String> = None;
+    let mut save = false;
     let mut move_to: Option<String> = None;
     let mut move_into: Option<String> = None;
     let mut keeps: Vec<VaultMergePick> = Vec::new();
@@ -2588,6 +2597,7 @@ pub fn parse_invocation(
             Long("show") => show = true,
             Long("key-file") => key_file = Some(option_value(&mut parser, "--key-file", "a file")?),
             Long("no-key-file") => no_key_file = true,
+            Long("save") => save = true,
             Long("to") => {
                 let name = option_value(&mut parser, "--to", "a vault's name")?;
                 if name.is_empty() {
@@ -2673,7 +2683,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -2805,9 +2815,11 @@ pub fn parse_invocation(
         ["vault", "generate"] => {
             write_command(std::mem::take(&mut write), None, &words_borrowed, &words)?
         }
-        ["vault", "keepass", "create", path] => {
-            Command::VaultKeepassCreate { path: (*path).to_owned(), key_file: key_file.take() }
-        }
+        ["vault", "keepass", "create", path] => Command::VaultKeepassCreate {
+            path: (*path).to_owned(),
+            key_file: key_file.take(),
+            save: std::mem::take(&mut save),
+        },
         ["vault", "keepass", "settings"] => {
             write.refuse_others(&["--name"], &words)?;
             let mut changes = std::mem::take(&mut settings.changes);
@@ -2975,7 +2987,7 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 27] = [
+    let misplaced: [Option<(&str, &str)>; 28] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh rm, vault, vault quick-unlock status, \
@@ -2991,6 +3003,7 @@ pub fn parse_invocation(
             .is_some()
             .then_some(("--key-file", "vault keepass create or vault keepass change-key")),
         (no_key_file && !changes_key).then_some(("--no-key-file", "vault keepass change-key")),
+        save.then_some(("--save", "vault keepass create")),
         (keep_password && !changes_key).then_some(("--keep-password", "vault keepass change-key")),
         settings.given.first().map(|option| (*option, "vault keepass settings")),
         write.given.first().map(|option| (*option, write_option_commands(option))),
@@ -5394,16 +5407,29 @@ mod tests {
                 keep_password,
             }
         };
-        let cases: [(&str, Command); 6] = [
+        let cases: [(&str, Command); 7] = [
             (
                 "vault keepass create vault.kdbx",
-                Command::VaultKeepassCreate { path: "vault.kdbx".into(), key_file: None },
+                Command::VaultKeepassCreate {
+                    path: "vault.kdbx".into(),
+                    key_file: None,
+                    save: false,
+                },
             ),
             (
                 "--json vault keepass create vault.kdbx --key-file v.keyx",
                 Command::VaultKeepassCreate {
                     path: "vault.kdbx".into(),
                     key_file: Some("v.keyx".into()),
+                    save: false,
+                },
+            ),
+            (
+                "vault keepass create vault.kdbx --save",
+                Command::VaultKeepassCreate {
+                    path: "vault.kdbx".into(),
+                    key_file: None,
+                    save: true,
                 },
             ),
             ("vault keepass change-key", change(None, false, false)),

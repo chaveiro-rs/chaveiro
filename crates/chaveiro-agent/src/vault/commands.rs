@@ -1092,12 +1092,12 @@ pub(crate) fn disable_quick_unlock(
 /// Answers `vault-lock`. Without a vault named, every vault locks, and the answer is the
 /// status of the default one, or of the first.
 pub(crate) fn lock(state: &DaemonState, caller: &Caller<'_>) -> Result<VaultStatus, ControlError> {
-    if caller.vault.is_some() || state.vaults.len() < 2 {
+    if caller.vault.is_some() || state.vaults().len() < 2 {
         let vault = open_vault(state, caller)?;
         lock_on_request(state, vault, caller);
         return Ok(status_of(state, vault));
     }
-    for vault in &state.vaults {
+    for vault in state.vaults() {
         lock_on_request(state, vault, caller);
     }
     state.default_or_first_vault().map(|vault| status_of(state, vault)).ok_or_else(|| {

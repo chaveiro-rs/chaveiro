@@ -208,7 +208,7 @@ pub(crate) fn withdraw_login_password_keys(
 }
 
 /// An edit that did not happen.
-fn refused(code: ErrorCode, reason: &str, message: String) -> Response {
+pub(crate) fn refused(code: ErrorCode, reason: &str, message: String) -> Response {
     Response::Error(ControlError::new(code, message).with_reason(reason))
 }
 
@@ -231,6 +231,7 @@ pub(crate) fn set_settings(
             let (code, reason) = match &error {
                 SettingsEditError::NotEditable(_) => (ErrorCode::NotAllowed, "not-editable"),
                 SettingsEditError::NoSuchVault(_) => (ErrorCode::NoVault, "no-vault"),
+                SettingsEditError::VaultAlreadyNamed => (ErrorCode::NotAllowed, "vault-exists"),
                 SettingsEditError::InvalidBefore(_)
                 | SettingsEditError::WrongKind { .. }
                 | SettingsEditError::InvalidAfter(_) => {
@@ -384,7 +385,7 @@ thread_local! {
 }
 
 /// The configuration file the agent loaded.
-fn config_file(state: &DaemonState) -> ConfigFile {
+pub(crate) fn config_file(state: &DaemonState) -> ConfigFile {
     let file = ConfigFile::new(&state.options.config_file);
     #[cfg(test)]
     if let Some(rename) = TEST_RENAME.get() {
@@ -396,7 +397,7 @@ fn config_file(state: &DaemonState) -> ConfigFile {
 /// Records a settings change once, with every setting it changed (what loosened and what
 /// did not), how it was approved, and why it was not written when it was not. The log then
 /// holds every change of the file the agent made, as it does for a policy edit.
-fn record_settings(
+pub(crate) fn record_settings(
     state: &DaemonState,
     caller: &Caller<'_>,
     changes: &[String],

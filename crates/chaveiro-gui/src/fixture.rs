@@ -67,9 +67,9 @@ use chaveiro_core::audit::WritePurpose;
 use chaveiro_core::config_loosening::setting_loosens;
 use chaveiro_proto::{
     AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditRecord, ConfigSettings, ControlError,
-    DaemonStatus, ErrorCode, Event, PasswordRules, Request, Response, SecretText, SettingEdit,
-    SettingValue, SettingsAgent, SettingsUpdate, SettingsVault, SettingsWindow, SshKey,
-    SshKeyMaterial, SshKeyPolicy, SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultCard,
+    DaemonStatus, ErrorCode, Event, NewVaultSource, PasswordRules, Request, Response, SecretText,
+    SettingEdit, SettingValue, SettingsAgent, SettingsUpdate, SettingsVault, SettingsWindow,
+    SshKey, SshKeyMaterial, SshKeyPolicy, SshKeyPolicyEdit, SshKeySource, SshKeyState, VaultCard,
     VaultCardChanges, VaultChange, VaultCustomField, VaultFieldKind, VaultFieldSummary,
     VaultFieldValue, VaultIdentity, VaultIdentityChanges, VaultIdentityFields, VaultItem,
     VaultItemType, VaultKind, VaultListedCard, VaultListedIdentity, VaultLogin, VaultLoginChanges,
@@ -1405,6 +1405,29 @@ impl FixtureDaemon {
             value: SecretText::new(value),
             seconds_remaining,
         }))
+    }
+
+    /// Takes the first vault, as an agent whose dialog is approved: the next status has it,
+    /// logged out for an account and locked for a database.
+    fn set_up_vault(&self, source: &NewVaultSource) -> Result<Response, DaemonError> {
+        let (server, kind, state) = match source {
+            NewVaultSource::Bitwarden { server, .. } => (server, "bitwarden", "logged-out"),
+            NewVaultSource::Keepass { path, .. } => (path, "keepass", "locked"),
+        };
+        let vault = serde_json::from_value(serde_json::json!({
+            "server": server, "kind": kind, "state": state, "ssh_keys": 0
+        }))
+        .map_err(|error| DaemonError::Failed(format!("(fixture vault): {error}")))?;
+        let mut held = self.state();
+        if held.status.vault.is_some() {
+            return Err(refusal(
+                ErrorCode::NotAllowed,
+                "(vault): expected an agent without a vault | received: one with a vault"
+                    .to_owned(),
+            ));
+        }
+        held.status.vault = Some(vault);
+        Ok(Response::VaultSetUp { config_file: held.status.config_file.clone() })
     }
 
     fn status(&self) -> Response {
@@ -3138,9 +3161,17 @@ impl FixtureDaemon {
                 self.restore_history(item, *number, withdrawal)
             }
             Request::VaultTrashEmpty => self.empty_trash(withdrawal),
+            Request::VaultKeepassCreate { path, key_file } => {
+                Ok(Response::KeepassCreated(chaveiro_proto::KeepassCreated {
+                    path: path.clone(),
+                    key_file: key_file.clone(),
+                    key_file_created: key_file.is_some(),
+                    key_derivation: "Argon2id".to_owned(),
+                }))
+            }
+            Request::VaultSetup { source } => self.set_up_vault(source),
             // The window sends none of these: they are commands of the CLI.
-            Request::VaultKeepassCreate { .. }
-            | Request::VaultKeepassChangeKey { .. }
+            Request::VaultKeepassChangeKey { .. }
             | Request::VaultApproveSource
             | Request::VaultHistoryRemove { .. }
             | Request::VaultKeepassSettings { .. }

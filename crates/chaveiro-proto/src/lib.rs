@@ -470,6 +470,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_file: Option<String>,
     },
+    /// Adds `[vault]` to a configuration that names no vault and opens it, without a
+    /// restart. The daemon asks in its own dialog first, as a reload that adds a vault
+    /// does, and writes nothing unless it is approved. Answered with
+    /// [`Response::VaultSetUp`].
+    VaultSetup {
+        /// What the vault reads.
+        source: NewVaultSource,
+    },
     /// Changes the master key of the KeePass database the daemon holds as its vault, which
     /// has to be unlocked. The daemon asks for the current master password, then for the
     /// new one twice unless `keep_password`. The file is saved under the new key as any
@@ -806,6 +814,7 @@ requests! {
     VaultTrashed => "vault-trashed", Vault;
     VaultGeneratePassword => "vault-generate-password", Agent;
     VaultKeepassCreate => "vault-keepass-create", Agent;
+    VaultSetup => "vault-setup", Agent;
     VaultKeepassChangeKey => "vault-keepass-change-key", Vault;
     VaultMove => "vault-move", Vault;
     VaultMergePreview => "vault-merge-preview", Vault;
@@ -907,6 +916,8 @@ impl Request {
             | Self::VaultHistoryRemove { .. }
             // A dialog, then a key derivation and a write to disk.
             | Self::VaultKeepassCreate { .. }
+            // A dialog, then the file and the vault opened.
+            | Self::VaultSetup { .. }
             | Self::VaultKeepassChangeKey { .. }
             | Self::VaultKeepassSettingsSet { .. } => AnswerWait::OnPerson,
         }
@@ -1089,6 +1100,11 @@ pub enum Response {
     },
     /// Answer to [`Request::VaultKeepassCreate`]: the database is on disk.
     KeepassCreated(KeepassCreated),
+    /// Answer to [`Request::VaultSetup`]: the file holds the vault and the daemon opened it.
+    VaultSetUp {
+        /// The configuration file written.
+        config_file: String,
+    },
     /// Answer to [`Request::VaultKeepassSettings`].
     VaultKeepassSettings(KeepassSettings),
     /// Answer to [`Request::VaultKeepassSettingsSet`]: the file holds the change.
@@ -3273,6 +3289,28 @@ pub struct ApprovedVaultSource {
     pub source: String,
 }
 
+/// What the vault of a [`Request::VaultSetup`] reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum NewVaultSource {
+    /// An account on a server that speaks the Bitwarden client API.
+    Bitwarden {
+        /// The server's address.
+        server: String,
+        /// The account, when the configuration should name it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        email: Option<String>,
+    },
+    /// A KeePass database that exists.
+    Keepass {
+        /// Absolute, or under `~/`.
+        path: String,
+        /// The key file it also needs, written as `path` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_file: Option<String>,
+    },
+}
+
 /// Answer to [`Request::VaultKeepassCreate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepassCreated {
@@ -4551,6 +4589,15 @@ mod tests {
             Request::VaultTrashed { search: Some("git".into()), prompt: false },
             Request::VaultGeneratePassword { rules: PasswordRules::default() },
             Request::VaultKeepassCreate { path: "/home/ana/vault.kdbx".into(), key_file: None },
+            Request::VaultSetup {
+                source: NewVaultSource::Bitwarden {
+                    server: "https://vault.example.com".into(),
+                    email: None,
+                },
+            },
+            Request::VaultSetup {
+                source: NewVaultSource::Keepass { path: "~/vault.kdbx".into(), key_file: None },
+            },
             Request::VaultKeepassCreate {
                 path: "/home/ana/vault.kdbx".into(),
                 key_file: Some("/home/ana/vault.keyx".into()),
@@ -7384,6 +7431,7 @@ mod tests {
             ("vault-trashed", Vault),
             ("vault-generate-password", Agent),
             ("vault-keepass-create", Agent),
+            ("vault-setup", Agent),
             ("vault-keepass-change-key", Vault),
             ("vault-move", Vault),
             ("vault-merge-preview", Vault),
@@ -7738,6 +7786,7 @@ mod tests {
                 | "vault-history-restore"
                 | "vault-history-remove"
                 | "vault-keepass-create"
+                | "vault-setup"
                 | "vault-keepass-change-key"
                 | "vault-keepass-settings-set" => AnswerWait::OnPerson,
                 // Read-only, no dialog: the default arm below.

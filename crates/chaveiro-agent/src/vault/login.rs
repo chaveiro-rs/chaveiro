@@ -52,7 +52,7 @@ fn account_to_log_in(
     // One account in two vaults would share its server session, and its Windows Hello
     // key, which is named after the account: replacing it for one vault breaks the other's
     // quick unlock, and a logout of one deletes the other's.
-    let holder = state.vaults.iter().find(|other| {
+    let holder = state.vaults().iter().find(|other| {
         !std::ptr::eq(*other, vault)
             && other.kind == vault.kind
             && other.source == vault.source

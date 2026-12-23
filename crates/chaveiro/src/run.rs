@@ -13,11 +13,11 @@ use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_passgen as generator;
 use chaveiro_proto::{
-    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, PasswordRules, Request,
-    Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer, TerminalAsk, VaultCard,
-    VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
-    VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey, VaultQuickUnlock,
-    VaultState, capability,
+    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, NewVaultSource,
+    PasswordRules, Request, Response, SecretText, SshKeyMaterial, SshKeyState, TerminalAnswer,
+    TerminalAsk, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldValue, VaultFolder,
+    VaultIdentity, VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewSshKey,
+    VaultQuickUnlock, VaultState, capability,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -333,6 +333,36 @@ fn absolute_file(option: &str, file: &str) -> Result<String, Failure> {
     absolute.into_os_string().into_string().map_err(|name| {
         Failure::FileName(format!("({option}): expected a path in UTF-8 | received: {name:?}"))
     })
+}
+
+/// What `--save` says while the agent's dialog asks about the new vault.
+#[must_use]
+pub fn approve_new_vault_notice() -> &'static str {
+    tr!("Approve the new vault in the chaveiro dialog.")
+}
+
+/// Refuses `--save` for an agent that has a vault, or that cannot add one.
+fn no_vault_to_save_over<S: Read + Write + Sync>(client: &mut Client<S>) -> Result<(), Failure> {
+    let Response::Status(status) = client.call(&Request::Status)? else {
+        return Err(Failure::UnexpectedAnswer { request: "status" });
+    };
+    if status.vault.is_some() || !status.vaults.is_empty() {
+        return Err(Failure::VaultNotReady(
+            tr!("(--save): expected an agent without a vault | received: one with a vault; \
+                 create the database without --save and change the configuration file")
+            .to_owned(),
+        ));
+    }
+    let adds =
+        status.capabilities.is_some_and(|listed| listed.iter().any(|name| name == "vault-setup"));
+    if !adds {
+        return Err(Failure::VaultNotReady(
+            tr!("(--save): expected an agent that can add a vault | received: an older one; \
+                 restart it with the new version")
+            .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// What `chaveiro vault keepass create` says while the agent's dialog is open.
@@ -1678,7 +1708,11 @@ pub fn execute<S: Read + Write + Sync>(
             announce_a_locked_vault(client, notice, offers_terminal)?;
             Request::VaultKeepassSettings { prompt: true }
         }
-        Command::VaultKeepassCreate { path, key_file, .. } => {
+        Command::VaultKeepassCreate { path, key_file, save } => {
+            // Before a database is made that could not be added.
+            if *save {
+                no_vault_to_save_over(client)?;
+            }
             let path = absolute_file("vault keepass create", path)?;
             let key_file =
                 key_file.as_deref().map(|file| absolute_file("--key-file", file)).transpose()?;
@@ -1852,8 +1886,29 @@ pub fn execute<S: Read + Write + Sync>(
             tr!("The agent locked its keys and is stopping.\n").to_owned()
         }
         (Command::Gui, Response::WindowOpened { already }) => render::window_opened(already),
-        (Command::VaultKeepassCreate { .. }, Response::KeepassCreated(created)) => {
+        (Command::VaultKeepassCreate { save: false, .. }, Response::KeepassCreated(created)) => {
             printed(json, &created, render::keepass_created)
+        }
+        (Command::VaultKeepassCreate { save: true, .. }, Response::KeepassCreated(created)) => {
+            let source = NewVaultSource::Keepass {
+                path: created.path.clone(),
+                key_file: created.key_file.clone(),
+            };
+            notice(approve_new_vault_notice());
+            match client.call(&Request::VaultSetup { source }) {
+                Ok(Response::VaultSetUp { config_file }) => printed(json, &created, |created| {
+                    render::keepass_created_and_saved(created, &config_file)
+                }),
+                // The database is made all the same: say so, with the lines to add by hand.
+                Ok(_) => {
+                    notice(&render::keepass_created(&created));
+                    return Err(Failure::UnexpectedAnswer { request: "vault-setup" });
+                }
+                Err(error) => {
+                    notice(&render::keepass_created(&created));
+                    return Err(error.into());
+                }
+            }
         }
         (Command::VaultKeepassChangeKey { .. }, Response::KeepassKeyChanged(changed)) => {
             printed(json, &changed, render::keepass_key_changed)
@@ -3769,6 +3824,54 @@ mod tests {
     }
 
     #[test]
+    fn save_adds_the_new_database_and_refuses_before_making_one_beside_a_vault() {
+        let path = std::env::temp_dir().join("new.kdbx").to_str().unwrap().to_owned();
+        let create = Command::VaultKeepassCreate { path: path.clone(), key_file: None, save: true };
+        let status = |capabilities: Option<Vec<String>>| {
+            Response::Status(Box::new(DaemonStatus {
+                capabilities,
+                vault: None,
+                vaults: Vec::new(),
+                ..sample_status()
+            }))
+        };
+        let run = |responses: &[Response]| {
+            let mut client = ScriptedDaemon::answering_each(responses);
+            let text = execute(&create, false, &mut client, Style::PLAIN, &mut |_| {}, None);
+            let received = client.into_inner().received;
+            let sent: Vec<Request> = serde_json::Deserializer::from_slice(&received)
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            (text.map(|text| text.to_string()), sent)
+        };
+        let created = Response::KeepassCreated(chaveiro_proto::KeepassCreated {
+            path: path.clone(),
+            key_file: None,
+            key_file_created: false,
+            key_derivation: "Argon2id".into(),
+        });
+        let set_up = Response::VaultSetUp { config_file: "/c/config.toml".into() };
+
+        let (text, sent) = run(&[status(Some(chaveiro_proto::capabilities())), created, set_up]);
+
+        let text = text.unwrap();
+        assert!(text.contains("/c/config.toml"), "(--save): received:\n{text}");
+        assert!(!text.contains("[vault]"), "(--save): expected no lines to copy:\n{text}");
+        assert_eq!(
+            sent.last(),
+            Some(&Request::VaultSetup {
+                source: NewVaultSource::Keepass { path: path.clone(), key_file: None },
+            }),
+            "(--save): the setup sent"
+        );
+        // An agent that cannot add a vault: nothing is made.
+        let (refused, sent) = run(&[status(None)]);
+        assert!(refused.is_err(), "(older agent): expected a refusal");
+        assert_eq!(sent, [Request::Status], "(older agent): expected no database made");
+    }
+
+    #[test]
     fn the_keepass_commands_send_absolute_files_and_say_the_dialog_asks() {
         let here = std::env::current_dir().unwrap();
         let in_here = |name: &str| here.join(name).to_str().unwrap().to_owned();
@@ -3781,6 +3884,7 @@ mod tests {
         let create = Command::VaultKeepassCreate {
             path: "new.kdbx".into(),
             key_file: Some("new.keyx".into()),
+            save: false,
         };
         let mut client = ScriptedDaemon::answering(&created);
         let mut notices = Vec::new();
@@ -4042,7 +4146,8 @@ mod tests {
 
     #[test]
     fn an_empty_file_name_is_refused_before_anything_is_sent() {
-        let create = Command::VaultKeepassCreate { path: String::new(), key_file: None };
+        let create =
+            Command::VaultKeepassCreate { path: String::new(), key_file: None, save: false };
         let mut client = ScriptedDaemon::answering(&Response::Stopping);
         let failure =
             execute(&create, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();

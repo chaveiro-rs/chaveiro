@@ -195,8 +195,10 @@ impl<'a> Proof<'a> {
         let passphrase_key = loosening.keys.iter().find(|key| key.proves_by_passphrase);
         let logged_in =
             |vault: &&OpenVault| !matches!(vault.service.state(), VaultState::LoggedOut { .. });
-        let vault =
-            state.default_vault().filter(logged_in).or_else(|| state.vaults.iter().find(logged_in));
+        let vault = state
+            .default_vault()
+            .filter(logged_in)
+            .or_else(|| state.vaults().iter().find(logged_in));
         match (vault, passphrase_key) {
             (Some(vault), _) if loosening.touches_the_vault() || passphrase_key.is_some() => {
                 Self::MasterPassword(vault)

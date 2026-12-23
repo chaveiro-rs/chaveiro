@@ -400,6 +400,10 @@ msgid "The key file the database opens with, besides the password;\nmade now whe
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Add the new database to the configuration as the vault, when\nit names none; the agent's dialog asks first (vault keepass\ncreate)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Open the database with the password alone from now on\n(vault keepass change-key)"
 msgstr ""
 
@@ -1005,11 +1009,15 @@ msgid "Quick unlock is off and its {mechanism} key is deleted.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Created the KeePass database {path} ({key_derivation}).\n"
+msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
+msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Created the KeePass database {path} ({key_derivation}).\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1851,6 +1859,18 @@ msgid "The code is good for {seconds} more second."
 msgid_plural "The code is good for {seconds} more seconds."
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Approve the new vault in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "(--save): expected an agent without a vault | received: one with a vault; create the database without --save and change the configuration file"
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "(--save): expected an agent that can add a vault | received: an older one; restart it with the new version"
+msgstr ""
 
 #: crates/chaveiro/src/run.rs
 msgid "Type the new database's master password twice in the chaveiro dialog."
