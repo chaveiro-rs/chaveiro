@@ -1381,6 +1381,9 @@ msgstr "Código enviado para o seu e-mail"
 msgid "Code from the email about a new device"
 msgstr "Código do e-mail sobre um novo dispositivo"
 
+msgid "Touch your YubiKey to type its code"
+msgstr "Toque na sua YubiKey para digitar o código dela"
+
 msgid "Code"
 msgstr "Código"
 

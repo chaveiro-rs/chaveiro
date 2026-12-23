@@ -907,12 +907,15 @@ fn second_factor(code: &LoginCode) -> SecondFactor {
     match code.request {
         CodeRequest::Authenticator => from(TwoFactorProvider::Authenticator),
         CodeRequest::Email { .. } => from(TwoFactorProvider::Email),
+        CodeRequest::YubiKey => from(TwoFactorProvider::YubiKey),
         CodeRequest::NewDevice => SecondFactor::NewDeviceCode(text.clone()),
     }
 }
 
 /// The second step the daemon can ask the user for, out of the ones the server offers. An
-/// authenticator app comes first: its code is at hand, an email has to arrive.
+/// authenticator app comes first: its code is at hand, an email has to arrive. A YubiKey
+/// comes last, because nothing here tells whether the key is at hand, and an account that
+/// also has one of the other two would otherwise be stuck without it.
 fn code_request(
     providers: &[TwoFactorProvider],
     email_hint: Option<&String>,
@@ -921,12 +924,14 @@ fn code_request(
         Ok(CodeRequest::Authenticator)
     } else if providers.contains(&TwoFactorProvider::Email) {
         Ok(CodeRequest::Email { address: email_hint.cloned() })
+    } else if providers.contains(&TwoFactorProvider::YubiKey) {
+        Ok(CodeRequest::YubiKey)
     } else {
         let offered: Vec<String> =
             providers.iter().map(|provider| format!("{provider:?}")).collect();
         Err(LoginError::Unavailable(format!(
-            "(second factor): expected an authenticator app or an email code | received: \
-             only {}; add one of the two to the account, or log in with an API key",
+            "(second factor): expected an authenticator app, an email code or a YubiKey code | \
+             received: only {}; add one of the three to the account, or log in with an API key",
             offered.join(", ")
         )))
     }
@@ -1496,15 +1501,24 @@ mod tests {
                 address: Some("a***@example.com".into())
             })
         );
-        let hardware_only = ApiError::TwoFactorRequired {
-            providers: vec![TwoFactorProvider::Duo, TwoFactorProvider::YubiKey],
-            email_hint: None,
+        let offered = |providers: &[TwoFactorProvider]| {
+            api(ApiError::TwoFactorRequired { providers: providers.to_vec(), email_hint: None })
         };
         assert_eq!(
-            api(hardware_only),
+            offered(&[TwoFactorProvider::Duo, TwoFactorProvider::YubiKey]),
+            LoginError::CodeRequired(CodeRequest::YubiKey)
+        );
+        assert_eq!(
+            offered(&[TwoFactorProvider::YubiKey, TwoFactorProvider::Email]),
+            LoginError::CodeRequired(CodeRequest::Email { address: None }),
+            "(YubiKey and email): expected the one that needs no device"
+        );
+        assert_eq!(
+            offered(&[TwoFactorProvider::Duo, TwoFactorProvider::WebAuthn]),
             LoginError::Unavailable(
-                "(second factor): expected an authenticator app or an email code | received: \
-                 only Duo, YubiKey; add one of the two to the account, or log in with an API key"
+                "(second factor): expected an authenticator app, an email code or a YubiKey code \
+                 | received: only Duo, WebAuthn; add one of the three to the account, or log in \
+                 with an API key"
                     .into()
             )
         );
@@ -1527,6 +1541,7 @@ mod tests {
         for (request, expected) in [
             (CodeRequest::Authenticator, TwoFactorProvider::Authenticator),
             (CodeRequest::Email { address: None }, TwoFactorProvider::Email),
+            (CodeRequest::YubiKey, TwoFactorProvider::YubiKey),
         ] {
             match code(request) {
                 SecondFactor::Code { provider, code, remember } => {

@@ -664,8 +664,10 @@ Vault unlocked: ana@example.com, 2 SSH keys at hand.
 `vault login` downloads the vault and keeps an encrypted copy on this device, so later
 unlocks work offline. The email can come from `email` in `[vault]` instead. A second step
 is asked for in a dialog of its own: the code of an authenticator app, a code the server
-emails, or the code it emails to confirm a device it has not seen. Other second factors
-(Duo, YubiKey, passkeys) are not supported yet.
+emails, the one-time password of a YubiKey, or the code it emails to confirm a device it has
+not seen. For a YubiKey, touch the key while the dialog is up: it types the password and
+presses Enter. An account with several of these is asked for the first of them in that order.
+Other second factors (Duo, passkeys) are not supported yet.
 
 A login is refused before anything is sent when the server offers weaker key derivation
 settings than this device knows for the account: a server that lies about them would get

@@ -2546,6 +2546,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             }
             Some(CodeSource::Email { address: None }) => tr!("Code sent to your email").to_owned(),
             Some(CodeSource::NewDevice) => tr!("Code from the email about a new device").to_owned(),
+            Some(CodeSource::YubiKey) => tr!("Touch your YubiKey to type its code").to_owned(),
             None => tr!("Code").to_owned(),
         }),
     }
@@ -3227,6 +3228,7 @@ mod tests {
             ),
             (Some(CodeSource::Email { address: None }), "Code sent to your email"),
             (Some(CodeSource::NewDevice), "Code from the email about a new device"),
+            (Some(CodeSource::YubiKey), "Touch your YubiKey to type its code"),
             (None, "Code"),
         ];
         for (source, label) in cases {

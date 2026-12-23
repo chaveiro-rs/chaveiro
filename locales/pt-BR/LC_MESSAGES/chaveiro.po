@@ -1865,6 +1865,9 @@ msgstr "Código do e-mail que o servidor enviou: "
 msgid "Code from the email the server sent to confirm this device: "
 msgstr "Código do e-mail que o servidor enviou para confirmar este dispositivo: "
 
+msgid "Touch your YubiKey to type its code: "
+msgstr "Toque na sua YubiKey para digitar o código dela: "
+
 msgid "Login code: "
 msgstr "Código de login: "
 

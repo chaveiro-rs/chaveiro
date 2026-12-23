@@ -1477,6 +1477,9 @@ pub enum CodeSource {
     },
     /// An email the server sent because it has not seen this device before.
     NewDevice,
+    /// A YubiKey, which types a one-time password when touched.
+    #[serde(rename = "yubikey")]
+    YubiKey,
 }
 
 /// Where a request came from.
@@ -3601,6 +3604,7 @@ mod tests {
             (CodeSource::Authenticator, r#"{"type":"authenticator"}"#),
             (CodeSource::Email { address: None }, r#"{"type":"email"}"#),
             (CodeSource::NewDevice, r#"{"type":"new-device"}"#),
+            (CodeSource::YubiKey, r#"{"type":"yubikey"}"#),
         ];
         for (source, json) in cases {
             assert_eq!(serde_json::to_string(&source).unwrap(), json);

@@ -3704,6 +3704,9 @@ pub enum TerminalCodeSource {
     },
     /// An email the server sent because it has not seen this device before.
     NewDevice,
+    /// A YubiKey, which types a one-time password when touched.
+    #[serde(rename = "yubikey")]
+    YubiKey,
     /// A source from a newer daemon.
     #[serde(other)]
     Other,

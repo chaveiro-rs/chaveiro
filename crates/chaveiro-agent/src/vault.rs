@@ -817,6 +817,8 @@ pub enum CodeRequest {
     },
     /// From an email the server already sent, because it has not seen this device before.
     NewDevice,
+    /// The one-time password a YubiKey types when touched.
+    YubiKey,
 }
 
 /// A code the user typed for a [`CodeRequest`].

@@ -292,6 +292,9 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             Some(TerminalCodeSource::NewDevice) => {
                 tr!("Code from the email the server sent to confirm this device: ").to_owned()
             }
+            Some(TerminalCodeSource::YubiKey) => {
+                tr!("Touch your YubiKey to type its code: ").to_owned()
+            }
             Some(TerminalCodeSource::Other) | None => tr!("Login code: ").to_owned(),
         },
     };
@@ -887,6 +890,7 @@ mod tests {
                 code(Some(TerminalCodeSource::NewDevice)),
                 "Code from the email the server sent to confirm this device: ",
             ),
+            (code(Some(TerminalCodeSource::YubiKey)), "Touch your YubiKey to type its code: "),
             (code(None), "Login code: "),
         ];
         for (asked, expected) in cases {
