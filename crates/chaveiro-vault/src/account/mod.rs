@@ -577,6 +577,33 @@ fn stored_login_method(tokens: &impl TokenStore) -> Result<Option<LoginMethod>, 
     Ok(read(SESSION)?.map(|_| LoginMethod::Password))
 }
 
+/// The cached account a key is derived from, from [`Account::start_derived_key`].
+pub struct DerivedKeyTicket {
+    index: CacheIndex,
+}
+
+impl DerivedKeyTicket {
+    /// The key of [`Account::derived_key_for_password`] for `label`. Costs one KDF run.
+    ///
+    /// # Errors
+    /// [`CryptoError::WrongPassword`] for a password that does not open the cached user
+    /// key.
+    pub fn derive(self, password: &str, label: &[u8]) -> Result<Zeroizing<[u8; 32]>, AccountError> {
+        let user_key = user_key_from(&self.index, password)?;
+        derive_from_user_key(&user_key, label).ok_or(AccountError::Crypto(CryptoError::Malformed {
+            what: "derived key",
+            expected: "32 bytes of key material",
+            received: "none".to_owned(),
+        }))
+    }
+}
+
+impl fmt::Debug for DerivedKeyTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DerivedKeyTicket").finish_non_exhaustive()
+    }
+}
+
 enum State {
     LoggedOut { reason: Option<String> },
     Locked { index: CacheIndex, login_required: bool },
@@ -806,7 +833,8 @@ where
     /// same user key.
     ///
     /// It works for a locked and for an unlocked account, changes nothing and costs one KDF
-    /// run. The key is the caller's to wipe, which dropping it does.
+    /// run. The key is the caller's to wipe, which dropping it does. This is
+    /// [`Account::start_derived_key`] and [`DerivedKeyTicket::derive`] in a row.
     ///
     /// # Errors
     /// [`CryptoError::WrongPassword`] for a password that does not open the cached user
@@ -816,15 +844,19 @@ where
         password: &str,
         label: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, AccountError> {
+        self.start_derived_key()?.derive(password, label)
+    }
+
+    /// Takes the cached account for [`DerivedKeyTicket::derive`], which runs without the
+    /// account.
+    ///
+    /// # Errors
+    /// [`AccountError::WrongState`] when logged out.
+    pub fn start_derived_key(&self) -> Result<DerivedKeyTicket, AccountError> {
         let index = self
             .cached_index()
             .ok_or_else(|| self.wrong_state("derive a key", "locked or unlocked"))?;
-        let user_key = user_key_from(index, password)?;
-        derive_from_user_key(&user_key, label).ok_or(AccountError::Crypto(CryptoError::Malformed {
-            what: "derived key",
-            expected: "32 bytes of key material",
-            received: "none".to_owned(),
-        }))
+        Ok(DerivedKeyTicket { index: index.clone() })
     }
 
     /// The unlocked vault.

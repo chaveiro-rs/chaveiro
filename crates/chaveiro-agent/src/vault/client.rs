@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use super::{
     ApiKeyUnlock, ChosenFolder, CodeRequest, DerivedPassword, EditableItem, FetchedLogin,
-    FetchedVault, ItemExtras, LoginCode, LoginError, LoginStep, PasswordDerive,
+    FetchedVault, ItemExtras, KeyDerive, LoginCode, LoginError, LoginStep, PasswordDerive,
     PasswordFinishError, PendingApiKeyLogin, QuickUnlockEnrolment, QuickUnlockFailure,
     QuickUnlockHandoff, QuickUnlockPrompt, RevealedSecret, SentWrite, SyncError, VaultAccount,
     VaultError, VaultFetch, VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState,
@@ -530,12 +530,12 @@ impl VaultAccount for ClientAccount {
         self.account.derived_key(label)
     }
 
-    fn derived_key_for_password(
-        &self,
-        password: &str,
-        label: &[u8],
-    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        self.account.derived_key_for_password(password, label).map_err(|error| vault_error(&error))
+    fn start_derived_key(&self, label: &[u8]) -> Result<KeyDerive, VaultError> {
+        let ticket = self.account.start_derived_key().map_err(|error| vault_error(&error))?;
+        let label = label.to_vec();
+        Ok(Box::new(move |password| {
+            ticket.derive(password, &label).map_err(|error| vault_error(&error))
+        }))
     }
 
     fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
