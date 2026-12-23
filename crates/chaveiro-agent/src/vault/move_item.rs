@@ -309,7 +309,8 @@ pub(crate) fn move_item(
                 &error,
             );
             // A write that got no answer may have been taken: the target may hold it.
-            let unanswered = matches!(error, WriteError::Unavailable(_));
+            let unanswered =
+                matches!(error, WriteError::Unavailable(_) | WriteError::OutcomeUnknown(_));
             let reason = if unanswered { "target-unanswered" } else { reason };
             let may_hold = if merging {
                 format!(
@@ -469,6 +470,21 @@ pub(crate) fn move_item(
             );
             return Err(failed(
                 "source-gone",
+                moved_words(&to_id),
+                ControlError::new(ErrorCode::Failed, message),
+            ));
+        }
+        // No answer, and no sync to look: the trash may have taken it.
+        Err(CheckedTrashError::Write(error @ WriteError::OutcomeUnknown(_))) => {
+            let message = format!(
+                "({OPERATION} {name:?}): expected the original moved to the trash of vault \
+                 {from:?} once vault {to:?} held the item | received: {error}; the item is in \
+                 vault {to:?} as item {to_id}, and may or may not still be in vault {from:?} \
+                 as item {id}: run `chaveiro vault sync --vault {from}` and look there",
+                from = source.name,
+            );
+            return Err(failed(
+                "source-not-removed",
                 moved_words(&to_id),
                 ControlError::new(ErrorCode::Failed, message),
             ));
