@@ -155,21 +155,30 @@ impl MasterKey {
     /// # Errors
     /// [`CryptoError::InvalidKdf`] when `kdf` is out of range.
     pub fn derive(password: &str, salt: &str, kdf: &Kdf) -> Result<Self, CryptoError> {
+        Self::derive_salted(password, salt.trim().to_lowercase().as_bytes(), kdf)
+    }
+
+    /// As [`MasterKey::derive`], with `salt` used as it is: a protected export file's salt
+    /// is base64 text, where case matters.
+    pub(crate) fn derive_salted(
+        password: &str,
+        salt: &[u8],
+        kdf: &Kdf,
+    ) -> Result<Self, CryptoError> {
         kdf.validate()?;
-        let salt = salt.trim().to_lowercase();
         let mut bytes = Zeroizing::new([0u8; 32]);
         match *kdf {
             Kdf::Pbkdf2 { iterations } => {
                 pbkdf2::pbkdf2_hmac::<Sha256>(
                     password.as_bytes(),
-                    salt.as_bytes(),
+                    salt,
                     iterations,
                     bytes.as_mut_slice(),
                 );
             }
             Kdf::Argon2id { iterations, memory_mib, parallelism } => {
                 // Argon2 takes the SHA-256 of the salt, and memory in KiB.
-                let salt_digest: [u8; 32] = Sha256::digest(salt.as_bytes()).into();
+                let salt_digest: [u8; 32] = Sha256::digest(salt).into();
                 let params = Params::new(memory_mib * 1024, iterations, parallelism, Some(32))
                     .map_err(|error| CryptoError::InvalidKdf {
                         what: "Argon2id parameters",

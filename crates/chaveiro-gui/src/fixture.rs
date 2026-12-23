@@ -3176,6 +3176,7 @@ impl FixtureDaemon {
             | Request::VaultApproveSource
             | Request::VaultRun { .. }
             | Request::VaultCredential { .. }
+            | Request::VaultImport { .. }
             | Request::VaultHistoryRemove { .. }
             | Request::VaultKeepassSettings { .. }
             | Request::VaultKeepassSettingsSet { .. } => Err(refusal(

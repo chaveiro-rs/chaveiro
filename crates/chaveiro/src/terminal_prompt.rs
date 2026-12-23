@@ -194,9 +194,17 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
                 fingerprint = fingerprint
             )
         }
+        (TerminalSecret::Passphrase, TerminalSubject::Database { path }) => {
+            tr!("Password of the export {path}: ", path = path)
+        }
         (TerminalSecret::Passphrase, _) => tr!("Passphrase: ").to_owned(),
         (TerminalSecret::MasterPassword, TerminalSubject::Vault { account, server }) => {
             match ask.action {
+                TerminalAction::Import => tr!(
+                    "Master password for {account} on {server}, to import: ",
+                    account = account,
+                    server = server
+                ),
                 // The vault asked is the one that vouches, not the one approved.
                 TerminalAction::ApproveSource => tr!(
                     "Master password for {account} on {server}, to approve the sources above: ",
@@ -271,6 +279,9 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             }
         }
         (TerminalSecret::MasterPassword, TerminalSubject::Database { path }) => match ask.action {
+            TerminalAction::Import => {
+                tr!("Master password, to import into {path}: ", path = path)
+            }
             TerminalAction::EmptyTrash => {
                 tr!("Master password, to empty the recycle bin of {path} for good: ", path = path)
             }
@@ -1242,6 +1253,27 @@ mod tests {
                 Some("Nova senha mestra para C:\\cofre.kdbx: ".to_owned())
             ),
             "(key change prompts, pt-BR): (current, new)"
+        );
+    }
+
+    #[test]
+    fn an_import_says_what_each_password_is_for() {
+        let database = || TerminalSubject::Database { path: "C:\\cofre.kdbx".into() };
+        let export = TerminalAsk {
+            action: TerminalAction::OpenImport,
+            ..ask(TerminalSecret::Passphrase, database())
+        };
+        let approval = TerminalAsk {
+            action: TerminalAction::Import,
+            ..ask(TerminalSecret::MasterPassword, database())
+        };
+
+        assert_eq!(
+            (prompt_for(&export), prompt_for(&approval)),
+            (
+                Some("Password of the export C:\\cofre.kdbx: ".to_owned()),
+                Some("Master password, to import into C:\\cofre.kdbx: ".to_owned())
+            )
         );
     }
 }

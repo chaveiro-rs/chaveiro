@@ -2601,6 +2601,20 @@ What it does not cover:
   secrets of the item cross the control channel as described
   [above](#the-control-channel). The command line takes a password from a prompt
   without echo, from standard input, or from the generator, never from an argument.
+- `chaveiro vault import` creates every item of a file in one write. The agent reads the
+  file, not the client, so no value of it crosses the control channel, and it wipes its
+  copies. The report and the dialog hold names and counts, never a value, and so does the
+  audit log, which records one `write` of the file's path with the purpose `import`. One
+  dialog approves the lot: the file, the count of each kind, the new folders, what is left
+  as already there and what is not carried, and the vault. It asks as the vault's
+  `cli_gate` wants a write asked. An import that holds an SSH key asks for the master
+  password whatever the gate says, since every program the agent serves can then ask for
+  signatures with that key. A file is data from elsewhere: its size and its item and
+  folder counts are bounded, `chaveiro.*` settings that would give an
+  imported SSH key a looser policy than the default are dropped and reported, while
+  stricter ones are kept, and an error about a file never quotes its content. After you
+  approve, the agent works the import out again and refuses it if the vault changed
+  meanwhile.
 - `chaveiro vault move` moves an item to another vault as a new item there. The agent does
   all of it: no client holds the item's secrets on the way, and its own copies are wiped
   once written. It writes the target first and reads the new item back; only when it reads

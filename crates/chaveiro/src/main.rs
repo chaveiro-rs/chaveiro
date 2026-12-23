@@ -674,6 +674,7 @@ fn main() -> ExitCode {
         | Command::VaultEditItem { .. }
         | Command::VaultRm { .. }
         | Command::VaultMove { .. }
+        | Command::VaultImport { .. }
         | Command::VaultRestore { .. }
         | Command::VaultFolderRename { .. }
         | Command::VaultFolderMove { .. }

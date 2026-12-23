@@ -2461,6 +2461,13 @@ fn write_question_for(gate: Gate, action: &prompt::Action) -> (prompt::Ask, &'st
     {
         return (prompt::Ask::MasterPassword, "master-password");
     }
+    // A new SSH key is served to every program that asks the agent: a click is not enough
+    // to add keys from a file.
+    if let prompt::Action::ImportItems { counts, .. } = action
+        && counts.ssh_keys > 0
+    {
+        return (prompt::Ask::MasterPassword, "master-password");
+    }
     let changes = match action {
         prompt::Action::SaveItem { changes, .. } | prompt::Action::SaveLogin { changes, .. } => {
             changes.as_slice()

@@ -61,6 +61,7 @@ use super::{
     in_database, open_transformed, read_database_file, read_only_reason, stamp_of,
     transform_limits, unix_now,
 };
+use crate::vault::transfer::{ImportedItem, ItemContent};
 use crate::vault::{
     BinFolder, ChosenFolder, DatabaseSettings, Deletion, EditableItem, FolderListing, FolderWrite,
     HistoryVersion, HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError,
@@ -207,6 +208,42 @@ impl VaultWriting for KeePassAccount {
         Ok(ChosenFolder { id: joined.clone(), name: joined })
     }
 
+    fn check_import(&self, item: &ImportedItem) -> Result<(), WriteError> {
+        let content = in_group(item)?;
+        self.check_create(content.create())?;
+        if !self.field_references_in(content.create())?.is_empty() {
+            return Err(WriteError::Refused(
+                "(vault import): expected text KeePass shows as it is | received: a field \
+                 reference"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn has_folder(&self, name: &str) -> bool {
+        let Ok(path) = folder_path(name) else { return false };
+        self.unlocked
+            .as_ref()
+            .and_then(|unlocked| unlocked.editable.as_ref().ok())
+            .is_some_and(|editable| editable.groups.iter().any(|group| group.path == path))
+    }
+
+    /// Every item is planned against the entries as read, and the whole list is applied
+    /// before the one save.
+    fn start_import(&mut self, items: &[ImportedItem]) -> Result<WriteSend, WriteError> {
+        let Some(unlocked) = &self.unlocked else {
+            return Err(WriteError::NotUnlocked(
+                "(vault import): expected an unlocked vault | received: locked".to_owned(),
+            ));
+        };
+        let planned = items
+            .iter()
+            .map(|item| Ok(plan(&unlocked.entries, in_group(item)?.create())?.0))
+            .collect::<Result<Vec<_>, WriteError>>()?;
+        self.start_planned(planned, String::new())
+    }
+
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
         let Some(unlocked) = &self.unlocked else {
             return Err(WriteError::NotUnlocked(
@@ -214,7 +251,7 @@ impl VaultWriting for KeePassAccount {
             ));
         };
         let (planned, item_id) = plan(&unlocked.entries, write)?;
-        self.start_planned(planned, item_id)
+        self.start_planned(vec![planned], item_id)
     }
 
     fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError> {
@@ -273,7 +310,7 @@ impl VaultDatabaseWriting for KeePassAccount {
             | FolderWrite::Remove { id }
             | FolderWrite::Restore { id } => id.to_owned(),
         };
-        self.start_planned(planned, item_id)
+        self.start_planned(vec![planned], item_id)
     }
 
     fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
@@ -285,7 +322,10 @@ impl VaultDatabaseWriting for KeePassAccount {
         // The bin is looked up in whichever file the write lands in, so nothing of it is
         // planned here: the editor empties the bin it finds, and refuses when another
         // program changed what is in it since the file was read.
-        self.start_planned(Planned { change: Change::EmptyRecycleBin, place: None }, String::new())
+        self.start_planned(
+            vec![Planned { change: Change::EmptyRecycleBin, place: None }],
+            String::new(),
+        )
     }
 
     fn deletion_digest(
@@ -354,7 +394,7 @@ impl VaultDatabaseWriting for KeePassAccount {
         };
         // The entry was looked up by the caller. The editor refuses one the file no longer
         // has, or one in the recycle bin, when the change is applied to the file as it is.
-        self.start_planned(Planned { change, place: None }, id.to_owned())
+        self.start_planned(vec![Planned { change, place: None }], id.to_owned())
     }
 
     fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
@@ -379,7 +419,7 @@ impl VaultDatabaseWriting for KeePassAccount {
         // program's save by the editor's rule: a setting they changed to something else is
         // a conflict, one they changed to what is wanted adds nothing.
         self.start_planned(
-            Planned { change: Change::EditSettings(edit), place: None },
+            vec![Planned { change: Change::EditSettings(edit), place: None }],
             String::new(),
         )
     }
@@ -390,7 +430,7 @@ impl KeePassAccount {
     /// `item_id` is what the write reports having changed: an item's id, or a folder's.
     fn start_planned(
         &mut self,
-        planned: Planned,
+        planned: Vec<Planned>,
         item_id: String,
     ) -> Result<WriteSend, WriteError> {
         let Some(unlocked) = &self.unlocked else {
@@ -409,7 +449,7 @@ impl KeePassAccount {
         let context = Context { now: unix_seconds(), spare_uuid: random_uuid()? };
         // Worked out here against the groups as read, so a folder the write cannot use is
         // refused now, before anything is derived. The entry was checked by `plan`.
-        planned.changes_on(&editable.groups).map_err(edit_failure)?;
+        changes_of(&planned, &editable.groups).map_err(edit_failure)?;
         // The keys only: the file is decrypted and parsed in the send half, which runs
         // without the account, and dropped once saved.
         let source = unlocked.for_write().map_err(WriteError::Unavailable)?;
@@ -437,7 +477,7 @@ struct SaveJob {
     key: CompositeKey,
     /// The database as the account read it, still to open: what the change is made against.
     source: ReadForWrite,
-    planned: Planned,
+    planned: Vec<Planned>,
     context: Context,
     /// What the file was when the account read it.
     read: FileRead,
@@ -475,7 +515,7 @@ impl SaveJob {
         let mut base = self.source.open().map_err(nothing_written)?;
 
         let to_save = if unchanged {
-            let changes = self.planned.changes_on(&base.groups()).map_err(edit_failure)?;
+            let changes = changes_of(&self.planned, &base.groups()).map_err(edit_failure)?;
             match apply_all(&mut base, &changes, &self.context).map_err(edit_failure)? {
                 Applied::Changed => base,
                 // The change set what the entries already hold.
@@ -521,9 +561,7 @@ impl SaveJob {
             .map_err(unreadable)?;
         // The folder is looked up again in the newer file: a group another program made
         // meanwhile is used rather than made twice.
-        let replayed = self
-            .planned
-            .changes_on(&theirs.groups())
+        let replayed = changes_of(&self.planned, &theirs.groups())
             .and_then(|changes| apply_all_over(&mut theirs, base, &changes, &self.context));
         match replayed {
             Ok(Applied::Changed) => Ok(Replayed::Merged(theirs)),
@@ -808,6 +846,44 @@ impl Planned {
     }
 }
 
+/// The changes of every write of `planned` on a file of `groups`: a group one of them adds
+/// is there for the ones after it, so two items of a new folder make one group.
+fn changes_of(planned: &[Planned], groups: &[GroupSummary]) -> Result<Vec<Change>, EditError> {
+    let mut groups = groups.to_vec();
+    let mut changes = Vec::new();
+    for write in planned {
+        let made = write.changes_on(&groups)?;
+        for change in &made {
+            if let Change::AddGroup(group) = change {
+                let mut path = groups
+                    .iter()
+                    .find(|known| Some(known.uuid) == group.parent)
+                    .map_or_else(Vec::new, |parent| parent.path.clone());
+                path.push(group.name.clone());
+                groups.push(GroupSummary {
+                    uuid: group.uuid,
+                    name: group.name.clone(),
+                    parent: group.parent,
+                    path,
+                    in_recycle_bin: false,
+                    entries: 0,
+                });
+            }
+        }
+        changes.extend(made);
+    }
+    Ok(changes)
+}
+
+/// The content of an imported item with the group path of its folder as its folder id.
+fn in_group(item: &ImportedItem) -> Result<ItemContent, WriteError> {
+    let mut content = item.content.clone();
+    content.set_folder_id(
+        item.folder.as_deref().map(folder_path).transpose()?.map(|path| path.join("/")),
+    );
+    Ok(content)
+}
+
 fn is_empty_edit(edit: &EntryEdit) -> bool {
     edit.set_fields.is_empty()
         && edit.remove_fields.is_empty()
@@ -965,6 +1041,10 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
         }
         VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),
         VaultWrite::Restore { id } => only(Change::Restore { uuid: uuid_of_id(id)? }, id),
+        // Planned item by item, by `start_import`.
+        VaultWrite::Import { .. } => {
+            return Err(refused("the import", "one write", "an import of many items"));
+        }
     })
 }
 

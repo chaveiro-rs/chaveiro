@@ -99,12 +99,13 @@
 
 mod terminal_detail;
 
-/// The part of an item a merge names and the reason an answer was refused travel as the
-/// prompt contract has them: values with no secret, for a client to word.
 pub use chaveiro_core::explanation::Explanation;
 /// Where a key is stored and what a Secure Enclave key asks of the person are written the
 /// same way on both channels: one definition each, the prompt contract's.
 pub use chaveiro_prompt_proto::{EnclaveAccess as SshEnclaveAccess, KeySource as SshKeySource};
+/// The part of an item a merge names and the reason an answer was refused travel as the
+/// prompt contract has them: values with no secret, for a client to word.
+pub use chaveiro_prompt_proto::{ImportCounts, ImportLeft, ImportLoss};
 pub use chaveiro_prompt_proto::{ItemPart, Rejection};
 pub use terminal_detail::{TerminalDetail, TerminalNotMoved, TerminalPolicySetting};
 
@@ -535,6 +536,33 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_false")]
         keep_password: bool,
     },
+    /// Creates the items of a file in the vault the request names, which has to be unlocked
+    /// and written. The daemon reads the file itself, so no value crosses this channel. One
+    /// dialog approves the whole import with its counts, and everything is written at once:
+    /// one `POST /api/ciphers/import` to a server, one save of a KeePass database. Folders
+    /// are made as needed. Answered with [`Response::VaultImport`].
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`].
+    VaultImport {
+        /// The file, as an absolute path.
+        file: String,
+        /// How to read it.
+        format: VaultImportFormat,
+        /// Which CSV column each field comes from; empty to recognise the usual headers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        columns: Vec<VaultImportColumn>,
+        /// Create the items the vault already has as well. Without it, an item with the
+        /// same type, name, user name and URIs as one in the vault is left out.
+        #[serde(default, skip_serializing_if = "is_false")]
+        duplicates: bool,
+        /// Report what would be created and write nothing.
+        #[serde(default, skip_serializing_if = "is_false")]
+        dry_run: bool,
+        /// With `dry_run`, ask for the password of a protected file. Without it such a file
+        /// is answered with [`VaultImportReport::needs_password`] and nothing is asked.
+        #[serde(default, skip_serializing_if = "is_false")]
+        prompt: bool,
+    },
     /// Moves an item of the vault the request names (see [`Client::name_vault`]) to the
     /// vault `to`, as a new item there. Both vaults have to be unlocked and written. The
     /// daemon reads the item, its secrets included, and writes it itself: no client ever
@@ -859,6 +887,7 @@ requests! {
     VaultKeepassCreate => "vault-keepass-create", Agent;
     VaultSetup => "vault-setup", Agent;
     VaultKeepassChangeKey => "vault-keepass-change-key", Vault;
+    VaultImport => "vault-import", Vault;
     VaultMove => "vault-move", Vault;
     VaultMergePreview => "vault-merge-preview", Vault;
     VaultFolders => "vault-folders", Vault;
@@ -914,6 +943,10 @@ impl Request {
             | Self::OpenWindow
             | Self::ReplaceWindow => AnswerWait::Within(QUICK_ANSWER_WAIT),
             Self::VaultSync => AnswerWait::Within(SERVER_ANSWER_WAIT),
+            // A preview that may not ask for the file's password opens no dialog.
+            Self::VaultImport { dry_run: true, prompt: false, .. } => {
+                AnswerWait::Within(QUICK_ANSWER_WAIT)
+            }
             // A dialog or a terminal prompt, maybe behind other dialogs: as long as the
             // person takes. The daemon bounds each question by `prompt_timeout`.
             Self::SshUnlock { .. }
@@ -951,6 +984,7 @@ impl Request {
             | Self::VaultEditIdentity { .. }
             | Self::VaultRestore { .. }
             | Self::VaultMove { .. }
+            | Self::VaultImport { .. }
             | Self::VaultFolderRename { .. }
             | Self::VaultFolderMove { .. }
             | Self::VaultFolderRemove { .. }
@@ -1135,6 +1169,8 @@ pub enum Response {
     VaultWritten(VaultWritten),
     /// Answer to [`Request::VaultCreateSshKey`]: the server took the item.
     VaultSshKeyCreated(VaultSshKeyCreated),
+    /// Answer to [`Request::VaultImport`].
+    VaultImport(VaultImportReport),
     /// Answer to [`Request::VaultMove`]: the item is in the other vault, and the original
     /// left its own.
     VaultMoved(VaultMoved),
@@ -2847,6 +2883,69 @@ pub struct VaultWritten {
     pub deleted_for_good: bool,
 }
 
+/// How [`Request::VaultImport`] reads its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VaultImportFormat {
+    /// A Bitwarden JSON export, unencrypted or protected with a password.
+    BitwardenJson,
+    /// Comma separated values with a header row.
+    Csv,
+}
+
+/// The column of a CSV file one field of the new items comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultImportColumn {
+    /// The field: `name`, `username`, `password`, `uri`, `totp`, `notes`, `folder`,
+    /// `favorite` or `type`.
+    pub field: String,
+    /// The header of the column.
+    pub header: String,
+}
+
+/// The most names one list of a [`VaultImportReport`] holds; the counts are whole.
+pub const MAX_IMPORT_NAMES: usize = 50;
+
+/// What a [`VaultImportReport`] leaves out, with the items or columns it touches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultImportOmission {
+    /// What is lost.
+    pub what: ImportLoss,
+    /// How many items or columns.
+    pub count: u32,
+    /// Their names, at most [`MAX_IMPORT_NAMES`]. Never a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
+/// Answer to [`Request::VaultImport`]: what was created, or would be.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultImportReport {
+    /// The vault, by its name in the configuration.
+    pub vault: String,
+    /// What is created.
+    #[serde(default)]
+    pub counts: ImportCounts,
+    /// The folders made, at most [`MAX_IMPORT_NAMES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// The names of the items the vault has already, at most [`MAX_IMPORT_NAMES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<String>,
+    /// What the vault does not get.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<VaultImportOmission>,
+    /// The items were written.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub imported: bool,
+    /// The file is protected with a password, which was not asked: nothing is reported.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_password: bool,
+    /// Why this device does not show the write yet. It stands on the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_problem: Option<String>,
+}
+
 /// Answer to [`Request::VaultMove`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultMoved {
@@ -3883,6 +3982,12 @@ pub enum TerminalAction {
     /// Delete earlier versions of the item in the subject for good; the ask's details say
     /// which. A client older than it reads [`TerminalAction::Other`].
     RemoveHistory,
+    /// Create the items of a file; the ask's details count them. A client older than it
+    /// reads [`TerminalAction::Other`].
+    Import,
+    /// Read the protected export file in the subject. A client older than it reads
+    /// [`TerminalAction::Other`].
+    OpenImport,
     /// Change settings of the KeePass database in the subject; the ask's details list each
     /// with its value before and after. A client older than it reads
     /// [`TerminalAction::Other`].
@@ -4778,6 +4883,14 @@ mod tests {
                 key_file: None,
                 remove_key_file: true,
                 keep_password: false,
+            },
+            Request::VaultImport {
+                file: "/home/ana/logins.csv".into(),
+                format: VaultImportFormat::Csv,
+                columns: vec![VaultImportColumn { field: "name".into(), header: "Title".into() }],
+                duplicates: false,
+                dry_run: true,
+                prompt: false,
             },
             Request::VaultMove {
                 item: "GitHub".into(),
@@ -7604,6 +7717,7 @@ mod tests {
             ("vault-keepass-create", Agent),
             ("vault-setup", Agent),
             ("vault-keepass-change-key", Vault),
+            ("vault-import", Vault),
             ("vault-move", Vault),
             ("vault-merge-preview", Vault),
             ("vault-folders", Vault),
@@ -7963,6 +8077,12 @@ mod tests {
                 | "vault-setup"
                 | "vault-keepass-change-key"
                 | "vault-keepass-settings-set" => AnswerWait::OnPerson,
+                "vault-import" => match request {
+                    Request::VaultImport { dry_run: true, prompt: false, .. } => {
+                        AnswerWait::Within(QUICK_ANSWER_WAIT)
+                    }
+                    _ => AnswerWait::OnPerson,
+                },
                 // Read-only, no dialog: the default arm below.
                 "vault-items"
                 | "vault-trashed"

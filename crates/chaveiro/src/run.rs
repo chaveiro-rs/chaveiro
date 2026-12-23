@@ -303,6 +303,7 @@ pub const fn may_ask_for_a_secret(command: &Command) -> bool {
             | Command::VaultEditItem { .. }
             | Command::VaultRm { .. }
             | Command::VaultMove { .. }
+            | Command::VaultImport { .. }
             | Command::VaultRestore { .. }
             | Command::VaultFolderList { .. }
             | Command::VaultFolderRename { .. }
@@ -1347,6 +1348,7 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         Command::VaultEdit { .. } | Command::VaultEditItem { .. } => "vault edit",
         Command::VaultRm { .. } => "vault rm",
         Command::VaultMove { .. } => "vault move",
+        Command::VaultImport { .. } => "vault import",
         Command::VaultRestore { .. } => "vault restore",
         Command::VaultFolderRename { .. } => "vault folder rename",
         Command::VaultFolderMove { .. } => "vault folder move",
@@ -1362,6 +1364,17 @@ pub fn write_to_vault<S: Read + Write + Sync>(
     if let Command::VaultMove { item, to, into, keep, .. } = command {
         let target = MoveTarget { to, into: into.as_deref(), keep };
         return move_in_vault(client, item, &target, json, notice, terminal);
+    }
+    if let Command::VaultImport { file, format, columns, duplicates, dry_run } = command {
+        let request = Request::VaultImport {
+            file: absolute_file("vault import", file)?,
+            format: *format,
+            columns: columns.clone(),
+            duplicates: *duplicates,
+            dry_run: *dry_run,
+            prompt: *dry_run,
+        };
+        return import_into_vault(client, request, json, notice, terminal);
     }
     // An agent older than one of the next four kinds of command answers unknown-request
     // before any dialog, so none of them asks what the agent lists.
@@ -1548,6 +1561,47 @@ struct MoveTarget<'a> {
     to: &'a str,
     into: Option<&'a str>,
     keep: &'a [VaultMergePick],
+}
+
+/// `chaveiro vault import`: what it would add is printed first, then the daemon asks and
+/// writes. A protected export is not read twice, so its password is asked once: the
+/// dialog counts what it holds, and the report follows.
+fn import_into_vault<S: Read + Write + Sync>(
+    client: &mut Client<S>,
+    request: Request,
+    json: bool,
+    notice: &mut dyn FnMut(&str),
+    terminal: Option<TerminalAnswerer<'_, S>>,
+) -> Result<Zeroizing<String>, Failure> {
+    let mut previewed = false;
+    if !json && let Request::VaultImport { dry_run: false, .. } = &request {
+        let mut preview = request.clone();
+        if let Request::VaultImport { dry_run, .. } = &mut preview {
+            *dry_run = true;
+        }
+        match client.call(&preview)? {
+            Response::VaultImport(report) if !report.needs_password => {
+                // Nothing to create: the answer is the report, and nothing is asked.
+                if report.counts.items() == 0 {
+                    return Ok(Zeroizing::new(render::vault_import(&report)));
+                }
+                notice(&render::vault_import(&report));
+                previewed = true;
+            }
+            Response::VaultImport(_) => {}
+            _ => return Err(Failure::UnexpectedAnswer { request: "vault-import" }),
+        }
+    }
+    ask_for_a_write(client, &request, notice, terminal, |response| match response {
+        Response::VaultImport(report) => Some(printed(json, &report, |report| {
+            if previewed && report.imported {
+                render::vault_imported(report)
+            } else {
+                render::vault_import(report)
+            }
+        })),
+        _ => None,
+    })
 }
 
 /// `chaveiro vault move`: refused before anything is sent when the agent does not list
@@ -1839,6 +1893,7 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::VaultEditItem { .. }
         | Command::VaultRm { .. }
         | Command::VaultMove { .. }
+        | Command::VaultImport { .. }
         | Command::VaultRestore { .. }
         | Command::VaultFolderRename { .. }
         | Command::VaultFolderMove { .. }
@@ -5882,5 +5937,47 @@ mod tests {
                 tag = language.tag()
             );
         }
+    }
+
+    #[test]
+    fn an_import_is_previewed_first_and_sends_no_write_when_it_would_add_nothing() {
+        let file = std::env::temp_dir().join("chaveiro-import-run.csv");
+        let command = Command::VaultImport {
+            file: file.to_string_lossy().into_owned(),
+            format: chaveiro_proto::VaultImportFormat::Csv,
+            columns: Vec::new(),
+            duplicates: false,
+            dry_run: false,
+        };
+        let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
+        let report = |logins, imported| {
+            Response::VaultImport(chaveiro_proto::VaultImportReport {
+                vault: "default".into(),
+                counts: chaveiro_proto::ImportCounts {
+                    logins,
+                    ..chaveiro_proto::ImportCounts::default()
+                },
+                imported,
+                ..chaveiro_proto::VaultImportReport::default()
+            })
+        };
+
+        let (written, sent, notices, _) =
+            converse_write(&command, &[unlocked(), report(2, false), report(2, true)]);
+        let (nothing, sent_for_nothing, ..) =
+            converse_write(&command, &[unlocked(), report(0, false)]);
+
+        assert!(written.unwrap().starts_with("Imported 2 items into the vault default."));
+        assert!(notices.iter().any(|notice| notice.contains("logins: 2")), "{notices:?}");
+        // The first request asks whether the vault is unlocked.
+        let lines: Vec<&str> = sent.lines().skip(1).collect();
+        assert!(
+            lines.len() == 2
+                && lines[0].contains("\"dry_run\":true")
+                && !lines[1].contains("dry_run"),
+            "(requests): expected a preview, then the write | received: {sent}"
+        );
+        assert!(nothing.unwrap().contains("Vault default"));
+        assert_eq!(sent_for_nothing.lines().count(), 2, "{sent_for_nothing}");
     }
 }

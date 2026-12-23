@@ -20,6 +20,7 @@ mod cose;
 mod enc_string;
 pub(crate) mod encoding;
 mod error;
+pub mod export_file;
 pub mod kdf;
 pub mod keys;
 mod primitives;

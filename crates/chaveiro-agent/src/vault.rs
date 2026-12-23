@@ -57,6 +57,7 @@ pub(crate) mod move_item;
 pub mod quick_unlock;
 pub mod touch_id;
 pub mod tpm_pin;
+pub(crate) mod transfer;
 pub(crate) mod write;
 
 pub use quick_unlock::{QuickUnlockSystem, VaultKeyQuickUnlock, WindowsHelloSystem};
@@ -1139,6 +1140,8 @@ pub enum PlannedWrite<'a> {
     History(HistoryWrite<'a>),
     /// Change the settings of the database.
     Settings(SettingsWrite<'a>),
+    /// Create all these items, and the folders they name, in one write.
+    Import(&'a [transfer::ImportedItem]),
 }
 
 /// The settings of a database as [`VaultDatabaseWriting::database_settings`] reads them: nothing
@@ -1712,6 +1715,22 @@ pub trait VaultWriting {
              that does not"
         )))
     }
+
+    /// Refuses, without writing anything, an imported item this vault would not take.
+    ///
+    /// # Errors
+    /// [`WriteError::Refused`] in `expected | received` words.
+    fn check_import(&self, item: &transfer::ImportedItem) -> Result<(), WriteError>;
+
+    /// Whether the vault has a folder of this name, so that an import makes none.
+    fn has_folder(&self, name: &str) -> bool;
+
+    /// As [`VaultWriting::start_write`], for every item of `items` in one write: all of
+    /// them are stored or none is, but for a server that stores them one by one.
+    ///
+    /// # Errors
+    /// Those of [`VaultWriting::start_write`].
+    fn start_import(&mut self, items: &[transfer::ImportedItem]) -> Result<WriteSend, WriteError>;
 
     /// Encrypts `write` under the unlocked keys and returns its network half, which sends
     /// it and syncs. Run that without the account, then hand what it returns to
@@ -2571,6 +2590,7 @@ impl VaultService {
                     database_writing(account.as_mut(), &DATABASE_SETTINGS)?
                         .start_settings_write(*settings)?
                 }
+                PlannedWrite::Import(items) => writer.start_import(items)?,
             }
         };
         let sent = send();
@@ -3459,6 +3479,20 @@ impl VaultService {
     /// The refusal of a vault that is not written, and those of [`VaultWriting::folder`].
     pub fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
         writing(self.account().as_mut())?.folder(name)
+    }
+
+    /// Refuses an imported item the vault would not take, as
+    /// [`VaultWriting::check_import`]. Nothing is written.
+    ///
+    /// # Errors
+    /// The refusal of a vault that is not written, and those of the source.
+    pub(crate) fn check_import(&self, item: &transfer::ImportedItem) -> Result<(), WriteError> {
+        writing(self.account().as_mut())?.check_import(item)
+    }
+
+    /// Whether the vault has a folder called `name`.
+    pub(crate) fn has_folder(&self, name: &str) -> bool {
+        writing(self.account().as_mut()).is_ok_and(|writer| writer.has_folder(name))
     }
 
     /// One secret of item `item_id`, as [`VaultAccount::reveal`]; an empty value counts
@@ -4723,6 +4757,7 @@ pub(crate) mod tests {
     enum FakeWriteRequest {
         Save { id: Option<String>, item: EditableItem },
         SaveSshKey { item: SshKeyItem },
+        Import { items: Vec<transfer::ImportedItem> },
         Trash { id: String },
         Restore { id: String },
     }
@@ -5629,7 +5664,125 @@ pub(crate) mod tests {
         }
     }
 
+    impl FakeVaultAccount {
+        /// The network half of a write of `request`.
+        fn send_write(
+            &self,
+            request: FakeWriteRequest,
+            earlier_password: Option<(String, String)>,
+        ) -> WriteSend {
+            let generation = self.generation;
+            let server = Arc::clone(&self.server);
+            server.started.fetch_add(1, Ordering::Relaxed);
+            Box::new(move || {
+                let _on_the_network = server.network.lock().unwrap();
+                if let Some(failure) = server.write_failure.lock().unwrap().clone() {
+                    return SentWrite::new(FakeSentWrite {
+                        request,
+                        written: Err(failure),
+                        fetched: None,
+                    });
+                }
+                if let Some((id, earlier)) = earlier_password {
+                    server.earlier_passwords.lock().unwrap().entry(id).or_default().push(earlier);
+                }
+                let mut writes = server.writes.lock().unwrap();
+                let item_id = match &request {
+                    FakeWriteRequest::Save { id: Some(id), .. } => {
+                        writes.push(format!("update {id}"));
+                        id.clone()
+                    }
+                    FakeWriteRequest::Save { id: None, item } => {
+                        let (name, kind) = match item {
+                            EditableItem::Login(item) => (&item.name, "login"),
+                            EditableItem::Note(item) | EditableItem::SshKey(item) => {
+                                (&item.name, "note")
+                            }
+                            EditableItem::Card(item) => (&item.name, "card"),
+                            EditableItem::Identity(item) => (&item.name, "identity"),
+                        };
+                        writes.push(format!("create {name}"));
+                        format!("new-{kind}-{}", writes.len())
+                    }
+                    FakeWriteRequest::SaveSshKey { item } => {
+                        writes.push(format!("create ssh key {}", item.name));
+                        format!("new-ssh-key-{}", writes.len())
+                    }
+                    FakeWriteRequest::Trash { id } => {
+                        writes.push(format!("trash {id}"));
+                        id.clone()
+                    }
+                    FakeWriteRequest::Restore { id } => {
+                        writes.push(format!("restore {id}"));
+                        id.clone()
+                    }
+                    FakeWriteRequest::Import { items } => {
+                        let names: Vec<&str> =
+                            items.iter().map(|item| item.content.name()).collect();
+                        writes.push(format!("import {}", names.join(", ")));
+                        String::new()
+                    }
+                };
+                drop(writes);
+                let mut request = request;
+                if let Some(alter) = *server.alters_new_items.lock().unwrap()
+                    && let FakeWriteRequest::Save { id: None, item } = &mut request
+                {
+                    alter(item);
+                }
+                match &request {
+                    FakeWriteRequest::Save { item, .. } => {
+                        server.written_items.lock().unwrap().insert(item_id.clone(), item.clone());
+                    }
+                    FakeWriteRequest::SaveSshKey { item } => {
+                        server
+                            .written_ssh_keys
+                            .lock()
+                            .unwrap()
+                            .insert(item_id.clone(), item.clone());
+                    }
+                    FakeWriteRequest::Trash { .. }
+                    | FakeWriteRequest::Restore { .. }
+                    | FakeWriteRequest::Import { .. } => {}
+                }
+                server.fetches.fetch_add(1, Ordering::Relaxed);
+                let outcome = match server.failure.lock().unwrap().clone() {
+                    Some(failure) => Err(failure),
+                    None => Ok(server.items.lock().unwrap().clone()),
+                };
+                SentWrite::new(FakeSentWrite {
+                    request,
+                    written: Ok(item_id),
+                    fetched: Some(FakeFetched { generation, outcome, kdf_changed: false }),
+                })
+            })
+        }
+    }
+
     impl VaultWriting for FakeVaultAccount {
+        fn check_import(&self, item: &transfer::ImportedItem) -> Result<(), WriteError> {
+            if item.content.name() == "Unwanted" {
+                return Err(WriteError::Refused("(fake): an item it does not take".to_owned()));
+            }
+            Ok(())
+        }
+
+        fn has_folder(&self, name: &str) -> bool {
+            self.folder(name).is_ok()
+        }
+
+        fn start_import(
+            &mut self,
+            items: &[transfer::ImportedItem],
+        ) -> Result<WriteSend, WriteError> {
+            if !self.unlocked {
+                return Err(WriteError::NotUnlocked(
+                    "(vault import): expected the account unlocked | received: locked".into(),
+                ));
+            }
+            Ok(self.send_write(FakeWriteRequest::Import { items: items.to_vec() }, None))
+        }
+
         fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
             // Bitwarden lets folders share a name; the real account refuses such a name, and
             // so does this fake, whichever way the folders were given.
@@ -5788,6 +5941,9 @@ pub(crate) mod tests {
                          received: {id}"
                     )));
                 }
+                VaultWrite::Import { .. } => {
+                    return Err(WriteError::Refused("(fake): an import as one write".to_owned()));
+                }
             };
             let earlier_password = match write {
                 VaultWrite::UpdateLoginWithEarlierPassword { id, earlier_password, .. } => {
@@ -5795,83 +5951,7 @@ pub(crate) mod tests {
                 }
                 _ => None,
             };
-            let generation = self.generation;
-            let server = Arc::clone(&self.server);
-            server.started.fetch_add(1, Ordering::Relaxed);
-            Ok(Box::new(move || {
-                let _on_the_network = server.network.lock().unwrap();
-                if let Some(failure) = server.write_failure.lock().unwrap().clone() {
-                    return SentWrite::new(FakeSentWrite {
-                        request,
-                        written: Err(failure),
-                        fetched: None,
-                    });
-                }
-                if let Some((id, earlier)) = earlier_password {
-                    server.earlier_passwords.lock().unwrap().entry(id).or_default().push(earlier);
-                }
-                let mut writes = server.writes.lock().unwrap();
-                let item_id = match &request {
-                    FakeWriteRequest::Save { id: Some(id), .. } => {
-                        writes.push(format!("update {id}"));
-                        id.clone()
-                    }
-                    FakeWriteRequest::Save { id: None, item } => {
-                        let (name, kind) = match item {
-                            EditableItem::Login(item) => (&item.name, "login"),
-                            EditableItem::Note(item) | EditableItem::SshKey(item) => {
-                                (&item.name, "note")
-                            }
-                            EditableItem::Card(item) => (&item.name, "card"),
-                            EditableItem::Identity(item) => (&item.name, "identity"),
-                        };
-                        writes.push(format!("create {name}"));
-                        format!("new-{kind}-{}", writes.len())
-                    }
-                    FakeWriteRequest::SaveSshKey { item } => {
-                        writes.push(format!("create ssh key {}", item.name));
-                        format!("new-ssh-key-{}", writes.len())
-                    }
-                    FakeWriteRequest::Trash { id } => {
-                        writes.push(format!("trash {id}"));
-                        id.clone()
-                    }
-                    FakeWriteRequest::Restore { id } => {
-                        writes.push(format!("restore {id}"));
-                        id.clone()
-                    }
-                };
-                drop(writes);
-                let mut request = request;
-                if let Some(alter) = *server.alters_new_items.lock().unwrap()
-                    && let FakeWriteRequest::Save { id: None, item } = &mut request
-                {
-                    alter(item);
-                }
-                match &request {
-                    FakeWriteRequest::Save { item, .. } => {
-                        server.written_items.lock().unwrap().insert(item_id.clone(), item.clone());
-                    }
-                    FakeWriteRequest::SaveSshKey { item } => {
-                        server
-                            .written_ssh_keys
-                            .lock()
-                            .unwrap()
-                            .insert(item_id.clone(), item.clone());
-                    }
-                    FakeWriteRequest::Trash { .. } | FakeWriteRequest::Restore { .. } => {}
-                }
-                server.fetches.fetch_add(1, Ordering::Relaxed);
-                let outcome = match server.failure.lock().unwrap().clone() {
-                    Some(failure) => Err(failure),
-                    None => Ok(server.items.lock().unwrap().clone()),
-                };
-                SentWrite::new(FakeSentWrite {
-                    request,
-                    written: Ok(item_id),
-                    fetched: Some(FakeFetched { generation, outcome, kdf_changed: false }),
-                })
-            }))
+            Ok(self.send_write(request, earlier_password))
         }
 
         fn finish_write(&mut self, sent: SentWrite) -> Result<WriteDone, WriteError> {
@@ -5924,6 +6004,14 @@ pub(crate) mod tests {
                                 folder_id: None,
                             }),
                         });
+                    }
+                    FakeWriteRequest::Import { items } => {
+                        for (index, imported) in items.iter().enumerate() {
+                            if let transfer::ItemContent::Item(item) = &imported.content {
+                                let id = format!("imported-{}-{index}", self.other_items.len());
+                                self.other_items.push(fake_item(&id, item));
+                            }
+                        }
                     }
                     FakeWriteRequest::Trash { id } => {
                         for other in self.other_items.iter_mut().filter(|other| other.item.id == id)

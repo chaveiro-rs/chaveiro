@@ -58,6 +58,22 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
         TerminalDetail::KeyDerivation { key_derivation } => {
             tr!("Key derivation: {key_derivation}", key_derivation = key_derivation)
         }
+        TerminalDetail::ImportFile { file } => tr!("File: {file}", file = file),
+        TerminalDetail::ImportCreates { counts } => {
+            let mut parts = crate::render::import_count_lines(counts);
+            if counts.new_folders > 0 {
+                parts.push(tr!("new folders: {count}", count = counts.new_folders));
+            }
+            if counts.duplicates > 0 {
+                parts.push(tr!("left out as already there: {count}", count = counts.duplicates));
+            }
+            tr!("Creates: {parts}.", parts = parts.join(", "))
+        }
+        TerminalDetail::ImportLeftOut { left } => tr!(
+            "Not carried: {what} ({count}).",
+            what = crate::render::import_loss_words(left.what),
+            count = left.count
+        ),
         TerminalDetail::MasterPasswordStays => tr!("The master password stays.").to_owned(),
         TerminalDetail::NoKeyFileNeeded => tr!("The database will need no key file.").to_owned(),
         TerminalDetail::ApprovalTrusts => tr!(
@@ -387,6 +403,26 @@ mod tests {
             (
                 TerminalDetail::KeyDerivation { key_derivation: own("Argon2id") },
                 "Derivação de chave: Argon2id",
+            ),
+            (TerminalDetail::ImportFile { file: own("/e.json") }, "Arquivo: /e.json"),
+            (
+                TerminalDetail::ImportCreates {
+                    counts: chaveiro_proto::ImportCounts {
+                        logins: 2,
+                        duplicates: 1,
+                        ..chaveiro_proto::ImportCounts::default()
+                    },
+                },
+                "Cria: logins: 2, deixados de fora por já existir: 1.",
+            ),
+            (
+                TerminalDetail::ImportLeftOut {
+                    left: chaveiro_proto::ImportLeft {
+                        what: chaveiro_proto::ImportLoss::Passkeys,
+                        count: 3,
+                    },
+                },
+                "Não levado: passkeys (3).",
             ),
             (TerminalDetail::MasterPasswordStays, "A senha mestra continua a mesma."),
             (

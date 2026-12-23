@@ -11,10 +11,11 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
     Account, AccountError, AccountStatus, AccountWarning, ApiKeyLogin, DerivedPasswordCheck,
-    DerivedUnlock, EnabledQuickUnlock, FetchedSync, FetchedWrite, KdfChange, LoginMethod,
-    QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget, QuickUnlockKeyProvider,
+    DerivedUnlock, EnabledQuickUnlock, FetchedSync, FetchedWrite, ImportCipher, KdfChange,
+    LoginMethod, QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget, QuickUnlockKeyProvider,
     QuickUnlockLimits, QuickUnlockStatus, Report, SystemClock, SystemRng, TokenStore,
-    TokenStoreError, VaultWrite, check_editable, check_restorable, check_trashable, system_rng,
+    TokenStoreError, VaultWrite, check_editable, check_new_item, check_restorable, check_trashable,
+    system_rng,
 };
 use chaveiro_vault::api::{
     ApiError, ApiKey, SecondFactor, ServerUrl, TwoFactorProvider, UreqTransport,
@@ -26,6 +27,7 @@ use chaveiro_vault::model::{
 };
 use zeroize::Zeroizing;
 
+use super::transfer::ImportedItem;
 use super::{
     ApiKeyUnlock, ChosenFolder, CodeRequest, DerivedPassword, EditableItem, FetchedLogin,
     FetchedVault, ItemExtras, KeyDerive, LoginCode, LoginError, LoginStep, PasswordDerive,
@@ -785,6 +787,31 @@ impl VaultWriting for ClientAccount {
             )
         })?;
         folder_named(name, vault.folders())
+    }
+
+    fn check_import(&self, item: &ImportedItem) -> Result<(), WriteError> {
+        let vault = self.account.vault().ok_or_else(|| {
+            WriteError::NotUnlocked(
+                "(vault import): expected an unlocked vault | received: locked".to_owned(),
+            )
+        })?;
+        check_new_item(vault, item.content.create()).map_err(|error| write_error(&error))
+    }
+
+    fn has_folder(&self, name: &str) -> bool {
+        self.account.vault().is_some_and(|vault| vault.folders().iter().any(|f| f.name == name))
+    }
+
+    fn start_import(&mut self, items: &[ImportedItem]) -> Result<WriteSend, WriteError> {
+        let ciphers: Vec<ImportCipher<'_>> = items
+            .iter()
+            .map(|item| ImportCipher {
+                write: item.content.create(),
+                folder: item.folder.as_deref(),
+                reprompt: item.reprompt,
+            })
+            .collect();
+        self.start_write(VaultWrite::Import { items: &ciphers })
     }
 
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
