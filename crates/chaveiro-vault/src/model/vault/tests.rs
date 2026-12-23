@@ -1146,3 +1146,37 @@ fn items_as_a_current_server_sends_them_hold_nothing_unmodelled() {
         "(login with a passwordRevisionDate): expected the date noted"
     );
 }
+
+#[test]
+fn the_password_history_counts_from_the_oldest_and_opens_one_entry_at_a_time() {
+    let mut fixture = Fixture::new(false);
+    let mut login = fixture.field_item(
+        "login",
+        1,
+        json!({"name": "GitHub", "login": {"username": "alice"}}),
+        false,
+    );
+    let key = fixture.user_key.duplicate();
+    // Stored newest first, as servers and clients keep it.
+    let newer = fixture.encrypt_strings(&json!("second password"), &key);
+    let older = fixture.encrypt_strings(&json!("first password"), &key);
+    login["passwordHistory"] = json!([
+        {"password": newer, "lastUsedDate": "2026-05-01T00:00:00.000Z"},
+        {"password": older},
+    ]);
+    let vault = fixture.vault(vec![login]);
+
+    assert_eq!(
+        vault.password_history_dates("login").unwrap(),
+        [None, Some("2026-05-01T00:00:00.000Z".to_owned())]
+    );
+    assert_eq!(*vault.previous_password("login", 1).unwrap(), "first password");
+    assert_eq!(*vault.previous_password("login", 2).unwrap(), "second password");
+    for number in [0, 3] {
+        let error = vault.previous_password("login", number).unwrap_err().to_string();
+        assert!(
+            error.contains("numbered 1 to 2") && error.contains(&format!("received: {number}")),
+            "(entry {number}): received: {error}"
+        );
+    }
+}

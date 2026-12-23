@@ -932,6 +932,7 @@ impl AppModel {
             | Job::FetchTrash
             | Job::FetchFolders
             | Job::FetchHistory { .. }
+            | Job::CopyHistoryPassword { .. }
             | Job::FetchMergePreview { .. } => Vec::new(),
             // Switching vaults waits for these, so they end here only if the vault went
             // away meanwhile: the notice they leave is still the user's to read.
@@ -1150,6 +1151,7 @@ impl AppModel {
                 self.merge_preview_arrived(&item_id, &to, &into, outcome);
                 Vec::new()
             }
+            Job::CopyHistoryPassword { .. } => self.history_password_arrived(outcome, now),
             Job::WriteHistory { write, item_id, number } => {
                 self.history_write_finished(write, &item_id, number, outcome, now)
             }
@@ -2663,11 +2665,11 @@ impl AppModel {
     // The history of a KeePass entry.
 
     /// Whether the history panel may be on: an unlocked database whose agent lists history,
-    /// shown on its own items rather than the trash. Names of fields and times only: no
-    /// old value passes through the panel.
+    /// or an unlocked server vault whose agent releases an earlier password too, shown on
+    /// its own items rather than the trash. The list holds names of fields and times only.
     fn history_listed(&self) -> bool {
         self.unlocked()
-            && self.offers().is_database()
+            && (self.offers().is_database() || self.capable("vault-history-password") == Some(true))
             && self.trash.is_none()
             && self.capable("vault-history") == Some(true)
     }
@@ -2677,10 +2679,13 @@ impl AppModel {
     fn history_gates(&self) -> HistoryGates {
         HistoryGates {
             can_open: self.history_listed() && self.selected_item().is_some(),
+            server: !self.offers().is_database(),
             restore_offered: self.history_listed()
+                && self.offers().is_database()
                 && self.offers().write()
                 && self.capable("vault-history-restore") == Some(true),
             can_restore: self.history_listed()
+                && self.offers().is_database()
                 && self.offers().write()
                 && self.capable("vault-history-restore") == Some(true)
                 && self.write_block(None, false).is_none()
@@ -2717,6 +2722,41 @@ impl AppModel {
     /// Selects the version at `index` of the panel's list.
     pub fn select_history_version(&mut self, index: usize) {
         self.history_panel.select(index);
+    }
+
+    /// Puts the selected earlier password of a server item on the clipboard, once the
+    /// daemon asked what it asks for a password.
+    pub fn copy_history_password(&mut self) -> Vec<Effect> {
+        let gates = self.history_gates();
+        if !gates.can_open || !gates.server {
+            return Vec::new();
+        }
+        let Some((item_id, number)) = self.history_panel.start_copy() else { return Vec::new() };
+        self.vault_notice = None;
+        vec![Effect::Run(Job::CopyHistoryPassword { item_id, number })]
+    }
+
+    /// The answer to [`Self::copy_history_password`].
+    fn history_password_arrived(
+        &mut self,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
+        self.history_panel.copy_ended();
+        match outcome {
+            Ok(Response::VaultField(value)) => {
+                self.held_secret = true;
+                self.copy_text(value.value.expose(), tr!("earlier password"), true, now);
+            }
+            Ok(_) => self.vault_notice = Some(answered_otherwise_notice()),
+            Err(error) => {
+                self.vault_notice = Some(Notice::lasting(
+                    Tone::Caution,
+                    words::refusal_words(tr!("copy the earlier password"), &error),
+                ));
+            }
+        }
+        vec![Effect::PollNow]
     }
 
     /// Brings the selected version back. The daemon's dialog names the fields that change

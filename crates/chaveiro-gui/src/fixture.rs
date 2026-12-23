@@ -183,13 +183,14 @@ const ITEM_TYPE_REQUESTS: [&str; 8] = [
 
 /// The requests an agent older than the folders, the history and the emptied recycle bin of
 /// a KeePass database does not know.
-const DATABASE_REQUESTS: [&str; 11] = [
+const DATABASE_REQUESTS: [&str; 12] = [
     "vault-folders",
     "vault-folder-rename",
     "vault-folder-move",
     "vault-folder-remove",
     "vault-folder-restore",
     "vault-history",
+    "vault-history-password",
     "vault-history-restore",
     "vault-history-remove",
     "vault-trash-empty",
@@ -3106,6 +3107,7 @@ impl FixtureDaemon {
             | Request::VaultFolderRemove { .. }
             | Request::VaultFolderRestore { .. }
             | Request::VaultHistory { .. }
+            | Request::VaultHistoryPassword { .. }
             | Request::VaultHistoryRestore { .. }
             | Request::VaultTrashEmpty
                 if self.scenario.without_events || self.scenario.without_item_types =>
@@ -3127,6 +3129,9 @@ impl FixtureDaemon {
                 self.write_folder(&folders::FolderChange::Restore { folder }, withdrawal)
             }
             Request::VaultHistory { item, .. } => self.list_history(item),
+            Request::VaultHistoryPassword { item, number, .. } => {
+                self.history_password(item, *number)
+            }
             Request::VaultHistoryRestore { item, number } => {
                 self.restore_history(item, *number, withdrawal)
             }

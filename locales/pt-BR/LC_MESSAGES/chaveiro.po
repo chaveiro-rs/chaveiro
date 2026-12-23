@@ -125,6 +125,9 @@ msgstr "Exclui de vez tudo o que há na lixeira de um banco de dados KeePass; o\
 msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffers in; never their values"
 msgstr "Lista as versões anteriores de uma entrada KeePass, com os campos em que\ncada uma difere; nunca os valores"
 
+msgid "Release a password an item of a server vault had before, as vault get\nreleases one; takes --copy and --show"
+msgstr "Libera uma senha que um item de um cofre de servidor já teve, como o vault\nget libera uma; aceita --copy e --show"
+
 msgid "Bring an earlier version back; the item as it is now goes into its\nhistory, and the agent asks first"
 msgstr "Traz de volta uma versão anterior; o item como está agora vai para o\nhistórico, e o agente pergunta antes"
 

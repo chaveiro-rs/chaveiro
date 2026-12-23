@@ -329,6 +329,9 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         Request::VaultHistory { item, prompt } => {
             answer(history::list(state, caller, item, *prompt), Response::VaultHistory)
         }
+        Request::VaultHistoryPassword { item, number, prompt } => {
+            answer(items::get_previous(state, caller, item, *number, *prompt), Response::VaultField)
+        }
         Request::VaultHistoryRestore { item, number } => {
             history_written(history::restore(state, caller, item, *number))
         }
@@ -2858,6 +2861,50 @@ mod tests {
                 &[(SecretField::Password, "5ecret"), (SecretField::Totp, "JBSWY3DPEHPK3PXP")],
             )
             .already_unlocked()
+    }
+
+    #[test]
+    fn a_server_items_password_history_is_listed_and_released_behind_the_gate() {
+        let sandbox = Sandbox::new("control-server-history", &vault_config());
+        let account = account_with_a_protected_item()
+            .with_password_history("item-5", &["0ld-one", "0ld-two"]);
+        // A click would be given; the protected item wants the password.
+        let _daemon = start_with_vault(&sandbox, "master-password=deny;confirm=allow", account);
+        let mut control = sandbox.control();
+
+        let listing = Request::VaultHistory { item: "item-5".into(), prompt: false };
+        let Ok(Response::VaultHistory(history)) = control.call(&listing) else {
+            panic!("(vault-history of a server item): expected the entries");
+        };
+        let numbers: Vec<u32> = history.versions.iter().map(|version| version.number).collect();
+        assert_eq!(numbers, [1, 2]);
+        assert_eq!(history.versions[0].differs, [chaveiro_proto::VaultHistoryField::Password]);
+
+        let release =
+            |number| Request::VaultHistoryPassword { item: "item-5".into(), number, prompt: true };
+        let error = refusal(control.call(&release(2)));
+        assert_eq!(error.code, ErrorCode::NotApproved, "received: {error}");
+        let error = refusal(control.call(&release(3)));
+        assert_eq!(error.reason.as_deref(), Some("unknown-version"), "received: {error}");
+        assert!(error.message.contains("from 1 to 2"), "received: {error}");
+        let line = last_audit_line(&sandbox);
+        assert!(line.contains(r#""purpose":"previous password 3""#), "received: {line}");
+    }
+
+    #[test]
+    fn an_approved_release_of_an_earlier_password_gives_that_entry() {
+        let sandbox = Sandbox::new("control-server-history-release", &vault_config());
+        let account =
+            account_with_items().with_password_history("item-2", &["0ld-one"]).already_unlocked();
+        let _daemon = start_with_vault(&sandbox, &script_confirming_with("approve"), account);
+        let mut control = sandbox.control();
+
+        let release =
+            Request::VaultHistoryPassword { item: "item-2".into(), number: 1, prompt: true };
+        let released = field_of(control.call(&release));
+
+        assert_eq!(released.value.expose(), "0ld-one");
+        assert_eq!(released.field, "previous password 1");
     }
 
     #[test]

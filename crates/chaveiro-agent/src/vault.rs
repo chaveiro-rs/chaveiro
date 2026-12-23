@@ -494,6 +494,14 @@ impl fmt::Debug for DerivedPassword {
 /// password. Runs without the account.
 pub type KeyDerive = Box<dyn FnOnce(&str) -> Result<Zeroizing<[u8; 32]>, VaultError> + Send>;
 
+/// The answer of a source that keeps no password history for [`VaultAccount`] to read.
+fn no_password_history(item_id: &str) -> VaultError {
+    VaultError::Unavailable(format!(
+        "(password history of item {item_id}): expected an account on a server | received: a \
+         source that keeps none"
+    ))
+}
+
 /// A half of a password derivation handed to another account than the one that started it.
 /// The service pairs them, so this does not happen; it is refused rather than guessed at.
 fn foreign_derivation() -> VaultError {
@@ -1483,6 +1491,19 @@ pub trait VaultAccount: Send {
         field: SecretField,
         unix_seconds: u64,
     ) -> Result<Option<RevealedSecret>, VaultError>;
+
+    /// The dates of item `item_id`'s password history, oldest first, for an account on a
+    /// server. A KeePass database keeps whole versions, which
+    /// [`VaultDatabaseWriting::history`] lists. Needs an unlocked vault.
+    fn password_history(&self, item_id: &str) -> Result<Vec<Option<String>>, VaultError> {
+        Err(no_password_history(item_id))
+    }
+
+    /// Entry `number` of that history, 1 for the oldest.
+    fn previous_password(&self, item_id: &str, number: u32) -> Result<RevealedSecret, VaultError> {
+        let _ = number;
+        Err(no_password_history(item_id))
+    }
 
     /// The login to a server, for a source that has an account on one. None is the
     /// default: a source that is a file has nobody to log in to.
@@ -3456,6 +3477,31 @@ impl VaultService {
         Ok(revealed)
     }
 
+    /// The dates of the password history of item `item_id`, as
+    /// [`VaultAccount::password_history`].
+    pub(crate) fn password_history(
+        &self,
+        item_id: &str,
+    ) -> Result<Vec<Option<String>>, VaultError> {
+        let dates = self.account().password_history(item_id);
+        let dates = self.sealer_checked(dates)?;
+        self.mark_used();
+        Ok(dates)
+    }
+
+    /// One entry of that history, as [`VaultAccount::previous_password`].
+    pub(crate) fn previous_password(
+        &self,
+        item_id: &str,
+        number: u32,
+    ) -> Result<RevealedSecret, VaultError> {
+        // Bound first: the account is released before a failure is looked into.
+        let revealed = self.account().previous_password(item_id, number);
+        let revealed = self.sealer_checked(revealed)?;
+        self.mark_used();
+        Ok(revealed)
+    }
+
     /// The policy the SSH key item `item_id` carries. `None` while the vault is locked,
     /// and for an item that is gone.
     fn carried_policy(&self, item_id: &str) -> Option<KeyPolicy> {
@@ -4216,6 +4262,8 @@ pub(crate) mod tests {
         items: Vec<FakeItem>,
         /// Items of other kinds than SSH keys, with their secrets.
         other_items: Vec<FakeSecretItem>,
+        /// The earlier passwords of items, by id, oldest first.
+        password_histories: std::collections::HashMap<String, Vec<String>>,
         /// The code the server wants after the password, if any.
         second_step: Option<CodeRequest>,
         /// The server offers other key derivation settings than the device knows.
@@ -4836,6 +4884,7 @@ pub(crate) mod tests {
                 items: Vec::new(),
                 other_items: Vec::new(),
                 second_step: None,
+                password_histories: std::collections::HashMap::new(),
                 kdf_changed: false,
                 weak_kdf: None,
                 emails_sent: Arc::new(AtomicU32::new(0)),
@@ -5088,6 +5137,13 @@ pub(crate) mod tests {
             self
         }
 
+        /// Gives item `id` these earlier passwords, oldest first.
+        pub(crate) fn with_password_history(mut self, id: &str, entries: &[&str]) -> Self {
+            let entries = entries.iter().map(|entry| (*entry).to_owned()).collect();
+            self.password_histories.insert(id.to_owned(), entries);
+            self
+        }
+
         /// Adds item `id` holding `content`, a secure note, card or identity.
         pub(crate) fn with_content(mut self, id: &str, content: &EditableItem) -> Self {
             self.other_items.push(fake_item(id, content));
@@ -5325,6 +5381,26 @@ pub(crate) mod tests {
                 .iter()
                 .find(|item| item.trashed && item.key.id == item_id)
                 .map(|item| item.key.clone()))
+        }
+
+        fn password_history(&self, item_id: &str) -> Result<Vec<Option<String>>, VaultError> {
+            let entries = self.password_histories.get(item_id).map_or(0, Vec::len);
+            Ok(vec![Some("2026-12-01T10:00:00.000Z".to_owned()); entries])
+        }
+
+        fn previous_password(
+            &self,
+            item_id: &str,
+            number: u32,
+        ) -> Result<RevealedSecret, VaultError> {
+            self.password_histories
+                .get(item_id)
+                .and_then(|entries| entries.get(number.checked_sub(1)? as usize))
+                .map(|entry| RevealedSecret {
+                    value: Zeroizing::new(entry.clone()),
+                    seconds_remaining: None,
+                })
+                .ok_or_else(|| VaultError::Unavailable("(fake history): no entry".into()))
         }
 
         fn reveal(
