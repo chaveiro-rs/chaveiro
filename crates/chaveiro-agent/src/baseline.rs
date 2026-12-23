@@ -154,7 +154,7 @@ impl MacKey {
     }
 
     /// Another handle on the same key, wiped on its own drop.
-    fn duplicate(&self) -> Self {
+    pub(crate) fn duplicate(&self) -> Self {
         Self { id: self.id.clone(), account: self.account.clone(), bytes: self.bytes.clone() }
     }
 
