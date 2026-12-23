@@ -20,6 +20,8 @@ chaveiro-passgen = { workspace = true, optional = true }
 chaveiro-platform = { workspace = true }
 chaveiro-proto = { workspace = true }
 getrandom = { workspace = true, features = ["sys_rng"], optional = true }
+# The system-wide shortcut (`global_shortcut`); on Wayland the window asks the portal itself.
+global-hotkey = { workspace = true }
 rand_core = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

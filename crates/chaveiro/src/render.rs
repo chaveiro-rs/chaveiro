@@ -2227,6 +2227,7 @@ mod tests {
             update_installed: false,
             update_available: None,
             update_install: None,
+            window_shortcut: None,
             vault: None,
             vaults: Vec::new(),
             credential_store: None,

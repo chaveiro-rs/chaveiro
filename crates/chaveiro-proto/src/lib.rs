@@ -1347,6 +1347,10 @@ pub struct DaemonStatus {
     /// otherwise turn the question off. Absent from a daemon older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_install: Option<String>,
+    /// `window.shortcut` as the daemon has it in effect: the system-wide shortcut its
+    /// window takes. `None` when off, and from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_shortcut: Option<String>,
     /// The default vault, else the first the configuration names, when the daemon has
     /// one. Kept beside [`vaults`](Self::vaults) for the clients that read only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1513,12 +1517,15 @@ pub struct SettingsAgent {
 }
 
 /// The settings of `[window]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsWindow {
     /// `tray`.
     pub tray: bool,
     /// `start_in_tray`.
     pub start_in_tray: bool,
+    /// `shortcut`; `None` is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
 }
 
 /// The settings of `[update]`, as in force.
@@ -6723,6 +6730,7 @@ mod tests {
             update_installed: false,
             update_available: None,
             update_install: None,
+            window_shortcut: None,
             vault: Some(sample_vault()),
             vaults: Vec::new(),
             credential_store: Some("Secret Service, collection \"Login\"".into()),

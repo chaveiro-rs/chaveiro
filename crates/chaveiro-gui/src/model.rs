@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chaveiro_core::shortcut::Shortcut;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::web_address::WebAddress;
 use chaveiro_proto::{
@@ -33,6 +34,7 @@ use crate::explanation::worded;
 use crate::fields::{FieldLook, FieldSource, FieldSpec, fields_of, item_type_words};
 use crate::folder_panel::{FolderAction, FolderGates, FolderPanel, FolderWriting};
 use crate::form_shell::{FormOffers, FormShell};
+use crate::global_shortcut::ShortcutError;
 use crate::history_panel::{HistoryGates, HistoryPanel, HistoryWriting};
 use crate::item_editor::{ItemEdit, ItemEditor, ItemKind};
 use crate::key_creator::{KeyCreator, NewKeyEdit};
@@ -169,6 +171,10 @@ pub enum Effect {
     PollNow,
     /// Open an address in the browser.
     OpenAddress(WebAddress),
+    /// Let go of the system-wide shortcut held, and ask for this one.
+    SetShortcut(Option<Shortcut>),
+    /// Put the keyboard in the search field.
+    FocusSearch,
     /// Bring the window to the front: `chaveiro gui` found it open.
     Raise,
     /// Take any copied secret off the clipboard and close: this was the daemon's window,
@@ -495,6 +501,8 @@ pub struct AppModel {
     activity: ActivityLog,
     /// The Settings page: what the agent said, and what the user changed since.
     settings: SettingsPage,
+    /// The system-wide shortcut asked of the system, and the answer once there is one.
+    shortcut: Option<(Shortcut, Option<Result<(), ShortcutError>>)>,
 
     clipboard: Box<dyn SecretClipboard>,
     clipboard_watch: ClipboardWatch,
@@ -563,6 +571,7 @@ impl AppModel {
             select_after_fetch: None,
             activity: ActivityLog::default(),
             settings: SettingsPage::default(),
+            shortcut: None,
             clipboard,
             clipboard_watch: ClipboardWatch::new(),
             toast: None,
@@ -715,6 +724,12 @@ impl AppModel {
 
     /// Takes in what a worker reported.
     pub fn apply(&mut self, event: Event, now: Instant) -> Vec<Effect> {
+        let mut effects = self.take_in(event, now);
+        effects.extend(self.follow_shortcut());
+        effects
+    }
+
+    fn take_in(&mut self, event: Event, now: Instant) -> Vec<Effect> {
         match event {
             Event::Polled { status, keys, items } => {
                 let mut effects = self.polled(status, keys, items, now);
@@ -768,6 +783,16 @@ impl AppModel {
                 self.toast = Some(Notice::passing(Tone::Danger, text, now));
                 Vec::new()
             }
+            Event::ShortcutPressed => self.open_search(),
+            Event::ShortcutHeld { shortcut, outcome } => {
+                if let Some((asked, answer)) = &mut self.shortcut
+                    && *asked == shortcut
+                {
+                    *answer = Some(outcome);
+                }
+                Vec::new()
+            }
+
             Event::WatchEnded => {
                 self.watch = match self.watch {
                     Watch::Open { window: true } => Watch::WindowLost,
@@ -3951,6 +3976,49 @@ impl AppModel {
         effects
     }
 
+    /// What the shortcut does: the window comes forward with the keyboard in the vault's
+    /// search. An open form keeps the window as it is.
+    fn open_search(&mut self) -> Vec<Effect> {
+        if self.form_open() || self.key_creator.is_some() || self.policy_editor.is_some() {
+            return vec![Effect::Raise];
+        }
+        let mut effects = self.select_section(Section::Vault);
+        effects.extend([Effect::Raise, Effect::FocusSearch]);
+        effects
+    }
+
+    /// Asks the system for the shortcut the agent has in effect, in the agent's own window
+    /// alone: any other would take it from that one. One another program holds is asked
+    /// for again, since it may let go.
+    fn follow_shortcut(&mut self) -> Vec<Effect> {
+        let wanted = (self.watch == (Watch::Open { window: true })
+            && self.replacement != Replacement::Asked)
+            .then(|| self.status.as_deref()?.window_shortcut.as_deref()?.parse().ok())
+            .flatten();
+        let asked = self.shortcut.as_ref().map(|(shortcut, _)| *shortcut);
+        let taken = matches!(&self.shortcut, Some((_, Some(Err(ShortcutError::Taken)))));
+        let effects = match wanted {
+            _ if wanted == asked && !taken => Vec::new(),
+            Some(shortcut) => {
+                // A second try keeps the last answer on the Settings page.
+                if wanted != asked {
+                    self.shortcut = Some((shortcut, None));
+                }
+                vec![Effect::SetShortcut(wanted)]
+            }
+            None => {
+                self.shortcut = None;
+                vec![Effect::SetShortcut(None)]
+            }
+        };
+        let problem = match &self.shortcut {
+            Some((shortcut, Some(Err(error)))) => Some(shortcut_problem(*shortcut, error)),
+            _ => None,
+        };
+        self.settings.set_shortcut_problem(problem);
+        effects
+    }
+
     /// The window gained or lost the keyboard. Losing it hides every revealed value.
     pub fn focus_changed(&mut self, focused: bool) -> Vec<Effect> {
         self.focused = focused;
@@ -4025,7 +4093,10 @@ impl AppModel {
             return Vec::new();
         }
         self.replacement = Replacement::Asked;
-        vec![Effect::ReplaceProcess]
+        // The new window asks for the shortcut while this process still runs.
+        let mut effects = self.follow_shortcut();
+        effects.push(Effect::ReplaceProcess);
+        effects
     }
 
     /// A form whose content would go with this process: the login or item form, the new
@@ -5535,6 +5606,18 @@ fn grouped_code(code: &str) -> String {
     }
     let (first, second) = code.split_at(length / 2);
     format!("{first} {second}")
+}
+
+/// Why the window has no `shortcut`, for the Settings page.
+fn shortcut_problem(shortcut: Shortcut, error: &ShortcutError) -> String {
+    let shortcut = shortcut.to_string();
+    match error {
+        ShortcutError::Taken => tr!("Another program holds {shortcut}", shortcut = shortcut),
+        ShortcutError::Unsupported => tr!("This desktop has no system-wide shortcuts").to_owned(),
+        ShortcutError::Failed(message) => {
+            tr!("Could not take {shortcut}: {message}", shortcut = shortcut, message = message)
+        }
+    }
 }
 
 /// The addresses of `item` that may be opened: those of its address field that are web

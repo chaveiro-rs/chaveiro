@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_clipboard::SystemClipboard;
 use chaveiro_core::policy_change::PolicySetting;
+use chaveiro_core::shortcut::Shortcut;
 use chaveiro_gui::activity::ActivityFilter;
 use chaveiro_gui::arguments::{self, Invocation, Scheme, TrayRequest};
 use chaveiro_gui::custom_fields::CustomFieldView;
@@ -28,6 +29,7 @@ use chaveiro_gui::fields::FieldLook;
 #[cfg(feature = "fixtures")]
 use chaveiro_gui::fixture::FixtureDaemon;
 use chaveiro_gui::folder_panel::FolderAction;
+use chaveiro_gui::global_shortcut::{GlobalShortcut, SystemShortcut};
 use chaveiro_gui::item_editor::{ItemEdit, ItemEditorView, ItemKind};
 use chaveiro_gui::key_creator::{KeyCreatorView, NewKeyEdit};
 use chaveiro_gui::login_editor::{LoginEdit, LoginEditorView, SecretSlot};
@@ -166,7 +168,9 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     if start_hidden {
         model.hide_to_tray();
     }
+    let shortcut = Box::new(SystemShortcut::new(Arc::clone(&sink)));
     let (window, shell) = assemble(daemon, sink, model)?;
+    shell.set_shortcut(shortcut);
     shell.layout.replace(layout_file.map(|file| layout::Layout::restore(file, &window)));
     if let Some(scheme) = scheme {
         window.invoke_use_scheme(scheme == Scheme::Dark);
@@ -732,6 +736,9 @@ struct Shell {
     clock: RefCell<ShellClock>,
     /// What opens a login's address: the system, or a test's fake.
     opener: RefCell<Arc<dyn AddressOpener>>,
+    /// What holds the system-wide shortcut: the system's, or a test's fake. `None` until
+    /// the window opens.
+    shortcut: RefCell<Option<Box<dyn GlobalShortcut>>>,
 }
 
 /// A source of the time, from [`Shell::now`].
@@ -781,6 +788,7 @@ impl Shell {
             jobs_in_flight: Cell::new(0),
             clock: RefCell::new(Rc::new(Instant::now)),
             opener: RefCell::new(Arc::new(SystemOpener)),
+            shortcut: RefCell::new(None),
         }
     }
 
@@ -800,6 +808,18 @@ impl Shell {
     #[cfg(test)]
     fn set_opener(&self, opener: Arc<dyn AddressOpener>) {
         self.opener.replace(opener);
+    }
+
+    /// Holds the shortcut with `shortcut` from now on.
+    fn set_shortcut(&self, shortcut: Box<dyn GlobalShortcut>) {
+        self.shortcut.replace(Some(shortcut));
+    }
+
+    /// Asks for `wanted` in place of the shortcut held.
+    fn hold_shortcut(&self, wanted: Option<Shortcut>) {
+        if let Some(shortcut) = self.shortcut.borrow_mut().as_mut() {
+            shortcut.set(wanted);
+        }
     }
 
     /// Writes the window's sizes and panes, if it restored them and they changed.
@@ -1001,6 +1021,14 @@ impl Shell {
                         }
                     });
                 }
+                Effect::SetShortcut(wanted) => self.hold_shortcut(wanted),
+                Effect::FocusSearch => {
+                    if let Some(window) = self.window.upgrade() {
+                        let state = window.global::<ui::UiState>();
+                        state.set_search_requests(state.get_search_requests() + 1);
+                    }
+                }
+
                 // Held while the daemon replaces this window; see `AppModel::raise_now`.
                 Effect::Raise => {
                     if self.model.borrow_mut().raise_now() {
@@ -1085,6 +1113,8 @@ impl Shell {
     /// daemon can raise its window again.
     fn close(&self) {
         self.closing.set(true);
+        // Kept only for the clipboard from here on: nothing to open.
+        self.hold_shortcut(None);
         self.poller.replace(None);
         self.refresh();
     }

@@ -1169,7 +1169,7 @@ impl FixtureDaemon {
                 allow_screen_capture: false,
                 prompter: None,
             },
-            window: SettingsWindow { tray: true, start_in_tray: false },
+            window: SettingsWindow { tray: true, start_in_tray: false, shortcut: None },
             update: Some(SettingsUpdate {
                 check: true,
                 channel: None,
@@ -3236,6 +3236,17 @@ fn apply_setting(settings: &mut ConfigSettings, edit: &SettingEdit) -> Option<(S
         }
         ("window", "tray") => swap_flag(&mut settings.window.tray, true),
         ("window", "start_in_tray") => swap_flag(&mut settings.window.start_in_tray, false),
+        ("window", "shortcut") => {
+            let new = match &edit.value {
+                Some(SettingValue::Text(text)) => Some(text.clone()),
+                None => None,
+                _ => return None,
+            };
+            let words =
+                |shortcut: &Option<String>| shortcut.clone().unwrap_or_else(|| "off".into());
+            let was = std::mem::replace(&mut settings.window.shortcut, new);
+            Some((words(&was), words(&settings.window.shortcut)))
+        }
         ("update", key) => {
             let update = settings.update.as_mut()?;
             match key {

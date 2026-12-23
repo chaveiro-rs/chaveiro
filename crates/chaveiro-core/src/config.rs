@@ -24,6 +24,7 @@ use crate::policy::{
 };
 use crate::policy_change::PolicySetting;
 use crate::server_url_shape::{ServerUrlFault, split_server_url};
+use crate::shortcut::Shortcut;
 
 /// A validated configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -111,11 +112,13 @@ pub struct WindowConfig {
     pub tray: bool,
     /// The agent starts its window when it starts, hidden in the tray. Needs `tray`.
     pub start_in_tray: bool,
+    /// The system-wide shortcut that opens the window on its search field; `None` is off.
+    pub shortcut: Option<Shortcut>,
 }
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self { tray: true, start_in_tray: false }
+        Self { tray: true, start_in_tray: false, shortcut: None }
     }
 }
 
@@ -617,6 +620,7 @@ struct RawAgent {
 struct RawWindow {
     tray: Option<bool>,
     start_in_tray: Option<bool>,
+    shortcut: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -782,6 +786,7 @@ fn validate_window(raw: RawWindow, problems: &mut Problems) -> WindowConfig {
     let window = WindowConfig {
         tray: raw.tray.unwrap_or(defaults.tray),
         start_in_tray: raw.start_in_tray.unwrap_or(defaults.start_in_tray),
+        shortcut: problems.parse("window.shortcut", raw.shortcut.as_deref(), str::parse),
     };
     // A window started hidden with no tray icon would have no way back but `chaveiro gui`.
     if window.start_in_tray && !window.tray {
@@ -3074,14 +3079,20 @@ prompt = "tty"
         let defaults: Config = "".parse().unwrap();
         assert_eq!(
             defaults.window,
-            WindowConfig { tray: true, start_in_tray: false },
+            WindowConfig { tray: true, start_in_tray: false, shortcut: None },
             "(no [window]): expected the tray on and no start with the agent"
         );
 
         let configured: Config = "[window]\nstart_in_tray = true\n".parse().unwrap();
-        assert_eq!(configured.window, WindowConfig { tray: true, start_in_tray: true });
+        assert_eq!(
+            configured.window,
+            WindowConfig { tray: true, start_in_tray: true, shortcut: None }
+        );
         let without_tray: Config = "[window]\ntray = false\n".parse().unwrap();
-        assert_eq!(without_tray.window, WindowConfig { tray: false, start_in_tray: false });
+        assert_eq!(
+            without_tray.window,
+            WindowConfig { tray: false, start_in_tray: false, shortcut: None }
+        );
 
         let contradiction =
             "[window]\ntray = false\nstart_in_tray = true\n".parse::<Config>().unwrap_err();

@@ -949,3 +949,22 @@ fn moving_updates_to_when_locked_asks_and_a_denial_writes_nothing() {
     assert_eq!(config_text(&sandbox), original);
     stop(daemon);
 }
+
+#[test]
+fn a_shortcut_is_set_without_a_dialog_and_reported_to_the_window() {
+    let sandbox = Sandbox::new("settings-shortcut", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[]);
+    let daemon = start(&sandbox, &dialog);
+
+    let (settings, _) = applied(set(&daemon, vec![text("window.shortcut", "ctrl+alt+k")]));
+    assert_eq!(settings.window.shortcut.as_deref(), Some("Ctrl+Alt+K"));
+    let Response::Status(status) = call(&daemon, &Request::Status) else {
+        panic!("(status): expected it");
+    };
+    assert_eq!(status.window_shortcut.as_deref(), Some("Ctrl+Alt+K"));
+    assert!(dialog.shown().is_empty(), "(shortcut): expected no dialog");
+
+    let refused = set(&daemon, vec![text("window.shortcut", "K")]);
+    let Response::Error(error) = refused else { panic!("(\"K\"): received: {refused:?}") };
+    assert!(error.message.contains("expected Ctrl"), "(\"K\"): received: {}", error.message);
+}

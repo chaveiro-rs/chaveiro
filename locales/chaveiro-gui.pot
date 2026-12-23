@@ -591,6 +591,14 @@ msgctxt "changed field"
 msgid "custom field order"
 msgstr ""
 
+#: crates/chaveiro-gui/src/global_shortcut/portal.rs
+msgid "Open chaveiro on its search field"
+msgstr ""
+
+#: crates/chaveiro-gui/src/global_shortcut/portal.rs
+msgid "the desktop did not bind it"
+msgstr ""
+
 #: crates/chaveiro-gui/src/history_panel.rs
 msgid "{item} has no earlier versions."
 msgstr ""
@@ -1903,6 +1911,18 @@ msgid "Checking again every few seconds"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Another program holds {shortcut}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "This desktop has no system-wide shortcuts"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Could not take {shortcut}: {message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "Not loaded"
 msgstr ""
 
@@ -2199,6 +2219,14 @@ msgid "The agent starts its window hidden in the tray. Read when the agent start
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
+msgid "Global shortcut"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Opens the window on its search while the window runs, the tray included. Such as Ctrl+Alt+K; empty is off."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
 msgid "Start at login"
 msgstr ""
 
@@ -2212,6 +2240,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
 msgid "Change it in the configuration file: a program that answers the agent's questions is approved on its own."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "The shortcut"
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
