@@ -2577,7 +2577,15 @@ What it does not cover:
   follows the official clients and is not encryption: the server sends the sealed values to
   every member, so someone who reads chaveiro's memory or writes their own client can still
   open them. One-time codes are still given, never their seed. Such an item cannot be edited
-  or moved, as no organization item can.
+  or moved. It can go to the trash when the server says this member may delete it, as in the
+  official clients.
+- An item of an **organization** is edited or trashed only when the data the server sent with
+  it says so: `edit` and `viewPassword` for an edit, so a member who may not see a password
+  cannot replace or erase it, and `permissions.delete` for the trash. A permission that was
+  not sent counts as not given. The dialog names the organization and says the change reaches
+  its other members. The edit is encrypted with the item's own key, or the organization's,
+  and the item stays in its collections. Creating an item in a collection, restoring one from
+  the trash and moving one out are not done here. The server enforces its own rules as well.
 - An **attachment** is released behind the gate of a password, re-prompt included, asked for
   each time (no approval of it is remembered), and only
   to `vault attachment get`, which writes it to the file you name with `--output`. Its name
@@ -2631,7 +2639,7 @@ What it does not cover:
   with `master` or in a terminal. The window gets no exemption. A locked vault, an
   unknown or ambiguous item, an item of another kind than the write is for (or, for the
   trash and the restore, an SSH key item is also taken), an item outside the trash for a
-  restore, an item the agent would not write (an organization's, one stored as a sealed
+  restore, an item the agent would not write (an organization's beyond the rule above, one stored as a sealed
   blob, any item of an account at security version 2 or more), content that does not
   read back as stored, or an edit that changes nothing is refused before any dialog. An edit keeps
   what it does not change as it was stored, the kind of a custom field included; a field

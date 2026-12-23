@@ -55,7 +55,7 @@ pub(crate) fn random_hex(bytes: usize) -> String {
 
 /// One RSA key pair for every account the tests register: (PKCS#8 DER, SPKI base64).
 /// Generating it once keeps the tests fast; sharing it between test accounts is harmless.
-fn rsa_key() -> &'static (Vec<u8>, String) {
+pub(crate) fn rsa_key() -> &'static (Vec<u8>, String) {
     static KEY: OnceLock<(Vec<u8>, String)> = OnceLock::new();
     KEY.get_or_init(|| {
         let key = rsa::PrivateKey::new(&mut system_rng(), 2048).unwrap();

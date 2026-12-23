@@ -4143,6 +4143,14 @@ pub enum TerminalSubject {
         /// The item's name.
         item: String,
     },
+    /// An organization's item as a whole, for a write. A client older than it reads
+    /// [`TerminalSubject::Other`].
+    OrganizationItem {
+        /// The item's name.
+        item: String,
+        /// The organization's name.
+        organization: String,
+    },
     /// A KeePass database file. A client older than it reads [`TerminalSubject::Other`].
     Database {
         /// The file.

@@ -160,6 +160,9 @@ msgstr "O cofre para onde o item vai pede menos aprovação antes de liberar um 
 msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
 msgstr "O arquivo de configuração foi editado e faz estas chaves ou configurações pedirem menos aprovação ou responderem em mais lugares. Carregue somente se você mesmo o editou, agora. Cancelar mantém a configuração em vigor."
 
+msgid "The item belongs to an organization: the change reaches its other members."
+msgstr "O item pertence a uma organização: a alteração chega aos outros membros."
+
 msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
 msgstr "O arquivo de configuração agora aponta este cofre para outro lugar que não o que você aprovou, e quem fez isso pode estar esperando a sua senha. Continue somente se você mesmo fez essa mudança."
 
@@ -1418,6 +1421,9 @@ msgstr "{name} · {algorithm} · chave Secure Enclave"
 
 msgid "{item} · vault"
 msgstr "{item} · cofre"
+
+msgid "{item} · organization {organization}"
+msgstr "{item} · organização {organization}"
 
 msgid "{folder} · folder"
 msgstr "{folder} · pasta"

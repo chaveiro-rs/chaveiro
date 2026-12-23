@@ -223,6 +223,8 @@ impl SyncResponse {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrganizationWire {
     pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
     /// The organization key, RSA-encrypted to this account; null until the membership is
     /// confirmed.
     #[serde(default)]
