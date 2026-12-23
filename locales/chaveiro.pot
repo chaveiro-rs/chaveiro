@@ -132,6 +132,10 @@ msgid "Start a program with vault fields in its environment; the agent\nnames th
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "Save a file attached to an item to --output, as vault get releases a\nsecret; an existing file needs --force"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
 msgstr ""
 
@@ -544,7 +548,11 @@ msgid "Log in with single sign-on in the web browser (vault login)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "End the agent's process if it does not stop when asked (stop)"
+msgid "End the agent's process if it does not stop when asked (stop),\nor overwrite a file (vault attachment get)"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "The file to write (vault attachment get)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -2220,6 +2228,10 @@ msgstr ""
 
 #: crates/chaveiro/src/run.rs
 msgid "The agent locked its keys and is stopping.\n"
+msgstr ""
+
+#: crates/chaveiro/src/run.rs
+msgid "Saved {size} bytes to {path}"
 msgstr ""
 
 #: crates/chaveiro/src/ssh_add.rs

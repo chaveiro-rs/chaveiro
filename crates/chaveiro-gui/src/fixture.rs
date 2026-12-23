@@ -338,6 +338,7 @@ fn generated_items(count: usize) -> Vec<VaultItem> {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             }
         })
         .collect()
@@ -2462,6 +2463,7 @@ impl FixtureDaemon {
                         identity: None,
                         reprompt: false,
                         password_hidden: false,
+                        attachments: Vec::new(),
                     };
                     let mut secrets = HashMap::new();
                     for (field, value) in [
@@ -2576,6 +2578,7 @@ impl FixtureDaemon {
                         identity: None,
                         reprompt: false,
                         password_hidden: false,
+                        attachments: Vec::new(),
                     };
                     item.filled_fields = Some(filled_with_custom(&item, &values));
                     list_plain_fields(&mut item, &values);
@@ -2792,6 +2795,7 @@ impl FixtureDaemon {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             });
             let mut held = HashMap::new();
             held.insert("public-key".to_owned(), made.public_key().to_owned());
@@ -3195,6 +3199,7 @@ impl FixtureDaemon {
             | Request::VaultCredential { .. }
             | Request::VaultImport { .. }
             | Request::VaultExport { .. }
+            | Request::VaultAttachmentGet { .. }
             | Request::VaultHistoryRemove { .. }
             | Request::VaultKeepassSettings { .. }
             | Request::VaultKeepassSettingsSet { .. } => Err(refusal(

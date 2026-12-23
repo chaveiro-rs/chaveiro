@@ -11,11 +11,11 @@ use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
     Account, AccountError, AccountStatus, AccountWarning, DerivedPasswordCheck, DerivedUnlock,
-    DownloadedLogin, EnabledQuickUnlock, FetchedSync, FetchedWrite, FolderChange, ImportCipher,
-    KdfChange, LoginMethod, QuickUnlockAttempt, QuickUnlockError, QuickUnlockForget,
-    QuickUnlockKeyProvider, QuickUnlockLimits, QuickUnlockStatus, Report, SsoSignIn, SystemClock,
-    SystemRng, TokenStore, TokenStoreError, VaultWrite, check_editable, check_new_item,
-    check_restorable, check_trashable, system_rng,
+    DownloadedLogin, EnabledQuickUnlock, FetchedAttachment, FetchedSync, FetchedWrite,
+    FolderChange, ImportCipher, KdfChange, LoginMethod, QuickUnlockAttempt, QuickUnlockError,
+    QuickUnlockForget, QuickUnlockKeyProvider, QuickUnlockLimits, QuickUnlockStatus, Report,
+    SsoSignIn, SystemClock, SystemRng, TokenStore, TokenStoreError, VaultWrite, check_editable,
+    check_new_item, check_restorable, check_trashable, system_rng,
 };
 use chaveiro_vault::api::{
     ApiError, ApiKey, SecondFactor, SecurityKeyChallenge, ServerUrl, TwoFactorProvider,
@@ -358,6 +358,15 @@ fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> Vault
         identity: summary.identity.as_ref().map(listed_identity),
         reprompt: vault.asks_reprompt(&summary.id),
         password_hidden: vault.hides_password(&summary.id),
+        attachments: vault
+            .attachments(&summary.id)
+            .into_iter()
+            .map(|held| chaveiro_proto::VaultAttachment {
+                id: held.id,
+                name: held.name,
+                size: held.size,
+            })
+            .collect(),
     }
 }
 
@@ -613,6 +622,32 @@ impl VaultAccount for ClientAccount {
             Err(ModelError::FieldAbsent { .. }) => Ok(None),
             Err(other) => Err(VaultError::Unavailable(other.to_string())),
         }
+    }
+
+    fn start_attachment(
+        &mut self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<VaultFetch, VaultError> {
+        let ticket = self
+            .account
+            .start_attachment(item_id, attachment_id)
+            .map_err(|error| vault_error(&error))?;
+        Ok(Box::new(move || FetchedVault::new(ticket.fetch())))
+    }
+
+    fn finish_attachment(
+        &mut self,
+        fetched: FetchedVault,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let fetched: FetchedAttachment = fetched.into_inner().ok_or_else(|| {
+            VaultError::Unavailable(
+                "(attachment): expected what this account's own download fetched | received: \
+                 something else"
+                    .to_owned(),
+            )
+        })?;
+        self.account.finish_attachment(fetched).map_err(|error| vault_error(&error))
     }
 
     fn password_history(&self, item_id: &str) -> Result<Vec<Option<String>>, VaultError> {

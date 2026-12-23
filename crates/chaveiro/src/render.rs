@@ -2788,6 +2788,7 @@ mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             },
             VaultItem {
                 id: "7f1e2d3c-0000-4000-8000-000000000001".into(),
@@ -2805,6 +2806,7 @@ mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             },
         ];
         assert_eq!(
@@ -2838,6 +2840,7 @@ mod tests {
             identity: None,
             reprompt: true,
             password_hidden: false,
+            attachments: Vec::new(),
         };
 
         let listed = vault_items(Style::PLAIN, &[item], None);
@@ -4076,6 +4079,7 @@ mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            attachments: Vec::new(),
         };
         let items = [item];
         assert_eq!(

@@ -438,6 +438,68 @@ impl<T: HttpTransport> ApiClient<T> {
             .and_then(|value| text_at(&value, "/id").map(str::to_owned)))
     }
 
+    /// `GET /api/ciphers/{id}/attachment/{attachment}`: where the sealed file is.
+    ///
+    /// # Errors
+    /// [`ApiError::Unauthorized`] when the access token is refused; [`ApiError::Incompatible`]
+    /// when the answer names no address; transport errors.
+    pub(crate) fn attachment_url(
+        &self,
+        access_token: &str,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<String, ApiError> {
+        const WHAT: &str = "attachment address";
+        // Both come from the server's own sync and go into a path.
+        let plain = |id: &str| id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if !plain(item_id) || !plain(attachment_id) {
+            return Err(ApiError::incompatible(WHAT, "ids of letters, digits and -", "another"));
+        }
+        let path = format!("/api/ciphers/{item_id}/attachment/{attachment_id}");
+        let response =
+            self.exchange(Method::Get, &path, Zeroizing::new(Vec::new()), Some(access_token))?;
+        let value = parse_json(WHAT, &self.ensure_success(response)?.body)?;
+        text_at(&value, "/url")
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::incompatible(WHAT, "a url", "none"))
+    }
+
+    /// Downloads the sealed file at `url`, which the server named, without the session's
+    /// token: the address carries its own, and may be on another host. It has to be
+    /// `https`, or be under the server's own URL.
+    ///
+    /// # Errors
+    /// [`ApiError::Incompatible`] for another address or a failed download; transport
+    /// errors, [`TransportError::BodyTooLarge`](super::TransportError::BodyTooLarge) past
+    /// `limit`.
+    pub(crate) fn download(&self, url: &str, limit: usize) -> Result<Zeroizing<Vec<u8>>, ApiError> {
+        const WHAT: &str = "attachment download";
+        if !url.starts_with("https://") && !url.starts_with(&self.server.join("/")) {
+            return Err(ApiError::incompatible(
+                WHAT,
+                "an https address, or one of this server",
+                "another kind of address",
+            ));
+        }
+        let headers = vec![("User-Agent", Zeroizing::new(USER_AGENT.to_owned()))];
+        let request = HttpRequest {
+            method: Method::Get,
+            url: url.to_owned(),
+            headers,
+            body: Zeroizing::new(Vec::new()),
+            response_limit: limit,
+        };
+        let mut response = self.transport.send(request)?;
+        if !(200..300).contains(&response.status) {
+            return Err(ApiError::incompatible(
+                WHAT,
+                "a 2xx answer",
+                format!("HTTP {}", response.status),
+            ));
+        }
+        Ok(std::mem::take(&mut response.body))
+    }
+
     /// `GET /api/config`: the server's version and name. Needs no login; a quick way to
     /// check that a URL points at a compatible server.
     ///

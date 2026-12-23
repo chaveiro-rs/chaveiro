@@ -36,6 +36,7 @@ pub static CATALOG: chaveiro_i18n::Catalog = chaveiro_i18n::catalog!("chaveiro")
 pub mod explanation;
 
 pub mod api_key_input;
+mod attachment;
 pub mod autostart;
 pub mod cli;
 pub mod copy;

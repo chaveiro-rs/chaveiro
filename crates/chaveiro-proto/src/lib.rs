@@ -774,6 +774,23 @@ pub enum Request {
         #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
         prompt: bool,
     },
+    /// Releases one file attached to an item, answered with [`Response::VaultField`] whose
+    /// value is the file in base64, behind the gate of a password as [`Request::VaultGet`]
+    /// is. The item's [`VaultItem::attachments`] name them. A file larger than the daemon
+    /// hands out (10 MiB) is refused.
+    ///
+    /// A daemon older than this request answers [`ErrorCode::UnknownRequest`], so a client
+    /// offers it only to a daemon whose [`DaemonStatus::capabilities`] list
+    /// `vault-attachment-get`.
+    VaultAttachmentGet {
+        /// The item, as for [`Request::VaultGet`].
+        item: String,
+        /// The attachment, by its name or its id.
+        attachment: String,
+        /// As for [`Request::VaultItems`].
+        #[serde(default = "is_asked_by_default", skip_serializing_if = "is_true")]
+        prompt: bool,
+    },
     /// Brings an earlier version of an item of the KeePass database back: the item takes its
     /// fields, and the item as it is now goes into the history, so that restoring again
     /// undoes it. The dialog names the fields that change, and asks first, as for any write;
@@ -936,6 +953,7 @@ requests! {
     VaultTrashEmpty => "vault-trash-empty", Vault;
     VaultHistory => "vault-history", Vault;
     VaultHistoryPassword => "vault-history-password", Vault;
+    VaultAttachmentGet => "vault-attachment-get", Vault;
     VaultHistoryRestore => "vault-history-restore", Vault;
     VaultHistoryRemove => "vault-history-remove", Vault;
     VaultKeepassSettings => "vault-keepass-settings", Vault;
@@ -970,6 +988,7 @@ impl Request {
             | Self::VaultFolders { prompt: false }
             | Self::VaultHistory { prompt: false, .. }
             | Self::VaultHistoryPassword { prompt: false, .. }
+            | Self::VaultAttachmentGet { prompt: false, .. }
             | Self::VaultKeepassSettings { prompt: false }
             | Self::VaultGet { prompt: false, .. }
             | Self::VaultGeneratePassword { .. }
@@ -1004,6 +1023,7 @@ impl Request {
             | Self::VaultFolders { prompt: true }
             | Self::VaultHistory { prompt: true, .. }
             | Self::VaultHistoryPassword { prompt: true, .. }
+            | Self::VaultAttachmentGet { prompt: true, .. }
             | Self::VaultKeepassSettings { prompt: true }
             | Self::VaultGet { prompt: true, .. }
             | Self::VaultRun { .. }
@@ -2107,6 +2127,19 @@ pub enum VaultState {
 /// that long, or longer, when it begins one item's id only.
 pub const SHORT_ITEM_ID_LENGTH: usize = 8;
 
+/// A file attached to an item, without its content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultAttachment {
+    /// The attachment's id on the server; its name in a KeePass database.
+    pub id: String,
+    /// The file's name. It comes from the server or the file: never use it as a path.
+    pub name: String,
+    /// The size in bytes: exact for a KeePass database; for a server, the size it states
+    /// of the sealed file, a few bytes more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
 /// One item of the vault, without its secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultItem {
@@ -2168,6 +2201,9 @@ pub struct VaultItem {
     /// from this member, and `vault-get` refuses them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password_hidden: bool,
+    /// The files attached to the item, which [`Request::VaultAttachmentGet`] releases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<VaultAttachment>,
 }
 
 /// The fields of a card a listing carries: never the number or the code.
@@ -5009,6 +5045,16 @@ mod tests {
             Request::VaultHistory { item: "GitHub".into(), prompt: false },
             Request::VaultHistoryPassword { item: "GitHub".into(), number: 2, prompt: true },
             Request::VaultHistoryPassword { item: "GitHub".into(), number: 1, prompt: false },
+            Request::VaultAttachmentGet {
+                item: "GitHub".into(),
+                attachment: "codes.txt".into(),
+                prompt: true,
+            },
+            Request::VaultAttachmentGet {
+                item: "GitHub".into(),
+                attachment: "codes.txt".into(),
+                prompt: false,
+            },
             Request::VaultHistoryRestore { item: "GitHub".into(), number: 2 },
             Request::VaultHistoryRemove { item: "GitHub".into(), number: Some(1) },
             Request::VaultHistoryRemove { item: "GitHub".into(), number: None },
@@ -5508,6 +5554,7 @@ mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            attachments: Vec::new(),
         }
     }
 
@@ -7840,6 +7887,7 @@ mod tests {
             ("vault-trash-empty", Vault),
             ("vault-history", Vault),
             ("vault-history-password", Vault),
+            ("vault-attachment-get", Vault),
             ("vault-history-restore", Vault),
             ("vault-history-remove", Vault),
             ("vault-keepass-settings", Vault),
@@ -8204,6 +8252,7 @@ mod tests {
                 | "vault-folders"
                 | "vault-history"
                 | "vault-history-password"
+                | "vault-attachment-get"
                 | "vault-keepass-settings" => {
                     let asks = matches!(
                         request,
@@ -8211,6 +8260,7 @@ mod tests {
                             | Request::VaultFolders { prompt: true }
                             | Request::VaultHistory { prompt: true, .. }
                             | Request::VaultHistoryPassword { prompt: true, .. }
+                            | Request::VaultAttachmentGet { prompt: true, .. }
                             | Request::VaultKeepassSettings { prompt: true }
                             | Request::VaultTrashed { prompt: true, .. }
                             | Request::VaultGet { prompt: true, .. }

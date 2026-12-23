@@ -53,7 +53,9 @@ use super::typed::{
     TYPE_FIELD, TypedKind, card_subtitle, identity_subtitle, is_listed_typed_string,
     is_typed_string, listed_card, listed_identity, secret_key, stored_typed_secrets, typed_kind,
 };
-use crate::vault::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultError, VaultItem, VaultSshKey};
+use crate::vault::{
+    MAX_ATTACHMENT_SIZE, PRIVATE_KEY_REFUSAL, RevealedSecret, VaultError, VaultItem, VaultSshKey,
+};
 
 /// Why an item in the recycle bin is not changed: it is brought back first.
 const IN_BIN: &str = "(vault write): expected an item outside the recycle bin | received: an item \
@@ -398,9 +400,65 @@ impl ReadEntries {
         self.entries
             .iter()
             .zip(&self.listed)
-            .filter(|(held, _)| held.shape.in_recycle_bin == trashed)
-            .map(|(_, listed)| listed.clone())
+            .enumerate()
+            .filter(|(_, (held, _))| held.shape.in_recycle_bin == trashed)
+            .map(|(index, (held, listed))| VaultItem {
+                attachments: self
+                    .files(index, held)
+                    .map(|(file, sealed)| chaveiro_proto::VaultAttachment {
+                        id: file.name.clone(),
+                        name: file.name.clone(),
+                        size: u64::try_from(sealed.len()).ok(),
+                    })
+                    .collect(),
+                ..listed.clone()
+            })
             .collect()
+    }
+
+    /// The attachments of the entry at `index` that are files of their own: the one that
+    /// holds a usable SSH key and its `KeeAgent.settings` are the key, which is never
+    /// given out.
+    fn files<'a>(
+        &'a self,
+        index: usize,
+        held: &'a HeldEntry,
+    ) -> impl Iterator<Item = (&'a Attachment, &'a SealedValue)> {
+        let key = match self.keys.get(&index) {
+            Some(EntryKey::Usable { attachment, .. }) => Some(attachment.as_str()),
+            _ => None,
+        };
+        held.shape.attachments.iter().zip(&held.sealed_attachments).filter(move |(file, _)| {
+            Some(file.name.as_str()) != key
+                && (key.is_none() || file.name != KEEAGENT_SETTINGS_ATTACHMENT)
+        })
+    }
+
+    /// The content of the file `name` of item `item_id`.
+    pub(super) fn attachment(
+        &self,
+        item_id: &str,
+        name: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let index = self.index(item_id)?;
+        let held = self.held(index)?;
+        let unavailable = |reason: String| VaultError::Unavailable(reason);
+        let (_, sealed) =
+            self.files(index, held).find(|(file, _)| file.name == name).ok_or_else(|| {
+                unavailable(format!("(attachment): expected one named {name:?} | received: none"))
+            })?;
+        if sealed.len() > MAX_ATTACHMENT_SIZE {
+            return Err(unavailable(format!(
+                "(attachment {name:?}): expected a file of at most {MAX_ATTACHMENT_SIZE} bytes \
+                 | received: one of {} bytes; save it with a KeePass program",
+                sealed.len()
+            )));
+        }
+        let entry = held.opened(|_, _| false, |file| file.name == name)?;
+        let file = entry.attachment(name).ok_or_else(|| {
+            unavailable(format!("(attachment {name:?}): expected its content | received: none"))
+        })?;
+        Ok(Zeroizing::new(file.data.expose().to_vec()))
     }
 
     /// How many other entries, the recycle bin's and the histories' aside, hold a KeePass
@@ -559,20 +617,8 @@ impl ReadEntries {
 
     pub(super) fn attachments_and_tags(&self, item_id: &str) -> Result<(usize, usize), VaultError> {
         let index = self.index(item_id)?;
-        let shape = &self.held(index)?.shape;
-        let key_attachment = match self.keys.get(&index) {
-            Some(EntryKey::Usable { attachment, .. }) => Some(attachment.as_str()),
-            _ => None,
-        };
-        let attachments = shape
-            .attachments
-            .iter()
-            .filter(|held| {
-                Some(held.name.as_str()) != key_attachment
-                    && (key_attachment.is_none() || held.name != KEEAGENT_SETTINGS_ATTACHMENT)
-            })
-            .count();
-        Ok((attachments, shape.tags.len()))
+        let held = self.held(index)?;
+        Ok((self.files(index, held).count(), held.shape.tags.len()))
     }
 
     /// Where entry `item_id` is among the entries, or why it is not there.
@@ -986,6 +1032,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         identity: (kind == Some(TypedKind::Identity)).then(|| listed_identity(entry)),
         reprompt: false,
         password_hidden: false,
+        attachments: Vec::new(),
     }
 }
 

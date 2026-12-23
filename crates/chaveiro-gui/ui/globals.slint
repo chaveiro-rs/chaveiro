@@ -332,6 +332,8 @@ export global App {
     in property <Kind> detail-kind;
     in property <string> detail-kind-words;
     in property <string> detail-subtitle;
+    // The item's files, one per line with its size; empty for none.
+    in property <string> detail-attachments;
     in property <[FieldRow]> fields;
     // The addresses of the selected login that may be opened.
     in property <[string]> addresses;

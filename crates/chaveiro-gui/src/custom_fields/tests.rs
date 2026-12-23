@@ -27,6 +27,7 @@ fn visa() -> VaultItem {
         identity: None,
         reprompt: false,
         password_hidden: false,
+        attachments: Vec::new(),
     }
 }
 

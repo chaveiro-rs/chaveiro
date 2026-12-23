@@ -21,16 +21,17 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chaveiro_core::policy::{Gate, OriginRule, PromptMode};
 use chaveiro_vault::account::{
-    Account, AccountError, AccountStatus, AccountWarning, KdfChange, LoginMethod, MemoryTokenStore,
-    SystemClock, SystemRng, VaultWrite, system_rng,
+    Account, AccountError, AccountStatus, AccountWarning, KdfChange, LoginMethod,
+    MAX_ATTACHMENT_SIZE, MemoryTokenStore, SystemClock, SystemRng, VaultWrite, system_rng,
 };
 use chaveiro_vault::api::{
-    ApiError, ApiKey, Method, SecondFactor, ServerUrl, TwoFactorProvider, UreqTransport,
+    ApiError, ApiKey, HttpRequest, HttpTransport, Method, SecondFactor, ServerUrl,
+    TwoFactorProvider, UreqTransport,
 };
-use chaveiro_vault::crypto::CryptoError;
-use chaveiro_vault::crypto::cipher::decrypt_field;
+use chaveiro_vault::crypto::cipher::{decrypt_field, encrypt_field};
 use chaveiro_vault::crypto::keys::SymmetricKey;
 use chaveiro_vault::crypto::totp::Totp;
+use chaveiro_vault::crypto::{ContentFormat, CryptoError, EncString};
 use chaveiro_vault::model::{
     CardItem, CustomField, CustomValue, FieldKind, IdentityItem, ItemFormat, ItemType, LoginItem,
     LoginUri, NoteItem, Readability, SecretField, SshKeyItem, UriMatch,
@@ -799,6 +800,91 @@ fn a_trashed_item_is_restored_through_the_server() {
     assert_eq!(other.vault().unwrap().card_item(&id).unwrap(), written_card());
 }
 
+/// Puts `content` on item `id` as the file `name`, as the official clients do: a key of the
+/// file's own under the user key, then the sealed file as a multipart upload.
+fn upload_attachment(seeded: &Seeded, id: &str, name: &str, content: &[u8]) {
+    let mut rng = system_rng();
+    let key = SymmetricKey::generate_aes256_cbc_hmac(&mut rng);
+    let sealed = EncString::encrypt(&key, content, ContentFormat::OctetStream, &mut rng).unwrap();
+    let EncString::AesCbc256HmacSha256 { iv, mac, data } = sealed else {
+        panic!("(sealed file): expected a type 2 value");
+    };
+    let sealed = [&[2][..], &iv, &mac, &data].concat();
+    let announced = call_ok(
+        &seeded.url,
+        Method::Post,
+        &format!("/api/ciphers/{id}/attachment/v2"),
+        Some(&seeded.access_token),
+        &json!({
+            "key": key.wrap_with(&seeded.user_key, &mut rng).unwrap().to_string(),
+            "fileName": encrypt_field(&seeded.user_key, name, &mut rng).unwrap(),
+            "fileSize": sealed.len(),
+        }),
+    );
+    let attachment = field(&announced, "attachmentId").as_str().unwrap().to_owned();
+
+    let boundary = format!("chaveiro-{}", random_hex(12));
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"f\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&sealed);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let response = UreqTransport::new()
+        .send(HttpRequest {
+            method: Method::Post,
+            url: format!("{}/api/ciphers/{id}/attachment/{attachment}", seeded.url),
+            headers: vec![
+                (
+                    "Content-Type",
+                    Zeroizing::new(format!("multipart/form-data; boundary={boundary}")),
+                ),
+                ("Authorization", Zeroizing::new(format!("Bearer {}", *seeded.access_token))),
+            ],
+            body: Zeroizing::new(body),
+            response_limit: 1 << 20,
+        })
+        .unwrap();
+    assert!(
+        (200..300).contains(&response.status),
+        "(upload of {name}): expected 2xx | received: {}",
+        response.status
+    );
+}
+
+/// Syncs, then downloads the attachment of item `id` named `name`.
+fn download_attachment(account: &mut LiveAccount, id: &str, name: &str) -> Vec<u8> {
+    account.sync().unwrap();
+    let listed = account.vault().unwrap().attachments(id);
+    let file = listed
+        .iter()
+        .find(|file| file.name == name)
+        .unwrap_or_else(|| panic!("(attachments): expected {name} | received: {listed:?}"));
+    let ticket = account.start_attachment(id, &file.id).unwrap();
+    account.finish_attachment(ticket.fetch()).unwrap().to_vec()
+}
+
+/// The server states the size of the sealed file, which bounds the download: a file of
+/// every padding, and one of exactly the limit, come back whole. The server's `DOMAIN` has
+/// to be the URL under test, as the download address is made from it.
+#[test]
+fn attachments_uploaded_to_the_server_download_whole() {
+    let Some(url) = server_url() else { return };
+    let seeded = register(&url);
+    let dir = TempDir::new();
+    let mut account = fresh_login(&seeded, &dir);
+    // An item without a key of its own, so that the file's key and name go under the user's.
+    let id = seeded.create_item(2, &json!({"name": "files", "secureNote": {"type": 0}}));
+    for length in [0, 15, 16, 17, MAX_ATTACHMENT_SIZE] {
+        let content: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
+        let name = format!("file-{length}.bin");
+        upload_attachment(&seeded, &id, &name, &content);
+        let downloaded = download_attachment(&mut account, &id, &name);
+        assert!(downloaded == content, "({name}): expected it as uploaded");
+    }
+}
+
 /// The command that runs the official Bitwarden CLI (`tests/vaultwarden/bw.sh`), or `None`
 /// with a note when `CHAVEIRO_TEST_BW` is unset.
 fn official_cli_command() -> Option<String> {
@@ -1477,4 +1563,20 @@ fn the_official_client_and_chaveiro_read_each_others_items() {
     seeded_ssh_key_read_by_the_official_client(&seeded, &cli);
     chaveiro_item_types_read_by_the_official_client(&mut account, &cli);
     official_item_types_read_by_chaveiro(&mut account, &cli);
+    official_attachment_read_by_chaveiro(&mut account, &cli);
+}
+
+/// A file the official client attached is downloaded whole.
+fn official_attachment_read_by_chaveiro(account: &mut LiveAccount, cli: &OfficialCli) {
+    let id = account.write(VaultWrite::CreateNote(&written_note())).unwrap().item_id;
+    cli.sync();
+    let content = b"a recovery code from the official client\n";
+    let file = cli.profile.0.join("from-bw.txt");
+    std::fs::write(&file, content).unwrap();
+    cli.run(
+        &["create", "attachment", "--file", file.to_str().unwrap(), "--itemid", &id],
+        None,
+        None,
+    );
+    assert_eq!(download_attachment(account, &id, "from-bw.txt"), content);
 }

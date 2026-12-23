@@ -1565,3 +1565,33 @@ fn keys_are_the_same_only_when_every_byte_is() {
         assert!(!same_key_bytes(&key, &other), "(byte {byte}): expected the keys to differ");
     }
 }
+
+#[test]
+fn an_entrys_files_are_listed_and_read_but_never_its_key() {
+    let scratch = Scratch::new("attachment-files");
+    let mut writer = Kdbx4Writer::new();
+    let key_text = "not a key, so the entry's files are all plain ones";
+    let plain = ssh_fixture("id_ed25519_plain");
+    let mut with_key = ssh_entry(&mut writer, 1, "with key", "", &plain, Vec::new());
+    with_key.attachments.push(("codes.txt".to_owned(), writer.binaries.len()));
+    writer.binaries.push(key_text.as_bytes().to_vec());
+    scratch.hold_bytes(&written_database(&writer, vec![with_key]));
+    let mut account = scratch.account_accepting_weak_kdf();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+
+    let items = account.items().unwrap();
+    let item = item_named(&items, "with key");
+    let names: Vec<&str> = item.attachments.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["codes.txt"]);
+    assert_eq!(item.attachments[0].size, Some(key_text.len() as u64));
+
+    let fetch = account.start_attachment(&item.id, "codes.txt").unwrap();
+    let content = account.finish_attachment(fetch()).unwrap();
+    assert_eq!(content.as_slice(), key_text.as_bytes());
+
+    for key_file in ["id_key", "KeeAgent.settings"] {
+        let fetch = account.start_attachment(&item.id, key_file).unwrap();
+        let error = account.finish_attachment(fetch()).unwrap_err().to_string();
+        assert!(error.contains("received: none"), "({key_file}): received: {error}");
+    }
+}

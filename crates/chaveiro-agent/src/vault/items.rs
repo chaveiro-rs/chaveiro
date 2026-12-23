@@ -13,6 +13,8 @@
 //! The private key of an SSH key item is never released: it is used through `ssh`, under
 //! the key's own gate, and reading it out would go around that gate.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
@@ -43,7 +45,7 @@ use crate::unix_now;
 /// whatever the item, before any dialog opens.
 const PRIVATE_KEY_FIELD: &str = "private-key";
 
-/// A field of an item, as `vault-get` reads it.
+/// A field of an item, as `vault-get` reads it, or one of its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemField {
     /// A login's user name.
@@ -54,13 +56,17 @@ enum ItemField {
     PublicKey,
     /// An SSH key's fingerprint.
     Fingerprint,
+    /// The names and sizes of the item's files, one per line. Not their content.
+    AttachmentList,
     /// A secret the vault decrypts when it is asked for.
     Secret(SecretField),
+    /// An attached file, behind the gate a secret is behind.
+    Attachment,
 }
 
 impl ItemField {
     const fn is_secret(self) -> bool {
-        matches!(self, Self::Secret(_))
+        matches!(self, Self::Secret(_) | Self::Attachment)
     }
 }
 
@@ -78,7 +84,7 @@ const fn named(name: &'static str, label: &'static str, field: ItemField) -> Nam
 }
 
 /// Every field known by name, in the order an error lists them.
-const NAMED_FIELDS: [NamedField; 14] = [
+const NAMED_FIELDS: [NamedField; 15] = [
     named("username", "user name", ItemField::Username),
     named("uri", "URIs", ItemField::Uris),
     named("password", "password", ItemField::Secret(SecretField::Password)),
@@ -93,12 +99,13 @@ const NAMED_FIELDS: [NamedField; 14] = [
     named("public-key", "public key", ItemField::PublicKey),
     named("fingerprint", "fingerprint", ItemField::Fingerprint),
     named("notes", "notes", ItemField::Secret(SecretField::Notes)),
+    named("attachments", "attachment names", ItemField::AttachmentList),
 ];
 
 /// Whether an item of `item_type` can hold `field`.
 fn holds(item_type: ItemType, field: ItemField) -> bool {
     match field {
-        ItemField::Secret(SecretField::Notes) => true,
+        ItemField::Secret(SecretField::Notes) | ItemField::AttachmentList => true,
         ItemField::Username
         | ItemField::Uris
         | ItemField::Secret(SecretField::Password | SecretField::Totp) => {
@@ -119,7 +126,8 @@ fn holds(item_type: ItemType, field: ItemField) -> bool {
         }
         ItemField::PublicKey | ItemField::Fingerprint => item_type == ItemType::SshKey,
         // Custom fields are found by their own names, and the private key never.
-        ItemField::Secret(SecretField::SshPrivateKey | SecretField::CustomField(_)) => false,
+        ItemField::Secret(SecretField::SshPrivateKey | SecretField::CustomField(_))
+        | ItemField::Attachment => false,
     }
 }
 
@@ -231,7 +239,9 @@ pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a V
 fn find_field(item: &VaultItem, asked: &str) -> Result<FoundField, Refusal> {
     let named = NAMED_FIELDS
         .iter()
-        .find(|named| named.name.eq_ignore_ascii_case(asked) && holds(item.item_type, named.field));
+        .find(|named| named.name.eq_ignore_ascii_case(asked) && holds(item.item_type, named.field))
+        // On an item with no file, a custom field of that name keeps it.
+        .filter(|named| named.field != ItemField::AttachmentList || !item.attachments.is_empty());
     if let Some(named) = named {
         return Ok(FoundField {
             name: named.name.to_owned(),
@@ -263,6 +273,9 @@ fn find_field(item: &VaultItem, asked: &str) -> Result<FoundField, Refusal> {
             let fields: Vec<String> = NAMED_FIELDS
                 .iter()
                 .filter(|named| holds(item.item_type, named.field))
+                .filter(|named| {
+                    named.field != ItemField::AttachmentList || !item.attachments.is_empty()
+                })
                 .map(|named| named.name.to_owned())
                 .chain(custom.iter().map(|(_, name)| format!("{name:?}")))
                 .collect();
@@ -423,6 +436,8 @@ enum Asked<'a> {
     Previous { item: &'a str, number: u32 },
     /// The password of the login that matches an address.
     Login(&'a VaultCredentialQuery),
+    /// An attached file of the item named so, by its name or id.
+    Attachment { item: &'a str, name: &'a str },
 }
 
 /// Answers `vault-get`: field `asked_field` of the item `asked_item` names, once whatever
@@ -452,6 +467,77 @@ pub(crate) fn get_previous(
     release(state, caller, asked, prompt).map(|(value, _)| value)
 }
 
+/// Answers `vault-attachment-get`: the file `attachment` of the item `asked_item` names, in
+/// base64, behind the gate a password is behind.
+pub(crate) fn get_attachment(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    asked_item: &str,
+    attachment: &str,
+    prompt: bool,
+) -> Result<VaultFieldValue, ControlError> {
+    let asked = Asked::Attachment { item: asked_item, name: attachment };
+    release(state, caller, asked, prompt).map(|(value, _)| value)
+}
+
+/// What the `attachments` field says: a line per file, its name and its size.
+fn attachment_lines(item: &VaultItem) -> String {
+    let line = |file: &chaveiro_proto::VaultAttachment| {
+        let name = one_line(&file.name);
+        match file.size {
+            Some(size) => format!("{name} ({size} bytes)"),
+            None => name,
+        }
+    };
+    item.attachments.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// A file's name, which is the server's or the database's, without what would break the
+/// line it is shown on.
+fn one_line(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// How the dialog and the audit log name an attachment.
+fn attachment_label(name: &str) -> String {
+    format!("attachment \u{201c}{}\u{201d}", one_line(name))
+}
+
+/// The attachment `asked` names on `item`: by id, by exact name, or else in any case.
+fn find_attachment<'a>(
+    item: &'a VaultItem,
+    asked: &str,
+) -> Result<&'a chaveiro_proto::VaultAttachment, Refusal> {
+    let files = &item.attachments;
+    let mut matching: Vec<_> =
+        files.iter().filter(|file| file.id == asked || file.name == asked).collect();
+    if matching.is_empty() {
+        let wanted = asked.to_lowercase();
+        matching = files.iter().filter(|file| file.name.to_lowercase() == wanted).collect();
+    }
+    match matching.as_slice() {
+        [file] => Ok(file),
+        [] => Err(Refusal::new(
+            "unknown-attachment",
+            format!(
+                "(vault item {:?}): expected one of its {} attachments, by name or id | \
+                 received: {asked:?}",
+                shown_name(item),
+                files.len()
+            ),
+        )),
+        several => Err(Refusal::new(
+            "ambiguous-attachment",
+            format!(
+                "(vault item {:?}): expected one attachment {asked:?} | received: {} of them; \
+                 name one by its id",
+                shown_name(item),
+                several.len()
+            ),
+        )),
+    }
+}
+
 /// Answers `vault-credential`: the user name and password of the login `query` matches,
 /// the password released as [`get`] releases one.
 pub(crate) fn credential(
@@ -475,12 +561,16 @@ fn release(
     asked: Asked<'_>,
     prompt: bool,
 ) -> Result<(VaultFieldValue, Option<String>), ControlError> {
-    let (address, previous);
+    let (address, previous, attachment);
     let (asked_item, asked_field, command) = match asked {
         Asked::Field { item, field } => (item, field, "vault get"),
         Asked::Previous { item, number } => {
             previous = format!("previous password {number}");
             (item, previous.as_str(), "vault history show")
+        }
+        Asked::Attachment { item, name } => {
+            attachment = attachment_label(name);
+            (item, attachment.as_str(), "vault attachment get")
         }
         Asked::Login(query) => {
             address = login_match::shown_address(query)?;
@@ -542,7 +632,7 @@ fn release(
                 caller,
                 asked_item,
                 &match asked {
-                    Asked::Previous { .. } => asked_field.to_owned(),
+                    Asked::Previous { .. } | Asked::Attachment { .. } => asked_field.to_owned(),
                     Asked::Field { .. } | Asked::Login(_) => label_of_asked_field(asked_field),
                 },
                 prompt::Ask::MasterPassword,
@@ -571,7 +661,7 @@ fn release(
 
     let items = match asked {
         Asked::Login(_) => vault.service.items(),
-        Asked::Field { .. } | Asked::Previous { .. } => {
+        Asked::Field { .. } | Asked::Previous { .. } | Asked::Attachment { .. } => {
             vault.service.items_matching(false, &may_be_named(asked_item))
         }
     }
@@ -580,12 +670,22 @@ fn release(
         refuse(asked_item, None, asked_field, refusal)
     })?;
     let item = match asked {
-        Asked::Field { .. } | Asked::Previous { .. } => find_item(&items, asked_item),
+        Asked::Field { .. } | Asked::Previous { .. } | Asked::Attachment { .. } => {
+            find_item(&items, asked_item)
+        }
         Asked::Login(query) => login_match::find_login(&items, query),
     }
     .map_err(|refusal| refuse(asked_item, None, asked_field, refusal))?;
     let name = shown_name(item);
+    let mut attachment_id = String::new();
     let field = match asked {
+        Asked::Attachment { name: wanted, .. } => {
+            let file = find_attachment(item, wanted)
+                .map_err(|refusal| refuse(name, Some(&item.id), asked_field, refusal))?;
+            attachment_id.clone_from(&file.id);
+            let label = attachment_label(&file.name);
+            FoundField { field: ItemField::Attachment, name: label.clone(), label }
+        }
         Asked::Field { .. } | Asked::Login(_) => {
             let field = find_field(item, asked_field)
                 .map_err(|refusal| refuse(name, Some(&item.id), asked_field, refusal))?;
@@ -659,13 +759,13 @@ fn release(
                 item_id: item.id.clone(),
                 field: field.name.clone(),
             };
-            // An entry of the history is named by a number that moves when the password
-            // changes, so an approval of one covers no later request.
-            let lineage = caller
-                .requester
-                .lineage
-                .as_ref()
-                .filter(|_| !matches!(asked, Asked::Previous { .. }));
+            // Not for an entry of the history, whose number moves when the password changes,
+            // nor for a file: two can share a name, and a custom field can be named as one's
+            // label is, so an approval of one would release the other.
+            let lineage =
+                caller.requester.lineage.as_ref().filter(|_| {
+                    !matches!(asked, Asked::Previous { .. } | Asked::Attachment { .. })
+                });
             // Only a click is remembered: a gate that wants the master password, and an
             // item with the re-prompt, ask every time.
             if ask == Some(prompt::Ask::Confirm)
@@ -725,14 +825,21 @@ fn release(
         ItemField::Uris => Ok(plain_value(Some(item.uris.join("\n")))),
         ItemField::PublicKey => Ok(plain_value(item.public_key.clone())),
         ItemField::Fingerprint => Ok(plain_value(item.fingerprint.clone())),
+        ItemField::AttachmentList => Ok(plain_value(Some(attachment_lines(item)))),
         ItemField::Secret(secret) => match asked {
             Asked::Previous { number, .. } => {
                 vault.service.previous_password(&item.id, number).map(Some)
             }
-            Asked::Field { .. } | Asked::Login(_) => {
+            Asked::Field { .. } | Asked::Login(_) | Asked::Attachment { .. } => {
                 vault.service.reveal(&item.id, secret, unix_now())
             }
         },
+        ItemField::Attachment => {
+            vault.service.attachment(&item.id, &attachment_id).map(|content| {
+                let value = Zeroizing::new(BASE64.encode(content.as_slice()));
+                Some(RevealedSecret { value, seconds_remaining: None })
+            })
+        }
     };
     let revealed = match revealed {
         Ok(Some(revealed)) => revealed,
@@ -861,6 +968,7 @@ fn is_filled(item: &VaultItem, field: ItemField) -> bool {
         ItemField::PublicKey => filled(item.public_key.as_ref()),
         ItemField::Fingerprint => filled(item.fingerprint.as_ref()),
         ItemField::Secret(secret) => item.stored_secrets.contains(&secret),
+        ItemField::AttachmentList | ItemField::Attachment => !item.attachments.is_empty(),
     }
 }
 
@@ -914,6 +1022,7 @@ fn listed(item: VaultItem) -> chaveiro_proto::VaultItem {
         identity: item.identity,
         reprompt: item.reprompt,
         password_hidden: item.password_hidden,
+        attachments: item.attachments,
     }
 }
 
@@ -1206,6 +1315,7 @@ mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                attachments: Vec::new(),
             }
         );
         let kinds = [
