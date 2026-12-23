@@ -597,6 +597,15 @@ export component AppWindow inherits Window {
             }
         }
 
+        KeyBinding {
+            keys: @keys(Control + O);
+            activated => {
+                if (App.section == Section.vault && App.addresses.length > 0) {
+                    UiState.open-requests += 1;
+                }
+            }
+        }
+
         // The trash, in the list's place, and back.
         KeyBinding {
             keys: @keys(Control + Shift + T);

@@ -1874,6 +1874,24 @@ If `/proc/<pid>/status` cannot be read the answer is refused as well, with the r
 may be a thread id. This does not see a program that attached, read and detached before the
 agent looked; the unreadable install above is what closes that.
 
+### Opening an address
+
+The window opens the address of a login in the browser when you ask. Anyone who can write
+the item chose that address, whoever shares it with you included, so it opens only when:
+
+- it is an `http` or `https` URL;
+- its authority names no user or password (`https://bank.example@evil.example/` goes to
+  the second name);
+- it holds no control characters or spaces;
+- a URL parser writes it back as the same text, save for the `/` of an empty path. Upper
+  case in the scheme or name, a name outside ASCII, a default port, backslashes and dot
+  segments are all refused, so what the window showed is what opens. Such an address can
+  still be copied.
+
+No shell reads it. Windows gets it as the file of `ShellExecute`'s `open` verb, Linux as an
+argument of the desktop portal or, without one, of `xdg-open`, and macOS as an argument of
+`open`. Opening an address asks the agent nothing and sends no secret.
+
 ## Editing a policy
 
 Any control client may send `ssh-set-policy`, the window included, and the window's trust

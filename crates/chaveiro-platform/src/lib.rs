@@ -119,6 +119,7 @@ pub mod terminal;
 pub mod termination;
 pub mod text_encoding;
 pub mod tpm;
+pub mod web_address;
 pub mod webauthn;
 #[cfg(windows)]
 mod win32;

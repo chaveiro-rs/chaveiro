@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_i18n::{tr, trn};
+use chaveiro_platform::web_address::WebAddress;
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, PasswordRules, Response, SecretText, SshKey,
     SshKeySource, SshKeyState, VaultChange, VaultFieldValue, VaultFolderWritten,
@@ -161,6 +162,8 @@ pub enum Effect {
     },
     /// Ask the daemon how it is doing now rather than at the next poll.
     PollNow,
+    /// Open an address in the browser.
+    OpenAddress(WebAddress),
     /// Bring the window to the front: `chaveiro gui` found it open.
     Raise,
     /// Take any copied secret off the clipboard and close: this was the daemon's window,
@@ -755,6 +758,11 @@ impl AppModel {
                 effects
             }
             Event::Changed(event) => self.daemon_changed(&event),
+            Event::AddressNotOpened { message } => {
+                let text = tr!("Could not open the address: {message}", message = message);
+                self.toast = Some(Notice::passing(Tone::Danger, text, now));
+                Vec::new()
+            }
             Event::WatchEnded => {
                 self.watch = match self.watch {
                     Watch::Open { window: true } => Watch::WindowLost,
@@ -4528,6 +4536,18 @@ impl AppModel {
         }
     }
 
+    /// Opens `address` in the browser, if it is still one of the selected item's and one
+    /// that may be opened.
+    pub fn open_address(&mut self, address: &str) -> Vec<Effect> {
+        let listed = self.selected_fields().iter().any(|spec| spec.source == FieldSource::Uris)
+            && self.selected_item().is_some_and(|item| item.uris.iter().any(|uri| uri == address));
+        listed
+            .then(|| WebAddress::parse(address))
+            .flatten()
+            .map(|address| vec![Effect::OpenAddress(address)])
+            .unwrap_or_default()
+    }
+
     /// Locks the key at `index` of the key list, or every key.
     pub fn lock_keys(&mut self, index: Option<usize>) -> Vec<Effect> {
         let key = match index {
@@ -5111,6 +5131,7 @@ impl AppModel {
             },
             subtitle: item.subtitle.clone().unwrap_or_default(),
             fields,
+            addresses: openable_addresses(item),
         })
     }
 
@@ -5415,6 +5436,12 @@ fn grouped_code(code: &str) -> String {
     }
     let (first, second) = code.split_at(length / 2);
     format!("{first} {second}")
+}
+
+/// The addresses of `item` that may be opened: those of its address field that are web
+/// addresses.
+fn openable_addresses(item: &VaultItem) -> Vec<String> {
+    item.uris.iter().filter(|uri| WebAddress::parse(uri).is_some()).cloned().collect()
 }
 
 /// Whether the daemon said `item` holds nothing in the field `spec`. A daemon older than

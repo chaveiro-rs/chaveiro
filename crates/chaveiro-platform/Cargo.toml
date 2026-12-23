@@ -19,6 +19,8 @@ chaveiro-core = { workspace = true }
 chaveiro-peercred = { workspace = true }
 # Names the credentials of an instance that moved its directories (`credentials::namespace`).
 sha2 = { workspace = true }
+# Reads an address before it is opened (`web_address`).
+url = { workspace = true }
 zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -69,6 +71,8 @@ windows-sys = { workspace = true, features = [
     # CryptProtectMemory, which keeps the key of each sealing session (`sealing`).
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    # CoInitializeEx, which the shell asks for before it opens an address (`web_address`).
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
@@ -85,6 +89,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

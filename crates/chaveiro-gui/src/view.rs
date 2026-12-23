@@ -171,6 +171,8 @@ pub struct DetailView {
     pub subtitle: String,
     /// Its fields.
     pub fields: Vec<FieldView>,
+    /// The addresses of a login that may be opened, as the item holds them.
+    pub addresses: Vec<String>,
 }
 
 /// The vault section.

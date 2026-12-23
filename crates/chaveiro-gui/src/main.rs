@@ -47,6 +47,7 @@ use chaveiro_gui::worker::{self, Event, EventSink, FieldPurpose, Job, Poller, Wa
 use chaveiro_platform::memory::{HardeningScope, harden_process};
 use chaveiro_platform::paths::Paths;
 use chaveiro_platform::secure_input::SecureInput;
+use chaveiro_platform::web_address::{AddressOpener, SystemOpener};
 use chaveiro_proto::VaultItemType;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
@@ -553,6 +554,7 @@ fn connect_actions(window: &AppWindow) {
     actions.on_copy_named(|name| {
         with_shell(|shell| shell.update(|model, now| model.copy_field_named(&name, now)))
     });
+    actions.on_open_address(|address| act(|model| model.open_address(&address)));
     actions.on_lock_key(|index| {
         act(|model| {
             usize::try_from(index).map_or_else(|_| Vec::new(), |index| model.lock_keys(Some(index)))
@@ -721,6 +723,8 @@ struct Shell {
     /// clock; a test puts it on the display's clock, so that a countdown moves only when
     /// the test moves that clock.
     clock: RefCell<ShellClock>,
+    /// What opens a login's address: the system, or a test's fake.
+    opener: RefCell<Arc<dyn AddressOpener>>,
 }
 
 /// A source of the time, from [`Shell::now`].
@@ -769,6 +773,7 @@ impl Shell {
             layout: RefCell::new(None),
             jobs_in_flight: Cell::new(0),
             clock: RefCell::new(Rc::new(Instant::now)),
+            opener: RefCell::new(Arc::new(SystemOpener)),
         }
     }
 
@@ -782,6 +787,12 @@ impl Shell {
     #[cfg(test)]
     fn set_clock(&self, clock: ShellClock) {
         self.clock.replace(clock);
+    }
+
+    /// Opens addresses with `opener` from now on.
+    #[cfg(test)]
+    fn set_opener(&self, opener: Arc<dyn AddressOpener>) {
+        self.opener.replace(opener);
     }
 
     /// Writes the window's sizes and panes, if it restored them and they changed.
@@ -973,6 +984,16 @@ impl Shell {
                 // Not sent yet: a change of cadence in the same step polls as well, and one
                 // poll serves both (see `settle_polling`).
                 Effect::PollNow => self.poll_wanted.set(true),
+                // On a thread of its own: the system may take a while to answer.
+                Effect::OpenAddress(address) => {
+                    let opener = Arc::clone(&self.opener.borrow());
+                    let sink = Arc::clone(&self.sink);
+                    std::thread::spawn(move || {
+                        if let Err(message) = opener.open(&address) {
+                            sink(Event::AddressNotOpened { message });
+                        }
+                    });
+                }
                 // Held while the daemon replaces this window; see `AppModel::raise_now`.
                 Effect::Raise => {
                     if self.model.borrow_mut().raise_now() {
@@ -1250,6 +1271,11 @@ impl Shell {
             sync_rows(&self.fields, detail.fields.iter().map(field_row).collect());
         } else {
             sync_rows(&self.fields, Vec::new());
+        }
+        let addresses = vault.detail.as_ref().map_or(&[][..], |detail| &detail.addresses);
+        let addresses: Vec<SharedString> = addresses.iter().map(Into::into).collect();
+        if app.get_addresses().iter().ne(addresses.iter().cloned()) {
+            app.set_addresses(ModelRc::new(VecModel::from(addresses)));
         }
         let writes = &vault.writes;
         app.set_writes_offered(writes.offered);

@@ -2171,6 +2171,9 @@ fn settle(
             Effect::PollNow => pending.extend(model.apply(poll_once(daemon), now)),
             Effect::Withdraw(write) => withdrawn.push(write),
             Effect::Raise | Effect::Close | Effect::EndReplaced { .. } => {}
+            Effect::OpenAddress(address) => {
+                panic!("(settle): expected no address opened | received: {address:?}")
+            }
             Effect::RunInVault { vault, job } => {
                 panic!(
                     "(settle): expected no job in another vault of a one-vault fixture | received: {job:?} in {vault:?}"
@@ -3431,4 +3434,36 @@ fn an_ended_session_offers_a_login_that_a_cancel_leaves_in_place() {
         assert_eq!(model.vault_state(), Some(state), "(after a cancel): expected it as it was");
         assert!(model.view(now).footer.relogin.is_some(), "(after a cancel): still offered");
     }
+}
+
+#[test]
+fn an_address_is_opened_only_when_it_is_the_selected_items_and_a_web_address() {
+    let (mut model, _, now) = unlocked_model();
+    select_named(&mut model, "fastmail");
+    let shown = model.view(now).vault.detail.map(|detail| detail.addresses.clone());
+    assert_eq!(
+        shown,
+        Some(vec!["https://app.fastmail.com".to_owned()]),
+        "(addresses of Fastmail): expected its web address | received: {shown:?}"
+    );
+
+    let opened = model.open_address("https://app.fastmail.com");
+    assert!(
+        matches!(&opened[..], [Effect::OpenAddress(address)] if address.as_str() == "https://app.fastmail.com/"),
+        "(open Fastmail's address): expected it opened | received: {opened:?}"
+    );
+    for other in ["https://gitlab.com", "file:///etc/passwd", ""] {
+        let effects = model.open_address(other);
+        assert!(effects.is_empty(), "(open {other:?}): expected nothing | received: {effects:?}");
+    }
+}
+
+#[test]
+fn an_address_the_system_cannot_open_says_why() {
+    let (mut model, _, now) = unlocked_model();
+    model.apply(Event::AddressNotOpened { message: "xdg-open: exit status: 3".into() }, now);
+    assert_eq!(
+        model.view(now).toast,
+        (Tone::Danger, "Could not open the address: xdg-open: exit status: 3".to_owned())
+    );
 }

@@ -21,6 +21,8 @@ export global UiState {
     in-out property <int> new-menu-requests;
     // Whether the keyboard is on the sidebar's Log in button, for the test that walks to it.
     in-out property <bool> relogin-focused;
+    // Counts the presses of the shortcut that opens a login's address.
+    in-out property <int> open-requests;
 }
 
 component ItemListRow inherits Rectangle {
@@ -182,6 +184,96 @@ component FieldLine inherits Rectangle {
     callback copy();
 
     property <bool> code-like: root.field.look == Look.code || root.field.look == Look.totp;
+    // This row is the addresses, and at least one of them opens in the browser.
+    property <bool> opens: root.field.name == "uri" && App.addresses.length > 0;
+
+    property <int> open-requests: UiState.open-requests;
+    changed open-requests => {
+        if (root.opens) {
+            if (App.addresses.length == 1) {
+                Actions.open-address(App.addresses[0]);
+            } else {
+                root.choices = 0;
+                open-menu.show();
+            }
+        }
+    }
+
+    // The address highlighted in the menu of several.
+    property <int> choices;
+
+    open-menu := PopupWindow {
+        x: root.width - self.width - 8px;
+        y: root.height - 4px;
+        width: min(380px, root.width - 16px);
+        close-policy: close-on-click-outside;
+
+        PopupCard {}
+
+        FocusScope {
+            init => {
+                self.focus();
+            }
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    root.choices = Math.mod(root.choices + 1, App.addresses.length);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.choices = Math.mod(root.choices - 1 + App.addresses.length, App.addresses.length);
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " ") {
+                    Actions.open-address(App.addresses[root.choices]);
+                    open-menu.close();
+                    return accept;
+                }
+                if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab) {
+                    open-menu.close();
+                    return accept;
+                }
+                accept
+            }
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                accessible-role: AccessibleRole.list;
+                accessible-label: @tr("Open an address");
+
+                for address[index] in App.addresses: Rectangle {
+                    border-radius: 4px;
+                    background: index == root.choices || touch.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: address;
+                    accessible-item-selected: index == root.choices;
+                    accessible-action-default => {
+                        Actions.open-address(address);
+                        open-menu.close();
+                    }
+
+                    HorizontalLayout {
+                        padding: 8px;
+
+                        // Whole, over several lines: the end of a name says whose it is.
+                        Text {
+                            text: address;
+                            color: Theme.text;
+                            font-size: Theme.body;
+                            wrap: char-wrap;
+                        }
+                    }
+
+                    touch := TouchArea {
+                        clicked => {
+                            Actions.open-address(address);
+                            open-menu.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     background: root.active ? Theme.hover : transparent;
 
@@ -288,6 +380,24 @@ component FieldLine inherits Rectangle {
                     tab-stop: false;
                     clicked => {
                         root.reveal();
+                    }
+                }
+            }
+
+            if root.opens: VerticalLayout {
+                alignment: center;
+                FlatButton {
+                    icon: Icons.open;
+                    label: App.addresses.length == 1 ? @tr("Open {}", App.addresses[0]) : @tr("Open an address");
+                    show-label: false;
+                    tab-stop: false;
+                    clicked => {
+                        if (App.addresses.length == 1) {
+                            Actions.open-address(App.addresses[0]);
+                        } else {
+                            root.choices = 0;
+                            open-menu.show();
+                        }
                     }
                 }
             }
