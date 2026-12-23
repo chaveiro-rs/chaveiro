@@ -1416,6 +1416,7 @@ fn item_row(vault: &str, item: &chaveiro_proto::VaultItem) -> ui::ItemRow {
         subtitle: item.subtitle.as_deref().unwrap_or_default().into(),
         kind: kind(item.item_type),
         favorite: item.favorite,
+        protected: item.reprompt,
     }
 }
 

@@ -1091,6 +1091,9 @@ msgctxt "column title"
 msgid "ID"
 msgstr "ID"
 
+msgid "{kind} (protected)"
+msgstr "{kind} (protegido)"
+
 msgid "no (other programs of yours can read the agent's memory)"
 msgstr "não (outros programas seus podem ler a memória do agente)"
 

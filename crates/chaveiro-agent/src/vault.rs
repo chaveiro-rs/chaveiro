@@ -174,6 +174,9 @@ pub struct VaultItem {
     pub card: Option<chaveiro_proto::VaultListedCard>,
     /// An identity's fields that are not secrets; `None` for another kind.
     pub identity: Option<chaveiro_proto::VaultListedIdentity>,
+    /// Asks for the master password again before a secret of it is shown, copied or
+    /// changed, whatever `cli_gate` says. Only an account item can.
+    pub reprompt: bool,
 }
 
 /// The content of an item of a type the daemon edits, secrets included: what a create
@@ -4281,6 +4284,7 @@ pub(crate) mod tests {
                 }),
                 card: None,
                 identity: None,
+                reprompt: false,
             }
         }
     }
@@ -4346,6 +4350,7 @@ pub(crate) mod tests {
             restore_refusal: None,
             card: None,
             identity: None,
+            reprompt: false,
         }
     }
 
@@ -4673,6 +4678,7 @@ pub(crate) mod tests {
                 restore_refusal: None,
                 card: None,
                 identity: None,
+                reprompt: false,
             },
             secrets,
             content: None,

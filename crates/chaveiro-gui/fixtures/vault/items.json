@@ -28,7 +28,7 @@
   {"id": "1f0c2a18-7b3e-4c51-9a2d-0e6f5b8c4d18", "name": "A very long item name that goes on and on to see how the list and the detail elide it", "type": "login", "subtitle": "someone.with.a.really.long.address@subdomain.of.a.long.domain.example", "uris": ["https://a-rather-long-host-name.with.many.parts.example.com/and/a/path?with=query"]},
   {"id": "2a7c3b01-4d5e-4f60-8a71-9b82c3d4e501", "name": "Recovery codes: GitHub", "type": "secure-note"},
   {"id": "2a7c3b02-4d5e-4f60-8a71-9b82c3d4e502", "name": "Wi-Fi at home", "type": "secure-note", "folder": "Home", "custom_fields": [{"name": "Network", "kind": "text"}, {"name": "Guest password", "kind": "hidden"}]},
-  {"id": "2a7c3b03-4d5e-4f60-8a71-9b82c3d4e503", "name": "Server rack combination", "type": "secure-note", "folder": "Work"},
+  {"id": "2a7c3b03-4d5e-4f60-8a71-9b82c3d4e503", "name": "Server rack combination", "type": "secure-note", "folder": "Work", "reprompt": true},
   {"id": "2a7c3b04-4d5e-4f60-8a71-9b82c3d4e504", "name": "Car insurance policy", "type": "secure-note", "folder": "Home"},
   {"id": "3b8d4c01-5e6f-4071-9b82-ac93d4e5f601", "name": "Nubank Mastercard", "type": "card", "subtitle": "Mastercard, *4421", "folder": "Finance", "card": {"cardholder_name": "ANA SOUZA", "brand": "Mastercard", "exp_month": "9", "exp_year": "2029"}},
   {"id": "3b8d4c02-5e6f-4071-9b82-ac93d4e5f602", "name": "Itaú Visa", "type": "card", "subtitle": "Visa, *0187", "folder": "Finance", "card": {"cardholder_name": "ANA P SOUZA", "brand": "Visa", "exp_month": "3", "exp_year": "2031"}, "custom_fields": [{"name": "PIN", "kind": "hidden"}, {"name": "Contactless", "kind": "boolean"}, {"name": "Number again", "kind": "linked"}]},

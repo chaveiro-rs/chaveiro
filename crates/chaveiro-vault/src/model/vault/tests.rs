@@ -905,6 +905,21 @@ fn a_login_reads_back_its_nulls_as_nulls_and_keeps_linked_fields_in_place() {
 }
 
 #[test]
+fn an_item_asks_reprompt_only_when_the_account_says_so() {
+    let mut fixture = Fixture::new(false);
+    let mut guarded =
+        fixture.field_item("guarded", 2, json!({"name": "A", "secureNote": {}}), false);
+    guarded["reprompt"] = json!(1);
+    let mut plain = fixture.field_item("plain", 2, json!({"name": "B", "secureNote": {}}), false);
+    plain["reprompt"] = json!(0);
+    let vault = fixture.vault(vec![guarded, plain]);
+
+    assert!(vault.asks_reprompt("guarded"), "(reprompt 1): expected it asked");
+    assert!(!vault.asks_reprompt("plain"), "(reprompt 0): expected it not asked");
+    assert!(!vault.asks_reprompt("nothing"), "(no such item): expected it not asked");
+}
+
+#[test]
 fn item_extras_count_what_the_item_readers_leave_out() {
     let mut fixture = Fixture::new(false);
     let mut login = fixture.field_item(

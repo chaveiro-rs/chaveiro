@@ -1122,6 +1122,8 @@ pub(super) struct Target {
     pub(super) id: Option<String>,
     /// What the audit log records as the purpose.
     pub(super) purpose: String,
+    /// The item asks for the master password again, so a write to it does too.
+    pub(super) reprompt: bool,
 }
 
 /// Answers `vault-create-login`.
@@ -1215,6 +1217,7 @@ pub(crate) fn create_ssh_key(
         name: new.name.clone(),
         id: None,
         purpose: WritePurpose::CreateSshKey(None).to_string(),
+        reprompt: false,
     };
     check_unlocked(vault).map_err(|refusal| refuse(&target, refusal))?;
     let fields = policy_fields(&new.policy);
@@ -1839,6 +1842,7 @@ fn carry_out(
         },
         id: None,
         purpose: wanted.purpose(deletes_for_good),
+        reprompt: false,
     };
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
 
@@ -1858,6 +1862,7 @@ fn carry_out(
                 name: shown_name(found).to_owned(),
                 id: Some(found.id.clone()),
                 purpose: asked.purpose,
+                reprompt: found.reprompt,
             };
             check_type(found, wanted).map_err(|refusal| refuse(&target, refusal))?;
             let mut current = None;
@@ -2002,7 +2007,12 @@ fn carry_out(
         Wanted::Edit { changes, .. } => changes.name().cloned().unwrap_or(target.name),
         Wanted::Create(_) | Wanted::Trash { .. } | Wanted::Restore { .. } => target.name,
     };
-    let done = Target { name, id: Some(written.item_id.clone()), purpose: target.purpose };
+    let done = Target {
+        name,
+        id: Some(written.item_id.clone()),
+        purpose: target.purpose,
+        reprompt: target.reprompt,
+    };
     records.allowed(&done, approval);
     Ok(VaultWritten {
         item: done.name,
@@ -2492,7 +2502,9 @@ pub(super) fn approve_about(
     subject: prompt::Subject,
     target: &Target,
 ) -> Result<&'static str, ControlError> {
-    let (mut ask, mut approval) = write_question_for(state.vault_cli_gate(&vault.name), &action);
+    // As the official clients do before they edit a protected item.
+    let gate = if target.reprompt { Gate::Master } else { state.vault_cli_gate(&vault.name) };
+    let (mut ask, mut approval) = write_question_for(gate, &action);
     // A terminal never answers yes or no: the master password stands in for the click.
     if ask == prompt::Ask::Confirm
         && state.agent.prompter_with(caller.terminal) == Prompter::Terminal
@@ -4483,8 +4495,12 @@ mod tests {
             let caller = client_caller(&requester);
             let records = WriteRecords { state: running.daemon.state(), caller: &caller };
             let vault = running.daemon.state().default_vault().unwrap();
-            let target =
-                Target { name: "site".into(), id: Some("id-1".into()), purpose: "trash".into() };
+            let target = Target {
+                name: "site".into(),
+                id: Some("id-1".into()),
+                purpose: "trash".into(),
+                reprompt: false,
+            };
             let error = || ControlError::new(ErrorCode::Failed, "(test): no");
             let refusal = || Refusal { reason: "unavailable", error: error() };
 

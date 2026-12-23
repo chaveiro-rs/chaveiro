@@ -1712,6 +1712,7 @@ fn small_helpers_read_as_expected() {
         trash_refusal: None,
         card: None,
         identity: None,
+        reprompt: false,
     };
     assert_eq!(display_name(&unnamed), "(name could not be read)");
 }
@@ -3373,5 +3374,19 @@ fn a_reload_reads_the_settings_again_only_while_the_page_is_up() {
         model.select_section(Section::Settings),
         [Effect::PollNow, Effect::Run(Job::FetchSettings)],
         "(page opened after a reload): expected the settings read"
+    );
+}
+
+#[test]
+fn a_protected_item_says_it_asks_for_the_master_password() {
+    let (mut model, _, now) = unlocked_model();
+
+    select_named(&mut model, "Server rack combination");
+
+    let words = model.view(now).vault.detail.map(|detail| detail.kind_words);
+    assert_eq!(
+        words.as_deref(),
+        Some("Note, asks for the master password"),
+        "(detail of a protected item): expected it said | received: {words:?}"
     );
 }

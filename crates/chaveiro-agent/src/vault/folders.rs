@@ -180,6 +180,7 @@ fn carry_out(
         name: wanted.folder().to_owned(),
         id: None,
         purpose: wanted.purpose(deletes_for_good).to_string(),
+        reprompt: false,
     };
     check_keepass(vault, wanted.operation(), &FOLDER_CHANGES)
         .map_err(|refusal| refuse(&asked, refusal))?;
@@ -189,8 +190,12 @@ fn carry_out(
         refuse(&asked, Refusal::new("unavailable", format!("({}): {error}", wanted.operation())))
     })?;
     let found = find_folder(&listings, wanted).map_err(|refusal| refuse(&asked, refusal))?.clone();
-    let target =
-        Target { name: found.path.join("/"), id: Some(found.id.clone()), purpose: asked.purpose };
+    let target = Target {
+        name: found.path.join("/"),
+        id: Some(found.id.clone()),
+        purpose: asked.purpose,
+        reprompt: false,
+    };
     // `None` for the top level, else the folder a move goes into.
     let parent = match wanted {
         Wanted::Move { parent: Some(asked_parent), .. } => Some(

@@ -358,6 +358,13 @@ impl Vault {
         Ok(ItemExtras::of_raw(&item.raw))
     }
 
+    /// Whether item `id` asks for the master password again before its secrets are
+    /// shown: the account's `reprompt`. `false` for an item that is not here.
+    #[must_use]
+    pub fn asks_reprompt(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|item| reprompt_of(&item.raw))
+    }
+
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
         let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
@@ -643,6 +650,11 @@ impl EditableContent for SshKeyParts {
     }
 }
 
+/// The account's master password re-prompt flag of a cipher as the server sent it.
+fn reprompt_of(raw: &Value) -> bool {
+    raw.get("reprompt").and_then(Value::as_u64).is_some_and(|value| value != 0)
+}
+
 /// What an item holds outside the content this client reads and writes: [`Vault::item_extras`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemExtras {
@@ -795,7 +807,7 @@ impl ItemExtras {
             attachments: count(raw.get("attachments")),
             passkeys: count(raw.get("login").and_then(|login| login.get("fido2Credentials"))),
             password_history: count(raw.get("passwordHistory")),
-            reprompt: raw.get("reprompt").and_then(Value::as_u64).is_some_and(|value| value != 0),
+            reprompt: reprompt_of(raw),
             autofill_on_page_load: raw
                 .get("login")
                 .and_then(|login| login.get("autofillOnPageLoad"))

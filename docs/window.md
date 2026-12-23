@@ -653,6 +653,10 @@ for, a click or the master password in the dialog, as `cli_gate` has it. In the 
 agent started, a field behind `"confirm"` waits for no dialog and says so. A refusal or a
 dialog that timed out is said on the field's row.
 
+An item with the master password re-prompt has a lock beside its name, and its detail says
+it asks for the master password. Show, Copy, its one-time code and every save of it open
+that dialog, in this window too; its codes are not fetched again by themselves.
+
 A shown value hides again:
 
 - after 20 seconds;

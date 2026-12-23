@@ -30,7 +30,7 @@ component ItemListRow inherits Rectangle {
 
     height: 52px;
     accessible-role: list-item;
-    accessible-label: root.item.favorite ? @tr("{}, favorite", root.item.name) : root.item.name;
+    accessible-label: root.item.favorite && root.item.protected ? @tr("{}, favorite, asks for the master password", root.item.name) : root.item.favorite ? @tr("{}, favorite", root.item.name) : root.item.protected ? @tr("{}, asks for the master password", root.item.name) : root.item.name;
     accessible-description: !root.marks-vault ? root.item.subtitle : root.item.subtitle == "" ? @tr("In the vault {}", root.item.vault) : @tr("{}, in the vault {}", root.item.subtitle, root.item.vault);
     accessible-item-selected: root.selected;
 
@@ -85,6 +85,17 @@ component ItemListRow inherits Rectangle {
                             height: 11px;
                             source: Icons.star;
                             colorize: Theme.brass;
+                            accessible-role: none;
+                        }
+                    }
+
+                    if root.item.protected: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 11px;
+                            height: 11px;
+                            source: Icons.lock;
+                            colorize: Theme.muted;
                             accessible-role: none;
                         }
                     }

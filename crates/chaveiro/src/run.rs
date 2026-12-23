@@ -2069,6 +2069,7 @@ mod tests {
             trash_refusal: None,
             card: None,
             identity: None,
+            reprompt: false,
         }]
     }
 

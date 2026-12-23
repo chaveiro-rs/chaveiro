@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chaveiro_core::policy::KeyPolicy;
+use chaveiro_core::policy::{Gate, KeyPolicy, PolicyOverride};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::{CredentialStore, MAX_SECRET_LENGTH};
 use chaveiro_vault::account::{
@@ -310,6 +310,19 @@ fn folder_named(name: &str, folders: &[Folder]) -> Result<ChosenFolder, WriteErr
     )))
 }
 
+/// The policy an SSH key item is served under: the one it carries, and for an item with
+/// the master password re-prompt the master password for every signature, with no burst.
+fn served_policy(carried: &KeyPolicy, reprompt: bool) -> KeyPolicy {
+    if !reprompt {
+        return carried.clone();
+    }
+    carried.tightened_by(&PolicyOverride {
+        gate: Some(Gate::Master),
+        burst: Some(false),
+        ..PolicyOverride::default()
+    })
+}
+
 /// An item of the client's vault, in the daemon's terms: what a list shows. `folders` are
 /// the vault's folders, to name the item's own.
 fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> VaultItem {
@@ -338,6 +351,7 @@ fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> Vault
         restore_refusal: refusal(check_restorable(vault, &summary.id)),
         card: summary.card.as_ref().map(listed_card),
         identity: summary.identity.as_ref().map(listed_identity),
+        reprompt: vault.asks_reprompt(&summary.id),
     }
 }
 
@@ -447,10 +461,10 @@ impl VaultAccount for ClientAccount {
             .ssh_keys()
             .into_iter()
             .map(|key| {
-                let policy = vault
-                    .and_then(|vault| vault.item(&key.id))
-                    .and_then(|item| item.ssh_key.as_ref())
-                    .map(|ssh_key| ssh_key.policy.clone());
+                let policy = vault.and_then(|vault| {
+                    let ssh_key = vault.item(&key.id)?.ssh_key.as_ref()?;
+                    Some(served_policy(&ssh_key.policy, vault.asks_reprompt(&key.id)))
+                });
                 VaultSshKey { id: key.id, name: key.name, public_key: key.public_key, policy }
             })
             .collect()
@@ -458,8 +472,9 @@ impl VaultAccount for ClientAccount {
 
     fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
         // Listed are the SSH key items outside the trash; a locked vault knows no policy.
-        let item = self.account.vault()?.item(item_id).filter(|item| !item.deleted)?;
-        Some(item.ssh_key.as_ref()?.policy.clone())
+        let vault = self.account.vault()?;
+        let item = vault.item(item_id).filter(|item| !item.deleted)?;
+        Some(served_policy(&item.ssh_key.as_ref()?.policy, vault.asks_reprompt(item_id)))
     }
 
     fn ssh_key_certificates(&self) -> BTreeMap<String, String> {
@@ -962,6 +977,21 @@ mod tests {
 
     use super::*;
     use crate::test_support::ScratchDirectory;
+
+    #[test]
+    fn a_protected_ssh_key_signs_only_with_the_master_password() {
+        let carried = KeyPolicy { gate: Gate::None, burst: true, ..KeyPolicy::vault_default() };
+
+        let served = served_policy(&carried, true);
+
+        assert_eq!(
+            (served.gate, served.burst),
+            (Gate::Master, false),
+            "(a key with the re-prompt): expected the master password and no burst | received: \
+             {served:?}"
+        );
+        assert_eq!(served_policy(&carried, false), carried, "(without): expected its own");
+    }
 
     #[test]
     fn a_listing_carries_the_plain_fields_of_a_card_and_an_identity_as_read() {

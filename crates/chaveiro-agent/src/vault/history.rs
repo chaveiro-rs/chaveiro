@@ -175,8 +175,12 @@ fn carry_out(
     let records = WriteRecords { state, caller };
     let refuse = |target: &Target, refusal: Refusal| records.refused(target, refusal);
     // The item as the request names it, until it is found.
-    let asked =
-        Target { name: wanted.item().to_owned(), id: None, purpose: wanted.purpose().to_string() };
+    let asked = Target {
+        name: wanted.item().to_owned(),
+        id: None,
+        purpose: wanted.purpose().to_string(),
+        reprompt: false,
+    };
     check_keepass(vault, wanted.operation(), &ITEM_HISTORY)
         .map_err(|refusal| refuse(&asked, refusal))?;
     check_unlocked(vault).map_err(|refusal| refuse(&asked, refusal))?;
@@ -190,6 +194,7 @@ fn carry_out(
         name: shown_name(found).to_owned(),
         id: Some(found.id.clone()),
         purpose: asked.purpose,
+        reprompt: false,
     };
     let versions = vault.service.history(&found.id).map_err(|error| {
         refuse(&target, Refusal::new("unavailable", format!("({}): {error}", wanted.operation())))

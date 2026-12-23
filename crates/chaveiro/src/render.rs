@@ -1357,7 +1357,14 @@ fn items_table(style: Style, items: &[VaultItem]) -> String {
         let short_id = short_item_id(&item.id);
         rows.push(vec![
             (item.name.clone(), Some(Tone::Strong)),
-            (item_type_words(item.item_type).to_owned(), None),
+            (
+                if item.reprompt {
+                    tr!("{kind} (protected)", kind = item_type_words(item.item_type))
+                } else {
+                    item_type_words(item.item_type).to_owned()
+                },
+                None,
+            ),
             (item.subtitle.clone().unwrap_or_default(), None),
             (short_id, Some(Tone::Dim)),
         ]);
@@ -2430,6 +2437,7 @@ mod tests {
                 trash_refusal: None,
                 card: None,
                 identity: None,
+                reprompt: false,
             },
             VaultItem {
                 id: "7f1e2d3c-0000-4000-8000-000000000001".into(),
@@ -2445,6 +2453,7 @@ mod tests {
                 trash_refusal: None,
                 card: None,
                 identity: None,
+                reprompt: false,
             },
         ];
         assert_eq!(
@@ -2457,6 +2466,33 @@ mod tests {
         assert_eq!(
             vault_items(Style::PLAIN, &[], Some("gitlab")),
             "No item of the vault matches \"gitlab\".\n"
+        );
+    }
+
+    #[test]
+    fn a_protected_item_says_so_beside_its_type() {
+        let item = VaultItem {
+            id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into(),
+            name: "Bank".into(),
+            item_type: VaultItemType::Login,
+            subtitle: None,
+            uris: Vec::new(),
+            favorite: false,
+            folder: None,
+            filled_fields: None,
+            custom_fields: None,
+            edit_refusal: None,
+            trash_refusal: None,
+            card: None,
+            identity: None,
+            reprompt: true,
+        };
+
+        let listed = vault_items(Style::PLAIN, &[item], None);
+
+        assert!(
+            listed.contains("login (protected)"),
+            "(vault list): expected the item marked protected | received: {listed}"
         );
     }
 
@@ -3633,6 +3669,7 @@ mod tests {
             trash_refusal: None,
             card: None,
             identity: None,
+            reprompt: false,
         };
         let items = [item];
         assert_eq!(

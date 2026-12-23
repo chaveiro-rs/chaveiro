@@ -2846,6 +2846,118 @@ mod tests {
         assert_eq!(server.full_listings(), 1, "(full listings): expected one for a list");
     }
 
+    /// [`account_with_items`], unlocked, with a login that has the master password
+    /// re-prompt.
+    fn account_with_a_protected_item() -> FakeVaultAccount {
+        let mut bank = login_item("item-5", "Bank");
+        bank.reprompt = true;
+        account_with_items()
+            .with_item_of(
+                bank,
+                &[(SecretField::Password, "5ecret"), (SecretField::Totp, "JBSWY3DPEHPK3PXP")],
+            )
+            .already_unlocked()
+    }
+
+    #[test]
+    fn a_protected_item_asks_for_the_master_password_whatever_the_gate_says() {
+        for gate in ["none", "confirm", "master"] {
+            let sandbox = Sandbox::new(
+                &format!("control-reprompt-{gate}"),
+                &format!("{}cli_gate = \"{gate}\"\n", vault_config()),
+            );
+            // A click would be given; the password is not.
+            let _daemon = start_with_vault(
+                &sandbox,
+                "master-password=deny;confirm=allow",
+                account_with_a_protected_item(),
+            );
+            let mut control = sandbox.control();
+
+            for field in ["password", "totp"] {
+                let error = refusal(control.call(&get("item-5", field)));
+                assert_eq!(
+                    error.code,
+                    ErrorCode::NotApproved,
+                    "({gate}, {field}): expected the master password asked | received: {error}"
+                );
+            }
+            let quiet = Request::VaultGet {
+                item: "item-5".into(),
+                field: "password".into(),
+                prompt: false,
+            };
+            let error = refusal(control.call(&quiet));
+            assert!(
+                error.message.contains("master password re-prompt"),
+                "({gate}, no dialog): expected the re-prompt named | received: {error}"
+            );
+            let username = field_of(control.call(&get("item-5", "username")));
+            assert_eq!(username.value.expose(), "ana", "({gate}): a user name is no secret");
+        }
+    }
+
+    #[test]
+    fn a_protected_item_is_revealed_and_trashed_with_the_master_password() {
+        let sandbox = Sandbox::new(
+            "control-reprompt-given",
+            &format!("{}cli_gate = \"none\"\n", vault_config()),
+        );
+        let _daemon = start_with_vault(
+            &sandbox,
+            &script_confirming_with("deny"),
+            account_with_a_protected_item(),
+        );
+        let mut control = sandbox.control();
+
+        let value = field_of(control.call(&get("item-5", "password")));
+        assert_eq!(value.value.expose(), "5ecret");
+        let audit = audit_lines(&sandbox);
+        assert!(
+            audit.iter().any(|line| line.contains(r#""approval":"master-password""#)),
+            "(audit): expected the master password as the approval | received: {audit:?}"
+        );
+        // The write dialog would take a click for any other item, and the script denies it.
+        let trashed = control.call(&Request::VaultTrash { item: "item-5".into() });
+        assert!(
+            matches!(trashed, Ok(Response::VaultWritten(_))),
+            "(trash of a protected item): expected it done on the password | received: {trashed:?}"
+        );
+    }
+
+    #[test]
+    fn a_click_does_not_change_a_protected_item() {
+        let sandbox = Sandbox::new("control-reprompt-write", &vault_config());
+        let _daemon = start_with_vault(
+            &sandbox,
+            "master-password=deny;confirm=allow",
+            account_with_a_protected_item(),
+        );
+        let mut control = sandbox.control();
+
+        let error = refusal(control.call(&Request::VaultTrash { item: "item-5".into() }));
+
+        assert_eq!(error.code, ErrorCode::NotApproved, "(trash): received: {error}");
+    }
+
+    #[test]
+    fn the_window_click_does_not_release_a_protected_item() {
+        let sandbox = Sandbox::new("control-reprompt-window", &vault_config());
+        let daemon = start_with_vault(
+            &sandbox,
+            "master-password=deny;confirm=allow",
+            account_with_a_protected_item(),
+        );
+        let requester = Requester::default();
+        let caller = Caller { window: true, ..crate::test_support::client_caller(&requester) };
+
+        let error = items::get(daemon.state(), &caller, "item-5", "password", true)
+            .map(|value| value.field)
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::NotApproved, "(window reveal): received: {error}");
+    }
+
     #[test]
     fn a_field_of_a_locked_vault_takes_one_dialog_for_the_master_password() {
         let sandbox = Sandbox::new("control-get-locked", &vault_config());

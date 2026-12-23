@@ -852,6 +852,7 @@ mod tests {
             trash_refusal: None,
             card: None,
             identity: None,
+            reprompt: false,
         };
         tree.include_folders_of(&[item("Home/Bills"), item("Shop/Wishes/Gifts"), item("")]);
         assert_eq!(
