@@ -2717,6 +2717,9 @@ msgid_plural "{n} problems"
 msgstr[0] "{n} problema"
 msgstr[1] "{n} problemas"
 
+msgid "What the agent reports as not working"
+msgstr "O que o agente informa que não está funcionando"
+
 msgid "{}, in the recycle bin"
 msgstr "{}, na lixeira"
 

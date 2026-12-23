@@ -83,7 +83,9 @@ in the tray included. With `start_in_tray = true` that is from login on.
 A sidebar holds the three sections and, at its foot, how things are: whether the agent runs,
 whether the vault is unlocked and when it last synced, and a **problems** line when the
 agent reports something not working (a sync that failed, a key file it cannot read, no way
-to show its dialog). Clicking that line lists them. The list also carries the vault's key
+to show its dialog). Clicking that line lists them, and so does `Enter` or `Space` once
+`Tab` has brought the keyboard to it: the arrows then go from problem to problem, and `Esc`
+closes the list with the keyboard back on the line. The list also carries the vault's key
 derivation warnings, under `kdf`, as `chaveiro vault` shows them.
 
 When the server ended the session of a vault that is locked or unlocked, the problem says it
