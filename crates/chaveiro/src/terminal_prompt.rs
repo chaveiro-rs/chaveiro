@@ -235,6 +235,11 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
                 item = item,
                 organization = organization
             ),
+            TerminalAction::Restore | TerminalAction::RestoreSshKey => tr!(
+                "Master password, to restore {item} of {organization} for all its members: ",
+                item = item,
+                organization = organization
+            ),
             _ => tr!(
                 "Master password, to save {item} of {organization} for all its members: ",
                 item = item,
@@ -916,6 +921,19 @@ mod tests {
                     )
                 },
                 "Master password, to save GitHub of Acme for all its members: ",
+            ),
+            (
+                TerminalAsk {
+                    action: TerminalAction::Restore,
+                    ..ask(
+                        TerminalSecret::MasterPassword,
+                        TerminalSubject::OrganizationItem {
+                            item: "GitHub".into(),
+                            organization: "Acme".into(),
+                        },
+                    )
+                },
+                "Master password, to restore GitHub of Acme for all its members: ",
             ),
             (
                 TerminalAsk {
