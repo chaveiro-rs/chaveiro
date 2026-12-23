@@ -968,3 +968,45 @@ fn a_shortcut_is_set_without_a_dialog_and_reported_to_the_window() {
     let Response::Error(error) = refused else { panic!("(\"K\"): received: {refused:?}") };
     assert!(error.message.contains("expected Ctrl"), "(\"K\"): received: {}", error.message);
 }
+
+#[test]
+fn turning_auto_type_on_asks_first_and_a_denial_writes_nothing() {
+    let on = SettingEdit {
+        setting: "window.auto_type".to_owned(),
+        value: Some(SettingValue::Flag(true)),
+    };
+    for (name, answer, expected) in [
+        ("settings-auto-type-deny", DialogAnswer::Deny, false),
+        ("settings-auto-type-allow", DialogAnswer::Secret(MASTER_PASSWORD), true),
+    ] {
+        let sandbox = Sandbox::new(name, &config_with(""));
+        let dialog = ScriptedDialog::answering(&[answer]);
+        let daemon = start(&sandbox, &dialog);
+        let original = config_text(&sandbox);
+
+        let response = set(&daemon, vec![on.clone()]);
+
+        let shown = dialog.shown();
+        assert_eq!(shown.len(), 1, "({name}): expected one dialog | received: {shown:?}");
+        let prompt::Action::ReloadConfiguration { settings, .. } = &shown[0].action else {
+            panic!("({name}): expected the reload's dialog | received: {:?}", shown[0].action)
+        };
+        assert!(
+            settings.iter().any(|change| change.setting == "window.auto_type" && change.loosens),
+            "({name}): expected auto-type listed as loosening | received: {settings:?}"
+        );
+        if expected {
+            let (settings, _) = applied(response);
+            assert_eq!(settings.window.auto_type, Some(true), "({name}): expected it on");
+        } else {
+            let refused = refusal(response);
+            assert_eq!(refused.code, chaveiro_proto::ErrorCode::NotApproved, "({name})");
+            assert_eq!(config_text(&sandbox), original, "({name}): expected nothing written");
+        }
+        let Response::Status(status) = call(&daemon, &Request::Status) else {
+            panic!("({name}): expected the status");
+        };
+        assert_eq!(status.window_auto_type, expected, "({name}): the status");
+        stop(daemon);
+    }
+}

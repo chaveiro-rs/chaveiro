@@ -134,6 +134,42 @@ msgstr "  --fixture <dir>        Indisponível nesta versão: compile com --feat
 msgid "  --scheme light|dark    Use this color scheme instead of the system's\n  --tray                 Put an icon in the tray; closing the window hides it there.\n                         The agent passes it to the window it starts\n  --hidden               Start hidden in the tray (with --tray)\n  -V, --version          Print the version\n  -h, --help             Print this help\n"
 msgstr "  --scheme light|dark    Usar este esquema de cores em vez do do sistema\n  --tray                 Colocar um ícone na bandeja do sistema; fechar a janela a oculta ali.\n                         O agente passa esta opção à janela que ele inicia\n  --hidden               Iniciar oculta na bandeja do sistema (com --tray)\n  -V, --version          Mostrar a versão\n  -h, --help             Mostrar esta ajuda\n"
 
+msgid "Not offered under Wayland, which does not say which window has the keyboard"
+msgstr "Não oferecida no Wayland, que não informa qual janela está com o teclado"
+
+msgid "There is no display to type on"
+msgstr "Não há tela onde digitar"
+
+msgid "This X server has no XTEST or XKB extension"
+msgstr "Este servidor X não tem a extensão XTEST ou XKB"
+
+msgid "Not supported on macOS yet"
+msgstr "Ainda não há suporte no macOS"
+
+msgid "Not supported on this system yet"
+msgstr "Ainda não há suporte neste sistema"
+
+msgid "Nothing was typed: that program runs elevated, and Windows drops what a program without that right types into it."
+msgstr "Nada foi digitado: esse programa está sendo executado como administrador, e o Windows descarta o que um programa sem esse privilégio digita nele."
+
+msgid "Nothing was typed: the program did not get the keyboard."
+msgstr "Nada foi digitado: o programa não recebeu o teclado."
+
+msgid "Nothing was typed: a modifier key such as Ctrl or Shift stayed held down."
+msgstr "Nada foi digitado: uma tecla modificadora, como Ctrl ou Shift, continuou pressionada."
+
+msgid "Nothing was typed: this keyboard layout has no way to type one of the characters."
+msgstr "Nada foi digitado: este layout de teclado não permite digitar um dos caracteres."
+
+msgid "Typing stopped part way: another window got the keyboard, or a modifier key was pressed. Check what was typed, and where."
+msgstr "A digitação parou no meio: outra janela recebeu o teclado, ou uma tecla modificadora foi pressionada. Confira o que foi digitado, e onde."
+
+msgid "Nothing was typed: {message}"
+msgstr "Nada foi digitado: {message}"
+
+msgid "Typing stopped part way: {message}"
+msgstr "A digitação parou no meio: {message}"
+
 msgid "Text"
 msgstr "Texto"
 
@@ -1263,6 +1299,12 @@ msgstr "A organização oculta esta senha"
 msgid "No {label} on this item"
 msgstr "Sem {label} neste item"
 
+msgid "Nothing was typed: the user name holds a control character, such as a newline or a tab, which would act as a key."
+msgstr "Nada foi digitado: o nome de usuário contém um caractere de controle, como uma quebra de linha ou uma tabulação, que agiria como uma tecla."
+
+msgid "Nothing was typed: the password holds a control character, such as a newline or a tab, which would act as a key."
+msgstr "Nada foi digitado: a senha contém um caractere de controle, como uma quebra de linha ou uma tabulação, que agiria como uma tecla."
+
 msgid "fingerprint"
 msgstr "impressão digital"
 
@@ -1764,6 +1806,15 @@ msgstr "Mude-o no arquivo de configuração: um programa que responde às pergun
 
 msgid "The shortcut"
 msgstr "O atalho"
+
+msgid "Type into programs"
+msgstr "Digitar em programas"
+
+msgid "After the global shortcut, offers to type a login's user name and password into the program that was in front. Any program that reads the keyboard sees what is typed. Turning it on asks first."
+msgstr "Depois do atalho global, oferece digitar o nome de usuário e a senha de um login no programa que estava na frente. Qualquer programa que leia o teclado vê o que é digitado. Ativar pede confirmação antes."
+
+msgid "Auto-type"
+msgstr "Digitação automática"
 
 msgid "Vault {name}"
 msgstr "Cofre {name}"
@@ -3328,6 +3379,15 @@ msgstr "Editar {}"
 
 msgid "Move {} to the trash"
 msgstr "Mover {} para a lixeira"
+
+msgid "Type into “{}”"
+msgstr "Digitar em “{}”"
+
+msgid "Type password into “{}”"
+msgstr "Digitar a senha em “{}”"
+
+msgid "Type the password only"
+msgstr "Digitar só a senha"
 
 msgid "Attachments"
 msgstr "Anexos"

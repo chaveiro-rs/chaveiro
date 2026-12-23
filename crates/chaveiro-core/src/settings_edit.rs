@@ -28,7 +28,7 @@ use crate::config_edit::{parse_document, with_line_endings_of};
 
 /// Each setting this module writes, by the key its table gives it, with the kind of value it
 /// takes. A vault's settings are the same in `[vault]` and in each `[vaults.<name>]`.
-pub const EDITABLE_SETTINGS: [(&str, SettingKind); 18] = [
+pub const EDITABLE_SETTINGS: [(&str, SettingKind); 19] = [
     ("agent.prompt_timeout", SettingKind::Text),
     ("agent.burst", SettingKind::Text),
     ("agent.language", SettingKind::Text),
@@ -36,6 +36,7 @@ pub const EDITABLE_SETTINGS: [(&str, SettingKind); 18] = [
     ("window.tray", SettingKind::Flag),
     ("window.start_in_tray", SettingKind::Flag),
     ("window.shortcut", SettingKind::Text),
+    ("window.auto_type", SettingKind::Flag),
     ("update.check", SettingKind::Flag),
     ("update.channel", SettingKind::Text),
     ("update.install", SettingKind::Text),

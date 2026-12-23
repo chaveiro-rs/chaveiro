@@ -341,6 +341,11 @@ export global App {
     in property <[FieldRow]> fields;
     // The addresses of the selected login that may be opened.
     in property <[string]> addresses;
+    // The title of the program's window the selected login can be typed into, from the
+    // global shortcut; empty when that is not offered. With `type-login` false there is a
+    // password to type and no user name.
+    in property <string> type-title;
+    in property <bool> type-login;
 
     // The buttons that write to the vault.
     in property <bool> can-create;
@@ -631,6 +636,9 @@ export global Actions {
     // The field at an index of the selected item: reveal (true) or copy (false).
     callback field(int, bool);
     callback copy-named(string);
+    // Types the selected login into the program in front at the shortcut: the password
+    // alone (true), or the user name, Tab and the password (false).
+    callback type-into(bool);
     // One of `App.addresses`, in the browser.
     callback open-address(string);
     callback lock-key(int);

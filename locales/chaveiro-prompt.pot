@@ -1766,6 +1766,10 @@ msgid "Screen capture"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "Auto-type"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "Approval program"
 msgstr ""
 

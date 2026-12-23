@@ -404,6 +404,20 @@ struct ApprovedAgent {
     allow_screen_capture: bool,
 }
 
+/// `[window]`: the setting a reload compares. As [`ApprovedAgent::allow_screen_capture`],
+/// a record without it approved the default, and one at the default is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovedWindow {
+    auto_type: bool,
+}
+
+impl ApprovedWindow {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// For `skip_serializing_if`, which passes a reference.
 fn is_false(value: &bool) -> bool {
     !*value
@@ -541,6 +555,9 @@ impl ApprovedVault {
 pub(crate) struct Approved {
     keys: Vec<ApprovedKey>,
     agent: ApprovedAgent,
+    /// `[window]`.
+    #[serde(default, skip_serializing_if = "ApprovedWindow::is_default")]
+    window: ApprovedWindow,
     /// `[update]`. A record written before the table existed has none, and approved the
     /// values of [`ApprovedUpdate::default`]; one at those values is left out, so it
     /// serializes as it did.
@@ -578,6 +595,7 @@ impl Approved {
                 prompter: config.agent.prompter.clone(),
                 allow_screen_capture: settings.allow_screen_capture,
             },
+            window: ApprovedWindow { auto_type: settings.auto_type },
             update: ApprovedUpdate::of(&settings.update),
             vault: settings.vaults.get(VaultConfig::DEFAULT_NAME).map(|vault| {
                 ApprovedVault::of(vault, settings.sources.get(VaultConfig::DEFAULT_NAME).cloned())
@@ -644,6 +662,7 @@ impl Approved {
         Ok(SecuritySettings {
             burst,
             allow_screen_capture: self.agent.allow_screen_capture,
+            auto_type: self.window.auto_type,
             update: self.update.to_config()?,
             vaults,
             sources,

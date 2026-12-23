@@ -15,6 +15,7 @@
 //! |------------------------|------------------------------------------------------------|
 //! | `agent.burst`          | "allow this process" lasts longer                          |
 //! | `agent.allow_screen_capture` | it goes from `false` to `true`                     |
+//! | `window.auto_type`     | it goes from `false` to `true`: the window may type secrets |
 //! | `update.check`         | it goes from `false` to `true`: the agent then asks the feed |
 //! | `update.channel`       | it goes from `stable` to `beta`: pre-releases are offered   |
 //! | `update.install`       | it goes from `ask` to `when-locked`: updates install unasked |
@@ -102,6 +103,15 @@ pub fn setting_changes(old: &Config, new: &Config) -> Vec<SettingChange> {
         old.agent.allow_screen_capture.to_string(),
         new.agent.allow_screen_capture.to_string(),
         old.agent.allow_screen_capture.loosens_to(&new.agent.allow_screen_capture),
+    );
+    // A typed secret is keystrokes: whatever reads the keyboard sees it, and it goes to
+    // whichever program the window decides was in front.
+    push_change(
+        &mut changes,
+        "window.auto_type".to_owned(),
+        old.window.auto_type.to_string(),
+        new.window.auto_type.to_string(),
+        old.window.auto_type.loosens_to(&new.window.auto_type),
     );
     push_update_changes(&mut changes, &old.update, &new.update);
     let names = old.vaults.iter().chain(&new.vaults).map(|vault| vault.name.as_str());
@@ -220,6 +230,7 @@ pub fn setting_loosens(setting: &str, from: &str, to: &str) -> bool {
             text => duration(text),
         }),
         "allow_screen_capture"
+        | "auto_type"
         | "check"
         | "quick_unlock_after_restart"
         | "quick_unlock_login_password" => parsed(from, to, flag),
@@ -455,6 +466,8 @@ pub struct SecuritySettings {
     pub burst: Duration,
     /// `agent.allow_screen_capture`.
     pub allow_screen_capture: bool,
+    /// `window.auto_type`.
+    pub auto_type: bool,
     /// The `[update]` table.
     pub update: UpdateConfig,
     /// The settings of each vault, by its name.
@@ -479,6 +492,7 @@ impl SecuritySettings {
         Self {
             burst: config.agent.burst,
             allow_screen_capture: config.agent.allow_screen_capture,
+            auto_type: config.window.auto_type,
             update: config.update,
             vaults: config
                 .vaults
@@ -521,6 +535,7 @@ impl SecuritySettings {
         Self {
             burst: approved.burst.min(wanted.burst),
             allow_screen_capture: approved.allow_screen_capture && wanted.allow_screen_capture,
+            auto_type: approved.auto_type && wanted.auto_type,
             update: stricter_update(&approved.update, &wanted.update),
             vaults: wanted
                 .vaults
@@ -555,6 +570,7 @@ impl SecuritySettings {
     pub fn applied_to(&self, mut config: Config) -> Config {
         config.agent.burst = self.burst;
         config.agent.allow_screen_capture = self.allow_screen_capture;
+        config.window.auto_type = self.auto_type;
         config.update = self.update;
         for vault in &mut config.vaults {
             if let Some(settings) = self.vaults.get(&vault.name) {
@@ -831,6 +847,8 @@ mod tests {
             ("agent.burst", "60s", "1m", false),
             ("agent.allow_screen_capture", "false", "true", true),
             ("agent.allow_screen_capture", "true", "false", false),
+            ("window.auto_type", "false", "true", true),
+            ("window.auto_type", "true", "false", false),
             ("update.check", "false", "true", true),
             ("update.channel", "stable", "beta", true),
             ("update.channel", "beta", "stable", false),
@@ -881,13 +899,13 @@ mod tests {
     #[test]
     fn the_stricter_settings_loosen_nothing_against_either_side() {
         let strict = format!(
-            "[agent]\nburst = \"30s\"\nallow_screen_capture = false\n{VAULT}cli_gate = \"master\"\nlock_after = \"5m\"\n\
+            "[window]\nauto_type = false\n[agent]\nburst = \"30s\"\nallow_screen_capture = false\n{VAULT}cli_gate = \"master\"\nlock_after = \"5m\"\n\
              relock_on = [\"screen-lock\"]\nclipboard_clear = \"10s\"\n\
              quick_unlock_max_age = \"1d\"\nquick_unlock_after_restart = false\n\
              quick_unlock_login_password = false\n"
         );
         let loose = format!(
-            "[agent]\nburst = \"5m\"\nallow_screen_capture = true\n{VAULT}cli_gate = \"none\"\nlock_after = \"never\"\n\
+            "[window]\nauto_type = true\n[agent]\nburst = \"5m\"\nallow_screen_capture = true\n{VAULT}cli_gate = \"none\"\nlock_after = \"never\"\n\
              relock_on = [\"suspend\"]\nclipboard_clear = \"5m\"\n\
              quick_unlock_max_age = \"30d\"\nquick_unlock_after_restart = true\n\
              quick_unlock_login_password = true\n"

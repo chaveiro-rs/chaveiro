@@ -9,6 +9,7 @@ use chaveiro_proto::VaultItemType;
 use zeroize::Zeroize;
 
 use crate::activity::ActivityFilter;
+use crate::auto_type::TypeOffer;
 use crate::fields::FieldLook;
 use crate::item_editor::ItemEditorView;
 use crate::login_editor::LoginEditorView;
@@ -173,6 +174,8 @@ pub struct DetailView {
     pub fields: Vec<FieldView>,
     /// The addresses of a login that may be opened, as the item holds them.
     pub addresses: Vec<String>,
+    /// The offer to type it into the program that was in front at the shortcut.
+    pub type_offer: Option<TypeOffer>,
     /// The files attached to it, one per line with its size; empty for none. The window
     /// names them only: the command line saves one.
     pub attachments: String,

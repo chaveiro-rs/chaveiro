@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::vault_setup::NewDatabase;
+use chaveiro_autotype::{Desktop, Pace, TargetWindow, TypedText, TypingError};
 use chaveiro_core::shortcut::Shortcut;
 use chaveiro_proto::{
     DaemonStatus, ErrorCode, Event as DaemonEvent, NewVaultSource, PasswordRules,
@@ -39,6 +40,8 @@ pub enum FieldPurpose {
     Copy,
     /// To show it in the window.
     Reveal,
+    /// To type it into another program.
+    Type,
 }
 
 /// Something the user asked of the daemon.
@@ -659,6 +662,24 @@ fn new_key_request(key: &NewKeyJob) -> Result<Request, DaemonError> {
     })
 }
 
+/// Types `text` into `target` on a thread of its own, which waits for the target to get
+/// the keyboard; [`Event::Typed`] says how it went.
+pub fn start_typing(
+    desktop: Arc<dyn Desktop>,
+    target: TargetWindow,
+    text: TypedText,
+    pace: Pace,
+    sink: &EventSink,
+) {
+    let sink = Arc::clone(sink);
+    thread::spawn(move || {
+        let outcome = chaveiro_autotype::type_into(&*desktop, &target, &text, &pace);
+        // Wiped before the window hears of the end, which may end this process.
+        drop(text);
+        sink(Event::Typed { outcome });
+    });
+}
+
 /// What the workers report.
 #[derive(Debug)]
 pub enum Event {
@@ -668,7 +689,15 @@ pub enum Event {
         message: String,
     },
     /// The system-wide shortcut was pressed.
-    ShortcutPressed,
+    ShortcutPressed {
+        /// The window that was in front then, where the system says.
+        front: Option<TargetWindow>,
+    },
+    /// Typing into another program ended.
+    Typed {
+        /// Why not all of it was typed, when it was not.
+        outcome: Result<(), TypingError>,
+    },
     /// Whether the system gave the window the shortcut it asked for.
     ShortcutHeld {
         /// What was asked for.

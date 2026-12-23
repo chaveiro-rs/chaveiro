@@ -177,6 +177,8 @@ export component FlatButton inherits Rectangle {
     in property <string> label;
     in property <bool> show-label: true;
     in property <string> hint;
+    // Cuts a label too long for the room, for one that holds another program's words.
+    in property <bool> elides;
     in property <bool> enabled: true;
     // Draws the label in the brand color, for the one action that matters most.
     in property <bool> emphasized;
@@ -236,6 +238,7 @@ export component FlatButton inherits Rectangle {
 
         if root.show-label: Text {
             text: root.label;
+            overflow: root.elides ? elide : clip;
             color: !root.enabled ? Theme.faint : root.emphasized ? Theme.brass : Theme.text;
             font-size: Theme.secondary;
             vertical-alignment: center;

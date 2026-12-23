@@ -1614,6 +1614,11 @@ pub struct DaemonStatus {
     /// window takes. `None` when off, and from a daemon older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_shortcut: Option<String>,
+    /// `window.auto_type` as the daemon has it in effect: its window may offer to type a
+    /// login into the program that was in front. False when off, and from a daemon older
+    /// than the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_auto_type: bool,
     /// The default vault, else the first the configuration names, when the daemon has
     /// one. Kept beside [`vaults`](Self::vaults) for the clients that read only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1789,6 +1794,10 @@ pub struct SettingsWindow {
     /// `shortcut`; `None` is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
+    /// `auto_type`; `None` from a daemon older than the setting, which would refuse a
+    /// change of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_type: Option<bool>,
 }
 
 /// The settings of `[update]`, as in force.
@@ -7339,6 +7348,7 @@ mod tests {
             update_available: None,
             update_install: None,
             window_shortcut: None,
+            window_auto_type: false,
             vault: Some(sample_vault()),
             vaults: Vec::new(),
             credential_store: Some("Secret Service, collection \"Login\"".into()),

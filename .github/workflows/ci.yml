@@ -106,22 +106,25 @@ jobs:
       - run: .github/scripts/prune-rust-toolchains.sh
         shell: bash
       # OpenSSH for the sshd end-to-end tests below, GNOME Keyring with a D-Bus daemon for the
-      # Secret Service tests, and a software TPM for the tests of the TPM keys.
+      # Secret Service tests, a software TPM for the tests of the TPM keys, and a virtual X
+      # server for the auto-type test.
       - if: runner.os == 'Linux'
-        run: .github/scripts/apt-install.sh libfontconfig1-dev openssh-client openssh-server dbus gnome-keyring swtpm
+        run: .github/scripts/apt-install.sh libfontconfig1-dev openssh-client openssh-server dbus gnome-keyring swtpm xvfb
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest
       # The runner's Linux kernel has AF_ALG: the memory sealer's tests must find it there,
       # not skip. A fresh Windows runner takes a global window hook: the mitigation's hook
-      # test must set one there, not skip. The TPM key tests must run against swtpm on Linux,
-      # not skip. Each variable means nothing on the other systems.
+      # test must set one there, not skip. The TPM key tests must run against swtpm, and the
+      # auto-type test against Xvfb, on Linux, not skip. Each variable means nothing on the
+      # other systems.
       - run: cargo nextest run --workspace --locked --profile ci
         env:
           CHAVEIRO_TEST_AF_ALG: "1"
           CHAVEIRO_TEST_GLOBAL_HOOKS: "1"
           CHAVEIRO_TEST_SWTPM: "1"
+          CHAVEIRO_TEST_XVFB: "1"
       # nextest does not run doctests.
       - run: cargo test --workspace --doc --locked
       # Code behind cfg(windows) and cfg(target_os = "macos") is documented only on its own system.

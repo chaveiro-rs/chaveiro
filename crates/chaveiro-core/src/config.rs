@@ -114,11 +114,15 @@ pub struct WindowConfig {
     pub start_in_tray: bool,
     /// The system-wide shortcut that opens the window on its search field; `None` is off.
     pub shortcut: Option<Shortcut>,
+    /// After the shortcut, the window offers to type a login into the program that was in
+    /// front. Off by default: what is typed is keystrokes any program that reads the
+    /// keyboard sees.
+    pub auto_type: bool,
 }
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self { tray: true, start_in_tray: false, shortcut: None }
+        Self { tray: true, start_in_tray: false, shortcut: None, auto_type: false }
     }
 }
 
@@ -621,6 +625,7 @@ struct RawWindow {
     tray: Option<bool>,
     start_in_tray: Option<bool>,
     shortcut: Option<String>,
+    auto_type: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -787,6 +792,7 @@ fn validate_window(raw: RawWindow, problems: &mut Problems) -> WindowConfig {
         tray: raw.tray.unwrap_or(defaults.tray),
         start_in_tray: raw.start_in_tray.unwrap_or(defaults.start_in_tray),
         shortcut: problems.parse("window.shortcut", raw.shortcut.as_deref(), str::parse),
+        auto_type: raw.auto_type.unwrap_or(defaults.auto_type),
     };
     // A window started hidden with no tray icon would have no way back but `chaveiro gui`.
     if window.start_in_tray && !window.tray {
@@ -3079,19 +3085,19 @@ prompt = "tty"
         let defaults: Config = "".parse().unwrap();
         assert_eq!(
             defaults.window,
-            WindowConfig { tray: true, start_in_tray: false, shortcut: None },
+            WindowConfig { tray: true, start_in_tray: false, shortcut: None, auto_type: false },
             "(no [window]): expected the tray on and no start with the agent"
         );
 
         let configured: Config = "[window]\nstart_in_tray = true\n".parse().unwrap();
         assert_eq!(
             configured.window,
-            WindowConfig { tray: true, start_in_tray: true, shortcut: None }
+            WindowConfig { tray: true, start_in_tray: true, shortcut: None, auto_type: false }
         );
         let without_tray: Config = "[window]\ntray = false\n".parse().unwrap();
         assert_eq!(
             without_tray.window,
-            WindowConfig { tray: false, start_in_tray: false, shortcut: None }
+            WindowConfig { tray: false, start_in_tray: false, shortcut: None, auto_type: false }
         );
 
         let contradiction =

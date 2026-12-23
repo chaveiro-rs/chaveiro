@@ -7,9 +7,15 @@
 //! connection to the display server. It works while the window runs, hidden in the tray
 //! included.
 //!
+//! The window in front at a press is noted before the window comes forward, for
+//! auto-type.
+//!
 //! Windows, X11 and macOS go through `global-hotkey` (`RegisterHotKey`, a passive key grab
 //! and `RegisterEventHotKey`); Wayland has no grab, so it goes through the desktop portal.
 
+use std::sync::Arc;
+
+use chaveiro_autotype::Desktop;
 use chaveiro_core::shortcut::Shortcut;
 
 use crate::worker::{Event, EventSink};
@@ -49,14 +55,14 @@ enum Held {
 }
 
 impl SystemShortcut {
-    /// Reports to `sink`.
-    pub fn new(sink: EventSink) -> Self {
-        let pressed = std::sync::Arc::clone(&sink);
+    /// Reports to `sink`, with the window `desktop` says is in front at each press.
+    pub fn new(sink: EventSink, desktop: Arc<dyn Desktop>) -> Self {
+        let pressed = Arc::clone(&sink);
         // Set once for the process, before the first registration.
         global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
             move |event: global_hotkey::GlobalHotKeyEvent| {
                 if event.state == global_hotkey::HotKeyState::Pressed {
-                    pressed(Event::ShortcutPressed);
+                    pressed(Event::ShortcutPressed { front: desktop.front_window() });
                 }
             },
         ));

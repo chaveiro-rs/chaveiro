@@ -1,0 +1,46 @@
+[package]
+name = "chaveiro-autotype"
+description = "Typing a login into another program's window, only while that exact window has the keyboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The program behind a window: its name and when it started.
+chaveiro-peercred = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# X11 in Rust alone, without libX11 or libxcb. Slint's winit backend and the clipboard
+# already link it; `xtest` and `xkb` are what types and keeps the layout out of the way.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+x11rb = { workspace = true, features = ["xkb", "xtest"] }
+
+[features]
+# `FakeDesktop`, windows and a keyboard in memory, for the tests of the program that types.
+# Its tests turn it on; no program does.
+fake = []
+
+[dev-dependencies]
+chaveiro-autotype = { path = ".", features = ["fake"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The typing test creates its own windows.
+windows-sys = { workspace = true, features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+] }
+
+[lints]
+workspace = true

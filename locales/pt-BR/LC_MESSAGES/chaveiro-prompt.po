@@ -1332,6 +1332,9 @@ msgstr "Área de transferência"
 msgid "Screen capture"
 msgstr "Captura de tela"
 
+msgid "Auto-type"
+msgstr "Digitação automática"
+
 msgid "Approval program"
 msgstr "Programa de aprovação"
 

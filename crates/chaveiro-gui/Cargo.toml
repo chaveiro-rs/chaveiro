@@ -10,6 +10,8 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+# Typing a login into the program that was in front when the shortcut was pressed.
+chaveiro-autotype = { workspace = true }
 # Copying a secret and taking it back off the clipboard.
 chaveiro-clipboard = { workspace = true }
 # The policy editor checks a draft with the agent's own parsers and loosening rules.
@@ -46,6 +48,8 @@ fixtures = ["dep:chaveiro-passgen", "dep:getrandom", "dep:rand_core"]
 # The tests run the window and its model on the fixtures. This turns the feature on for
 # every test build, so a plain `cargo test` or `cargo nextest run` still runs them all.
 chaveiro-gui = { path = ".", features = ["fixtures"] }
+# The model's tests type into windows in memory.
+chaveiro-autotype = { workspace = true, features = ["fake"] }
 # The model's tests copy to a clipboard in memory.
 chaveiro-clipboard = { workspace = true, features = ["fake"] }
 

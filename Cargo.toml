@@ -36,6 +36,7 @@ multiple_unsafe_ops_per_block = "warn"
 # Workspace crates, by path only: a version here would be a requirement that a pre-release of
 # the workspace (0.1.0-rc.1) does not meet.
 chaveiro-agent = { path = "crates/chaveiro-agent" }
+chaveiro-autotype = { path = "crates/chaveiro-autotype" }
 chaveiro-clipboard = { path = "crates/chaveiro-clipboard" }
 chaveiro-core = { path = "crates/chaveiro-core" }
 chaveiro-i18n = { path = "crates/chaveiro-i18n" }
@@ -162,6 +163,9 @@ windows-sys = "0.101.0"
 # tray host is there, and the credential store calls the Secret Service over the session
 # bus. `blocking-api` adds no crate.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# The X11 side of auto-type, in Rust alone. Already in the Linux build through Slint and
+# the clipboard.
+x11rb = { version = "0.13.2", default-features = false }
 # Reads the address of a login before the window opens it. Already in the lockfile through
 # Slint.
 url = { version = "2.5.9", default-features = false, features = ["std"] }

@@ -40,7 +40,12 @@ fn settings() -> ConfigSettings {
             allow_screen_capture: false,
             prompter: None,
         },
-        window: SettingsWindow { tray: true, start_in_tray: false, shortcut: None },
+        window: SettingsWindow {
+            tray: true,
+            start_in_tray: false,
+            shortcut: None,
+            auto_type: Some(false),
+        },
         update: Some(SettingsUpdate {
             check: true,
             channel: None,
@@ -189,6 +194,7 @@ fn every_change_between_valid_values_is_marked_by_whether_it_loosens() {
             texts(&[("master", 0), ("confirm", 1), ("none", 2)]),
         ),
         toggle("agent.allow_screen_capture", 0, 1),
+        toggle("window.auto_type", 0, 1),
         toggle("vault.quick_unlock_after_restart", 0, 1),
         toggle("vaults.work.quick_unlock_login_password", 0, 1),
         // None of these asks first, whichever way it changes.
@@ -582,5 +588,50 @@ fn turning_the_check_on_and_installing_on_its_own_are_asked_first() {
     assert!(
         view.rows[check].changed && !view.rows[check].loosens,
         "(check off): expected a change that asks nothing"
+    );
+}
+
+#[test]
+fn auto_type_has_a_switch_that_says_why_this_system_has_none() {
+    let auto_type_rows = |page: &SettingsPage| -> Vec<(SettingRowKind, String, bool)> {
+        let rows = page.view(None).rows;
+        let at = rows.iter().position(|row| row.label == "Type into programs");
+        rows.iter()
+            .skip(at.unwrap_or(rows.len()))
+            .take_while(|row| ["Type into programs", "Auto-type"].contains(&row.label.as_str()))
+            .map(|row| (row.kind, row.value.clone(), row.caution))
+            .collect()
+    };
+    let mut page = loaded_page();
+    assert_eq!(auto_type_rows(&page), [(SettingRowKind::Toggle, String::new(), false)]);
+
+    page.set_auto_type_problem(Some("There is no display to type on"));
+    assert_eq!(
+        auto_type_rows(&page)[1..],
+        [(SettingRowKind::Fact, "There is no display to type on".to_owned(), true)],
+        "(a system without typing): expected why, as a caution"
+    );
+
+    // An agent older than the setting would refuse a change of it: no row.
+    let mut older = settings();
+    older.window.auto_type = None;
+    let mut page = SettingsPage::default();
+    page.fetched(Ok(Response::Settings(Box::new(older))));
+    assert_eq!(auto_type_rows(&page), [], "(older agent): expected no row");
+}
+
+#[test]
+fn why_there_is_no_shortcut_stands_right_under_its_field() {
+    let mut page = loaded_page();
+    page.set_shortcut_problem(Some("Another program holds Ctrl+Alt+K".to_owned()));
+    page.set_auto_type_problem(Some("There is no display to type on"));
+
+    let rows = page.view(None).rows;
+    let field = rows.iter().position(|row| row.label == "Global shortcut").expect("the field");
+    let labels: Vec<&str> = rows[field..].iter().take(4).map(|row| row.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Global shortcut", "The shortcut", "Type into programs", "Auto-type"],
+        "(shortcut and auto-type refused): expected each reason under its own setting"
     );
 }

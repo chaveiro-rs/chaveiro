@@ -22,6 +22,7 @@
 //! - [`minimized`]: whether the window is minimized, from what the windowing system sent.
 //! - [`view`]: what the window shows, as plain data.
 //! - [`catalog`]: the item list and the search over it.
+//! - [`auto_type`]: typing a login into the program that was in front.
 //! - [`activity`]: the audit records, the filter and the search over them.
 //! - [`rows`]: the item list as a Slint model that filters without copying.
 //! - [`fields`]: the fields of each kind of item.
@@ -51,6 +52,7 @@ pub mod explanation;
 
 pub mod activity;
 pub mod arguments;
+pub mod auto_type;
 pub mod catalog;
 pub mod custom_fields;
 pub mod daemon;

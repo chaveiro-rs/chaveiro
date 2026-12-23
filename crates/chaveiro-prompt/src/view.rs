@@ -2103,6 +2103,7 @@ fn setting_label(setting: &str) -> Option<&'static str> {
         "vault.relock_on" => tr!("Vault locks"),
         "vault.clipboard_clear" => tr!("Clipboard"),
         "agent.allow_screen_capture" => tr!("Screen capture"),
+        "window.auto_type" => tr!("Auto-type"),
         "agent.prompter" => tr!("Approval program"),
         "update.check" => tr!("Update check"),
         "update.channel" => tr!("Update channel"),
@@ -2206,6 +2207,8 @@ fn policy_value_words(setting: &str, value: &str) -> String {
         ("burst", "false") => tr!("not offered").into(),
         ("agent.allow_screen_capture", "true") => tr!("allowed").into(),
         ("agent.allow_screen_capture", "false") => tr!("blocked").into(),
+        ("window.auto_type", "true") => tr!("offered").into(),
+        ("window.auto_type", "false") => tr!("not offered").into(),
         (_, other) => other.to_owned(),
     }
 }

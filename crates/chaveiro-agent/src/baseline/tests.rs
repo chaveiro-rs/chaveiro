@@ -2230,6 +2230,26 @@ fn a_record_from_before_allow_screen_capture_serializes_as_it_did() {
     );
 }
 
+#[test]
+fn a_record_holds_auto_type_only_once_it_was_approved_on() {
+    // As above: a record written before the setting existed has to serialize as it did.
+    let before = r#"{"keys":[],"agent":{"burst":"30s","prompter":null}}"#;
+    let record: Approved = serde_json::from_str(before).unwrap();
+    assert_eq!(
+        serde_json::to_string(&record).unwrap(),
+        before,
+        "(record without the setting): expected the same serialization"
+    );
+
+    let on = Approved::of(&"[window]\nauto_type = true\n".parse().unwrap(), &[]);
+    let written = serde_json::to_string(&on).unwrap();
+    assert!(
+        written.contains(r#""window":{"auto_type":true}"#),
+        "(auto-type approved): expected it in the record | received: {written}"
+    );
+    assert!(on.settings().unwrap().auto_type, "(auto-type approved): expected it read back");
+}
+
 /// Review of #310, P2-4 and later reviews: with no baseline on a device used before, only
 /// the vaults whose warning the user approved go into what the agent writes, before or
 /// after the first write; the rest read as new at the next start.

@@ -884,6 +884,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chaveiro-autotype"
+version = "0.1.0-rc.1"
+dependencies = [
+ "chaveiro-autotype",
+ "chaveiro-peercred",
+ "windows-sys 0.101.0",
+ "x11rb",
+ "zeroize",
+]
+
+[[package]]
 name = "chaveiro-clipboard"
 version = "0.1.0-rc.1"
 dependencies = [
@@ -915,6 +926,7 @@ dependencies = [
 name = "chaveiro-gui"
 version = "0.1.0-rc.1"
 dependencies = [
+ "chaveiro-autotype",
  "chaveiro-clipboard",
  "chaveiro-core",
  "chaveiro-gui",

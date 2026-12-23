@@ -129,6 +129,7 @@ How the agent runs its [window](window.md#the-tray).
 | `tray` | `true` | The window the agent starts gets a tray icon, and closing the window hides it there. Without a tray on the desktop, closing it closes it either way. Applies to the next window the agent starts. |
 | `start_in_tray` | `false` | The agent starts its window when it starts, hidden in the tray, so `chaveiro gui` shows it at once. It costs a process from login on: on Windows about 17 MB of working set, 3 MB of it private, until the window first shows, and no CPU while hidden. Needs `tray`. Read at start only. |
 | `shortcut` | off | A system-wide [shortcut](window.md#a-shortcut-from-any-program) that opens the window on its search, such as `"Ctrl+Alt+K"`: `Ctrl`, `Alt` or `Super`, optionally `Shift`, and one of `A`-`Z`, `0`-`9`, `F1`-`F12` or `Space`. It works while the window runs. |
+| `auto_type` | `false` | After the shortcut, the window offers to [type a login](window.md#typing-into-the-program-in-front) into the program that was in front. Turning it on is asked about first. |
 
 ## `[keys.<name>]`
 
@@ -720,7 +721,7 @@ Comments, order and the settings it did not touch stay as they are; a setting se
 its default leaves the file. The page can change:
 
 - `[agent]`: `prompt_timeout`, `burst`, `language` and `allow_screen_capture`;
-- `[window]`: `tray`, `start_in_tray` and `shortcut`, adding the table at the end of the file when it
+- `[window]`: `tray`, `start_in_tray`, `shortcut` and `auto_type`, adding the table at the end of the file when it
   has none;
 - `[update]`: `check`, `channel` and `install`, adding the table in the same way. A
   `channel` chosen on the page is written even when it is the one the installed version

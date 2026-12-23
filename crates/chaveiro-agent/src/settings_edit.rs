@@ -64,6 +64,7 @@ pub(crate) fn settings_of(state: &DaemonState) -> ConfigSettings {
             tray: config.window.tray,
             start_in_tray: config.window.start_in_tray,
             shortcut: config.window.shortcut.map(|shortcut| shortcut.to_string()),
+            auto_type: Some(config.window.auto_type),
         },
         update: Some(SettingsUpdate {
             check: config.update.check,

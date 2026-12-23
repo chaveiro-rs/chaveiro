@@ -1202,7 +1202,12 @@ impl FixtureDaemon {
                 allow_screen_capture: false,
                 prompter: None,
             },
-            window: SettingsWindow { tray: true, start_in_tray: false, shortcut: None },
+            window: SettingsWindow {
+                tray: true,
+                start_in_tray: false,
+                shortcut: None,
+                auto_type: Some(false),
+            },
             update: Some(SettingsUpdate {
                 check: true,
                 channel: None,
@@ -1484,6 +1489,8 @@ impl FixtureDaemon {
         )
         .unwrap_or(u32::MAX);
         status.vault = vault;
+        status.window_auto_type |=
+            state.settings.as_ref().is_some_and(|saved| saved.window.auto_type == Some(true));
         // What this version supports, unless `status.json` says; an agent older than
         // events is older than the list too.
         if self.scenario.without_events {
@@ -3325,6 +3332,7 @@ fn apply_setting(settings: &mut ConfigSettings, edit: &SettingEdit) -> Option<(S
         }
         ("window", "tray") => swap_flag(&mut settings.window.tray, true),
         ("window", "start_in_tray") => swap_flag(&mut settings.window.start_in_tray, false),
+        ("window", "auto_type") => swap_flag(settings.window.auto_type.as_mut()?, false),
         ("window", "shortcut") => {
             let new = match &edit.value {
                 Some(SettingValue::Text(text)) => Some(text.clone()),

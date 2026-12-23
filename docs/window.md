@@ -78,6 +78,54 @@ in the tray included. With `start_in_tray = true` that is from login on.
   Bringing a window forward is up to the compositor, which may only mark it instead.
 - **macOS**: a system hot key; no Accessibility permission.
 
+### Typing into the program in front
+
+With `auto_type = true` under [`[window]`](configuration.md#window), or **Type into programs**
+on the [Settings page](#settings), the window can type a login into the program you pressed the
+shortcut in. It is off until you turn it on, and turning it on is
+[asked about first](security.md#reloading-the-configuration).
+
+Press the shortcut in a sign-in form, search, and the selected login shows **Type into
+"<window title>"**:
+
+- `Ctrl+Enter` types the user name, Tab, then the password.
+- `Ctrl+Shift+Enter` types the password alone.
+
+It never presses Enter: you send the form. Plain `Enter` goes to the item's fields as always.
+
+The offer is there only after the shortcut, and only when another program was in front, not one
+of chaveiro's own windows or dialogs. It lasts 60 seconds, and ends once used, once the window
+is hidden, or once you leave it for another program for more than half a second. A login with
+no password, or whose password its organization hides, is not offered; one with no user name
+offers the password.
+
+The agent releases the password as it does for a copy, with the same dialog, master password
+re-prompt and audit record; a password already shown in the window is typed without asking
+again. Then the window hides in the tray (without a tray it minimizes), brings the program
+forward and waits up to 2 seconds for that window to have the keyboard, and up to 3 seconds for
+you to let go of `Ctrl`, `Shift`, `Alt` and the system key. It checks both before each key. If
+another window takes the keyboard it stops at once and comes back saying whether anything was
+typed; it does not resume.
+
+It types into whatever has the keyboard *inside* that window. It cannot tell a password box
+from a chat box or an address bar, so click into the user name field first, or the password
+field for the password alone.
+
+A user name or password holding a control character (a newline, a tab) is refused before
+anything is typed, since that character would act as a key. KeePass auto-type sequences are not
+used; they stay in the database as they are.
+
+- **Windows**: a program running elevated is refused, because Windows silently drops what a
+  lower program types into it. Characters are sent as Unicode, which a few programs (some games
+  and remote desktop clients) ignore.
+- **X11**: XTEST, to the window the window manager names as active. A character the keyboard
+  layout lacks is bound to an unused key code while typing, and the keymap is put back after;
+  Caps Lock is turned off and back on. A window that does not say which process it belongs to
+  is not offered.
+- **Wayland**: not offered. A program cannot ask which window has the keyboard, so there is
+  nothing to check.
+- **macOS**: not supported yet; the Settings page says so.
+
 ## What it shows
 
 A sidebar holds the three sections and, at its foot, how things are: whether the agent runs,
@@ -818,6 +866,7 @@ copies the same way and clears after the same time, and the notes below hold for
 | `Enter` | Go to the selected item's fields |
 | `↑` `↓` in the fields | Move between fields |
 | `Enter` / `Space` on a field | Copy it / show or hide it |
+| `Ctrl+Enter`, `Ctrl+Shift+Enter` | After the global shortcut, [type the login or the password](#typing-into-the-program-in-front) into the program that was in front |
 | `Esc` | Back to the search; clear it |
 | `Ctrl+U`, `Ctrl+P`, `Ctrl+T` | Copy the user name, password, one-time code |
 | `Ctrl+O` | Open the address of a login in the browser, or choose among several |

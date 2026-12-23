@@ -8,6 +8,10 @@
 //! comes back as [`Effect`]s, and [`AppModel::view`] turns the state into the words and
 //! flags the window shows. No Slint type appears here, so all of it runs in plain tests.
 //!
+//! Auto-type: after the global shortcut, a login may be typed into the program that was in
+//! front ([`AppModel::type_into`]). The password is asked of the daemon as for a copy, and
+//! typed once it arrives, through [`Effect::Type`].
+//!
 //! Secrets: a field's value is fetched when the user asks for it and held only while it
 //! is shown. It hides again after [`REVEAL_FOR`], when the window loses the keyboard, when
 //! another item is selected and when the vault locks; the buffer is wiped when it goes.
@@ -15,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chaveiro_autotype::{TargetWindow, TypedText, TypingError, Unavailable};
 use chaveiro_core::shortcut::Shortcut;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_platform::web_address::WebAddress;
@@ -27,6 +32,7 @@ use chaveiro_proto::{
 };
 
 use crate::activity::{ActivityFilter, ActivityLog};
+use crate::auto_type::{self, AutoType, PendingTyping, TypeOffer};
 use crate::catalog::{Catalog, FolderFilter};
 use crate::custom_fields::CustomEdit;
 use crate::daemon::DaemonError;
@@ -52,6 +58,7 @@ use crate::view::{
 use crate::words::{self, WriteKind};
 use crate::worker::{Event, FieldPurpose, FolderWrite, ItemWrite, Job, NewKeySource};
 use chaveiro_clipboard::{CLEAR_AFTER, ClearOutcome, ClipboardWatch, SecretClipboard};
+use zeroize::Zeroizing;
 
 /// How long a revealed secret stays visible.
 pub const REVEAL_FOR: Duration = Duration::from_secs(20);
@@ -177,6 +184,14 @@ pub enum Effect {
     FocusSearch,
     /// Bring the window to the front: `chaveiro gui` found it open.
     Raise,
+    /// Get out of the way, give `window` the keyboard and type `text` into it. The answer
+    /// is [`Event::Typed`].
+    Type {
+        /// The program's window.
+        window: TargetWindow,
+        /// What to type.
+        text: TypedText,
+    },
     /// Take any copied secret off the clipboard and close: this was the daemon's window,
     /// and the daemon is gone or no longer takes it for its window.
     Close,
@@ -513,6 +528,8 @@ pub struct AppModel {
     settings: SettingsPage,
     /// The system-wide shortcut asked of the system, and the answer once there is one.
     shortcut: Option<(Shortcut, Option<Result<(), ShortcutError>>)>,
+    /// The program that was in front at the shortcut, and a typing that waits.
+    auto_type: AutoType,
 
     clipboard: Box<dyn SecretClipboard>,
     clipboard_watch: ClipboardWatch,
@@ -583,6 +600,7 @@ impl AppModel {
             activity: ActivityLog::default(),
             settings: SettingsPage::default(),
             shortcut: None,
+            auto_type: AutoType::default(),
             clipboard,
             clipboard_watch: ClipboardWatch::new(),
             toast: None,
@@ -794,7 +812,12 @@ impl AppModel {
                 self.toast = Some(Notice::passing(Tone::Danger, text, now));
                 Vec::new()
             }
-            Event::ShortcutPressed => self.open_search(),
+            Event::ShortcutPressed { front } => {
+                let prompter = self.status.as_deref().map(|status| status.prompter.as_str());
+                self.auto_type.noted(front, prompter, now);
+                self.open_search()
+            }
+            Event::Typed { outcome } => self.typing_finished(outcome),
             Event::ShortcutHeld { shortcut, outcome } => {
                 if let Some((asked, answer)) = &mut self.shortcut
                     && *asked == shortcut
@@ -3972,6 +3995,13 @@ impl AppModel {
                 let sensitive = spec.is_none_or(|spec| spec.secret);
                 // Whether it shows or not, it went through this process.
                 self.held_secret |= sensitive;
+                if purpose == FieldPurpose::Type {
+                    if let Some(state) = selected_index.and_then(|index| self.fields.get_mut(index))
+                    {
+                        *state = FieldState::Idle;
+                    }
+                    return self.typing_released(item_id, value.value.expose());
+                }
                 if purpose == FieldPurpose::Copy {
                     self.copy_text(value.value.expose(), &label.to_lowercase(), sensitive, now);
                 }
@@ -4001,7 +4031,10 @@ impl AppModel {
                     }
                 }
             }
-            Ok(_) => self.fail_field(selected_index, Tone::Danger, answered_otherwise_words()),
+            Ok(_) => {
+                self.auto_type.pending = None;
+                self.fail_field(selected_index, Tone::Danger, answered_otherwise_words());
+            }
             // A refresh the daemon would have had to ask for: the code just goes, quietly.
             Err(DaemonError::Refused(refusal))
                 if refusal.reason.as_deref() == Some("not-asked") =>
@@ -4012,6 +4045,8 @@ impl AppModel {
                 }
             }
             Err(error) => {
+                // Refused or failed: nothing is typed.
+                self.auto_type.pending = None;
                 let (tone, text) = match &error {
                     // A daemon older than reasons says it in its message only.
                     DaemonError::Refused(refusal)
@@ -4026,7 +4061,7 @@ impl AppModel {
                     _ => (Tone::Danger, words::refusal_words(tr!("read it"), &error)),
                 };
                 self.fail_field(selected_index, tone, &text);
-                if purpose == FieldPurpose::Copy && selected_index.is_none() {
+                if purpose != FieldPurpose::Reveal && selected_index.is_none() {
                     self.toast = Some(Notice::passing(tone, text, now));
                 }
             }
@@ -4156,7 +4191,15 @@ impl AppModel {
     }
 
     /// The window gained or lost the keyboard. Losing it hides every revealed value.
-    pub fn focus_changed(&mut self, focused: bool) -> Vec<Effect> {
+    pub fn focus_changed(&mut self, focused: bool, now: Instant) -> Vec<Effect> {
+        // Away for long, the person went to another program and what the shortcut found
+        // in front is stale. A typing already asked for, whose dialog may be what took
+        // the keyboard, stays.
+        if focused {
+            self.auto_type.came_back(now);
+        } else if self.focused {
+            self.auto_type.left(now);
+        }
         self.focused = focused;
         if focused {
             let mut effects = vec![Effect::PollNow];
@@ -4186,6 +4229,8 @@ impl AppModel {
         self.hidden = true;
         self.focused = false;
         self.hide_all();
+        self.auto_type.forget();
+        self.auto_type.pending = None;
         // A hidden window holds no typed secret either.
         self.close_idle_login_editor();
         self.close_idle_key_creator();
@@ -4903,6 +4948,115 @@ impl AppModel {
         }
     }
 
+    /// The offer to type the selected login into the program that was in front at the
+    /// shortcut: with auto-type on, on a system that types, while the offer lasts.
+    fn type_offer(&self, now: Instant) -> Option<TypeOffer> {
+        let on = self.status.as_deref().is_some_and(|status| status.window_auto_type);
+        let ready = on
+            && self.auto_type.unavailable.is_none()
+            && self.connection == Connection::Up
+            && self.section == Section::Vault
+            && self.unlocked()
+            && self.trash.is_none()
+            && !self.form_open();
+        let window = self.auto_type.offered(now).filter(|_| ready)?;
+        let item = self.selected_item().filter(|item| item.item_type == VaultItemType::Login)?;
+        let has = |name: &str| {
+            fields_of(item.item_type).iter().any(|spec| {
+                spec.name == name && !known_empty(item, spec) && !hidden_by_organization(item, spec)
+            })
+        };
+        has("password")
+            .then(|| TypeOffer { title: auto_type::shown_title(window), login: has("username") })
+    }
+
+    /// Types the selected login into the program that was in front at the shortcut: the
+    /// user name, Tab and the password, or the password alone. The password is asked of
+    /// the daemon as for a copy, unless it is on screen already.
+    pub fn type_into(&mut self, password_only: bool, now: Instant) -> Vec<Effect> {
+        let Some(offer) = self.type_offer(now) else { return Vec::new() };
+        if self.field_request.is_some() {
+            return Vec::new();
+        }
+        let Some(item) = self.selected_item().cloned() else { return Vec::new() };
+        let password = self.selected_fields().iter().position(|spec| spec.name == "password");
+        let Some(index) = password else { return Vec::new() };
+        // Offered once, whatever comes of it.
+        let Some(window) = self.auto_type.take() else { return Vec::new() };
+        // Said before the daemon is asked for a secret that could not be typed.
+        if window.elevated {
+            return self.not_typed(auto_type::failure_words(&TypingError::Elevated));
+        }
+        let username = (offer.login && !password_only)
+            .then(|| Zeroizing::new(item.subtitle.unwrap_or_default()));
+        if let Some(username) = &username
+            && chaveiro_autotype::refuse_control_characters(username).is_err()
+        {
+            return self.not_typed(
+                tr!("Nothing was typed: the user name holds a control character, such as a \
+                     newline or a tab, which would act as a key.")
+                .to_owned(),
+            );
+        }
+        let item_id = item.id;
+        self.auto_type.pending = Some(PendingTyping { item_id: item_id.clone(), window, username });
+        if let Some(FieldState::Shown { value, expires_at, .. }) = self.fields.get(index)
+            && expires_at.is_none_or(|expires| now < expires)
+        {
+            let value = value.clone();
+            return self.typing_released(&item_id, value.expose());
+        }
+        self.request_field(index, FieldPurpose::Type, true, now)
+    }
+
+    /// The password of the item `item_id` is at hand: it is typed with what waited for it.
+    fn typing_released(&mut self, item_id: &str, password: &str) -> Vec<Effect> {
+        let pending = self.auto_type.pending.take().filter(|pending| pending.item_id == item_id);
+        // Put away meanwhile: the person is doing something else.
+        let Some(pending) = pending.filter(|_| !self.hidden && !self.minimized) else {
+            return Vec::new();
+        };
+        let text = match &pending.username {
+            Some(username) => TypedText::login(username, password),
+            None => TypedText::password(password),
+        };
+        let Ok(text) = text else {
+            return self.not_typed(
+                tr!("Nothing was typed: the password holds a control character, such as a \
+                     newline or a tab, which would act as a key.")
+                .to_owned(),
+            );
+        };
+        self.held_secret = true;
+        self.hide_all();
+        vec![Effect::Type { window: pending.window, text }]
+    }
+
+    /// Says why a typing did not happen.
+    fn not_typed(&mut self, why: String) -> Vec<Effect> {
+        self.toast = Some(Notice::lasting(Tone::Danger, why));
+        Vec::new()
+    }
+
+    /// Typing ended. When not all was typed, the window comes back to say so.
+    fn typing_finished(&mut self, outcome: Result<(), TypingError>) -> Vec<Effect> {
+        match outcome {
+            Ok(()) => Vec::new(),
+            Err(error) => {
+                let mut effects = self.not_typed(auto_type::failure_words(&error));
+                effects.push(Effect::Raise);
+                effects
+            }
+        }
+    }
+
+    /// What this system says of typing into other programs, read once as the window
+    /// starts.
+    pub fn set_auto_type_unavailable(&mut self, reason: Option<Unavailable>) {
+        self.auto_type.unavailable = reason;
+        self.settings.set_auto_type_problem(reason.map(auto_type::unavailable_words));
+    }
+
     /// Opens `address` in the browser, if it is still one of the selected item's and one
     /// that may be opened.
     pub fn open_address(&mut self, address: &str) -> Vec<Effect> {
@@ -4954,6 +5108,7 @@ impl AppModel {
     /// expired, takes a secret off the clipboard.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut effects = Vec::new();
+        self.auto_type.expire(now);
         let mut expired_code = None;
         for (index, state) in self.fields.iter_mut().enumerate() {
             if let FieldState::Shown { hide_at, expires_at, .. } = state {
@@ -5032,6 +5187,7 @@ impl AppModel {
                 _ => {}
             }
         }
+        deadlines.extend(self.auto_type.deadline());
         if let Some(deadline) = self.clipboard_watch.deadline() {
             deadlines.push(deadline);
             counting = true;
@@ -5515,6 +5671,7 @@ impl AppModel {
             subtitle: item.subtitle.clone().unwrap_or_default(),
             fields,
             addresses: openable_addresses(item),
+            type_offer: self.type_offer(now),
             attachments: attachment_lines(&item.attachments),
         })
     }

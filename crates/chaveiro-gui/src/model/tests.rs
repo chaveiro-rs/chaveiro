@@ -389,7 +389,7 @@ fn a_revealed_secret_hides_after_a_while_on_focus_loss_and_on_another_selection(
         Duration::ZERO,
         now,
     );
-    model.focus_changed(false);
+    model.focus_changed(false, Instant::now());
     assert!(!field(&model, "password", now).shown, "(focus lost): expected the password hidden");
 
     fetch_field(
@@ -1194,9 +1194,9 @@ fn a_copy_that_fails_says_why() {
 fn the_poll_cadence_follows_the_keyboard_focus() {
     let (mut model, _, _) = new_model();
     assert_eq!(model.poll_cadence(), Some(POLL_FOCUSED));
-    assert!(model.focus_changed(false).is_empty());
+    assert!(model.focus_changed(false, Instant::now()).is_empty());
     assert_eq!(model.poll_cadence(), Some(POLL_UNFOCUSED));
-    assert_eq!(model.focus_changed(true), [Effect::PollNow]);
+    assert_eq!(model.focus_changed(true, Instant::now()), [Effect::PollNow]);
     assert_eq!(model.select_section(Section::SshKeys), [Effect::PollNow]);
     assert_eq!(model.section(), Section::SshKeys);
 }
@@ -1206,7 +1206,7 @@ fn with_events_the_window_polls_only_when_told_and_falls_back_without_them() {
     let (mut model, _, now) = new_model();
     assert_eq!(model.apply(Event::Watching { window: false }, now), [Effect::PollNow]);
     assert_eq!(model.poll_cadence(), Some(POLL_WATCHING_FOCUSED));
-    model.focus_changed(false);
+    model.focus_changed(false, Instant::now());
     assert_eq!(model.poll_cadence(), None, "(unfocused, watching): expected no timed poll");
     assert_eq!(model.apply(Event::Changed(DaemonEvent::SshKeys), now), [Effect::PollNow]);
     assert_eq!(model.apply(Event::WatchEnded, now), [Effect::PollNow]);
@@ -1525,7 +1525,7 @@ fn hiding_in_the_tray_wipes_revealed_values_as_a_lock_does_and_keeps_the_clipboa
 
     model.show_from_tray();
     assert!(!model.hidden());
-    assert_eq!(model.focus_changed(true), [Effect::PollNow]);
+    assert_eq!(model.focus_changed(true, Instant::now()), [Effect::PollNow]);
     assert_eq!(model.poll_cadence(), Some(POLL_WATCHING_FOCUSED));
 }
 
@@ -1823,17 +1823,20 @@ fn without_events_the_log_is_read_each_time_the_section_comes_up_or_the_window_g
     assert!(runs_activity_fetch(&model.select_section(Section::Activity)), "(reopened)");
     finish_activity_fetch(&mut model, &daemon, now);
 
-    model.focus_changed(false);
+    model.focus_changed(false, Instant::now());
     assert!(
         !runs_activity_fetch(&model.apply(Event::Changed(DaemonEvent::Audit), now)),
         "(window without the keyboard): expected no read, even for an announcement"
     );
-    assert!(runs_activity_fetch(&model.focus_changed(true)), "(keyboard back): expected a read");
+    assert!(
+        runs_activity_fetch(&model.focus_changed(true, Instant::now())),
+        "(keyboard back): expected a read"
+    );
     finish_activity_fetch(&mut model, &daemon, now);
     model.select_section(Section::Vault);
-    model.focus_changed(false);
+    model.focus_changed(false, Instant::now());
     assert!(
-        !runs_activity_fetch(&model.focus_changed(true)),
+        !runs_activity_fetch(&model.focus_changed(true, Instant::now())),
         "(keyboard back, another section up): expected no read"
     );
 }
@@ -1844,9 +1847,9 @@ fn a_log_that_was_announced_while_the_window_was_away_is_read_when_the_keyboard_
     model.apply(Event::Watching { window: false }, now);
     model.select_section(Section::Activity);
     finish_activity_fetch(&mut model, &daemon, now);
-    model.focus_changed(false);
+    model.focus_changed(false, Instant::now());
     assert!(model.apply(Event::Changed(DaemonEvent::Audit), now).is_empty());
-    assert!(runs_activity_fetch(&model.focus_changed(true)));
+    assert!(runs_activity_fetch(&model.focus_changed(true, Instant::now())));
 }
 
 #[test]
@@ -2175,6 +2178,9 @@ fn settle(
             Effect::PollNow => pending.extend(model.apply(poll_once(daemon), now)),
             Effect::Withdraw(write) => withdrawn.push(write),
             Effect::Raise | Effect::Close | Effect::EndReplaced { .. } => {}
+            Effect::Type { window, .. } => {
+                panic!("(settle): expected nothing typed | received: a typing into {window:?}")
+            }
             Effect::OpenAddress(address) => {
                 panic!("(settle): expected no address opened | received: {address:?}")
             }
@@ -3691,10 +3697,12 @@ fn the_agents_window_asks_for_the_shortcut_as_it_learns_what_it_is() {
 fn the_shortcut_brings_the_window_to_the_search() {
     let (mut model, _, now) = unlocked_model();
     model.select_section(Section::SshKeys);
-    let effects = model.apply(Event::ShortcutPressed, now);
+    let effects = model.apply(Event::ShortcutPressed { front: None }, now);
     assert_eq!(model.view(now).section, Section::Vault);
     assert!(
         effects.ends_with(&[Effect::Raise, Effect::FocusSearch]),
         "(shortcut): expected the window raised on the search | received: {effects:?}"
     );
 }
+
+mod auto_type_tests;

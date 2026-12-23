@@ -1933,6 +1933,37 @@ argument of the desktop portal or, without one, of `xdg-open`, and macOS as an a
 NixOS or Guix System, never from a `PATH`: the agent starts its window without one, as it names
 where programs come from. Opening an address asks the agent nothing and sends no secret.
 
+### Typing into another program
+
+[Auto-type](window.md#typing-into-the-program-in-front) is off by default. The agent releases
+the password to its window as for a copy: the same request, gate, re-prompt and audit record,
+so the log does not tell a typed password from a copied one. What changes is what happens to it
+next.
+
+What typing exposes:
+
+- Typed characters are keyboard input. A program that reads the keyboard (any X11 client, a
+  keyboard hook on Windows, a key logger) sees the user name and the password, and so does
+  whatever the receiving program does with them.
+- On X11, a character the layout lacks is bound to a spare key code for the length of the
+  typing, so any X client can read from the keymap which such characters the value has. They
+  are bound in code order, not in the order typed.
+
+What is checked, and what is not:
+
+- The window in front is noted at the shortcut, by window and process, and checked before each
+  key. A window of chaveiro's own is never a target.
+- The check and the key are two steps. A window that takes the keyboard between them receives
+  that key, and typing stops at the next check. The system offers no way to type into one
+  window only.
+- The window is checked, not the field in it: a page that moves the cursor, or a tab switched
+  inside the same browser window, receives the rest.
+- The title on the button is the program's own words. A program can name its window anything,
+  and on X11 it also states its own process id. A hostile program in front at the shortcut can
+  pose as your browser; it then gets what you agree to type, as it would from a paste.
+- A value with a control character is refused, so an item someone else wrote cannot send a key
+  such as Enter and run what follows it.
+
 ## Editing a policy
 
 Any control client may send `ssh-set-policy`, the window included, and the window's trust
@@ -2004,7 +2035,8 @@ anything:
 - Outside the keys, a longer `[agent].burst`, a weaker `[vault].cli_gate`, a longer
   `lock_after` (or `never`), an event taken out of `[vault].relock_on`, a longer
   `clipboard_clear`, a longer `quick_unlock_max_age`, and `quick_unlock_after_restart`,
-  `quick_unlock_login_password` or `[agent].allow_screen_capture` turned on loosen, and so do
+  `quick_unlock_login_password`, `[agent].allow_screen_capture` or `[window].auto_type`
+  turned on loosen, and so do
   `[update].check` turned on, `[update].channel` moved from `stable` to `beta`, and
   `[update].install` moved from `ask` to `when-locked`: each makes the agent ask the feed,
   offer pre-releases or install without being asked. A

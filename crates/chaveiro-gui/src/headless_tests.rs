@@ -4092,11 +4092,66 @@ fn the_shortcut_leaves_the_keyboard_in_the_search() {
     window.window.global::<Actions>().invoke_show_section(ui::Section::Keys);
     display.render(1000, HEIGHT).map(drop).or_panic();
 
-    window.shell.apply(Event::ShortcutPressed);
+    window.shell.apply(Event::ShortcutPressed { front: None });
     slint::platform::update_timers_and_animations();
     display.render(1000, HEIGHT).map(drop).or_panic();
     window.type_text("fastmail");
     window.settle("the search", |app| app.get_visible_count() == 1).or_panic();
+}
+
+#[test]
+fn control_enter_in_the_search_types_the_selected_login_into_the_program_in_front() {
+    use slint::platform::Key;
+    let display = HeadlessDisplay::install().or_panic();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+    let daemon = Arc::new(FixtureDaemon::open(&directory).or_panic());
+    let on = chaveiro_proto::SettingEdit {
+        setting: "window.auto_type".to_owned(),
+        value: Some(chaveiro_proto::SettingValue::Flag(true)),
+    };
+    let written = daemon.call(&Request::SettingsSet { settings: vec![on] });
+    assert!(
+        matches!(written, Ok(Response::SettingsSet { .. })),
+        "(auto-type on): expected it written | received: {written:?}"
+    );
+    let window = FixtureWindow::open_over(&display, "vault".into(), daemon).or_panic();
+    window
+        .settle("vault list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0
+        })
+        .or_panic();
+    let browser = TargetWindow {
+        id: 7,
+        pid: std::process::id().wrapping_add(1),
+        started: None,
+        program: "firefox".to_owned(),
+        title: "Sign in to GitHub · a title long enough to be cut — Mozilla Firefox".to_owned(),
+        elevated: false,
+    };
+    let desktop = Arc::new(chaveiro_autotype::FakeDesktop::with_front(browser.clone()));
+    window.shell.set_desktop(Arc::clone(&desktop) as Arc<dyn Desktop>);
+    window.shell.apply(Event::ShortcutPressed { front: Some(browser) });
+    slint::platform::update_timers_and_animations();
+    display.render(800, HEIGHT).map(drop).or_panic();
+    window.type_text("github");
+    window.settle("the offer", |app| !app.get_type_title().is_empty()).or_panic();
+    let failures = window.render_widths("type offer");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let control: SharedString = Key::Control.into();
+    let surface = window.window.window();
+    surface.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: control.clone() });
+    window.press(Key::Return);
+    surface.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: control });
+
+    let expected = "ana\tcorrect horse battery staple";
+    let started = Instant::now();
+    while desktop.received() != expected && started.elapsed() < PATIENCE {
+        window.pump(Duration::from_millis(20));
+    }
+    let received = desktop.received();
+    assert_eq!(received, expected, "(Ctrl+Enter): received: {received:?}");
+    assert_eq!(desktop.brought_forward(), [7], "(Ctrl+Enter): expected the program forward");
 }
 
 /// The `vault` fixture, its Cloudflare login holding `.1` as addresses.

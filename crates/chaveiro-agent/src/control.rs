@@ -692,6 +692,7 @@ fn status(state: &DaemonState) -> DaemonStatus {
         // What `chaveiro update apply` must obey: the setting held to the approved one.
         update_install: Some(state.config_in_effect().update.install.as_str().to_owned()),
         window_shortcut: state.window_config().shortcut.map(|shortcut| shortcut.to_string()),
+        window_auto_type: state.window_config().auto_type,
         // The default vault, or the first, for the clients that read one; then all of them.
         vault: state
             .default_or_first_vault()

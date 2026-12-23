@@ -225,6 +225,8 @@ pub struct SettingsPage {
     /// Why the window could not take `window.shortcut`; `None` while it holds it or there
     /// is none.
     shortcut_problem: Option<String>,
+    /// Why this system offers no auto-type; `None` where it does.
+    auto_type_problem: Option<&'static str>,
 }
 
 impl Default for SettingsPage {
@@ -232,6 +234,7 @@ impl Default for SettingsPage {
         Self {
             mechanism: Mechanism::of_this_system(),
             shortcut_problem: None,
+            auto_type_problem: None,
             loaded: None,
             draft: BTreeMap::new(),
             phase: Phase::Idle,
@@ -260,6 +263,11 @@ impl SettingsPage {
     /// Why the window could not take the shortcut in effect, shown under its field.
     pub fn set_shortcut_problem(&mut self, problem: Option<String>) {
         self.shortcut_problem = problem;
+    }
+
+    /// Why this system offers no auto-type, shown under its switch.
+    pub fn set_auto_type_problem(&mut self, problem: Option<&'static str>) {
+        self.auto_type_problem = problem;
     }
 
     /// A read is on its way.
@@ -511,7 +519,10 @@ impl SettingsPage {
     /// the window sends back names the row it showed.
     fn rows(&self, status: Option<&DaemonStatus>) -> Vec<Row> {
         let Some(loaded) = &self.loaded else { return Vec::new() };
-        let mut rows = general_rows(loaded, self.shortcut_problem.as_deref());
+        let mut rows = general_rows(loaded);
+        add_auto_type_rows(&mut rows, loaded, self.auto_type_problem);
+        // Last, so that it stands right under the field.
+        add_shortcut_problem(&mut rows, self.shortcut_problem.as_deref());
         let several = loaded.vaults.len() > 1;
         for vault in &loaded.vaults {
             rows.extend(vault_rows(loaded, vault, several, self.mechanism));
@@ -531,7 +542,7 @@ fn response_name(response: &Response) -> String {
 }
 
 /// The rows of `[agent]` and `[window]`.
-fn general_rows(loaded: &ConfigSettings, shortcut_problem: Option<&str>) -> Vec<Row> {
+fn general_rows(loaded: &ConfigSettings) -> Vec<Row> {
     let text = |label: &str, note: &str, setting: &str| {
         Row::bound(
             SettingRowKind::Text,
@@ -550,7 +561,7 @@ fn general_rows(loaded: &ConfigSettings, shortcut_problem: Option<&str>) -> Vec<
     };
     let prompter =
         loaded.agent.prompter.clone().unwrap_or_else(|| tr!("The bundled dialog").to_owned());
-    let mut rows = vec![
+    vec![
         Row::heading(tr!("General").to_owned()),
         Row::bound(
             SettingRowKind::Choice,
@@ -613,17 +624,46 @@ fn general_rows(loaded: &ConfigSettings, shortcut_problem: Option<&str>) -> Vec<
                  questions is approved on its own.")
             .to_owned(),
         ),
-    ];
-    if let Some(problem) = shortcut_problem {
-        let at = rows
-            .iter()
-            .position(|row| row.binding.setting() == Some("window.shortcut"))
-            .map_or(rows.len(), |field| field + 1);
-        let mut row = Row::fact(tr!("The shortcut").to_owned(), problem.to_owned(), String::new());
-        row.caution = true;
-        rows.insert(at, row);
+    ]
+}
+
+/// The place right under the field of the global shortcut.
+fn under_shortcut_field(rows: &[Row]) -> usize {
+    rows.iter()
+        .position(|row| row.binding.setting() == Some("window.shortcut"))
+        .map_or(rows.len(), |field| field + 1)
+}
+
+/// Why the window has no shortcut, under its field.
+fn add_shortcut_problem(rows: &mut Vec<Row>, problem: Option<&str>) {
+    let Some(problem) = problem else { return };
+    let mut row = Row::fact(tr!("The shortcut").to_owned(), problem.to_owned(), String::new());
+    row.caution = true;
+    rows.insert(under_shortcut_field(rows), row);
+}
+
+/// The switch of auto-type, after the shortcut it follows from, with why this system has
+/// none. No row for an agent older than the setting.
+fn add_auto_type_rows(rows: &mut Vec<Row>, loaded: &ConfigSettings, problem: Option<&str>) {
+    if loaded.window.auto_type.is_none() {
+        return;
     }
-    rows
+    let at = under_shortcut_field(rows);
+    let switch = Row::bound(
+        SettingRowKind::Toggle,
+        tr!("Type into programs").to_owned(),
+        tr!("After the global shortcut, offers to type a login's user name and password into \
+             the program that was in front. Any program that reads the keyboard sees what is \
+             typed. Turning it on asks first.")
+        .to_owned(),
+        Binding::Flag("window.auto_type".to_owned()),
+    );
+    rows.insert(at, switch);
+    if let Some(problem) = problem {
+        let mut row = Row::fact(tr!("Auto-type").to_owned(), problem.to_owned(), String::new());
+        row.caution = true;
+        rows.insert(at + 1, row);
+    }
 }
 
 /// The rows of one vault. Its table names its settings: `vault.lock_after` or
@@ -888,6 +928,9 @@ fn values_of(settings: &ConfigSettings) -> BTreeMap<String, Value> {
             text(settings.window.shortcut.as_deref().unwrap_or_default()),
         ),
     ]);
+    if let Some(auto_type) = settings.window.auto_type {
+        values.insert("window.auto_type".to_owned(), Value::Flag(auto_type));
+    }
     if let Some(update) = &settings.update {
         values.extend([
             ("update.check".to_owned(), Value::Flag(update.check)),

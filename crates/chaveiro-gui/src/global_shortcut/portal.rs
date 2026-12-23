@@ -104,7 +104,8 @@ fn serve(
             continue;
         };
         if of == session && id == ID {
-            sink(Event::ShortcutPressed);
+            // Wayland: there is no saying which window is in front.
+            sink(Event::ShortcutPressed { front: None });
         }
     }
     Ok(())

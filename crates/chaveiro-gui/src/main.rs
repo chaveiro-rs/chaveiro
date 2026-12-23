@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chaveiro_autotype::{Desktop, Pace, TargetWindow, TypedText, Unavailable, UnavailableDesktop};
 use chaveiro_clipboard::SystemClipboard;
 use chaveiro_core::policy_change::PolicySetting;
 use chaveiro_core::shortcut::Shortcut;
@@ -169,9 +170,11 @@ fn open(fixture: Option<&Path>, scheme: Option<Scheme>, tray: TrayRequest) -> Re
     if start_hidden {
         model.hide_to_tray();
     }
-    let shortcut = Box::new(SystemShortcut::new(Arc::clone(&sink)));
+    let desktop = chaveiro_autotype::system_desktop();
+    let shortcut = Box::new(SystemShortcut::new(Arc::clone(&sink), Arc::clone(&desktop)));
     let (window, shell) = assemble(daemon, sink, model)?;
     shell.set_shortcut(shortcut);
+    shell.set_desktop(desktop);
     shell.layout.replace(layout_file.map(|file| layout::Layout::restore(file, &window)));
     if let Some(scheme) = scheme {
         window.invoke_use_scheme(scheme == Scheme::Dark);
@@ -568,6 +571,9 @@ fn connect_actions(window: &AppWindow) {
             })
         })
     });
+    actions.on_type_into(|password_only| {
+        with_shell(|shell| shell.update(|model, now| model.type_into(password_only, now)))
+    });
     actions.on_copy_named(|name| {
         with_shell(|shell| shell.update(|model, now| model.copy_field_named(&name, now)))
     });
@@ -748,6 +754,9 @@ struct Shell {
     /// What holds the system-wide shortcut: the system's, or a test's fake. `None` until
     /// the window opens.
     shortcut: RefCell<Option<Box<dyn GlobalShortcut>>>,
+    /// What types into other programs: the system's, or a test's fake. It types nothing
+    /// until the window opens.
+    desktop: RefCell<Arc<dyn Desktop>>,
 }
 
 /// A source of the time, from [`Shell::now`].
@@ -799,6 +808,7 @@ impl Shell {
             clock: RefCell::new(Rc::new(Instant::now)),
             opener: RefCell::new(Arc::new(SystemOpener)),
             shortcut: RefCell::new(None),
+            desktop: RefCell::new(Arc::new(UnavailableDesktop(Unavailable::System))),
         }
     }
 
@@ -823,6 +833,34 @@ impl Shell {
     /// Holds the shortcut with `shortcut` from now on.
     fn set_shortcut(&self, shortcut: Box<dyn GlobalShortcut>) {
         self.shortcut.replace(Some(shortcut));
+    }
+
+    /// Types into other programs with `desktop` from now on.
+    fn set_desktop(&self, desktop: Arc<dyn Desktop>) {
+        let unavailable = desktop.unavailable();
+        self.desktop.replace(desktop);
+        self.update(|model, _| {
+            model.set_auto_type_unavailable(unavailable);
+            Vec::new()
+        });
+    }
+
+    /// Gets out of the way of `target` and types `text` into it. The target is brought
+    /// forward while this window still has the keyboard, which is what lets it hand the
+    /// keyboard over.
+    fn type_into(&self, target: TargetWindow, text: TypedText) {
+        let desktop = Arc::clone(&self.desktop.borrow());
+        // In flight until `Event::Typed`: a new process asked for now would end this one
+        // part way through a password.
+        self.jobs_in_flight.set(self.jobs_in_flight.get() + 1);
+        desktop.bring_forward(&target);
+        if self.presence.get().closing_hides() {
+            self.hide_to_tray();
+        } else if let Some(window) = self.window.upgrade() {
+            // Without a tray icon a hidden window could not be brought back.
+            window.window().set_minimized(true);
+        }
+        worker::start_typing(desktop, target, text, Pace::PERSON, &self.sink);
     }
 
     /// Asks for `wanted` in place of the shortcut held.
@@ -957,6 +995,9 @@ impl Shell {
                 self.withdrawals.borrow_mut().remove(&write);
             }
         }
+        if matches!(event, Event::Typed { .. }) {
+            self.jobs_in_flight.set(self.jobs_in_flight.get().saturating_sub(1));
+        }
         self.update(|model, now| model.apply(event, now));
     }
 
@@ -966,7 +1007,7 @@ impl Shell {
     }
 
     fn focus_changed(&self, focused: bool) {
-        self.update(|model, _| model.focus_changed(focused));
+        self.update(|model, now| model.focus_changed(focused, now));
     }
 
     /// What the window's event hook does with `signal`: the keyboard, then the minimized
@@ -1035,6 +1076,7 @@ impl Shell {
                     });
                 }
                 Effect::SetShortcut(wanted) => self.hold_shortcut(wanted),
+                Effect::Type { window, text } => self.type_into(window, text),
                 Effect::FocusSearch => {
                     if let Some(window) = self.window.upgrade() {
                         let state = window.global::<ui::UiState>();
@@ -1322,8 +1364,12 @@ impl Shell {
             app.set_detail_kind_words(detail.kind_words.as_str().into());
             app.set_detail_subtitle(detail.subtitle.as_str().into());
             app.set_detail_attachments(detail.attachments.as_str().into());
+            let offer = detail.type_offer.as_ref();
+            app.set_type_title(offer.map_or("", |offer| &offer.title).into());
+            app.set_type_login(offer.is_some_and(|offer| offer.login));
             sync_rows(&self.fields, detail.fields.iter().map(field_row).collect());
         } else {
+            app.set_type_title(SharedString::new());
             sync_rows(&self.fields, Vec::new());
         }
         let addresses = vault.detail.as_ref().map_or(&[][..], |detail| &detail.addresses);

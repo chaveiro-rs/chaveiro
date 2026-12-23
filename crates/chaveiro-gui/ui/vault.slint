@@ -682,6 +682,10 @@ component DetailPane inherits Rectangle {
                 root.active-field = min(App.fields.length - 1, root.field-cursor + 1);
                 return accept;
             }
+            if (event.text == Key.Return && event.modifiers.control && App.type-title != "") {
+                Actions.type-into(event.modifiers.shift);
+                return accept;
+            }
             if (event.text == Key.Return && !App.trash-shown) {
                 Actions.field(root.field-cursor, false);
                 return accept;
@@ -866,6 +870,30 @@ component DetailPane inherits Rectangle {
                     font-size: Theme.caption;
                     wrap: word-wrap;
                     accessible-role: text;
+                }
+
+                // Into the program the global shortcut was pressed in. It types no Enter: the
+                // person sends the form.
+                if App.type-title != "": VerticalLayout {
+                    spacing: Theme.gap-tight;
+                    FlatButton {
+                        icon: Icons.login;
+                        label: App.type-login ? @tr("Type into “{}”", App.type-title) : @tr("Type password into “{}”", App.type-title);
+                        hint: App.type-login ? "Ctrl+Enter" : "Ctrl+Shift+Enter";
+                        emphasized: true;
+                        elides: true;
+                        clicked => {
+                            Actions.type-into(!App.type-login);
+                        }
+                    }
+                    if App.type-login: FlatButton {
+                        icon: Icons.key;
+                        label: @tr("Type the password only");
+                        hint: "Ctrl+Shift+Enter";
+                        clicked => {
+                            Actions.type-into(true);
+                        }
+                    }
                 }
 
                 // A trashed item lists no fields: the agent reads none from the trash.
@@ -1336,6 +1364,11 @@ component UnlockedVault inherits VerticalLayout {
                 }
                 if (event.text == Key.PageDown) {
                     Actions.move-selection(10);
+                    return accept;
+                }
+                // Ahead of plain Enter, which keeps its meaning.
+                if (event.text == Key.Return && event.modifiers.control && App.type-title != "") {
+                    Actions.type-into(event.modifiers.shift);
                     return accept;
                 }
                 if (event.text == Key.Return && App.has-detail) {

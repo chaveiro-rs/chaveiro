@@ -46,6 +46,13 @@ filter = 'test(a_child_holding_an_enclave_session_has_no_copy_of_its_key_in_memo
 slow-timeout = { period = "60s", terminate-after = 3 }
 success-output = "immediate"
 
+# Types on the real desktop into a window of its own, after checking the keyboard is its
+# own: a test that opens or raises a window beside it would take the keyboard and leave it
+# with nothing to check.
+[[profile.default.overrides]]
+filter = 'test(types_into_a_window_of_its_own_and_stops_when_the_keyboard_leaves_it)'
+threads-required = "num-test-threads"
+
 # Waits up to 60 s for loginwindow to report a real screen lock.
 [[profile.default.overrides]]
 filter = 'test(a_real_screen_lock_delivers_locked)'

@@ -167,6 +167,54 @@ msgstr ""
 msgid "  --scheme light|dark    Use this color scheme instead of the system's\n  --tray                 Put an icon in the tray; closing the window hides it there.\n                         The agent passes it to the window it starts\n  --hidden               Start hidden in the tray (with --tray)\n  -V, --version          Print the version\n  -h, --help             Print this help\n"
 msgstr ""
 
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Not offered under Wayland, which does not say which window has the keyboard"
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "There is no display to type on"
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "This X server has no XTEST or XKB extension"
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Not supported on macOS yet"
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Not supported on this system yet"
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Nothing was typed: that program runs elevated, and Windows drops what a program without that right types into it."
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Nothing was typed: the program did not get the keyboard."
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Nothing was typed: a modifier key such as Ctrl or Shift stayed held down."
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Nothing was typed: this keyboard layout has no way to type one of the characters."
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Typing stopped part way: another window got the keyboard, or a modifier key was pressed. Check what was typed, and where."
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Nothing was typed: {message}"
+msgstr ""
+
+#: crates/chaveiro-gui/src/auto_type.rs
+msgid "Typing stopped part way: {message}"
+msgstr ""
+
 #: crates/chaveiro-gui/src/custom_fields.rs
 msgid "Text"
 msgstr ""
@@ -1654,6 +1702,14 @@ msgid "No {label} on this item"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
+msgid "Nothing was typed: the user name holds a control character, such as a newline or a tab, which would act as a key."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "Nothing was typed: the password holds a control character, such as a newline or a tab, which would act as a key."
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
 msgid "fingerprint"
 msgstr ""
 
@@ -2316,6 +2372,18 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
 msgid "The shortcut"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Type into programs"
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "After the global shortcut, offers to type a login's user name and password into the program that was in front. Any program that reads the keyboard sees what is typed. Turning it on asks first."
+msgstr ""
+
+#: crates/chaveiro-gui/src/settings_page.rs
+msgid "Auto-type"
 msgstr ""
 
 #: crates/chaveiro-gui/src/settings_page.rs
@@ -4399,6 +4467,18 @@ msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
 msgid "Move {} to the trash"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Type into “{}”"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Type password into “{}”"
+msgstr ""
+
+#: crates/chaveiro-gui/ui/vault.slint
+msgid "Type the password only"
 msgstr ""
 
 #: crates/chaveiro-gui/ui/vault.slint
