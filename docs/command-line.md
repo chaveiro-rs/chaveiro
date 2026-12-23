@@ -2027,9 +2027,10 @@ database also loses the
 re-prompt, favorites, URI match types and linked custom fields, keeps checkbox fields as
 text, and leaves out an entry holding a field reference (`{REF:...}`).
 
-`chaveiro vault import` of the file into an empty vault gives back the items as they were,
-except for what is listed above. A folder or a sync client that copies files elsewhere
-copies an export too.
+`chaveiro vault import` of a JSON export into an empty vault gives back the items as they
+were, except for what is listed above. It does not read a `.kdbx` file: the agent serves a
+KeePass export as a [KeePass database](#a-keepass-database), and KeePass and KeePassXC open
+it. A folder or a sync client that copies files elsewhere copies an export too.
 
 ### Secrets from standard input
 
