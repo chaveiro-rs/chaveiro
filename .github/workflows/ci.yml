@@ -299,7 +299,9 @@ jobs:
           echo "LSUIElement=$ui_element CFBundleIdentifier=$identifier CFBundleShortVersionString=$bundle_version"
           [[ "$ui_element" == true ]] || { echo "::error::(LSUIElement): expected true | received: $ui_element"; exit 1; }
           [[ "$identifier" == io.github.chaveiro-rs.chaveiro ]] || { echo "::error::(CFBundleIdentifier): expected io.github.chaveiro-rs.chaveiro | received: $identifier"; exit 1; }
-          [[ "$bundle_version" == "$WORKSPACE_VERSION" ]] || { echo "::error::(CFBundleShortVersionString): expected $WORKSPACE_VERSION | received: $bundle_version"; exit 1; }
+          # Apple takes three numbers here, so a pre-release's bundle leaves its suffix out.
+          numbers=${WORKSPACE_VERSION%%-*}
+          [[ "$bundle_version" == "$numbers" ]] || { echo "::error::(CFBundleShortVersionString): expected $numbers | received: $bundle_version"; exit 1; }
           codesign --verify --strict --verbose=2 "$app"
           report=$(codesign --display --verbose=2 "$app" 2>&1)
           echo "$report"
