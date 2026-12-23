@@ -89,6 +89,10 @@ pub const POLL_WATCHING_FOCUSED: Duration = Duration::from_secs(60);
 /// read in minutes, so twice a minute is never more than half a minute late.
 pub const ACTIVITY_AGES_EVERY: Duration = Duration::from_secs(30);
 
+/// How long a replaced window stays after it let the shortcut go: a press it heard before
+/// is passed on to the new one. The system's shortcut thread lets go within 50 ms.
+pub const SHORTCUT_HANDOVER: Duration = Duration::from_millis(150);
+
 /// Whether the window hears the daemon's events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Watch {
@@ -224,6 +228,8 @@ enum Replacement {
     Failed,
     /// The daemon is older than the request: never asked again.
     Unsupported,
+    /// The new window runs and this one has let the shortcut go: it ends at this time.
+    HandingOver(Instant),
     /// The new window runs: this process is ending.
     Done,
 }
@@ -528,6 +534,12 @@ pub struct AppModel {
     settings: SettingsPage,
     /// The system-wide shortcut asked of the system, and the answer once there is one.
     shortcut: Option<(Shortcut, Option<Result<(), ShortcutError>>)>,
+    /// When the clock next asks for a shortcut another program holds, and how often it
+    /// was set to since the shortcut was first asked for.
+    shortcut_retry_at: Option<Instant>,
+    shortcut_retries: u32,
+    /// See [`AppModel::release_shortcut_before_replacing`].
+    shortcut_released_first: bool,
     /// The program that was in front at the shortcut, and a typing that waits.
     auto_type: AutoType,
 
@@ -600,6 +612,9 @@ impl AppModel {
             activity: ActivityLog::default(),
             settings: SettingsPage::default(),
             shortcut: None,
+            shortcut_retry_at: None,
+            shortcut_retries: 0,
+            shortcut_released_first: false,
             auto_type: AutoType::default(),
             clipboard,
             clipboard_watch: ClipboardWatch::new(),
@@ -753,8 +768,12 @@ impl AppModel {
 
     /// Takes in what a worker reported.
     pub fn apply(&mut self, event: Event, now: Instant) -> Vec<Effect> {
+        // A status read may find that another program let the shortcut go. Any other
+        // event, the shortcut's own answer included, asks for a taken one no more, or the
+        // two would follow each other without end.
+        let status_read = matches!(event, Event::Polled { .. });
         let mut effects = self.take_in(event, now);
-        effects.extend(self.follow_shortcut());
+        effects.extend(self.follow_shortcut(status_read));
         effects
     }
 
@@ -793,7 +812,11 @@ impl AppModel {
                 if self.watch == Watch::WindowLost && !window {
                     // The daemon replaced this window, and its answer is late or lost.
                     if matches!(self.replacement, Replacement::Asked | Replacement::Unanswered) {
-                        return self.end_replaced();
+                        return self.end_replaced(now);
+                    }
+                    // Already on its way out, by its own clock.
+                    if matches!(self.replacement, Replacement::HandingOver(_)) {
+                        return Vec::new();
                     }
                     // A daemon that started again knows nothing of this process: the
                     // window it trusted is gone, and an ordinary one stays behind.
@@ -822,6 +845,14 @@ impl AppModel {
                 if let Some((asked, answer)) = &mut self.shortcut
                     && *asked == shortcut
                 {
+                    if outcome != Err(ShortcutError::Taken) {
+                        self.shortcut_retry_at = None;
+                    } else if self.shortcut_retry_at.is_none()
+                        && let Some(wait) = shortcut_retry_wait(self.shortcut_retries)
+                    {
+                        self.shortcut_retry_at = Some(now + wait);
+                        self.shortcut_retries += 1;
+                    }
                     *answer = Some(outcome);
                 }
                 Vec::new()
@@ -1255,8 +1286,8 @@ impl AppModel {
             Job::GetField { item_id, field, purpose, .. } => {
                 self.field_finished(&item_id, &field, purpose, outcome, now)
             }
-            Job::ReplaceWindow => self.replacement_answered(outcome),
-            Job::CheckStanding => self.standing_checked(outcome),
+            Job::ReplaceWindow => self.replacement_answered(outcome, now),
+            Job::CheckStanding => self.standing_checked(outcome, now),
             Job::LockKeys { key } => {
                 self.keys_notice = Some(match outcome {
                     Ok(Response::SshLocked { locked }) => Notice::passing(
@@ -4159,15 +4190,23 @@ impl AppModel {
     }
 
     /// Asks the system for the shortcut the agent has in effect, in the agent's own window
-    /// alone: any other would take it from that one. One another program holds is asked
-    /// for again, since it may let go.
-    fn follow_shortcut(&mut self) -> Vec<Effect> {
-        let wanted = (self.watch == (Watch::Open { window: true })
-            && self.replacement != Replacement::Asked)
+    /// alone: any other would take it from that one. A window the daemon is replacing
+    /// keeps it until the new one has taken over, so that a press meanwhile is heard. With
+    /// `ask_taken_again`, one another program holds is asked for again, since it may let
+    /// go.
+    fn follow_shortcut(&mut self, ask_taken_again: bool) -> Vec<Effect> {
+        let ending = matches!(self.replacement, Replacement::HandingOver(_) | Replacement::Done)
+            || (self.shortcut_released_first && self.replacement == Replacement::Asked);
+        let wanted = (self.watch == (Watch::Open { window: true }) && !ending)
             .then(|| self.status.as_deref()?.window_shortcut.as_deref()?.parse().ok())
             .flatten();
         let asked = self.shortcut.as_ref().map(|(shortcut, _)| *shortcut);
-        let taken = matches!(&self.shortcut, Some((_, Some(Err(ShortcutError::Taken)))));
+        let taken =
+            ask_taken_again && matches!(&self.shortcut, Some((_, Some(Err(ShortcutError::Taken)))));
+        if wanted != asked {
+            self.shortcut_retry_at = None;
+            self.shortcut_retries = 0;
+        }
         let effects = match wanted {
             _ if wanted == asked && !taken => Vec::new(),
             Some(shortcut) => {
@@ -4188,6 +4227,13 @@ impl AppModel {
         };
         self.settings.set_shortcut_problem(problem);
         effects
+    }
+
+    /// Has a window that is being replaced give the shortcut up before it asks for the new
+    /// one, for Wayland's portal: there each process has a session of its own, and what a
+    /// desktop does when one of two sessions for the same shortcut closes is not known.
+    pub const fn release_shortcut_before_replacing(&mut self) {
+        self.shortcut_released_first = true;
     }
 
     /// The window gained or lost the keyboard. Losing it hides every revealed value.
@@ -4274,8 +4320,8 @@ impl AppModel {
             return Vec::new();
         }
         self.replacement = Replacement::Asked;
-        // The new window asks for the shortcut while this process still runs.
-        let mut effects = self.follow_shortcut();
+        // Lets the shortcut go where the new window cannot take it over.
+        let mut effects = self.follow_shortcut(false);
         effects.push(Effect::ReplaceProcess);
         effects
     }
@@ -4287,9 +4333,13 @@ impl AppModel {
     }
 
     /// The daemon's answer to [`Job::ReplaceWindow`].
-    fn replacement_answered(&mut self, outcome: Result<Response, DaemonError>) -> Vec<Effect> {
+    fn replacement_answered(
+        &mut self,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
         match outcome {
-            Ok(Response::WindowReplaced) => self.end_replaced(),
+            Ok(Response::WindowReplaced) => self.end_replaced(now),
             Err(DaemonError::Refused(refusal)) if refusal.code == ErrorCode::UnknownRequest => {
                 self.replacement = Replacement::Unsupported;
                 self.raise_kept_window()
@@ -4311,13 +4361,17 @@ impl AppModel {
     }
 
     /// The answer to [`Job::CheckStanding`], after the answer to the replacement was lost.
-    fn standing_checked(&mut self, outcome: Result<Response, DaemonError>) -> Vec<Effect> {
+    fn standing_checked(
+        &mut self,
+        outcome: Result<Response, DaemonError>,
+        now: Instant,
+    ) -> Vec<Effect> {
         if self.replacement != Replacement::Unanswered {
             return Vec::new();
         }
         match outcome {
             // Another process is the window: this one ends as if the answer had come.
-            Ok(Response::Watching { window: false }) => self.end_replaced(),
+            Ok(Response::Watching { window: false }) => self.end_replaced(now),
             // Still the window, or no telling: it stays. If the daemon did replace it, its
             // subscription ends and the next one says so (see `Event::Watching`).
             _ => {
@@ -4329,7 +4383,18 @@ impl AppModel {
 
     /// The daemon replaced this window: the process ends, and the new window comes up in
     /// its place if the user asked for the window meanwhile.
-    fn end_replaced(&mut self) -> Vec<Effect> {
+    fn end_replaced(&mut self, now: Instant) -> Vec<Effect> {
+        let holds_the_shortcut = !self.shortcut_released_first
+            && self.status.as_deref().is_some_and(|status| status.window_shortcut.is_some());
+        if !holds_the_shortcut {
+            return self.end_now();
+        }
+        // The new window is asking for it: let it go, and end once what was heard is in.
+        self.replacement = Replacement::HandingOver(now + SHORTCUT_HANDOVER);
+        self.follow_shortcut(false)
+    }
+
+    fn end_now(&mut self) -> Vec<Effect> {
         self.replacement = Replacement::Done;
         let raise_new = std::mem::take(&mut self.raise_after_replacement) || !self.hidden;
         vec![Effect::EndReplaced { raise_new }]
@@ -4348,7 +4413,10 @@ impl AppModel {
     /// could open a form or start a request in a process about to end. The raise is kept
     /// for whichever process stays the window (see [`Effect::EndReplaced`]).
     pub fn raise_now(&mut self) -> bool {
-        if matches!(self.replacement, Replacement::Asked | Replacement::Unanswered) {
+        if matches!(
+            self.replacement,
+            Replacement::Asked | Replacement::Unanswered | Replacement::HandingOver(_)
+        ) {
             self.raise_after_replacement = true;
             return false;
         }
@@ -5108,6 +5176,13 @@ impl AppModel {
     /// expired, takes a secret off the clipboard.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut effects = Vec::new();
+        if matches!(self.replacement, Replacement::HandingOver(ends) if ends <= now) {
+            effects.extend(self.end_now());
+        }
+        if self.shortcut_retry_at.is_some_and(|at| at <= now) {
+            self.shortcut_retry_at = None;
+            effects.extend(self.follow_shortcut(true));
+        }
         self.auto_type.expire(now);
         let mut expired_code = None;
         for (index, state) in self.fields.iter_mut().enumerate() {
@@ -5166,13 +5241,18 @@ impl AppModel {
     /// hide, the clipboard to clear) and for nothing a reader would have to see.
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        // Hidden in the tray, only the clipboard has a time to keep; nothing on screen
-        // counts down, and notices that ran out meanwhile go at the first tick after the
-        // window shows again.
+        let handover = match self.replacement {
+            Replacement::HandingOver(ends) => Some(ends),
+            _ => None,
+        };
+        let mut deadlines: Vec<Instant> =
+            self.shortcut_retry_at.into_iter().chain(handover).collect();
+        // Hidden in the tray, only the clipboard and the shortcut have a time to keep;
+        // nothing on screen counts down, and notices that ran out meanwhile go at the
+        // first tick after the window shows again.
         if self.hidden {
-            return self.clipboard_watch.deadline();
+            return deadlines.into_iter().chain(self.clipboard_watch.deadline()).min();
         }
-        let mut deadlines: Vec<Instant> = Vec::new();
         let mut counting = false;
         for state in &self.fields {
             match state {
@@ -5980,6 +6060,18 @@ fn grouped_code(code: &str) -> String {
     }
     let (first, second) = code.split_at(length / 2);
     format!("{first} {second}")
+}
+
+/// The wait before the clock asks again for a shortcut that another program holds, after
+/// `retries` such asks: some 6 seconds in all, after which only a read of the agent's
+/// status asks. The first waits are short: a window started in place of another finds it
+/// held until the old one lets go moments later, and a press is lost while neither has it.
+fn shortcut_retry_wait(retries: u32) -> Option<Duration> {
+    match retries {
+        0..15 => Some(Duration::from_millis(10)),
+        15..21 => Some(Duration::from_millis(100 << (retries - 15))),
+        _ => None,
+    }
 }
 
 /// Why the window has no `shortcut`, for the Settings page.

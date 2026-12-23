@@ -41,6 +41,13 @@ pub trait GlobalShortcut {
     fn set(&mut self, wanted: Option<Shortcut>);
 }
 
+/// Whether the shortcut goes through the desktop's portal: under Wayland.
+#[must_use]
+pub fn over_portal() -> bool {
+    // An X grab under Wayland hears the keys of X programs alone.
+    cfg!(all(unix, not(target_vendor = "apple"))) && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 /// The system's shortcuts.
 pub struct SystemShortcut {
     sink: EventSink,
@@ -95,8 +102,7 @@ impl GlobalShortcut for SystemShortcut {
         let Some(shortcut) = wanted else { return };
         #[cfg(all(unix, not(target_vendor = "apple")))]
         {
-            // An X grab under Wayland hears the keys of X programs alone.
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if over_portal() {
                 self.held = Some(Held::Portal(portal::Binding::new(shortcut, &self.sink)));
                 return;
             }

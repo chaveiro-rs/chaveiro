@@ -334,3 +334,125 @@ fn a_window_the_user_started_never_asks_for_a_new_process() {
         "(not the daemon's window): expected no ask, which the daemon would refuse"
     );
 }
+
+/// The daemon's own window holding the shortcut, hidden in the tray after it revealed a
+/// secret, about to ask for a new window.
+fn holding_the_shortcut(over_portal: bool) -> (AppModel, FixtureDaemon, Instant) {
+    let (mut model, _, daemon, now) = the_daemons_window(true);
+    if over_portal {
+        model.release_shortcut_before_replacing();
+    }
+    let effects = model.apply(poll_with_shortcut(&daemon, Some("ctrl+alt+k")), now);
+    assert_eq!(shortcuts_asked(&effects), [Some("Ctrl+Alt+K".to_owned())], "(first poll)");
+    let shortcut = "Ctrl+Alt+K".parse().unwrap();
+    model.apply(Event::ShortcutHeld { shortcut, outcome: Ok(()) }, now);
+    reveal_a_password(&mut model, now);
+    model.hide_to_tray();
+    (model, daemon, now)
+}
+
+/// Runs the clock of a window that let the shortcut go up to when it ends.
+fn hand_over(model: &mut AppModel, now: Instant) -> Vec<Effect> {
+    let ends = now + SHORTCUT_HANDOVER;
+    assert_eq!(model.next_deadline(now), Some(ends), "(handing over): expected its end due");
+    let early = model.tick(ends - Duration::from_millis(1));
+    assert_eq!(early, [], "(handing over): expected it still running");
+    model.tick(ends)
+}
+
+#[test]
+fn a_window_being_replaced_keeps_the_shortcut_until_the_new_one_has_taken_over() {
+    let (mut model, daemon, now) = holding_the_shortcut(false);
+
+    assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(asked): shortcut kept");
+    let effects = model.apply(poll_with_shortcut(&daemon, Some("ctrl+alt+k")), now);
+    assert_eq!(shortcuts_asked(&effects), [] as [Option<String>; 0], "(waiting): shortcut kept");
+
+    let answer = daemon.call(&Request::ReplaceWindow);
+    assert_eq!(
+        answer_replacement(&mut model, answer, now),
+        [Effect::SetShortcut(None)],
+        "(answered): expected the shortcut let go before the end"
+    );
+    let effects = model.apply(poll_with_shortcut(&daemon, Some("ctrl+alt+k")), now);
+    assert_eq!(shortcuts_asked(&effects), [] as [Option<String>; 0], "(ending): not taken back");
+    // The daemon drops the old window's subscription; the window subscribes as a client.
+    model.apply(Event::WatchEnded, now);
+    let effects = model.apply(Event::Watching { window: false }, now);
+    assert_eq!(effects, [], "(subscribed as a client): expected the handover finished first");
+    assert_eq!(
+        hand_over(&mut model, now),
+        [Effect::EndReplaced { raise_new: false }],
+        "(nothing pressed): expected the end with nothing raised"
+    );
+}
+
+#[test]
+fn a_press_heard_as_the_window_lets_the_shortcut_go_reaches_the_new_one() {
+    let (mut model, daemon, now) = holding_the_shortcut(false);
+    model.replacement_if_due();
+    // The daemon drops the subscription, and that may be read before its answer is.
+    let asked = shortcuts_asked(&model.apply(Event::WatchEnded, now));
+    assert_eq!(asked, [None], "(subscription dropped): expected it let go");
+    let answer = daemon.call(&Request::ReplaceWindow);
+    assert_eq!(answer_replacement(&mut model, answer, now), [], "(answered): expected a wait");
+
+    let pressed = model.apply(Event::ShortcutPressed { front: None }, now);
+    assert!(pressed.contains(&Effect::Raise), "(press): received: {pressed:?}");
+    assert!(!model.raise_now(), "(handing over): expected the window kept down");
+
+    assert_eq!(
+        hand_over(&mut model, now),
+        [Effect::EndReplaced { raise_new: true }],
+        "(pressed meanwhile): expected the new window raised"
+    );
+}
+
+#[test]
+fn a_replaced_window_that_lost_the_answer_lets_the_shortcut_go() {
+    let (mut told, _, now) = holding_the_shortcut(false);
+    told.replacement_if_due();
+    answer_replacement(&mut told, lost_answer(), now);
+    assert_eq!(standing(&mut told, false, now), [Effect::SetShortcut(None)], "(a client)");
+    assert_eq!(hand_over(&mut told, now), [Effect::EndReplaced { raise_new: false }]);
+
+    // The daemon drops the old window's subscription as the new one takes over.
+    let (mut dropped, _, now) = holding_the_shortcut(false);
+    dropped.replacement_if_due();
+    answer_replacement(&mut dropped, lost_answer(), now);
+    let asked = shortcuts_asked(&dropped.apply(Event::WatchEnded, now));
+    assert_eq!(asked, [None], "(subscription dropped): expected it let go");
+}
+
+#[test]
+fn a_window_that_stays_after_a_replacement_keeps_the_shortcut() {
+    let (mut refused, _, now) = holding_the_shortcut(false);
+    refused.replacement_if_due();
+    let failed = Err(DaemonError::Refused(ControlError::new(
+        ErrorCode::Failed,
+        "(replace-window): expected the new window to come up in the tray | received: it ended",
+    )));
+    assert_eq!(answer_replacement(&mut refused, failed, now), [], "(refused): shortcut kept");
+
+    let (mut unanswered, _, now) = holding_the_shortcut(false);
+    unanswered.replacement_if_due();
+    answer_replacement(&mut unanswered, lost_answer(), now);
+    assert_eq!(standing(&mut unanswered, true, now), [], "(still the window): shortcut kept");
+}
+
+#[test]
+fn over_the_portal_the_shortcut_is_let_go_before_the_new_window_is_asked_for() {
+    let (mut model, daemon, now) = holding_the_shortcut(true);
+
+    assert_eq!(
+        model.replacement_if_due(),
+        [Effect::SetShortcut(None), Effect::ReplaceProcess],
+        "(portal): expected the session closed before the new window opens one"
+    );
+    let answer = daemon.call(&Request::ReplaceWindow);
+    assert_eq!(
+        answer_replacement(&mut model, answer, now),
+        [Effect::EndReplaced { raise_new: false }],
+        "(answered): expected nothing left to let go"
+    );
+}
