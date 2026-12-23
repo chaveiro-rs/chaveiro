@@ -10,6 +10,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64 = { workspace = true, features = ["alloc"] }
 # `vault get --copy`: the clipboard of the window, with the same hints and clearing.
 chaveiro-clipboard = { workspace = true }
 chaveiro-core = { workspace = true }
@@ -42,7 +43,6 @@ chaveiro-clipboard = { workspace = true, features = ["fake"] }
 # The secret search (tests/secret_search.rs) runs the daemon in a child process, with a
 # database written for it and an account seeded on a real Vaultwarden, and talks to its
 # ssh-agent endpoint. The seeding is the one the vault client's tests use.
-base64 = { workspace = true, features = ["alloc"] }
 chaveiro-agent = { workspace = true }
 chaveiro-kdbx = { workspace = true, features = ["test-support"] }
 # The scratch directory of the tests.

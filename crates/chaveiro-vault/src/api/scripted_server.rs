@@ -118,6 +118,16 @@ impl ScriptedServer {
         self
     }
 
+    /// Expects `method path` next and answers it with a file.
+    pub(crate) fn expect_bytes(&self, method: Method, path: &str, body: Vec<u8>) -> &Self {
+        self.script.lock().unwrap().push_back(Exchange {
+            method,
+            path: path.to_owned(),
+            answer: Answer::Response { status: 200, headers: Vec::new(), body },
+        });
+        self
+    }
+
     /// Expects `method path` next and fails it with `error`.
     pub(crate) fn expect_failure(
         &self,

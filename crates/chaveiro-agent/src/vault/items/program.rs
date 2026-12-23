@@ -222,6 +222,9 @@ pub(crate) fn run(
             ItemField::Uris => Ok(plain_value(Some(item.uris.join("\n")))),
             ItemField::PublicKey => Ok(plain_value(item.public_key.clone())),
             ItemField::Fingerprint => Ok(plain_value(item.fingerprint.clone())),
+            ItemField::AttachmentList => Ok(plain_value(Some(super::attachment_lines(item)))),
+            // No name of a field finds a file: `vault attachment get` releases those.
+            ItemField::Attachment => Ok(None),
             ItemField::Secret(secret) => vault.service.reveal(&item.id, secret, unix_now()),
         };
         let refusal = match revealed {

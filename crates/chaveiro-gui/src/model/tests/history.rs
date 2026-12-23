@@ -577,6 +577,8 @@ fn a_hidden_password_offers_no_reveal_no_copy_and_no_history() {
 
     let view = model.view(now).vault;
     assert!(!view.history.offered, "(history): expected no button");
+    let files = view.detail.as_ref().map(|detail| detail.attachments.as_str());
+    assert_eq!(files, Some("recovery codes.txt (214 bytes)"));
     let fields = view.detail.map(|detail| detail.fields).unwrap_or_default();
     let password = fields.iter().find(|field| field.name == "password").unwrap();
     assert_eq!(password.value, "Hidden by the organization");

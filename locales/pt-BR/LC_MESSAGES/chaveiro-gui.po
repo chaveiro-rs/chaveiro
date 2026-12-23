@@ -1502,6 +1502,11 @@ msgstr "Este ambiente de trabalho não tem atalhos globais"
 msgid "Could not take {shortcut}: {message}"
 msgstr "Não foi possível registrar {shortcut}: {message}"
 
+msgid "{name} ({size} byte)"
+msgid_plural "{name} ({size} bytes)"
+msgstr[0] "{name} ({size} byte)"
+msgstr[1] "{name} ({size} bytes)"
+
 msgid "Hidden by the organization"
 msgstr "Oculta pela organização"
 
@@ -3288,6 +3293,12 @@ msgstr "Apagar {} de vez"
 
 msgid "Move {} to the trash"
 msgstr "Mover {} para a lixeira"
+
+msgid "Attachments"
+msgstr "Anexos"
+
+msgid "Save one with chaveiro vault attachment get."
+msgstr "Salve um com chaveiro vault attachment get."
 
 msgid "Secure note"
 msgstr "Nota segura"

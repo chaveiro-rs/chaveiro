@@ -67,6 +67,17 @@ struct Item {
     raw: Value,
 }
 
+/// A file attached to an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentSummary {
+    /// The attachment's id on the server.
+    pub id: String,
+    /// The file's name; the id when it did not decrypt.
+    pub name: String,
+    /// The size the server states, of the sealed file: a little more than the file.
+    pub size: Option<u64>,
+}
+
 /// An item as stored, for a write to start from.
 pub(crate) struct StoredItem<'a> {
     pub(crate) summary: &'a ItemSummary,
@@ -440,6 +451,60 @@ impl Vault {
     #[must_use]
     pub fn hides_password(&self, id: &str) -> bool {
         self.find(id).is_some_and(|item| item.raw.get("viewPassword") == Some(&Value::Bool(false)))
+    }
+
+    /// The files attached to item `id`, in the server's order: empty for an item with none,
+    /// or none here. A name that does not decrypt is given as the attachment's id.
+    #[must_use]
+    pub fn attachments(&self, id: &str) -> Vec<AttachmentSummary> {
+        let Some(item) = self.find(id) else { return Vec::new() };
+        let entries = attachment_entries(&item.raw);
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let key = item.wire.as_ref().and_then(|wire| {
+            let owner = self.owner_key_of(wire).ok()?;
+            Some(item_key(&owner, wire.key.as_deref()).ok()?.duplicate())
+        });
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let id = entry.get("id").and_then(Value::as_str)?.to_owned();
+                let name = key
+                    .as_ref()
+                    .zip(entry.get("fileName").and_then(Value::as_str))
+                    .and_then(|(key, sealed)| decrypt_field(key, sealed).ok())
+                    .map_or_else(|| id.clone(), |name| name.to_string());
+                Some(AttachmentSummary { id, name, size: stated_size(entry) })
+            })
+            .collect()
+    }
+
+    /// The key that opens the file of attachment `attachment_id` of item `id`, and the size
+    /// the server states for the sealed file.
+    pub(crate) fn attachment_key(
+        &self,
+        id: &str,
+        attachment_id: &str,
+    ) -> Result<(SymmetricKey, Option<u64>), VaultError> {
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        let unreadable = |reason: String| VaultError::Unreadable { id: id.to_owned(), reason };
+        let wire =
+            item.wire.as_ref().ok_or_else(|| unreadable(unsupported_reason(&item.summary)))?;
+        let entry = attachment_entries(&item.raw)
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(attachment_id))
+            .ok_or_else(|| {
+                unreadable(format!(
+                    "(attachment): expected one with id {attachment_id} | received: none"
+                ))
+            })?;
+        let failed = |error: CryptoError| unreadable(error.to_string());
+        let owner = self.owner_key_of(wire).map_err(failed)?;
+        let cipher = item_key(&owner, wire.key.as_deref()).map_err(failed)?;
+        // A very old attachment has no key of its own and is under the item's.
+        let key = item_key(&cipher, entry.get("key").and_then(Value::as_str)).map_err(failed)?;
+        Ok((key.duplicate(), stated_size(entry)))
     }
 
     /// The content of item `id`, of the type `T` is, as an update takes it.
@@ -879,6 +944,17 @@ fn unmodelled_of(raw: &Value) -> Vec<String> {
 /// clients keep the newest one first.
 fn history_oldest_first(raw: &Value) -> impl Iterator<Item = &Value> {
     raw.get("passwordHistory").and_then(Value::as_array).into_iter().flatten().rev()
+}
+
+/// The attachments of an item as the server sent them.
+fn attachment_entries(raw: &Value) -> &[Value] {
+    raw.get("attachments").and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// The size the server states for an attachment's sealed file, a number it sends as text.
+fn stated_size(entry: &Value) -> Option<u64> {
+    let size = entry.get("size")?;
+    size.as_u64().or_else(|| size.as_str()?.parse().ok())
 }
 
 impl ItemExtras {

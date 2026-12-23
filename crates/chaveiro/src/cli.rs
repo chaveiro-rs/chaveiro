@@ -150,6 +150,11 @@ pub fn usage() -> String {
                  and --env-file reads NAME=<item>/<field> lines from a file"),
         ),
         (
+            "  vault attachment get <item> <name>",
+            tr!("Save a file attached to an item to --output, as vault get releases a\n\
+                 secret; an existing file needs --force"),
+        ),
+        (
             "  vault add <name>",
             tr!("Save a new login; the agent asks you to approve it. The password\n\
                  is typed here without echo, unless read by --secrets-stdin or\n\
@@ -617,7 +622,12 @@ pub fn usage() -> String {
             tr!("Log in with a personal API key instead of the email (vault login)"),
         ),
         ("      --sso", tr!("Log in with single sign-on in the web browser (vault login)")),
-        ("      --force", tr!("End the agent's process if it does not stop when asked (stop)")),
+        (
+            "      --force",
+            tr!("End the agent's process if it does not stop when asked (stop),\n\
+                 or overwrite a file (vault attachment get)"),
+        ),
+        ("      --output <file>", tr!("The file to write (vault attachment get)")),
         (
             "      --ansi-code-page",
             tr!("Print in the Windows ANSI code page, which the installer's log\n\
@@ -796,6 +806,17 @@ pub enum Command {
     GitCredential {
         /// `get`, `store`, `erase`, or an operation of a later Git, which does nothing.
         operation: String,
+    },
+    /// `chaveiro vault attachment get <item> <name> --output <file> [--force]`.
+    VaultAttachmentGet {
+        /// The item's id or name.
+        item: String,
+        /// The attachment's name or id.
+        attachment: String,
+        /// `--output`: the file to write.
+        output: String,
+        /// `--force`: overwrite a file that is there.
+        force: bool,
     },
     /// `chaveiro vault add <name>`.
     VaultAdd {
@@ -1588,6 +1609,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "vault list" => Some("at most one search"),
         "vault get" => Some("one item and at most one field"),
         "vault add" => Some("one name"),
+        "vault attachment" => Some("get <item> <name>"),
         "vault edit" | "vault rm" | "vault restore" => Some("one item"),
         "vault login" => Some("at most one email"),
         "vault approve" => Some("at most one vault"),
@@ -2787,6 +2809,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
             | Command::VaultGet { .. }
             | Command::Run { .. }
             | Command::GitCredential { .. }
+            | Command::VaultAttachmentGet { .. }
             | Command::VaultAdd { .. }
             | Command::VaultEdit { .. }
             | Command::VaultAddItem { .. }
@@ -2842,6 +2865,7 @@ pub fn parse_invocation(
     let (mut json, mut public, mut accept_kdf_change, mut api_key) = (false, false, false, false);
     let mut sso = false;
     let (mut force, mut ansi_code_page) = (false, false);
+    let mut output: Option<String> = None;
     let mut lines: Option<u32> = None;
     let mut keep_for: Option<String> = None;
     let mut update_channel: Option<UpdateChannel> = None;
@@ -2947,6 +2971,7 @@ pub fn parse_invocation(
                 env_files.push(option_value(&mut parser, "--env-file", "a file")?);
             }
             Long("show") => show = true,
+            Long("output") => output = Some(option_value(&mut parser, "--output", "a file")?),
             Long("key-file") => key_file = Some(option_value(&mut parser, "--key-file", "a file")?),
             Long("no-key-file") => no_key_file = true,
             Long("save") => save = true,
@@ -3047,7 +3072,7 @@ pub fn parse_invocation(
             Value(word) => words.push(word.to_string_lossy().into_owned()),
             Short(_) | Long(_) => {
                 return Err(format!(
-                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --yes | --copy | --show | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --apply | --undo | --signing-key <name> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
+                    "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --yes | --copy | --show | --output <file> | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --apply | --undo | --signing-key <name> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
                     argument.unexpected()
                 ));
             }
@@ -3298,6 +3323,14 @@ pub fn parse_invocation(
             Command::VaultFolderRestore { folder: (*folder).to_owned() }
         }
         ["vault", "trash", "empty"] => Command::VaultTrashEmpty,
+        ["vault", "attachment", "get", item, attachment] => Command::VaultAttachmentGet {
+            item: (*item).to_owned(),
+            attachment: (*attachment).to_owned(),
+            output: output.clone().ok_or_else(|| {
+                "(vault attachment get): expected --output <file> | received: none".to_owned()
+            })?,
+            force,
+        },
         ["vault", "history", "restore", item, number] => Command::VaultHistoryRestore {
             item: (*item).to_owned(),
             number: version_number("vault history restore", number)?,
@@ -3406,7 +3439,7 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 36] = [
+    let misplaced: [Option<(&str, &str)>; 37] = [
         (json && !takes_json).then_some((
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
@@ -3463,7 +3496,10 @@ pub fn parse_invocation(
         update_channel.is_some().then_some(("--channel", "update check")),
         (keep_for.is_some() && !matches!(command, Command::SshUnlock { .. }))
             .then_some(("--for", "ssh unlock")),
-        (force && !force_stops).then_some(("--force", "stop")),
+        (force && !force_stops && !matches!(command, Command::VaultAttachmentGet { .. }))
+            .then_some(("--force", "stop or vault attachment get")),
+        (output.is_some() && !matches!(command, Command::VaultAttachmentGet { .. }))
+            .then_some(("--output", "vault attachment get")),
         (ansi_code_page && !force_stops).then_some(("--ansi-code-page", "stop --force")),
         (yes && !takes_yes).then_some((
             "--yes",
@@ -4260,7 +4296,7 @@ mod tests {
         );
         assert_eq!(
             parse_line("ssh lock --force").unwrap_err(),
-            "(--force): expected it with stop | received: it with ssh lock"
+            "(--force): expected it with stop or vault attachment get | received: it with ssh lock"
         );
         // The code page is a way of printing the forced stop, not of any other command.
         for arguments in ["stop --ansi-code-page", "ssh keys --ansi-code-page"] {
@@ -6149,5 +6185,24 @@ mod tests {
             parse_line("vault folder create"),
             Err("(vault folder create): expected one folder name | received: none".into())
         );
+    }
+
+    #[test]
+    fn vault_attachment_get_takes_an_item_a_name_and_an_output() {
+        let get = |force| {
+            Ok(Command::VaultAttachmentGet {
+                item: "GitHub".into(),
+                attachment: "codes.txt".into(),
+                output: "saved.txt".into(),
+                force,
+            })
+        };
+        let line = "vault attachment get GitHub codes.txt --output saved.txt";
+        assert_eq!(parse_line(line), get(false));
+        assert_eq!(parse_line(&format!("{line} --force")), get(true));
+        let error = parse_line("vault attachment get GitHub codes.txt").unwrap_err();
+        assert!(error.contains("expected --output <file>"), "received: {error}");
+        let error = parse_line("vault list --output saved.txt").unwrap_err();
+        assert!(error.starts_with("(--output)"), "received: {error}");
     }
 }

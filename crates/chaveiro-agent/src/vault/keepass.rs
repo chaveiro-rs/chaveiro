@@ -747,6 +747,29 @@ impl VaultAccount for KeePassAccount {
         Ok(self.entries("vault trash")?.items(true))
     }
 
+    fn start_attachment(
+        &mut self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<VaultFetch, VaultError> {
+        // The file is in the database: there is nothing to wait for.
+        let content = self.entries("vault attachment")?.attachment(item_id, attachment_id);
+        Ok(Box::new(move || FetchedVault::new(content)))
+    }
+
+    fn finish_attachment(
+        &mut self,
+        fetched: FetchedVault,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        fetched.into_inner::<Result<Zeroizing<Vec<u8>>, VaultError>>().unwrap_or_else(|| {
+            Err(VaultError::Unavailable(
+                "(attachment): expected what this database's own read made | received: \
+                 something else"
+                    .to_owned(),
+            ))
+        })
+    }
+
     fn trashed_ssh_key(&self, item_id: &str) -> Result<Option<VaultSshKey>, VaultError> {
         Ok(self.entries("vault trash")?.trashed_ssh_key(item_id))
     }

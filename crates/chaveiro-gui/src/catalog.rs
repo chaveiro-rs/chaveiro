@@ -213,6 +213,7 @@ mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            attachments: Vec::new(),
         }
     }
 
