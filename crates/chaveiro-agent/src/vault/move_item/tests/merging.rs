@@ -479,6 +479,23 @@ fn a_merge_that_does_not_read_back_keeps_the_original_and_names_both_items() {
 }
 
 #[test]
+fn a_merge_target_that_does_not_answer_may_hold_the_merge() {
+    for (label, failure) in unanswered_writes() {
+        let moving = merging(&format!("merge-no-answer-{label}"));
+        moving.server("work").fail_writes_with(Some(failure));
+        let error = refused(moving.merge_github_keeping_source("home", picks));
+        assert_eq!(error.reason.as_deref(), Some("target-unanswered"), "({label})");
+        assert!(
+            error.message.contains("vault \"work\" may hold the merge in its item work-1 even so")
+                && !error.message.contains("is unchanged"),
+            "({label}): received: {}",
+            error.message
+        );
+        assert!(moving.server("home").writes().is_empty(), "({label})");
+    }
+}
+
+#[test]
 fn an_original_that_cannot_be_trashed_after_the_merge_stays_and_the_error_says_so() {
     let moving = merging("merge-trash-fails");
     moving.server("home").fail_writes_with(Some(WriteError::Unavailable(

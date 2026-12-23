@@ -370,6 +370,28 @@ fn a_source_that_fails_to_trash_says_the_item_is_in_both_vaults() {
 }
 
 #[test]
+fn a_trash_of_the_original_with_an_unknown_outcome_does_not_say_where_it_is() {
+    let moving = Moving::two(
+        "move-trash-unknown",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    moving.server("home").fail_writes_with(Some(WriteError::OutcomeUnknown(
+        "(vault write): expected an answer | received: none".into(),
+    )));
+    let error = refused(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(error.reason.as_deref(), Some("source-not-removed"));
+    assert!(
+        error.message.contains("may or may not still be in vault \"home\"")
+            && error.message.contains("chaveiro vault sync --vault home")
+            && !error.message.contains("in both vaults now"),
+        "(trash unknown): received: {}",
+        error.message
+    );
+}
+
+#[test]
 fn what_a_move_does_not_carry_is_refused_before_the_dialog() {
     let extras = ItemExtras { attachments: 2, ..ItemExtras::default() };
     let home = home_with_github().with_extras("login-1", extras);
@@ -1077,29 +1099,39 @@ fn a_copy_that_loses_a_secret_or_its_totp_does_not_read_back() {
     }
 }
 
+/// The two ways a write gets no answer: the sync after it looked, or could not.
+fn unanswered_writes() -> [(&'static str, WriteError); 2] {
+    let reason = || "(vault write): expected an answer | received: none".to_owned();
+    [
+        ("unavailable", WriteError::Unavailable(reason())),
+        ("outcome-unknown", WriteError::OutcomeUnknown(reason())),
+    ]
+}
+
 #[test]
 fn a_target_that_does_not_answer_may_hold_a_copy_and_the_error_says_where() {
-    let moving = Moving::two(
-        "move-no-answer",
-        home_with_github(),
-        FakeVaultAccount::locked(),
-        &[DialogAnswer::Approve],
-    );
-    moving.server("work").fail_writes_with(Some(WriteError::Unavailable(
-        "(vault write): expected an answer | received: none".into(),
-    )));
-    let error = refused(moving.move_item("home", "GitHub", "work"));
-    assert!(
-        error.message.contains("vault \"work\" may hold a copy named \"GitHub\" even so"),
-        "(no answer): received: {}",
-        error.message
-    );
-    assert_eq!(
-        error.reason.as_deref(),
-        Some("target-unanswered"),
-        "(no answer): expected a reason of its own, apart from the refusals before any write"
-    );
-    assert!(moving.server("home").writes().is_empty());
+    for (label, failure) in unanswered_writes() {
+        let moving = Moving::two(
+            &format!("move-no-answer-{label}"),
+            home_with_github(),
+            FakeVaultAccount::locked(),
+            &[DialogAnswer::Approve],
+        );
+        moving.server("work").fail_writes_with(Some(failure));
+        let error = refused(moving.move_item("home", "GitHub", "work"));
+        assert!(
+            error.message.contains("vault \"work\" may hold a copy named \"GitHub\" even so"),
+            "({label}): received: {}",
+            error.message
+        );
+        assert_eq!(
+            error.reason.as_deref(),
+            Some("target-unanswered"),
+            "({label}): expected a reason of its own, apart from the refusals before any write"
+        );
+        assert!(moving.audit().contains(r#""reason":"target-unanswered""#), "({label})");
+        assert!(moving.server("home").writes().is_empty(), "({label})");
+    }
 }
 
 #[test]
