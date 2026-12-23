@@ -157,6 +157,9 @@ msgstr "O banco de dados de onde o item sai está com a lixeira desativada, ent�
 msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
 msgstr "O cofre para onde o item vai pede menos aprovação antes de liberar um segredo do que o cofre de onde ele sai. Mova somente se for essa a sua intenção."
 
+msgid "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
+msgstr "O chaveiro acrescenta este cofre ao arquivo de configuração e o abre. Configure só se você acabou de pedir isso e o servidor ou o arquivo abaixo é o que você escolheu. Cancelar não grava nada."
+
 msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
 msgstr "O arquivo de configuração foi editado e faz estas chaves ou configurações pedirem menos aprovação ou responderem em mais lugares. Carregue somente se você mesmo o editou, agora. Cancelar mantém a configuração em vigor."
 
@@ -276,6 +279,9 @@ msgstr "Permitir"
 
 msgid "Save"
 msgstr "Salvar"
+
+msgid "Set up"
+msgstr "Configurar"
 
 msgid "Load"
 msgstr "Carregar"
@@ -463,6 +469,9 @@ msgstr "Apagar “{item}” de vez?"
 
 msgid "Delete an item for good?"
 msgstr "Apagar um item de vez?"
+
+msgid "Set up this vault?"
+msgstr "Configurar este cofre?"
 
 msgid "Load a configuration that loosens {key}?"
 msgstr "Carregar uma configuração que afrouxa {key}?"

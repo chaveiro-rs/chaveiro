@@ -398,6 +398,12 @@ fn looser_move_warning() -> &'static str {
     )
 }
 
+fn first_vault_warning() -> &'static str {
+    tr!(
+        "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
+    )
+}
+
 fn reload_warning() -> &'static str {
     tr!(
         "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
@@ -778,6 +784,7 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::SearchSecrets { .. } => tr!("Search"),
             Action::RunProgram { .. } => tr!("Allow"),
             Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => tr!("Save"),
+            Action::ReloadConfiguration { first_vault: true, .. } => tr!("Set up"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
             Action::ApproveVaultSources { .. } => tr!("Approve"),
             Action::SaveLogin { .. } | Action::SaveSshKey { .. } | Action::SaveItem { .. } => {
@@ -1002,6 +1009,7 @@ fn headline(action: &Action, subject: &Subject) -> String {
             Some(item) => tr!("Delete \u{201c}{item}\u{201d} for good?", item = item),
             None => tr!("Delete an item for good?").into(),
         },
+        Action::ReloadConfiguration { first_vault: true, .. } => tr!("Set up this vault?").into(),
         Action::ReloadConfiguration { keys, settings, .. } => {
             match (keys.as_slice(), settings.is_empty()) {
                 ([key], true) => {
@@ -2576,6 +2584,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
     };
     let about_action = if unrecognized {
         Some(unrecognized_warning())
+    } else if matches!(action, Action::ReloadConfiguration { first_vault: true, .. }) {
+        Some(first_vault_warning())
     } else if matches!(action, Action::ReloadConfiguration { .. }) {
         Some(reload_warning())
     } else if let Action::EnableQuickUnlock {
@@ -6050,6 +6060,7 @@ mod tests {
                 keys,
                 settings,
                 passphrase_of: passphrase_of.map(str::to_owned),
+                first_vault: false,
             },
             subject: Subject::Configuration {
                 path: "C:\\Users\\ana\\chaveiro\\config.toml".into(),
@@ -6281,6 +6292,34 @@ mod tests {
             Some("Burst lasts"),
             "(settings alone): expected the first setting to open the list"
         );
+    }
+
+    /// Regression: setting up the first vault asked whether to load an edited file, and
+    /// told a user who had edited nothing to load it only if they had.
+    #[test]
+    fn the_first_vault_is_asked_about_as_a_setup_and_not_as_an_edit() {
+        let mut request = reload_request(
+            Ask::Confirm,
+            Vec::new(),
+            vec![change("vault", "none", "~/vault.kdbx", true)],
+            None,
+        );
+        let Action::ReloadConfiguration { first_vault, .. } = &mut request.action else {
+            panic!("(request): expected a reload | received: {:?}", request.action);
+        };
+        *first_vault = true;
+        let view = describe(&request);
+        assert_eq!(
+            (view.headline.as_str(), view.approve_label),
+            ("Set up this vault?", "Set up"),
+            "(first vault): expected the dialog to name the setup"
+        );
+        assert!(
+            view.warning.contains("adds this vault") && !view.warning.contains("edited"),
+            "(first vault): expected no word of an edit | received: {}",
+            view.warning
+        );
+        assert_eq!(view.emblem, Emblem::Caution);
     }
 
     #[test]

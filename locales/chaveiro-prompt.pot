@@ -204,6 +204,10 @@ msgid "The vault the item goes to asks less before it releases a secret than the
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
 msgstr ""
 
@@ -361,6 +365,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Save"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Set up"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -609,6 +617,10 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Delete an item for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "Set up this vault?"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
