@@ -385,6 +385,17 @@ pub enum Subject {
         /// Item name.
         item: String,
     },
+    /// An item of an organization as a whole, for a write: the change reaches the
+    /// organization's other members, and the prompter says so.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this subject fails to read the request, which counts as a denial.
+    OrganizationItem {
+        /// Item name.
+        item: String,
+        /// The organization's name, as its server sends it.
+        organization: String,
+    },
     /// A KeePass database file, for an [`Action::CreateDatabase`], an
     /// [`Action::ChangeMasterKey`], an [`Action::EmptyTrash`] or an
     /// [`Action::ChangeDatabaseSettings`].

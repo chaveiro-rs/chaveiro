@@ -482,7 +482,7 @@ where
     /// # Errors
     /// [`AccountError::WrongState`] unless unlocked; [`AccountError::WriteRefused`] for an
     /// account whose items are sealed blobs (security version 2 or more), an organization
-    /// item, an item of another type or format, an empty name or an unknown folder;
+    /// item the account may not change, an item of another type or format, an empty name or an unknown folder;
     /// [`VaultError::ItemNotFound`] for an unknown id; the errors of
     /// [`Account::start_sync`].
     pub fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteTicket<T>, AccountError> {
@@ -663,7 +663,7 @@ fn prepare(
             Err(refused(expected_types(EDITABLE), "an SSH key item"))
         }
         VaultWrite::Trash { id } => {
-            personal_item(vault, id, TRASHABLE, Trashed::No)?;
+            writable_item(vault, id, TRASHABLE, Trashed::No, SharedChange::Trash)?;
             // PUT, never POST: on Vaultwarden `POST /api/ciphers/{id}/delete` erases the
             // item for good.
             Ok(PreparedWrite {
@@ -971,6 +971,11 @@ fn prepare_update(
     let key = item_key(&owner, wire.key.as_deref())?;
     let mut body = content.encrypt(&key, rng)?;
     common_fields(&mut body, &new, user_id);
+    // The item stays its organization's. Its collections are not part of an update, so the
+    // server keeps them.
+    if let Some(organization) = &wire.organization_id {
+        body.insert("organizationId".into(), Value::String(organization.clone()));
+    }
     let raw = stored.raw;
     let type_key = content.type_key();
     // The type's object starts from the stored one, so passkeys,
@@ -1018,7 +1023,8 @@ fn prepare_update(
 }
 
 /// Why [`Account::start_write`] would refuse to move item `id` of `vault` to the trash,
-/// checked without the account: the account's format, an organization item, an item in the
+/// checked without the account: the account's format, an organization item the account may
+/// not delete, an item in the
 /// trash already, another type. For a client that asks the user before writing, so that
 /// what is refused anyway is refused before the question.
 ///
@@ -1027,7 +1033,7 @@ fn prepare_update(
 /// fail with.
 pub fn check_trashable(vault: &Vault, id: &str) -> Result<(), AccountError> {
     check_format(vault)?;
-    personal_item(vault, id, TRASHABLE, Trashed::No).map(drop)
+    writable_item(vault, id, TRASHABLE, Trashed::No, SharedChange::Trash).map(drop)
 }
 
 /// As [`check_trashable`], for bringing item `id` back from the trash: refused unless it
@@ -1061,7 +1067,7 @@ pub fn check_editable(vault: &Vault, id: &str) -> Result<(), AccountError> {
     editable_item(vault, id, None).map(drop)
 }
 
-/// Item `id`, refused unless it is a readable personal item stored field by field, of
+/// Item `id`, refused unless it is a readable item this account may edit, stored field by field, of
 /// type `item_type` when one is given, else of one this client edits.
 fn editable_item<'a>(
     vault: &'a Vault,
@@ -1069,11 +1075,41 @@ fn editable_item<'a>(
     item_type: Option<ItemType>,
 ) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
     let types = item_type.as_ref().map_or(EDITABLE, std::slice::from_ref);
-    let (stored, wire) = personal_item(vault, id, types, Trashed::No)?;
+    let (stored, wire) = writable_item(vault, id, types, Trashed::No, SharedChange::Edit)?;
     if wire.sealed_blob().is_some() {
         return Err(refused("an item stored field by field", "a sealed-blob item"));
     }
     Ok((stored, wire))
+}
+
+/// What a write does to an item of an organization, which decides the permission it needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SharedChange {
+    /// Replacing its content.
+    Edit,
+    /// Moving it to the trash.
+    Trash,
+}
+
+/// Refuses `change` of an organization item unless what the server sent with it allows it,
+/// as the official clients decide: `edit` for the content and `permissions.delete` for the
+/// trash. An edit also wants `viewPassword`: a member who may not see the password must not
+/// replace or erase it. A permission the server did not send counts as not given.
+fn check_shared(raw: &Value, organization: &str, change: SharedChange) -> Result<(), AccountError> {
+    let allows = |pointer: &str| raw.pointer(pointer) == Some(&Value::Bool(true));
+    let missing = match change {
+        SharedChange::Edit if !allows("/edit") => Some("the right to edit it"),
+        SharedChange::Edit if !allows("/viewPassword") => Some("the right to see its password"),
+        SharedChange::Trash if !allows("/permissions/delete") => Some("the right to delete it"),
+        SharedChange::Edit | SharedChange::Trash => None,
+    };
+    match missing {
+        Some(right) => Err(refused(
+            "an item this account may change",
+            format!("an item of organization {organization} without {right}"),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Item `id`, refused unless it is a readable personal item of one of `types`, in the
@@ -1084,6 +1120,28 @@ fn personal_item<'a>(
     types: &[ItemType],
     trashed: Trashed,
 ) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
+    item_for(vault, id, types, trashed, None)
+}
+
+/// As [`personal_item`], also taking an organization's item when the account may make
+/// `change` to it.
+fn writable_item<'a>(
+    vault: &'a Vault,
+    id: &str,
+    types: &[ItemType],
+    trashed: Trashed,
+    change: SharedChange,
+) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
+    item_for(vault, id, types, trashed, Some(change))
+}
+
+fn item_for<'a>(
+    vault: &'a Vault,
+    id: &str,
+    types: &[ItemType],
+    trashed: Trashed,
+    change: Option<SharedChange>,
+) -> Result<(StoredItem<'a>, &'a CipherWire), AccountError> {
     check_id(id)?;
     let stored =
         vault.stored_item(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
@@ -1091,12 +1149,15 @@ fn personal_item<'a>(
         refused("an item this client can read", "an item whose JSON did not parse")
     })?;
     if let Some(organization) = &wire.organization_id {
-        return Err(refused(
-            "a personal item",
-            format!(
-                "an item of organization {organization}; organization writes are not supported"
-            ),
-        ));
+        match change {
+            Some(change) => check_shared(stored.raw, organization, change)?,
+            None => {
+                return Err(refused(
+                    "a personal item",
+                    format!("an item of organization {organization}"),
+                ));
+            }
+        }
     }
     // An edit would bring a trashed item back to life without the user restoring it, and
     // trashing it again changes nothing; restoring an item outside the trash, nothing

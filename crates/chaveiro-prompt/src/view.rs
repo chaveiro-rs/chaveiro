@@ -404,6 +404,16 @@ fn reload_warning() -> &'static str {
     )
 }
 
+/// Who else a write to an organization's item reaches, before `other`, the warning the
+/// request has anyway.
+fn with_organization_warning(subject: &Subject, other: String) -> String {
+    if !matches!(subject, Subject::OrganizationItem { .. }) {
+        return other;
+    }
+    let shared = tr!("The item belongs to an organization: the change reaches its other members.");
+    if other.is_empty() { shared.to_owned() } else { format!("{shared} {other}") }
+}
+
 /// What the dialog of a vault whose source the user has not approved warns of, before
 /// `other`, the warning it has anyway: the source may be someone else's, waiting for the
 /// password. The sources themselves open the list (see [`unapproved_source_facts`]): in
@@ -736,7 +746,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
         facts,
         warning: with_source_warning(
             request.unapproved_source.as_ref(),
-            warning(&request.origin, &request.action, unrecognized, loosening),
+            with_organization_warning(
+                &request.subject,
+                warning(&request.origin, &request.action, unrecognized, loosening),
+            ),
         ),
         secret_label,
         confirm_label: (request.ask == Ask::NewPassword).then(|| {
@@ -1147,7 +1160,9 @@ fn headline(action: &Action, subject: &Subject) -> String {
 /// The item a subject names, whole or by one of its fields.
 fn item_name(subject: &Subject) -> Option<&str> {
     match subject {
-        Subject::VaultItem { item } | Subject::VaultField { item, .. } => Some(item),
+        Subject::VaultItem { item }
+        | Subject::OrganizationItem { item, .. }
+        | Subject::VaultField { item, .. } => Some(item),
         _ => None,
     }
 }
@@ -2172,6 +2187,11 @@ fn subject_line(subject: &Subject) -> String {
             format!("{item} \u{b7} {}", field_words(field).bare)
         }
         Subject::VaultItem { item } => tr!("{item} \u{b7} vault", item = item),
+        Subject::OrganizationItem { item, organization } => tr!(
+            "{item} \u{b7} organization {organization}",
+            item = item,
+            organization = organization
+        ),
         Subject::Vault { account, server } => format!("{account} \u{b7} {server}"),
         Subject::Configuration { path } | Subject::Database { path } => path.clone(),
         Subject::VaultFolder { folder } => tr!("{folder} \u{b7} folder", folder = folder),
@@ -2790,6 +2810,7 @@ fn secret_label(request: &PromptRequest) -> Option<String> {
             Subject::SshKey { .. }
             | Subject::VaultField { .. }
             | Subject::VaultItem { .. }
+            | Subject::OrganizationItem { .. }
             | Subject::VaultFolder { .. }
             | Subject::Program { .. }
             | Subject::Configuration { .. } => tr!("Master password").to_owned(),
@@ -4100,6 +4121,26 @@ mod tests {
         assert_eq!((view.approve_label, view.decline_label), ("Move to trash", "Deny"));
         // Who asked is shown as for any request.
         assert!(view.facts.iter().any(|fact| fact.label == "From"), "received: {:?}", view.facts);
+    }
+
+    #[test]
+    fn a_write_to_an_organization_item_names_it_and_says_who_it_reaches() {
+        let request = PromptRequest {
+            subject: Subject::OrganizationItem {
+                item: "GitHub".into(),
+                organization: "Acme".into(),
+            },
+            ..vault_write_request(Ask::Confirm, Action::TrashItem)
+        };
+        let view = describe(&request);
+        assert_eq!(view.headline, "Move \u{201c}GitHub\u{201d} to the trash?");
+        assert_eq!(view.subject, "GitHub \u{b7} organization Acme");
+        assert_eq!(
+            view.warning,
+            "The item belongs to an organization: the change reaches its other members."
+        );
+        let personal = describe(&vault_write_request(Ask::Confirm, Action::TrashItem));
+        assert_eq!(personal.warning, "", "(a personal item): expected no warning");
     }
 
     #[test]

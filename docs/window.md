@@ -285,7 +285,9 @@ When a change does not go through, the form stays open with what you typed and s
 - gone from the vault meanwhile: the list reads the items again;
 - the vault locked or logged out meanwhile: unlock, then save again.
 
-Some logins the agent will not change, such as one an organization owns. The list says
+A login an organization owns is edited or trashed when your access to its collections
+allows it; the dialog names the organization. Some logins the agent will not change, such as
+a shared one you may only view. The list says
 which, so Edit and the trash button are off on that login from the start, with the agent's
 reason under its name; when only one of them is refused, the other stays on and the line
 says which is off. An agent older than that list says nothing up front: the window learns

@@ -51,6 +51,8 @@ use sha2::{Digest, Sha256};
 // The same seeding the vault client's tests use.
 #[path = "../../chaveiro-vault/tests/vaultwarden/seed.rs"]
 mod seed;
+#[path = "../../chaveiro-vault/tests/vaultwarden/seed_org.rs"]
+mod seed_org;
 
 /// A user who approves every dialog and types `0` when it asks for a secret.
 struct TypesTheMasterPassword(String);
@@ -1152,4 +1154,105 @@ fn a_security_key_is_the_second_factor_of_a_login() {
     let audit = sandbox.audit();
     assert!(audit.contains("master-password+security-key"), "received: {audit}");
     drop(daemon);
+}
+
+/// The password of `item` as `owner` reads it back from the server, opened with the item's
+/// own key when it has one.
+fn shared_password(
+    organization: &seed_org::Organization,
+    owner: &seed::Seeded,
+    item: &str,
+) -> String {
+    use chaveiro_vault::crypto::cipher::decrypt_field;
+    use chaveiro_vault::crypto::keys::SymmetricKey;
+
+    let stored = owner.cipher(item);
+    let item_key = seed::field(&stored, "key").as_str().map(|wrapped| {
+        SymmetricKey::unwrap_with(&organization.key, &wrapped.parse().unwrap()).unwrap()
+    });
+    let key = item_key.as_ref().unwrap_or(&organization.key);
+    let password = seed::field(seed::field(&stored, "login"), "password").as_str().unwrap();
+    decrypt_field(key, password).unwrap().to_string()
+}
+
+#[test]
+fn organization_items_are_edited_and_trashed_as_far_as_the_member_may() {
+    use chaveiro_vault::account::system_rng;
+    use chaveiro_vault::crypto::keys::SymmetricKey;
+
+    let Some(url) = seed::server_url() else { return };
+    let owner = seed::register(&url);
+    let organization = seed_org::Organization::create(&owner, "Acme");
+    let own_key = SymmetricKey::generate_aes256_cbc_hmac(&mut system_rng());
+    let plain = organization.create_login(&owner, "Plain", "first", None);
+    let keyed = organization.create_login(&owner, "Keyed", "first", Some(&own_key));
+
+    // (member, read only, hide passwords, may edit, may trash)
+    for (who, read_only, hide, edits, trashes) in [
+        ("editor", false, false, true, true),
+        ("reader", true, false, false, false),
+        ("editor without passwords", false, true, false, true),
+    ] {
+        let member = seed::register(&url);
+        organization.add_member(&owner, &member, read_only, hide);
+        let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", member.email);
+        let sandbox = Sandbox::new(&config);
+        let user = TypesTheMasterPassword(member.password.clone());
+        let replacements =
+            Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+        let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
+
+        for (name, item) in [("Plain", &plain), ("Keyed", &keyed)] {
+            let before = shared_password(&organization, &owner, item);
+            let changed = format!("by the {who}");
+            let changes = VaultLoginChanges {
+                password: Some(SecretText::new(changed.clone())),
+                ..VaultLoginChanges::default()
+            };
+            let answer = control.call(&Request::VaultEditLogin { item: item.clone(), changes });
+            let after = shared_password(&organization, &owner, item);
+            if edits {
+                assert!(
+                    matches!(answer, Ok(Response::VaultWritten(_))),
+                    "({who} edits {name}): expected vault-written | received: {answer:?}"
+                );
+                assert_eq!(after, changed, "({who} edits {name}): the owner reads it back");
+                let stored = owner.cipher(item);
+                assert_eq!(
+                    seed::field(&stored, "organizationId").as_str(),
+                    Some(organization.id.as_str()),
+                    "({who} edits {name}): expected the item still the organization's"
+                );
+            } else {
+                assert!(
+                    matches!(answer, Err(CallError::Refused(ref error))
+                        if error.message.contains(&organization.name)
+                            || error.message.contains(&organization.id)),
+                    "({who} edits {name}): expected a refusal | received: {answer:?}"
+                );
+                assert_eq!(after, before, "({who} edits {name}): expected no change");
+            }
+        }
+
+        // Where the member may delete, the item goes to the trash and the owner brings it
+        // back for the next member.
+        let answer = control.call(&Request::VaultTrash { item: plain.clone() });
+        let deleted = seed::field(&owner.cipher(&plain), "deletedDate").is_string();
+        assert_eq!(
+            (matches!(answer, Ok(Response::VaultWritten(_))), deleted),
+            (trashes, trashes),
+            "({who} trashes): expected allowed = {trashes} | received: {answer:?}"
+        );
+        if deleted {
+            seed::call_ok(
+                &url,
+                Method::Put,
+                &format!("/api/ciphers/{plain}/restore"),
+                Some(&owner.access_token),
+                &Value::Null,
+            );
+        }
+    }
 }

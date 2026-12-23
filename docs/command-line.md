@@ -1561,8 +1561,9 @@ that has nowhere to go.
 #### Writing items
 
 `chaveiro vault add`, `edit`, `rm` and `restore` change the vault through the agent, then
-sync. They need an unlocked vault (`vault unlock` first) and work on personal items:
-logins by default, secure notes, cards and identities with `--type`. `rm` also moves an
+sync. They need an unlocked vault (`vault unlock` first) and work on personal items, and
+`edit` and `rm` also on [items of an organization](#items-of-an-organization): logins by
+default, secure notes, cards and identities with `--type`. `rm` also moves an
 SSH key item to the trash, and the agent stops serving its key; `restore` brings any of
 them back, and a restored SSH key is served again. The agent asks before each one, in
 its dialog, naming the item and what changes: one click with `cli_gate` at `confirm` or
@@ -1598,6 +1599,22 @@ $ chaveiro vault rm 0b9c1a6e
 Approve the change in the chaveiro dialog.
 Deleted GitHub (0b9c1a6e) for good; it cannot be restored.
 ```
+
+##### Items of an organization
+
+`vault edit` and `vault rm` change an item your organization owns when the server says your
+collections allow it. The dialog names the organization and says that the change reaches its
+other members.
+
+| Your access to the collection | `edit` | `rm` |
+| --- | --- | --- |
+| Can edit, or can manage | yes | yes |
+| Can edit, except passwords | no | yes |
+| Can view, with or without passwords | no | no |
+
+An organization that limits deletion to managers is followed too. What is not allowed is
+refused before any dialog. `add` still creates personal items only, and `restore` and `vault
+move` still refuse an organization's item: use the web vault for those.
 
 #### Attachments
 
@@ -2030,7 +2047,8 @@ when a hidden one turns shown, and a new order of them. Restoring an SSH key sho
 agent serves it with again, marked where it is looser than the default, as a new key
 does; a key named as a live one, or the same key under another item or in a key file, is
 not restored. An item the agent would not write is refused before the
-dialog: an organization's item, one in a format this client does not write, one of
+dialog: a change to an organization's item your access does not allow (and any restore of
+one), one in a format this client does not write, one of
 another kind than the `--type` given, or one whose content does not read back as stored.
 
 The item of `edit`, `rm` and `restore` is named as for `vault get`: id, start of the id,

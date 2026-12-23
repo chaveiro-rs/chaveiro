@@ -876,6 +876,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "url",
  "windows-sys 0.101.0",

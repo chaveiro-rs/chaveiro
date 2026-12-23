@@ -102,6 +102,8 @@ pub struct Vault {
     /// Each folder's name as the server holds it, still encrypted, and its id.
     folder_names_as_sent: Vec<(String, String)>,
     collections: Vec<Collection>,
+    /// By organization id, as the server sends them: not encrypted.
+    organization_names: HashMap<String, String>,
     warnings: Vec<String>,
 }
 
@@ -223,7 +225,22 @@ impl Vault {
         }
         let keys = SealedAccountKeys::seal(reading.account, reading.organization_keys)
             .map_err(VaultError::Sealing)?;
-        Ok(Self { keys, items, positions, folders, folder_names_as_sent, collections, warnings })
+        let organization_names = sync
+            .profile
+            .organizations
+            .iter()
+            .filter_map(|organization| Some((organization.id.clone(), organization.name.clone()?)))
+            .collect();
+        Ok(Self {
+            keys,
+            items,
+            positions,
+            folders,
+            folder_names_as_sent,
+            collections,
+            organization_names,
+            warnings,
+        })
     }
 
     /// The item with `id`, as held.
@@ -257,6 +274,12 @@ impl Vault {
     #[must_use]
     pub fn collections(&self) -> &[Collection] {
         &self.collections
+    }
+
+    /// The name of organization `id`, which is one of the account's.
+    #[must_use]
+    pub fn organization_name(&self, id: &str) -> Option<&str> {
+        self.organization_names.get(id).map(String::as_str)
     }
 
     /// Problems that affect more than one item, such as an organization key that did not

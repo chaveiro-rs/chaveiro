@@ -226,6 +226,21 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
         (TerminalSecret::MasterPassword, TerminalSubject::VaultField { item, field }) => {
             tr!("Master password, to read the {field} of {item}: ", field = field, item = item)
         }
+        (
+            TerminalSecret::MasterPassword,
+            TerminalSubject::OrganizationItem { item, organization },
+        ) => match ask.action {
+            TerminalAction::Trash => tr!(
+                "Master password, to move {item} of {organization} to the trash for all its members: ",
+                item = item,
+                organization = organization
+            ),
+            _ => tr!(
+                "Master password, to save {item} of {organization} for all its members: ",
+                item = item,
+                organization = organization
+            ),
+        },
         (TerminalSecret::MasterPassword, TerminalSubject::VaultItem { item }) => match ask.action {
             TerminalAction::Save => tr!("Master password, to save login {item}: ", item = item),
             TerminalAction::SaveSshKey => {
@@ -875,6 +890,32 @@ mod tests {
                     )
                 },
                 "Master password, to move GitHub to the trash: ",
+            ),
+            (
+                TerminalAsk {
+                    action: TerminalAction::Trash,
+                    ..ask(
+                        TerminalSecret::MasterPassword,
+                        TerminalSubject::OrganizationItem {
+                            item: "GitHub".into(),
+                            organization: "Acme".into(),
+                        },
+                    )
+                },
+                "Master password, to move GitHub of Acme to the trash for all its members: ",
+            ),
+            (
+                TerminalAsk {
+                    action: TerminalAction::Save,
+                    ..ask(
+                        TerminalSecret::MasterPassword,
+                        TerminalSubject::OrganizationItem {
+                            item: "GitHub".into(),
+                            organization: "Acme".into(),
+                        },
+                    )
+                },
+                "Master password, to save GitHub of Acme for all its members: ",
             ),
             (
                 TerminalAsk {

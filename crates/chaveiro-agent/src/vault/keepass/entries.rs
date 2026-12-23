@@ -1025,6 +1025,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         folder: (!entry.group_path.is_empty()).then(|| entry.group_path.join("/")),
         stored_secrets,
         organization_id: None,
+        organization: None,
         edit_refusal,
         trash_refusal,
         restore_refusal,
