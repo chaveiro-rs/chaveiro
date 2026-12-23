@@ -43,6 +43,7 @@ pub mod daemon;
 pub mod diagnostics;
 mod enclave_keys;
 mod events;
+mod file_keys;
 pub mod hardening;
 pub mod helpers;
 pub mod keys;

@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chaveiro_core::burst::ProcessIdentity;
+use chaveiro_core::config_edit::NewFileEntry;
 use chaveiro_core::display_text::without_disguises;
 use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy::format_sign_session;
@@ -40,6 +41,7 @@ use crate::daemon::{DaemonState, ServedKeys, StopReason};
 use crate::diagnostics;
 use crate::enclave_keys;
 use crate::events::forward_events;
+use crate::file_keys;
 use crate::hardening;
 use crate::helpers::{HelperGuard, SystemInstallAccess, helpers_readable, install_warnings};
 use crate::keys::KeyProblem;
@@ -233,6 +235,16 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         }
         Request::SshTpmCreate { name, pin } => tpm_keys::create(state, caller, name, *pin),
         Request::SshTpmDelete { name } => tpm_keys::delete(state, caller, name),
+        Request::SshAdd { name, path, gate, retain, origins, allow_unencrypted } => {
+            let entry = NewFileEntry {
+                path,
+                allow_unencrypted: *allow_unencrypted,
+                gate: gate.as_deref(),
+                retain: retain.as_deref(),
+                origins,
+            };
+            file_keys::add(state, caller, name, &entry)
+        }
         Request::SshEnclaveCreate { name, access } => {
             enclave_keys::create(state, caller, name, *access)
         }

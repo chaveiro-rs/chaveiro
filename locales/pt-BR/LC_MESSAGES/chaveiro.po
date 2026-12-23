@@ -59,8 +59,11 @@ msgstr "Cria uma chave ECDSA P-256 no TPM do computador (Windows, Linux), aprova
 msgid "Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\nthe agent's dialog, and serve it now. The key cannot leave the\nchip; each signature asks for Touch ID or the login password, or\nwith --access biometry for Touch ID alone"
 msgstr "Cria uma chave ECDSA P-256 no Secure Enclave deste Mac, aprovada\nno diálogo do agente, e a serve agora. A chave não pode sair do\nchip; cada assinatura pede Touch ID ou a senha de login, ou,\ncom --access biometry, só o Touch ID"
 
-msgid "Delete a TPM key from the TPM, or remove a Secure Enclave key's\nentry, and its configuration, approved in the agent's dialog"
-msgstr "Exclui uma chave TPM do TPM, ou remove a entrada de uma chave\nSecure Enclave, e a da configuração, aprovado no diálogo do agente"
+msgid "Serve a key file by writing its entry into the configuration,\nwith --name, --gate, --retain and --origins. A file without a\npassphrase needs --allow-unencrypted"
+msgstr "Servir um arquivo de chave escrevendo a entrada dele na configuração,\ncom --name, --gate, --retain e --origins. Um arquivo sem frase\nsecreta precisa de --allow-unencrypted"
+
+msgid "Delete a TPM key from the TPM, approved in the agent's dialog, or\nremove the entry of a Secure Enclave key or a key file"
+msgstr "Apagar uma chave do TPM, aprovado na janela do agente, ou\nremover a entrada de uma chave do Secure Enclave ou de um arquivo de chave"
 
 msgid "How to point ssh at the agent"
 msgstr "Como apontar o ssh para o agente"
@@ -209,8 +212,8 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
-msgstr "Imprime JSON para máquinas (status, ssh keys, ssh new, ssh import,\nssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
+msgstr "Imprimir JSON para programas (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault restore,\nvault folder, vault trash empty, vault history, vault keepass,\nlog)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta. Instala a atualização\nsem perguntar antes (update apply)"
@@ -1018,6 +1021,18 @@ msgstr "Cada assinatura pede Touch ID ou a senha de login.\n"
 msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
 msgstr "Cada assinatura pede só o Touch ID, e cadastrar outro dedo torna a chave inutilizável.\n"
 
+msgid "Added to {file}:\n\n{entry}"
+msgstr "Adicionado a {file}:\n\n{entry}"
+
+msgid "The agent serves {name}, {fingerprint}."
+msgstr "O agente serve {name}, {fingerprint}."
+
+msgid "The agent serves it once it starts."
+msgstr "O agente passa a servi-la quando iniciar."
+
+msgid "Removed the entry {name} from the configuration. The key file {path} stays.\n"
+msgstr "A entrada {name} foi removida da configuração. O arquivo de chave {path} continua.\n"
+
 msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
 msgstr "Removida a chave Secure Enclave {name}, {fingerprint}. A chave protegida estava na entrada, então não pode ser criada de novo, e um servidor que lista a chave pública deixa de aceitá-la.\n"
 
@@ -1202,8 +1217,8 @@ msgstr "{who} expirou {end}"
 msgid "{who} from {start}"
 msgstr "{who} a partir de {start}"
 
-msgid "No SSH keys are served. Add one to the configuration file as [keys.<name>] with a path, then run `chaveiro reload`."
-msgstr "Nenhuma chave SSH é servida. Adicione uma ao arquivo de configuração como [keys.<name>] com um caminho e execute `chaveiro reload`."
+msgid "No SSH keys are served. Add a key file with `chaveiro ssh add <file>`."
+msgstr "Nenhuma chave SSH é servida. Adicione um arquivo de chave com `chaveiro ssh add <file>`."
 
 msgid "`chaveiro status` shows where the file is."
 msgstr "`chaveiro status` mostra onde o arquivo está."
@@ -1445,8 +1460,11 @@ msgstr "Confirme a nova chave TPM no diálogo do chaveiro."
 msgid "Confirm the new Secure Enclave key in the chaveiro dialog."
 msgstr "Confirme a nova chave Secure Enclave no diálogo do chaveiro."
 
-msgid "Confirm the deletion of the key in the chaveiro dialog."
-msgstr "Confirme a exclusão da chave no diálogo do chaveiro."
+msgid "A key in the TPM or Secure Enclave is deleted after you confirm in the chaveiro dialog."
+msgstr "Uma chave no TPM ou no Secure Enclave é apagada depois que você confirmar na janela do chaveiro."
+
+msgid "If the chaveiro dialog opens, approve the settings the new entry loosens."
+msgstr "Se a janela do chaveiro abrir, aprove as configurações que a nova entrada afrouxa."
 
 msgid "Type the current master password in the chaveiro dialog."
 msgstr "Digite a senha mestra atual no diálogo do chaveiro."
@@ -1511,6 +1529,15 @@ msgstr "Escolha um PIN no diálogo do chaveiro, digitado duas vezes, e depois di
 
 msgid "The agent locked its keys and is stopping.\n"
 msgstr "O agente bloqueou as chaves e está parando.\n"
+
+msgid "(key file {file}): expected a private key file | received: a public key; name the file beside it, without .pub"
+msgstr "(arquivo de chave {file}): esperado um arquivo de chave privada | recebido: uma chave pública; informe o arquivo ao lado, sem .pub"
+
+msgid "{error}. Serve a security key with an entry that has source = \"security-key\""
+msgstr "{error}. Sirva uma chave de segurança com uma entrada que tenha source = \"security-key\""
+
+msgid "(key file {file}): expected a key with a passphrase | received: none. Any program that reads the file can use the key, and chaveiro has nothing to ask for before it signs with a copy. Set one with `ssh-keygen -p -f`, or pass --allow-unencrypted to serve it as it is"
+msgstr "(arquivo de chave {file}): esperada uma chave com frase secreta | recebido: nenhuma. Qualquer programa que leia o arquivo pode usar a chave, e o chaveiro não tem o que pedir antes que alguém assine com uma cópia. Defina uma com `ssh-keygen -p -f`, ou use --allow-unencrypted para servi-la como está"
 
 msgid "Policy: {settings}"
 msgstr "Política: {settings}"

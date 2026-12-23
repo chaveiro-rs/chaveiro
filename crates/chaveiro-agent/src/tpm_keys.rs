@@ -75,8 +75,14 @@ pub(crate) fn create(
 /// entry of a Secure Enclave key goes to [`crate::enclave_keys::delete`], which removes the
 /// entry alone: there is no key in the enclave to delete, only the blob in the entry.
 pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Response {
-    if is_secure_enclave_entry(state, name) {
-        return crate::enclave_keys::delete(state, caller, name);
+    match configured_source(state, name) {
+        Some(KeySource::SecureEnclave { .. }) => {
+            return crate::enclave_keys::delete(state, caller, name);
+        }
+        Some(KeySource::File { path, .. } | KeySource::SecurityKey { path, .. }) => {
+            return crate::file_keys::remove(state, caller, name, &path);
+        }
+        _ => {}
     }
     let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
     let mut attempt = Attempt::default();
@@ -90,14 +96,10 @@ pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Re
     }
 }
 
-/// Whether the configuration in effect has a Secure Enclave entry called `name`.
-fn is_secure_enclave_entry(state: &DaemonState, name: &str) -> bool {
-    let Some(text) = state.config_text() else { return false };
-    text.parse::<Config>().is_ok_and(|config| {
-        config.keys.iter().any(|entry| {
-            entry.name == name && matches!(entry.source, KeySource::SecureEnclave { .. })
-        })
-    })
+/// Where the key of the entry `name` of the configuration in effect is kept.
+fn configured_source(state: &DaemonState, name: &str) -> Option<KeySource> {
+    let config = state.config_text()?.parse::<Config>().ok()?;
+    config.keys.into_iter().find(|entry| entry.name == name).map(|entry| entry.source)
 }
 
 /// Writes the audit record of a request, whatever its outcome.

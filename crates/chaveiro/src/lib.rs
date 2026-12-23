@@ -16,6 +16,7 @@
 //! - [`run`]: carrying out a command against the daemon.
 //! - [`render`]: the daemon's answers as text.
 //! - [`secrets_stdin`]: `--secrets-stdin`, the secrets of a vault write from standard input.
+//! - [`ssh_add`]: `ssh add`, a key file checked and written into the configuration.
 //! - [`standard_input`]: standard input read without a buffer that would keep a secret.
 //! - [`terminal_detail`]: the lines of the agent's question, worded in the language of the
 //!   command.
@@ -52,6 +53,7 @@ mod rejection;
 pub mod render;
 pub mod run;
 pub mod secrets_stdin;
+pub mod ssh_add;
 pub mod standard_input;
 pub mod terminal_detail;
 pub mod terminal_prompt;
