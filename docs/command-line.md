@@ -163,6 +163,10 @@ chaveiro ssh add <file> [--name <name>] [--gate <gate>] [--retain <time>]
 chaveiro ssh rm <name>       Delete a TPM key, or remove a Secure Enclave key or a key
                              file's entry
 chaveiro ssh setup           How to point ssh at the agent
+chaveiro ssh setup --apply [--signing-key <name>] [--yes]
+                             Write those settings, after showing them and asking once
+chaveiro ssh setup --undo [--yes]
+                             Put back what --apply replaced
 chaveiro vault               How the vault is doing: account, state, keys
 chaveiro vault status        The same as vault
 chaveiro vault unlock        Unlock the vault; the agent asks for the master password
@@ -454,7 +458,30 @@ git config --global user.signingkey "key::ssh-ed25519 AAAA..."   # a line of ssh
 git commit -S
 ```
 
-The command needs no agent, so it cannot fill in the key.
+Printing needs no agent, so it cannot fill in the key.
+
+`chaveiro ssh setup --apply` shows what it would change, including every value it would
+replace, asks once at the terminal (`--yes` answers) and then writes:
+
+- a block between `# >>> chaveiro >>>` and `# <<< chaveiro <<<` at the top of
+  `~/.ssh/config`, with `IdentityAgent` for every host. The next run replaces the block; the
+  rest of the file, its permissions and its line endings stay. `ssh` uses the first value it
+  finds, so this one wins over every `IdentityAgent` further down, also one under a `Host`
+  or `Match`, or `none`. The command lists those lines. Files named with `Include` are not
+  looked at;
+- on Windows, your user's `SSH_AUTH_SOCK`, announced to running programs as `setx` does.
+  Elsewhere it prints the line for your shell profile;
+- git's global `gpg.format` and `user.signingkey`, when the agent serves one key or
+  `--signing-key <name>` picks one;
+- on Windows, git's `core.sshCommand` and `gpg.ssh.program`, naming the OpenSSH in
+  `Program Files` when there is one and the one in `System32` otherwise.
+
+The values it replaced are kept in `ssh-setup.json` in the state directory.
+`chaveiro ssh setup --undo` puts them back and removes the block. A setting you changed
+since is left as it is and named.
+
+On Windows, both forms end by saying that [`[agent] openssh_pipe`](configuration.md#agent) is
+on when it is, and with the [WSL steps](wsl.md#set-it-up) when a distribution is registered.
 
 `chaveiro gui` asks the agent to open its [window](window.md). The agent starts
 `chaveiro-gui` from beside its own executable, one at a time; a second `chaveiro gui`

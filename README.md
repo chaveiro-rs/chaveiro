@@ -60,8 +60,8 @@ Start the agent and point `ssh` at it:
 
 ```sh
 chaveiro-agent &
-chaveiro ssh setup          # prints the lines for ~/.ssh/config, SSH_AUTH_SOCK and git
-export SSH_AUTH_SOCK=...    # the path ssh setup printed; setx on Windows, in a new terminal
+chaveiro ssh setup --apply  # shows the ssh and git settings, asks, writes them
+export SSH_AUTH_SOCK=...    # the line it printed; on Windows open a new terminal instead
 ssh-add -l                  # the keys the agent serves
 chaveiro autostart enable   # start it at every login
 ```
