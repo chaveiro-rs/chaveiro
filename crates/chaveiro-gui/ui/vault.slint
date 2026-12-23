@@ -19,6 +19,8 @@ export global UiState {
     in-out property <int> search-requests;
     in-out property <string> pending-text;
     in-out property <int> new-menu-requests;
+    // Whether the keyboard is on the sidebar's Log in button, for the test that walks to it.
+    in-out property <bool> relogin-focused;
 }
 
 component ItemListRow inherits Rectangle {

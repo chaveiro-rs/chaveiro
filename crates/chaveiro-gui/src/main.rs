@@ -1174,6 +1174,7 @@ impl Shell {
             })
             .collect();
         sync_rows(&self.problems, problems);
+        app.set_relogin(view.footer.relogin.as_deref().unwrap_or_default().into());
 
         let vault = &view.vault;
         app.set_screen(match vault.screen {

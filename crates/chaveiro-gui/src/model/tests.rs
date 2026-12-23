@@ -3390,3 +3390,45 @@ fn a_protected_item_says_it_asks_for_the_master_password() {
         "(detail of a protected item): expected it said | received: {words:?}"
     );
 }
+
+#[test]
+fn an_ended_session_offers_a_login_that_a_cancel_leaves_in_place() {
+    for state in [VaultState::Locked, VaultState::Unlocked] {
+        let (mut model, _, now) = new_model();
+        // The model saw the vault logged out first, with no email to log in to.
+        let Event::Polled { mut status, keys, .. } = poll_once(&fixture("login-required")) else {
+            panic!("expected a poll")
+        };
+        let mut logged_out = status.clone();
+        if let Some(vault) = &mut logged_out.vault {
+            vault.state = VaultState::LoggedOut;
+            vault.account = None;
+            vault.configured_email = None;
+        }
+        model.apply(Event::Polled { status: logged_out, keys: keys.clone(), items: None }, now);
+        assert_eq!(model.view(now).footer.relogin, None, "(logged out): it has its own form");
+        if let Some(vault) = &mut status.vault {
+            vault.state = state;
+        }
+        model.apply(Event::Polled { status, keys, items: None }, now);
+
+        let offered = model.view(now).footer.relogin;
+        assert_eq!(
+            offered.as_deref(),
+            Some("The server wants a new login before it syncs again."),
+            "({state:?}): expected a login offered | received: {offered:?}"
+        );
+        assert_eq!(model.login(""), [Effect::Run(Job::Login { email: None })], "({state:?})");
+
+        let cancelled = Err(DaemonError::Refused(ControlError::new(
+            ErrorCode::NotApproved,
+            "(vault login): expected the master password | received: a cancel",
+        )));
+        model.apply(
+            Event::Finished { vault: None, job: Job::Login { email: None }, outcome: cancelled },
+            now,
+        );
+        assert_eq!(model.vault_state(), Some(state), "(after a cancel): expected it as it was");
+        assert!(model.view(now).footer.relogin.is_some(), "(after a cancel): still offered");
+    }
+}
