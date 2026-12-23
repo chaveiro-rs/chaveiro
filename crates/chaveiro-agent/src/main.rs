@@ -225,8 +225,13 @@ fn main() -> ExitCode {
                     "a request to terminate will end the daemon without clean-up: {error}"
                 ));
             }
-            // The first process, if any, exits now with status 0: the agent serves.
-            started.send();
+            // The first process, if any, exits now with status 0: the agent serves, and
+            // from here agent.log alone has its lines.
+            if let Err(error) = started.send() {
+                diagnostics::warning(format_args!(
+                    "a launcher that reads the agent's output will wait until it stops: {error}"
+                ));
+            }
             // After the handler is in place, so a SIGTERM while the service manager or
             // the registry answers still ends the daemon cleanly.
             autostart_notice::warn_if_registration_is_stale();
