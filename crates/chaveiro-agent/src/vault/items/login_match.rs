@@ -106,7 +106,9 @@ fn uri_matches(stored: &str, setting: Option<UriMatch>, wanted: &Address) -> boo
 }
 
 /// The one login with a password that matches `query`, and has its user name when it
-/// names one.
+/// names one. A login whose password its organization hides stands aside for one that
+/// can be given; when only hidden ones match, one of them is returned, for the release
+/// to refuse by name.
 pub(super) fn find_login<'a>(
     items: &'a [VaultItem],
     query: &VaultCredentialQuery,
@@ -123,7 +125,12 @@ pub(super) fn find_login<'a>(
                 })
             })
     };
-    let candidates: Vec<&VaultItem> = items.iter().filter(matches).collect();
+    let mut candidates: Vec<&VaultItem> = items.iter().filter(matches).collect();
+    if candidates.iter().any(|item| !item.password_hidden) {
+        candidates.retain(|item| !item.password_hidden);
+    } else {
+        candidates.truncate(1);
+    }
     match candidates.as_slice() {
         [item] => Ok(item),
         [] => Err(Refusal::new(
