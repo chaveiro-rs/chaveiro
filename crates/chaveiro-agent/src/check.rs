@@ -549,10 +549,12 @@ mod tests {
         assert_eq!(install_lines(&[]), "");
         let lines = install_lines(&[
             InstallWarning {
+                explanation: chaveiro_proto::Explanation::verbatim("unused"),
                 subject: "install directory".to_owned(),
                 message: "/opt/chaveiro can be written by your programs".to_owned(),
             },
             InstallWarning {
+                explanation: chaveiro_proto::Explanation::verbatim("unused"),
                 subject: "chaveiro-gui".to_owned(),
                 message: "/opt/chaveiro/chaveiro-gui can be written by your programs".to_owned(),
             },

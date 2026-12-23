@@ -4032,7 +4032,7 @@ mod tests {
 
     /// A status problem as an agent builds it, of `kind` and about `subject`.
     fn a_problem(kind: Option<ProblemKind>, subject: &str) -> Problem {
-        Problem { kind, subject: subject.into(), message: "not found".into() }
+        Problem { explanation: None, kind, subject: subject.into(), message: "not found".into() }
     }
 
     #[test]
@@ -4149,6 +4149,7 @@ mod tests {
         // The standing of the configuration is in the JSON as well as in the text.
         let unverified = Response::Status(Box::new(DaemonStatus {
             configuration: Some(chaveiro_proto::ConfigurationStatus {
+                explanation: None,
                 verified: false,
                 detail: "not verified: no baseline of the configuration yet".into(),
             }),

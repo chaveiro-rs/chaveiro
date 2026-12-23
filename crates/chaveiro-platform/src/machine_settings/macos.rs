@@ -6,6 +6,7 @@
 //! status.
 
 use super::{MachineSetting, SettingReading, SettingState};
+use chaveiro_core::explanation::Explanation;
 
 /// SIP allowances that open the agent to another program of the user: a debugger
 /// (`CSR_ALLOW_TASK_FOR_PID`, `CSR_ALLOW_KERNEL_DEBUGGER`, `CSR_ALLOW_UNRESTRICTED_DTRACE`)
@@ -32,7 +33,7 @@ pub fn disk_encryption() -> SettingReading {
     SettingReading::new(
         MachineSetting::DiskEncryption,
         SettingState::Unknown,
-        "FileVault is not read: only a program (fdesetup) tells it",
+        Explanation::FileVaultNotRead,
     )
 }
 
@@ -49,16 +50,22 @@ pub fn integrity_protection(source: &dyn CsrConfig) -> SettingReading {
                 .map(|(_, name)| *name)
                 .collect();
             if allowed.is_empty() {
-                SettingReading::new(setting, SettingState::On, format!("configuration {config:#x}"))
+                SettingReading::new(
+                    setting,
+                    SettingState::On,
+                    Explanation::verbatim(format!("configuration {config:#x}")),
+                )
             } else {
                 SettingReading::new(
                     setting,
                     SettingState::Off,
-                    format!("allows {}", allowed.join(", ")),
+                    Explanation::IntegrityProtectionAllows { allowed: allowed.join(", ") },
                 )
             }
         }
-        Err(error) => SettingReading::new(setting, SettingState::Unknown, error),
+        Err(error) => {
+            SettingReading::new(setting, SettingState::Unknown, Explanation::verbatim(error))
+        }
     }
 }
 

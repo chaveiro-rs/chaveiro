@@ -5,6 +5,7 @@
 //! capabilities. Both read without elevation: the BitLocker WMI class
 //! (`Win32_EncryptableVolume`) needs an administrator, the shell property does not.
 
+use chaveiro_core::explanation::Explanation;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -89,34 +90,38 @@ pub fn disk_encryption(
     let setting = MachineSetting::DiskEncryption;
     let root = match volumes.volume_root(directory) {
         Ok(root) => root,
-        Err(error) => return SettingReading::new(setting, SettingState::Unknown, error),
+        Err(error) => {
+            return SettingReading::new(
+                setting,
+                SettingState::Unknown,
+                Explanation::verbatim(error),
+            );
+        }
     };
     // BitLocker is a property of a local volume; a share's encryption is the server's.
     if root.starts_with(r"\\") {
         return SettingReading::new(
             setting,
             SettingState::Unknown,
-            format!("{} is on the share {root}", directory.display()),
+            Explanation::OnShare { directory: directory.display().to_string(), root },
         );
     }
-    let (state, detail) = match property.protection(&root) {
-        Ok(Some(1 | 6)) => (SettingState::On, format!("BitLocker on {root}")),
-        Ok(Some(3)) => (SettingState::Off, format!("BitLocker is still encrypting {root}")),
-        Ok(Some(2)) => (SettingState::Off, format!("BitLocker is off on {root}")),
-        Ok(Some(4)) => (SettingState::Off, format!("BitLocker is decrypting {root}")),
-        Ok(Some(5)) => (SettingState::Off, format!("BitLocker is suspended on {root}")),
-        Ok(Some(8)) => (
-            SettingState::Off,
-            format!("BitLocker waits for activation on {root}: its key is kept in the clear"),
+    let (state, why) = match property.protection(&root) {
+        Ok(Some(1 | 6)) => (SettingState::On, Explanation::BitLockerOn { root }),
+        Ok(Some(3)) => (SettingState::Off, Explanation::BitLockerEncrypting { root }),
+        Ok(Some(2)) => (SettingState::Off, Explanation::BitLockerOff { root }),
+        Ok(Some(4)) => (SettingState::Off, Explanation::BitLockerDecrypting { root }),
+        Ok(Some(5)) => (SettingState::Off, Explanation::BitLockerSuspended { root }),
+        Ok(Some(8)) => (SettingState::Off, Explanation::BitLockerWaitingActivation { root }),
+        Ok(Some(0)) => (SettingState::Off, Explanation::BitLockerImpossible { root }),
+        Ok(Some(other)) => (
+            SettingState::Unknown,
+            Explanation::BitLockerUnknownValue { root, value: other.to_string() },
         ),
-        Ok(Some(0)) => (SettingState::Off, format!("{root} cannot use BitLocker")),
-        Ok(Some(other)) => {
-            (SettingState::Unknown, format!("the shell gives {root} the BitLocker value {other}"))
-        }
-        Ok(None) => (SettingState::Unknown, format!("the shell has no BitLocker value for {root}")),
-        Err(error) => (SettingState::Unknown, error),
+        Ok(None) => (SettingState::Unknown, Explanation::BitLockerNoValue { root }),
+        Err(error) => (SettingState::Unknown, Explanation::verbatim(error)),
     };
-    SettingReading::new(setting, state, detail)
+    SettingReading::new(setting, state, why)
 }
 
 /// Hibernation: on when the machine can hibernate and the hibernation file is there.
@@ -125,15 +130,17 @@ pub fn hibernation(power: &dyn PowerCapabilities) -> SettingReading {
     let setting = MachineSetting::Hibernation;
     match power.hibernation() {
         Ok(HibernationCapability { supported: true, file_present: true }) => {
-            SettingReading::new(setting, SettingState::On, "memory is written to hiberfil.sys")
+            SettingReading::new(setting, SettingState::On, Explanation::Hibernates)
         }
         Ok(HibernationCapability { supported: false, .. }) => {
-            SettingReading::new(setting, SettingState::Off, "this machine cannot hibernate")
+            SettingReading::new(setting, SettingState::Off, Explanation::CannotHibernate)
         }
         Ok(HibernationCapability { file_present: false, .. }) => {
-            SettingReading::new(setting, SettingState::Off, "turned off")
+            SettingReading::new(setting, SettingState::Off, Explanation::TurnedOff)
         }
-        Err(error) => SettingReading::new(setting, SettingState::Unknown, error),
+        Err(error) => {
+            SettingReading::new(setting, SettingState::Unknown, Explanation::verbatim(error))
+        }
     }
 }
 

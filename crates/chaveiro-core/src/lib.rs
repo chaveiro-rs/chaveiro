@@ -43,6 +43,7 @@ pub mod config_loosening;
 pub mod display_text;
 pub mod duration;
 pub mod engine;
+pub mod explanation;
 pub mod kdf;
 pub mod policy;
 pub mod policy_change;

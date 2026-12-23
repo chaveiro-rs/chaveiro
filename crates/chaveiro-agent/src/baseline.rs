@@ -75,6 +75,7 @@ use chaveiro_core::config::{
 use chaveiro_core::config_loosening::{SecuritySettings, VaultSettings};
 use chaveiro_core::duration::{format_duration, parse_duration};
 use chaveiro_core::engine::{Prompter, Protection};
+use chaveiro_core::explanation::Explanation;
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent};
 use chaveiro_core::policy_change::{PolicyText, stricter_policy};
 use chaveiro_core::secret::SecretBytes;
@@ -858,8 +859,8 @@ enum Standing {
     Waiting {
         /// The key the baseline names.
         key_id: String,
-        /// That key in words: `the vault`, or the name of the key file.
-        what: String,
+        /// That key in words: the vault, or the name of the key file.
+        what: Explanation,
     },
     /// The baseline does not match its MAC.
     Tampered {
@@ -884,6 +885,8 @@ pub(crate) struct Report {
     pub(crate) verified: bool,
     /// Why it was or was not, in words.
     pub(crate) detail: String,
+    /// [`detail`](Self::detail) as a reason a client words in its own language.
+    pub(crate) explanation: Explanation,
     /// What to show among the problems, for a baseline that is wrong or a file the user
     /// has not approved.
     pub(crate) problem: Option<KeyProblem>,
@@ -1201,10 +1204,10 @@ impl ConfigBaseline {
                 if can_authenticate {
                     let what = match stored.mac_key.strip_prefix("key-file:") {
                         Some(fingerprint) => stored.approved.key_name(fingerprint).map_or_else(
-                            || format!("the key file {fingerprint}"),
-                            |name| format!("the key {name}"),
+                            || Explanation::TheKeyFile { fingerprint: fingerprint.to_owned() },
+                            |name| Explanation::TheKey { name: name.to_owned() },
                         ),
-                        None => "the vault".to_owned(),
+                        None => Explanation::TheVault,
                     };
                     inner.standing = Standing::Waiting { key_id: stored.mac_key.clone(), what };
                     inner.stored = Some(stored);
@@ -1367,7 +1370,7 @@ impl ConfigBaseline {
         let inner = self.inner();
         let Some(verifier) = &inner.verified_by else {
             return Err(match &inner.standing {
-                Standing::Waiting { what, .. } => SealingRefusal::NotYetVerified(what.clone()),
+                Standing::Waiting { what, .. } => SealingRefusal::NotYetVerified(what.english()),
                 Standing::Tampered { .. } => SealingRefusal::Tampered,
                 Standing::Unusable(_) | Standing::NoKeyForBaseline => SealingRefusal::Unusable,
                 // Nothing before this run was there to check, or what is there was written by
@@ -1744,108 +1747,62 @@ impl ConfigBaseline {
     /// What to say about the baseline in the status.
     pub(crate) fn report(&self) -> Report {
         let inner = self.inner();
-        let bundled_note = if self.started_prompter.is_some()
-            && inner.approved_prompter != self.started_prompter
-        {
-            "; the dialog is the bundled chaveiro-prompt until then"
-        } else {
-            ""
+        let bundled =
+            self.started_prompter.is_some() && inner.approved_prompter != self.started_prompter;
+        // Sentences that depend on the dialog say which one is in use until then.
+        let with_dialog = |sentence: Explanation| {
+            if bundled {
+                Explanation::BundledDialogUntilThen { sentence: Box::new(sentence) }
+            } else {
+                sentence
+            }
         };
-        let problem = |detail: &str| {
-            Some(KeyProblem {
-                kind: ProblemKind::Configuration,
-                name: "configuration".to_owned(),
-                message: detail.to_owned(),
-            })
-        };
-        let (verified, detail, problem) = match &inner.standing {
-            Standing::NoBaseline => (
-                false,
-                "not verified: there is no baseline of the configuration yet; the first unlock \
-                 records one"
-                    .to_owned(),
-                None,
-            ),
-            Standing::NothingToVerifyWith => (
-                false,
-                "not verified: no key file with a passphrase and no vault to authenticate a \
-                 baseline with; the configuration is served as the file says"
-                    .to_owned(),
-                None,
-            ),
+        let (verified, why, wrong) = match &inner.standing {
+            Standing::NoBaseline => (false, Explanation::BaselineMissing, false),
+            Standing::NothingToVerifyWith => {
+                (false, Explanation::BaselineNothingToVerifyWith, false)
+            }
             Standing::NoKeyForBaseline => {
-                let detail = format!(
-                    "not verified: there is a baseline and no key file with a passphrase and no \
-                     vault to authenticate it with, so each key is served with the stricter of \
-                     the file and the baseline until `chaveiro reload` loads what you \
-                     approve{bundled_note}"
-                );
-                (false, detail.clone(), problem(&detail))
+                (false, with_dialog(Explanation::BaselineWithoutKey), true)
             }
             Standing::Unusable(why) => {
-                let detail = format!(
-                    "not verified: the baseline cannot be used, so the configuration is served \
-                     as the file says: {why}"
-                );
-                (false, detail.clone(), problem(&detail))
+                (false, Explanation::BaselineUnusable { why: why.clone() }, true)
             }
             Standing::Waiting { key_id, what }
                 if inner.expected_keys.as_ref().is_some_and(|keys| !keys.contains(key_id)) =>
             {
-                let detail = format!(
-                    "not verified: the baseline waits for {what} ({key_id}), which no vault or \
-                     key file of this configuration unlocks, so it is never checked and what \
-                     you approve is not recorded; run `chaveiro reload` to load what you \
-                     approve{bundled_note}"
-                );
-                (false, detail.clone(), problem(&detail))
+                let sentence = Explanation::BaselineNeverChecked {
+                    what: Box::new(what.clone()),
+                    key_id: key_id.clone(),
+                };
+                (false, with_dialog(sentence), true)
             }
-            Standing::Waiting { what, .. } => (
-                false,
-                format!(
-                    "not verified: waiting for the first unlock of {what}; until then each key \
-                     is served with the stricter of the file and the baseline{bundled_note}"
-                ),
-                None,
-            ),
+            Standing::Waiting { what, .. } => {
+                let sentence = Explanation::BaselineWaiting { what: Box::new(what.clone()) };
+                (false, with_dialog(sentence), false)
+            }
             Standing::Tampered { key_id } => {
-                let detail = format!(
-                    "not verified: the baseline does not match its authentication code ({key_id}), \
-                     so it or the key was changed; the stricter of the file and the baseline is \
-                     served until `chaveiro reload` loads what you approve{bundled_note}"
-                );
-                (false, detail.clone(), problem(&detail))
+                let sentence = Explanation::BaselineTampered { key_id: key_id.clone() };
+                (false, with_dialog(sentence), true)
             }
             // The MAC binds no generation, so "the last baseline this device kept" is as much
             // as it can say: see the module docs on replay.
-            Standing::Verified => (
-                true,
-                format!(
-                    "verified against the last baseline this device kept, at an unlock{bundled_note}"
-                ),
-                None,
-            ),
-            Standing::Recorded => (
-                false,
-                "not verified: the baseline was recorded in this run and checks the next start"
-                    .to_owned(),
-                None,
-            ),
-            Standing::Unrecorded => (
-                false,
-                "not verified: what you approved is recorded at the next unlock".to_owned(),
-                None,
-            ),
+            Standing::Verified => (true, with_dialog(Explanation::BaselineVerified), false),
+            Standing::Recorded => (false, Explanation::BaselineRecorded, false),
+            Standing::Unrecorded => (false, Explanation::BaselineUnrecorded, false),
             Standing::Refused(summary) => {
-                let detail = format!(
-                    "matches the last baseline this device kept, but the file loosens what you \
-                     approved ({summary}) and it was not loaded, so the stricter configuration is served; `chaveiro reload` asks \
-                     again{bundled_note}"
-                );
-                (true, detail.clone(), problem(&detail))
+                let sentence = Explanation::BaselineRefused { summary: summary.clone() };
+                (true, with_dialog(sentence), true)
             }
         };
-        Report { verified, detail, problem }
+        let detail = why.english();
+        let problem = wrong.then(|| KeyProblem {
+            kind: ProblemKind::Configuration,
+            name: "configuration".to_owned(),
+            message: detail.clone(),
+            explanation: Some(why.clone()),
+        });
+        Report { verified, detail, explanation: why, problem }
     }
 }
 

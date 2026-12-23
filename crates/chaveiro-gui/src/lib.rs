@@ -46,6 +46,9 @@ pub fn select_slint_language() {
     let _ = slint::select_bundled_translation(chaveiro_i18n::language().tag());
 }
 
+#[path = "../../../shared/window-and-cli/explanation.rs"]
+pub mod explanation;
+
 pub mod activity;
 pub mod arguments;
 pub mod catalog;
