@@ -25,6 +25,10 @@ export global UiState {
     // The right edge of the vault toolbar's last button, in the window: read by the test
     // that the toolbar fits its pane.
     in-out property <length> toolbar-right;
+    // Whether the sidebar's line of problems has the keyboard, and the line of its open
+    // list the keyboard is on (-1 while it is closed): read by the headless tests.
+    in-out property <bool> problems-focused;
+    in-out property <int> problem-line: -1;
     // Counts the presses of the shortcut that opens a login's address.
     in-out property <int> open-requests;
 }
