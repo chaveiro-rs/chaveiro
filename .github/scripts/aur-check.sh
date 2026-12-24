@@ -105,6 +105,7 @@ for program in chaveiro chaveiro-agent chaveiro-wsl; do
   [[ "$(readlink "/usr/bin/$program")" == "../lib/chaveiro/$program" ]] \
     || fail "(/usr/bin/$program): expected a link to ../lib/chaveiro/$program | received: $(ls -ld "/usr/bin/$program")"
 done
+expect /usr/lib/chaveiro/chaveiro-browser-host 755
 for program in chaveiro-prompt chaveiro-gui; do
   expect "/usr/lib/chaveiro/$program" 711
   [[ ! -e "/usr/bin/$program" ]] || fail "(/usr/bin/$program): expected no file | received: $(ls -ld "/usr/bin/$program")"
@@ -112,8 +113,8 @@ for program in chaveiro-prompt chaveiro-gui; do
     fail "(/usr/lib/chaveiro/$program): expected it unreadable by a user | received: readable"
   fi
 done
-[[ "$(find /usr/lib/chaveiro -mindepth 1 | wc -l)" == 5 ]] \
-  || fail "(/usr/lib/chaveiro contents): expected the five programs | received: $(find /usr/lib/chaveiro -mindepth 1 -printf '%f ')"
+[[ "$(find /usr/lib/chaveiro -mindepth 1 | wc -l)" == 6 ]] \
+  || fail "(/usr/lib/chaveiro contents): expected the six programs | received: $(find /usr/lib/chaveiro -mindepth 1 -printf '%f ')"
 
 received=$(su builder --command 'chaveiro --version')
 [[ "$received" == "chaveiro $version" ]] || fail "(chaveiro --version): expected chaveiro $version | received: $received"

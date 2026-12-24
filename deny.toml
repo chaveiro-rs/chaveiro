@@ -37,6 +37,7 @@ exceptions = [
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-agent" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-autotype" },
+    { allow = ["GPL-3.0-or-later"], crate = "chaveiro-browser-host" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-clipboard" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-core" },
     { allow = ["GPL-3.0-or-later"], crate = "chaveiro-gui" },

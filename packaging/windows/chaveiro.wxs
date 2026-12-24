@@ -24,6 +24,8 @@
     elevation) and not as SYSTEM. It never fails the install: WixQuietExec writes the
     command's output and exit status to the installer log, and Return="ignore" goes on.
     The agent is not started again; docs/install.md says how.
+  - The browser host restricts access to its own process like the agent, and ends by itself
+    when the agent does. smoke-msi.ps1 reinstalls with both running.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
@@ -89,6 +91,10 @@
       </Component>
       <Component Id="ChaveiroAgent" Guid="*">
         <File Id="chaveiro_agent.exe" Source="$(BinDir)\chaveiro-agent.exe" KeyPath="yes" />
+      </Component>
+      <!-- What a browser starts for the extension; `chaveiro browser setup` tells it where. -->
+      <Component Id="ChaveiroBrowserHost" Guid="*">
+        <File Id="chaveiro_browser_host.exe" Source="$(BinDir)\chaveiro-browser-host.exe" KeyPath="yes" />
       </Component>
       <Component Id="ChaveiroPrompt" Guid="*">
         <File Id="chaveiro_prompt.exe" Source="$(BinDir)\chaveiro-prompt.exe" KeyPath="yes" />

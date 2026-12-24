@@ -1,0 +1,25 @@
+[package]
+name = "chaveiro-browser-host"
+description = "Carries the messages of the chaveiro browser extension to the agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+chaveiro-platform = { workspace = true }
+# Serializes an answer without leaving copies of a password in freed memory.
+chaveiro-prompt-proto = { workspace = true }
+chaveiro-proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# The scratch directories and sandboxed endpoints of the tests.
+chaveiro-platform = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

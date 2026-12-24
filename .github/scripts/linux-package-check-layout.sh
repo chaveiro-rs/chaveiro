@@ -6,7 +6,7 @@
 # own. The layout is the one `docs/security.md` recommends and `crates/chaveiro/Cargo.toml`
 # declares:
 #
-#   /usr/lib/chaveiro/       the five programs; the dialog and the window at 0711, the
+#   /usr/lib/chaveiro/       the six programs; the dialog and the window at 0711, the
 #                            rest at 0755, so a user can run the helpers and not read them
 #   /usr/bin/                links to the three programs a user starts
 #   /usr/share/doc/chaveiro/ the licence, the changelog and the third-party notices
@@ -74,21 +74,23 @@ fi
 expect_file "$programs/chaveiro" 0755
 expect_file "$programs/chaveiro-agent" 0755
 expect_file "$programs/chaveiro-wsl" 0755
+expect_file "$programs/chaveiro-browser-host" 0755
 expect_file "$programs/chaveiro-prompt" 0711
 expect_file "$programs/chaveiro-gui" 0711
 
-expected="chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt chaveiro-wsl"
+expected="chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt chaveiro-wsl"
 received=$(find "$programs" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | paste -s -d ' ' -)
 if [[ "$received" != "$expected" ]]; then
   fail "(/usr/lib/chaveiro contents): expected $expected | received: $received"
 fi
 
-# The links are relative, so they hold under any root. The dialog and the window have none:
-# the agent starts them from its own directory, and nobody starts them by name.
+# The links are relative, so they hold under any root. The dialog, the window and the
+# browser host have none: the agent and the browsers start them by their path, and nobody
+# starts them by name.
 for program in chaveiro chaveiro-agent chaveiro-wsl; do
   expect_link "$root/usr/bin/$program" "../lib/chaveiro/$program"
 done
-for program in chaveiro-prompt chaveiro-gui; do
+for program in chaveiro-browser-host chaveiro-prompt chaveiro-gui; do
   if [[ -e "$root/usr/bin/$program" || -L "$root/usr/bin/$program" ]]; then
     fail "(/usr/bin/$program): expected no file | received: $(ls -ld "$root/usr/bin/$program")"
   fi

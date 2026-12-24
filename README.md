@@ -235,6 +235,7 @@ leftover and safe to delete.
 | `chaveiro` | The command. |
 | `chaveiro-prompt` | The approval dialog. |
 | `chaveiro-gui` | The password manager window. |
+| `chaveiro-browser-host` | What a browser starts for the extension: it carries its messages to the agent. |
 | `chaveiro-wsl` | The WSL relay: a listener inside WSL and a relay to the Windows agent. |
 | `chaveiro-core` | Policy, configuration, audit records. No I/O. |
 | `chaveiro-i18n` | The language catalogs: choosing the language, looking up text, and the test that keeps `locales/` current. |

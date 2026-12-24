@@ -285,7 +285,7 @@ class AurTests(RenderTestCase):
     def test_the_helpers_are_installed_unreadable_like_the_deb_and_the_rpm(self):
         body = self.pkgbuild().split("package() {", 1)[1]
         self.assertIn("install -Dm711 chaveiro-prompt chaveiro-gui", body)
-        self.assertIn("install -Dm755 chaveiro chaveiro-agent chaveiro-wsl", body)
+        self.assertIn("install -Dm755 chaveiro chaveiro-agent chaveiro-browser-host chaveiro-wsl", body)
         self.assertIn('ln -s "../lib/chaveiro/$program"', body)
 
     def test_the_srcinfo_agrees_with_the_pkgbuild_on_what_matters(self):

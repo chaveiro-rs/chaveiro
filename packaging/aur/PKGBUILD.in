@@ -42,7 +42,7 @@ package() {
 
   # Where only root can write. The dialog and the window are 0711: users can run them and
   # not read them (docs/security.md, "Installing the programs where you cannot read them").
-  install -Dm755 chaveiro chaveiro-agent chaveiro-wsl -t "$pkgdir/usr/lib/chaveiro"
+  install -Dm755 chaveiro chaveiro-agent chaveiro-browser-host chaveiro-wsl -t "$pkgdir/usr/lib/chaveiro"
   install -Dm711 chaveiro-prompt chaveiro-gui -t "$pkgdir/usr/lib/chaveiro"
   # The agent and `chaveiro autostart` follow these links to /usr/lib/chaveiro, so the dialog
   # and the window are found beside the real file.

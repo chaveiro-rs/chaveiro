@@ -198,9 +198,9 @@ jobs:
       NAME: chaveiro-${{ needs.version.outputs.version }}-${{ matrix.target }}
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
-      # The WSL relay and listener serve Windows and Linux; macOS ships the other four, in an
+      # The WSL relay and listener serve Windows and Linux; macOS ships the other five, in an
       # app bundle.
-      BINARIES: ${{ contains(matrix.target, 'apple-darwin') && 'chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt' || 'chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt chaveiro-wsl' }}
+      BINARIES: ${{ contains(matrix.target, 'apple-darwin') && 'chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt' || 'chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt chaveiro-wsl' }}
       EXE: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

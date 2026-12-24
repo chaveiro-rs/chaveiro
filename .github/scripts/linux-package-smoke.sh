@@ -7,7 +7,7 @@
 # 2. Installed with no recommended packages, the three programs that need no graphical
 #    library run.
 # 3. Installed as a user normally installs it, the recommended libraries come with it, the
-#    layout is the one linux-package-check-layout.sh describes, and all five programs
+#    layout is the one linux-package-check-layout.sh describes, and all six programs
 #    print their version when an unprivileged user runs them, the dialog and the window
 #    included though that user cannot read them. The agent started through its link in
 #    /usr/bin finds the dialog and the window in /usr/lib/chaveiro.
@@ -20,6 +20,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Programs that load no graphical library, which run when the recommended packages are not
 # installed.
 headless=(chaveiro chaveiro-agent chaveiro-wsl)
+# One more of them, which only a browser starts and which has no link in /usr/bin.
+browser_host=/usr/lib/chaveiro/chaveiro-browser-host
 
 case "$package" in
   *.deb) format=deb ;;
@@ -129,6 +131,7 @@ install_package no
 for program in "${headless[@]}"; do
   check_version "$program" "/usr/bin/$program"
 done
+check_version chaveiro-browser-host "$browser_host"
 remove_package
 check_removed
 
@@ -160,11 +163,12 @@ if [[ -z "$recommended" ]]; then
   exit 1
 fi
 
-# An unprivileged user runs the helpers it cannot read, and not by a copy: through the
-# links for the three that have one, and from the directory for the two that have none.
+# An unprivileged user runs every program, the helpers it cannot read too, and not by a
+# copy: through the links for the three that have one, and from the directory for the rest.
 for program in "${headless[@]}"; do
   check_version "$program" as_nobody "/usr/bin/$program"
 done
+check_version chaveiro-browser-host as_nobody "$browser_host"
 for program in chaveiro-prompt chaveiro-gui; do
   check_version "$program" as_nobody "/usr/lib/chaveiro/$program"
   if as_nobody test -r "/usr/lib/chaveiro/$program"; then
