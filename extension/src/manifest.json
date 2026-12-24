@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "chaveiro",
+  "description": "__MSG_description__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "homepage_url": "https://github.com/chaveiro-rs/chaveiro",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwJg9OhdrO5/YwaydpzeC8kP88rmR4xvQTsNjT9NSx3wR2R5Z7lqKM/nQA0f45AqNR5YKzWYyBhrXDcfyj/DuffVMEAtbxF+gFVSX4bjZnuPsKQAGcsvqxO91Fn77ktPHV4nxpSIGApMIvEoI/7Y5btXpI3GGeA4duSazXe1cck+1iXO/MOjQZ7vl43Lcb5NXmui3c4MSsRH0wlViktKNA1nZXdIXbRTXBkab91iRuhvUkyzsnui/9mgsz85geugbG8RK1lDAyybq9rDvRLEn1jB37PQ2lv4RQMTpVzrc/G+LU4EK6OVBMWN4wpfZFAGDaUMEIJV0W5BF3rMVftlXYQIDAQAB",
+  "minimum_chrome_version": "121",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "chaveiro@chaveiro-rs.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["browsingActivity"] }
+    }
+  },
+  "permissions": ["activeTab", "nativeMessaging", "scripting", "storage"],
+  "background": {
+    "service_worker": "background/main.js",
+    "scripts": ["background/main.js"],
+    "type": "module"
+  },
+  "action": {
+    "default_title": "chaveiro",
+    "default_popup": "popup/popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png" }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+L" }
+    }
+  }
+}

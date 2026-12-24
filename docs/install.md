@@ -45,7 +45,7 @@ archives hold `Chaveiro.app` in place of the programs, with all but `chaveiro-ws
 | `chaveiro` | The command that talks to it. |
 | `chaveiro-prompt` | The approval dialog. The agent starts it. |
 | `chaveiro-gui` | The password manager [window](window.md). |
-| `chaveiro-browser-host` | What a browser starts to reach the agent. The extension that uses it is not released yet. |
+| `chaveiro-browser-host` | What a browser starts to reach the agent, for the [browser extension](../extension/README.md). The extension is not in the stores yet. |
 | `chaveiro-wsl` | The [WSL](wsl.md) relay on Windows, and its listener inside WSL. |
 
 ## Download and verify

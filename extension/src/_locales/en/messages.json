@@ -1,0 +1,166 @@
+{
+  "description": {
+    "message": "Fills the logins of your chaveiro vault. You pick the login; the chaveiro agent releases it."
+  },
+  "language": {
+    "message": "en"
+  },
+  "buttonReady": {
+    "message": "chaveiro is ready. Open it to pick a login."
+  },
+  "buttonFailed": {
+    "message": "chaveiro could not finish. Open it to see why."
+  },
+  "loading": {
+    "message": "Asking chaveiro…"
+  },
+  "loginsFor": {
+    "message": "Logins for $SITE$",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "noLogins": {
+    "message": "No login in the vault has this address."
+  },
+  "noUserName": {
+    "message": "No user name"
+  },
+  "noMatch": {
+    "message": "No login matches the search."
+  },
+  "search": {
+    "message": "Search"
+  },
+  "locked": {
+    "message": "The vault is locked."
+  },
+  "unlock": {
+    "message": "Unlock"
+  },
+  "pairTitle": {
+    "message": "Pair this browser"
+  },
+  "pairText": {
+    "message": "chaveiro will ask you to confirm. The name tells this browser profile from your others."
+  },
+  "profileName": {
+    "message": "Name of this browser profile"
+  },
+  "pair": {
+    "message": "Pair"
+  },
+  "waiting_fill": {
+    "message": "Waiting for chaveiro. If its dialog is open, answer it there."
+  },
+  "waiting_pair": {
+    "message": "Confirm the pairing in the chaveiro dialog."
+  },
+  "waiting_unlock": {
+    "message": "Unlock the vault in the chaveiro dialog."
+  },
+  "cancel": {
+    "message": "Cancel"
+  },
+  "filledUserName": {
+    "message": "User name filled. Go to the next step on the page, then pick the login again for its password."
+  },
+  "tryAgain": {
+    "message": "Try again"
+  },
+  "problem_not_a_web_page": {
+    "message": "chaveiro fills logins on web pages only."
+  },
+  "problem_page_refused": {
+    "message": "The browser does not let extensions fill this page."
+  },
+  "problem_page_changed": {
+    "message": "The page changed. Check its address and pick the login again."
+  },
+  "problem_page_closed": {
+    "message": "The page was left before the login was filled. Nothing was filled."
+  },
+  "problem_no_form": {
+    "message": "No login form was found on this page. A form inside a frame is not supported yet."
+  },
+  "problem_no_user_name": {
+    "message": "The page asks for a user name, and this login has none."
+  },
+  "problem_no_login": {
+    "message": "This login no longer belongs to this page."
+  },
+  "problem_host_missing": {
+    "message": "This browser is not set up to reach chaveiro. Install chaveiro, then run:"
+  },
+  "problem_host_failed": {
+    "message": "The browser could not start chaveiro. Set it up again with:"
+  },
+  "problem_extension_too_old": {
+    "message": "This extension is older than chaveiro and cannot talk to it. Update the extension."
+  },
+  "problem_host_too_old": {
+    "message": "chaveiro is older than this extension and cannot talk to it. Update chaveiro."
+  },
+  "problem_agent_too_old": {
+    "message": "The chaveiro agent that runs is from before an update. Restart it."
+  },
+  "problem_agent_not_running": {
+    "message": "The chaveiro agent is not running. To start it now and at each login, run:"
+  },
+  "problem_agent_unreachable": {
+    "message": "The chaveiro agent does not answer."
+  },
+  "problem_agent_disconnected": {
+    "message": "The connection to the chaveiro agent ended."
+  },
+  "problem_no_vault": {
+    "message": "chaveiro has no vault yet. Add one in its window."
+  },
+  "problem_vault_logged_out": {
+    "message": "The vault is not logged in. Log in with:"
+  },
+  "problem_no_master_password": {
+    "message": "This vault opens with a key file alone. Give it a master password to use it from a browser."
+  },
+  "problem_bad_browser_name": {
+    "message": "Use a name of 1 to 64 visible characters."
+  },
+  "problem_browser_name_taken": {
+    "message": "Another paired browser has this name. Pick a different one."
+  },
+  "problem_too_many_browsers": {
+    "message": "Too many browsers are paired. Revoke one with `chaveiro browser revoke`."
+  },
+  "problem_browser_pairings_changed": {
+    "message": "The list of paired browsers was changed outside chaveiro. Pair this browser again."
+  },
+  "problem_browser_not_paired": {
+    "message": "This browser is no longer paired with the vault."
+  },
+  "problem_vault_locked": {
+    "message": "The vault was locked."
+  },
+  "problem_no_access": {
+    "message": "chaveiro cannot see the address of this page. On a web page, close this and press the chaveiro button again."
+  },
+  "problem_page_silent": {
+    "message": "The page did not answer in time. Look at what was filled before you go on."
+  },
+  "problem_no_prompter": {
+    "message": "chaveiro has no way to ask you: its dialog cannot open."
+  },
+  "problem_recently_denied": {
+    "message": "You said no a moment ago. Wait a little, then try again."
+  },
+  "problem_timeout": {
+    "message": "The chaveiro dialog was not answered in time."
+  },
+  "problem_too_many_attempts": {
+    "message": "The master password was wrong too many times. Try again."
+  },
+  "problem_failed": {
+    "message": "Something went wrong. Nothing was filled."
+  }
+}

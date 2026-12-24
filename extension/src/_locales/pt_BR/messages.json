@@ -1,0 +1,166 @@
+{
+  "description": {
+    "message": "Preenche os logins do seu cofre do chaveiro. Você escolhe o login; o agente do chaveiro o libera."
+  },
+  "language": {
+    "message": "pt-BR"
+  },
+  "buttonReady": {
+    "message": "O chaveiro está pronto. Abra para escolher um login."
+  },
+  "buttonFailed": {
+    "message": "O chaveiro não conseguiu terminar. Abra para ver o motivo."
+  },
+  "loading": {
+    "message": "Consultando o chaveiro…"
+  },
+  "loginsFor": {
+    "message": "Logins de $SITE$",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "noLogins": {
+    "message": "Nenhum login do cofre tem este endereço."
+  },
+  "noUserName": {
+    "message": "Sem nome de usuário"
+  },
+  "noMatch": {
+    "message": "Nenhum login corresponde à busca."
+  },
+  "search": {
+    "message": "Buscar"
+  },
+  "locked": {
+    "message": "O cofre está bloqueado."
+  },
+  "unlock": {
+    "message": "Desbloquear"
+  },
+  "pairTitle": {
+    "message": "Parear este navegador"
+  },
+  "pairText": {
+    "message": "O chaveiro vai pedir sua confirmação. O nome distingue este perfil do navegador dos seus outros."
+  },
+  "profileName": {
+    "message": "Nome deste perfil do navegador"
+  },
+  "pair": {
+    "message": "Parear"
+  },
+  "waiting_fill": {
+    "message": "Aguardando o chaveiro. Se o diálogo dele estiver aberto, responda nele."
+  },
+  "waiting_pair": {
+    "message": "Confirme o pareamento no diálogo do chaveiro."
+  },
+  "waiting_unlock": {
+    "message": "Desbloqueie o cofre no diálogo do chaveiro."
+  },
+  "cancel": {
+    "message": "Cancelar"
+  },
+  "filledUserName": {
+    "message": "Nome de usuário preenchido. Vá para a próxima etapa na página e escolha o login de novo para preencher a senha."
+  },
+  "tryAgain": {
+    "message": "Tentar de novo"
+  },
+  "problem_not_a_web_page": {
+    "message": "O chaveiro só preenche logins em páginas da web."
+  },
+  "problem_page_refused": {
+    "message": "O navegador não deixa extensões preencherem esta página."
+  },
+  "problem_page_changed": {
+    "message": "A página mudou. Confira o endereço e escolha o login de novo."
+  },
+  "problem_page_closed": {
+    "message": "A página foi deixada antes de o login ser preenchido. Nada foi preenchido."
+  },
+  "problem_no_form": {
+    "message": "Nenhum formulário de login foi encontrado nesta página. Um formulário dentro de um frame ainda não é suportado."
+  },
+  "problem_no_user_name": {
+    "message": "A página pede um nome de usuário, e este login não tem nenhum."
+  },
+  "problem_no_login": {
+    "message": "Este login não pertence mais a esta página."
+  },
+  "problem_host_missing": {
+    "message": "Este navegador não está configurado para acessar o chaveiro. Instale o chaveiro e execute:"
+  },
+  "problem_host_failed": {
+    "message": "O navegador não conseguiu iniciar o chaveiro. Configure de novo com:"
+  },
+  "problem_extension_too_old": {
+    "message": "Esta extensão é mais antiga que o chaveiro e não consegue falar com ele. Atualize a extensão."
+  },
+  "problem_host_too_old": {
+    "message": "O chaveiro é mais antigo que esta extensão e não consegue falar com ela. Atualize o chaveiro."
+  },
+  "problem_agent_too_old": {
+    "message": "O agente do chaveiro em execução é de antes de uma atualização. Reinicie-o."
+  },
+  "problem_agent_not_running": {
+    "message": "O agente do chaveiro não está em execução. Para iniciá-lo agora e a cada login, execute:"
+  },
+  "problem_agent_unreachable": {
+    "message": "O agente do chaveiro não responde."
+  },
+  "problem_agent_disconnected": {
+    "message": "A conexão com o agente do chaveiro terminou."
+  },
+  "problem_no_vault": {
+    "message": "O chaveiro ainda não tem um cofre. Adicione um na janela dele."
+  },
+  "problem_vault_logged_out": {
+    "message": "O cofre não está conectado. Entre com:"
+  },
+  "problem_no_master_password": {
+    "message": "Este cofre abre só com um arquivo-chave. Dê a ele uma senha mestra para usá-lo em um navegador."
+  },
+  "problem_bad_browser_name": {
+    "message": "Use um nome de 1 a 64 caracteres visíveis."
+  },
+  "problem_browser_name_taken": {
+    "message": "Outro navegador pareado tem este nome. Escolha um diferente."
+  },
+  "problem_too_many_browsers": {
+    "message": "Há navegadores pareados demais. Revogue um com `chaveiro browser revoke`."
+  },
+  "problem_browser_pairings_changed": {
+    "message": "A lista de navegadores pareados foi alterada fora do chaveiro. Pareie este navegador de novo."
+  },
+  "problem_browser_not_paired": {
+    "message": "Este navegador não está mais pareado com o cofre."
+  },
+  "problem_vault_locked": {
+    "message": "O cofre foi bloqueado."
+  },
+  "problem_no_access": {
+    "message": "O chaveiro não consegue ver o endereço desta página. Em uma página da web, feche isto e pressione o botão do chaveiro de novo."
+  },
+  "problem_page_silent": {
+    "message": "A página não respondeu a tempo. Confira o que foi preenchido antes de continuar."
+  },
+  "problem_no_prompter": {
+    "message": "O chaveiro não tem como perguntar: o diálogo dele não consegue abrir."
+  },
+  "problem_recently_denied": {
+    "message": "Você recusou há pouco. Espere um momento e tente de novo."
+  },
+  "problem_timeout": {
+    "message": "O diálogo do chaveiro não foi respondido a tempo."
+  },
+  "problem_too_many_attempts": {
+    "message": "A senha mestra foi digitada errada vezes demais. Tente de novo."
+  },
+  "problem_failed": {
+    "message": "Algo deu errado. Nada foi preenchido."
+  }
+}

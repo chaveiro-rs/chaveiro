@@ -12,6 +12,18 @@ updates:
       prefix: ci
       include: scope
 
+  # What checks and tests the browser extension. The extension itself has no dependency.
+  - package-ecosystem: bun
+    directory: /extension
+    schedule:
+      interval: weekly
+    groups:
+      extension:
+        patterns: ["*"]
+    commit-message:
+      prefix: build
+      include: scope
+
   # Cargo.lock only. Version requirements in the manifests are raised by hand: the exact
   # pins there have their reason beside them.
   - package-ecosystem: cargo

@@ -2078,9 +2078,9 @@ it. A folder or a sync client that copies files elsewhere copies an export too.
 
 ### Paired browsers
 
-The browser extension that fills logins is not released yet. The agent already keeps the
-[pairings](security.md#filling-a-login-in-a-browser) it will use, one for each browser
-profile and vault:
+The [browser extension](../extension/README.md) that fills logins is not in the stores yet and is
+loaded from its source. The agent keeps one [pairing](security.md#filling-a-login-in-a-browser)
+for each browser profile and vault:
 
 ```console
 $ chaveiro browser list
