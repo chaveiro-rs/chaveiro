@@ -104,7 +104,13 @@ pbkdf2 = { version = "0.13.0", default-features = false }
 # The P-256 key agreement of a security key's PIN protocol. Already in the lockfile as
 # ssh-key's ECDSA curve; `ecdh` adds no crate.
 p256 = { version = "0.14.0", default-features = false }
+# The public suffix list as code: which part of a host its owner registered. A release comes
+# out whenever the list changes, and the weekly lockfile update takes the last one.
+psl = { version = "2.1", default-features = false, features = ["helpers"] }
 rand_core = { version = "0.10.1", default-features = false }
+# Regular expressions that whoever shares a login wrote, in bounded time and size. Without
+# the Unicode tables and the lazy DFA of `regex`, and with no dependency.
+regex-lite = { version = "0.1.9", default-features = false, features = ["std", "string"] }
 rsa = { version = "0.10.0", default-features = false }
 rustls = { version = "0.23.48", default-features = false }
 # The KDBX 3.x inner stream (protected values). RustCrypto, on `cipher` 0.5.
