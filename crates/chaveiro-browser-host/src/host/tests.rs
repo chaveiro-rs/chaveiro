@@ -110,6 +110,13 @@ impl FakeBrowser {
         self.receive()
     }
 
+    /// Waits for the host to end by itself, with the port still open on this side.
+    fn ended_by_the_host(self) {
+        let (told, ended) = mpsc::channel();
+        thread::spawn(move || told.send(self.host.join().unwrap()));
+        ended.recv_timeout(SOON).expect("(host): expected it to end").unwrap();
+    }
+
     /// Closes the port and returns how the host ended.
     fn close(mut self) -> Result<(), FrameError> {
         self.to_host = None;
@@ -119,7 +126,8 @@ impl FakeBrowser {
 
 /// A control endpoint of the test's own.
 fn control(label: &str) -> (ScratchDirectory, Endpoint) {
-    let scratch = ScratchDirectory::created(label);
+    let scratch = ScratchDirectory::under(&Paths::sandbox_base_directory(), label);
+    std::fs::create_dir_all(scratch.path()).unwrap();
     let unique = scratch.path().file_name().unwrap().to_string_lossy().into_owned();
     let control = Paths::sandboxed(scratch.path(), &unique).unwrap().control;
     (scratch, control)
@@ -158,7 +166,7 @@ fn willing(request: &AgentRequest) -> Option<AgentResponse> {
 
 #[test]
 fn a_port_carries_the_browser_requests_to_the_agent_and_back() {
-    let (_scratch, control) = control("browser-host-carries");
+    let (_scratch, control) = control("host-carries");
     let agent = FakeAgent::listening(&control, willing);
     let mut browser = FakeBrowser::greeted(&control);
 
@@ -187,7 +195,7 @@ fn a_port_carries_the_browser_requests_to_the_agent_and_back() {
 
 #[test]
 fn a_message_that_is_no_browser_request_does_not_reach_the_agent() {
-    let (_scratch, control) = control("browser-host-unknown");
+    let (_scratch, control) = control("host-unknown");
     let agent = FakeAgent::listening(&control, willing);
     let mut browser = FakeBrowser::greeted(&control);
     for (message, id) in [
@@ -215,7 +223,7 @@ fn a_message_that_is_no_browser_request_does_not_reach_the_agent() {
 
 #[test]
 fn both_sides_agree_on_a_protocol_before_anything_else() {
-    let (_scratch, control) = control("browser-host-hello");
+    let (_scratch, control) = control("host-hello");
     let mut browser = FakeBrowser::opened(&control);
     assert_eq!(browser.ask(&json!({"id": 1, "request": "challenge"}))["code"], "hello-first");
     for (oldest, newest, code) in
@@ -244,7 +252,7 @@ fn a_refusal_of_the_agent_keeps_its_kind_and_reason() {
             _ => error(AgentCode::NotAllowed).with_reason("browser-not-paired"),
         }))
     }
-    let (_scratch, control) = control("browser-host-refusal");
+    let (_scratch, control) = control("host-refusal");
     let _agent = FakeAgent::listening(&control, refusing);
     let mut browser = FakeBrowser::greeted(&control);
     assert_eq!(browser.ask(&json!({"id": 2, "request": "challenge"}))["code"], "agent-too-old");
@@ -259,35 +267,53 @@ fn a_refusal_of_the_agent_keeps_its_kind_and_reason() {
 }
 
 #[test]
-fn a_missing_agent_is_named_and_found_once_it_runs() {
-    let (_scratch, control) = control("browser-host-late-agent");
+fn a_missing_agent_is_named_and_ends_the_port() {
+    let (_scratch, control) = control("host-late");
     let mut browser = FakeBrowser::greeted(&control);
     let challenge = json!({"id": 2, "request": "challenge"});
     assert_eq!(browser.ask(&challenge)["code"], "agent-not-running");
+    browser.ended_by_the_host();
+
     let _agent = FakeAgent::listening(&control, willing);
+    let mut browser = FakeBrowser::greeted(&control);
     assert_eq!(browser.ask(&challenge)["response"], "challenge");
     browser.close().unwrap();
 }
 
 #[test]
-fn a_challenge_connects_again_after_the_agent_hung_up() {
-    // Hangs up on what `willing` does not answer.
-    let (_scratch, control) = control("browser-host-reconnects");
+fn an_agent_that_goes_away_during_a_request_ends_the_port_after_its_answer() {
+    let (_scratch, control) = control("host-lost");
+    // It hangs up on what `willing` does not answer.
     let agent = FakeAgent::listening(&control, willing);
     let mut browser = FakeBrowser::greeted(&control);
-    let challenge = json!({"id": 2, "request": "challenge"});
-    let unlock = json!({"id": 3, "request": "unlock"});
-    assert_eq!(browser.ask(&challenge)["response"], "challenge");
-    // Not sent again over a new connection: a request that may open a dialog is asked once.
-    assert_eq!(browser.ask(&unlock)["code"], "agent-disconnected");
+    assert_eq!(browser.ask(&json!({"id": 2, "request": "challenge"}))["response"], "challenge");
+    assert_eq!(browser.ask(&json!({"id": 3, "request": "unlock"}))["code"], "agent-disconnected");
+    browser.ended_by_the_host();
     agent.ended.recv_timeout(SOON).unwrap();
-    assert_eq!(browser.ask(&challenge)["response"], "challenge");
-    browser.close().unwrap();
+}
+
+#[test]
+fn an_agent_that_goes_away_between_requests_ends_the_port() {
+    let (_scratch, control) = control("host-idle");
+    let listener = Listener::bind(&control).unwrap();
+    let agent = thread::spawn(move || {
+        let mut stream = BufReader::new(listener.accept().unwrap());
+        let _ = read_request(&mut stream).unwrap();
+        write_response(
+            stream.get_mut(),
+            &AgentResponse::BrowserChallenge { challenge: "bytes".into() },
+        )
+        .unwrap();
+    });
+    let mut browser = FakeBrowser::greeted(&control);
+    assert_eq!(browser.ask(&json!({"id": 2, "request": "challenge"}))["response"], "challenge");
+    agent.join().unwrap();
+    browser.ended_by_the_host();
 }
 
 #[test]
 fn a_browser_that_goes_away_during_a_dialog_ends_the_request() {
-    let (_scratch, control) = control("browser-host-gone");
+    let (_scratch, control) = control("host-gone");
     let agent = FakeAgent::listening(&control, willing);
     let mut browser = FakeBrowser::greeted(&control);
     browser.post(&json!({"id": 2, "request": "pair", "proof": proof(), "profile": "Firefox"}));
@@ -302,7 +328,7 @@ fn a_browser_that_goes_away_during_a_dialog_ends_the_request() {
 
 #[test]
 fn requests_beyond_the_ones_that_may_wait_are_refused_at_once() {
-    let (_scratch, control) = control("browser-host-busy");
+    let (_scratch, control) = control("host-busy");
     let agent = FakeAgent::listening(&control, willing);
     let mut browser = FakeBrowser::greeted(&control);
     browser.post(&json!({"id": 2, "request": "pair", "proof": proof(), "profile": "Firefox"}));
@@ -319,7 +345,7 @@ fn requests_beyond_the_ones_that_may_wait_are_refused_at_once() {
 
 #[test]
 fn an_oversized_or_cut_message_ends_the_port_with_its_reason() {
-    let (_scratch, control) = control("browser-host-oversized");
+    let (_scratch, control) = control("host-oversized");
     let mut browser = FakeBrowser::greeted(&control);
     browser.send(&u32::MAX.to_ne_bytes());
     let answer = browser.receive();

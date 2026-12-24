@@ -200,6 +200,7 @@ try {
     function Get-InstalledAgentIds {
         @(Get-CimInstance Win32_Process -Filter "Name = 'chaveiro-agent.exe'" | Where-Object { $_.ExecutablePath -eq $agentPath } | ForEach-Object { $_.ProcessId })
     }
+    $browserHost = $null
     $agentSandbox = Join-Path $logDirectory "chaveiro-msi-agent-$([guid]::NewGuid().ToString('N'))"
     try {
         $variables = [ordered]@{ CHAVEIRO_CONFIG_DIR = 'config'; CHAVEIRO_CACHE_DIR = 'cache'; CHAVEIRO_STATE_DIR = 'state' }
@@ -212,14 +213,35 @@ try {
             Fail 'agent start' "the control pipe $controlPipe within 20s" "none (agent.log: $(Get-Content -ErrorAction SilentlyContinue (Join-Path $agentSandbox 'state\agent.log')))"
         }
         if (-not (Get-InstalledAgentIds)) { Fail 'agent process' "a chaveiro-agent running $agentPath" 'none' }
+        # A browser with the extension's port open: the host it started has to end with the
+        # agent, or its file would be in use when the installer replaces it.
+        $hostStart = New-Object Diagnostics.ProcessStartInfo (Join-Path $installDirectory 'chaveiro-browser-host.exe')
+        $hostStart.RedirectStandardInput = $true
+        $hostStart.RedirectStandardOutput = $true
+        $hostStart.UseShellExecute = $false
+        $hostStart.CreateNoWindow = $true
+        $browserHost = [Diagnostics.Process]::Start($hostStart)
+        foreach ($message in '{"id":1,"request":"hello","oldest":1,"newest":1}', '{"id":2,"request":"challenge"}') {
+            $body = [Text.Encoding]::UTF8.GetBytes($message)
+            $frame = [byte[]] ([BitConverter]::GetBytes([uint32] $body.Length) + $body)
+            $browserHost.StandardInput.BaseStream.Write($frame, 0, $frame.Length)
+            $browserHost.StandardInput.BaseStream.Flush()
+            $reader = New-Object IO.BinaryReader $browserHost.StandardOutput.BaseStream
+            $answer = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($reader.ReadUInt32()))
+            if ($answer -match '"response":"error"') { Fail "browser host's answer to $message" 'no error' $answer }
+        }
         Invoke-Msiexec 'reinstall' @('/i', "`"$Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus')
         $deadline = (Get-Date).AddSeconds(15)
         while ((Get-InstalledAgentIds) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
         if (Get-InstalledAgentIds) {
             Fail 'agent after the reinstall' 'stopped by the installer' "still running, pid $((Get-InstalledAgentIds) -join ', ') (log: $(Join-Path $logDirectory 'chaveiro-msi-reinstall.log'))"
         }
+        if (-not $browserHost.WaitForExit(5000)) {
+            Fail 'browser host after the reinstall' 'ended with the agent' "still running, pid $($browserHost.Id)"
+        }
     }
     finally {
+        if ($browserHost -and -not $browserHost.HasExited) { $browserHost.Kill() }
         # Only an agent this script started, if the installer did not stop it.
         Get-InstalledAgentIds | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
         Remove-Item -LiteralPath $agentSandbox -Recurse -Force -ErrorAction SilentlyContinue

@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Answers the messages of one extension port, one at a time and in order, until the
-//! browser closes it.
+//! browser closes it or the agent is gone.
+//!
+//! A port has one connection to the agent, made when a request first needs it, and ends with
+//! it. The proofs the extension made are good for that connection alone, and a host that
+//! outlived the agent would keep its own file in use while an installer replaces it.
 //!
 //! One thread reads the browser and another waits for the agent, which may be asking the
 //! user for minutes. So a browser that closes the port is noticed while a dialog is open:
 //! the connection to the agent is ended then, and the agent takes its dialog away.
 
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, Receiver, TrySendError};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use chaveiro_platform::ipc::{Interrupter, Stream};
 use chaveiro_platform::paths::Endpoint;
@@ -29,6 +34,9 @@ use crate::message::{
 /// Requests that wait while one is answered. An extension has no use for more: its popup
 /// asks for the logins of one page while a fill is open.
 const MAX_WAITING: usize = 8;
+
+/// How often an idle port looks whether the agent is still there.
+const AGENT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A lock whose data is good even after a panic elsewhere: each holder leaves it whole.
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -70,18 +78,15 @@ impl Hangup {
         }
         !state.gone
     }
-
-    /// The connection ended by itself.
-    fn forget(&self) {
-        locked(&self.0).connection = None;
-    }
 }
 
-/// The host's connection to the agent, made when a request first needs it.
+/// The port's connection to the agent, made when a request first needs it.
 struct AgentLink<'a> {
     control: &'a Endpoint,
     hangup: &'a Hangup,
     client: Option<Client<Stream>>,
+    /// It could not be made, or it ended.
+    lost: bool,
 }
 
 impl AgentLink<'_> {
@@ -107,7 +112,7 @@ impl AgentLink<'_> {
         Ok(Client::with_answer_deadline(stream, deadline))
     }
 
-    /// Asks the agent, over a new connection when there is none.
+    /// Asks the agent. Any failure but a refusal ends the port.
     fn call(
         &mut self,
         vault: Option<String>,
@@ -115,14 +120,14 @@ impl AgentLink<'_> {
     ) -> Result<AgentResponse, HostError> {
         let mut client = match self.client.take() {
             Some(client) => client,
-            None => self.connect()?,
+            None => self.connect().inspect_err(|_| self.lost = true)?,
         };
         client.name_vault(vault);
         let answer = client.call(request);
         if matches!(answer, Ok(_) | Err(CallError::Refused(_))) {
             self.client = Some(client);
         } else {
-            self.hangup.forget();
+            self.lost = true;
         }
         answer.map_err(|error| match error {
             CallError::Refused(error) => refused(error),
@@ -134,16 +139,9 @@ impl AgentLink<'_> {
         })
     }
 
-    /// The bytes to sign on this connection. One that ended while the port was idle, as
-    /// after a restart of the agent, is replaced.
-    fn challenge(&mut self) -> Result<AgentResponse, HostError> {
-        let reused = self.client.is_some();
-        match self.call(None, &AgentRequest::BrowserChallenge) {
-            Err(error) if reused && error.code == ErrorCode::AgentDisconnected => {
-                self.call(None, &AgentRequest::BrowserChallenge)
-            }
-            answer => answer,
-        }
+    /// Whether the agent went away, asked between two requests.
+    fn is_lost(&self) -> bool {
+        self.lost || self.client.as_ref().is_some_and(|client| client.get_ref().peer_has_hung_up())
     }
 }
 
@@ -157,8 +155,8 @@ fn disconnected(why: &str) -> HostError {
 /// The agent's refusal, as the extension reads it.
 fn refused(error: ControlError) -> HostError {
     let code = match error.code {
-        // The host always sends the newest version it has, so an agent that knows neither
-        // is one that was not restarted after an update.
+        // The host is of the release that is installed, and ends with the agent. So an agent
+        // that does not know its request or version was not restarted after an update.
         AgentCode::UnknownRequest | AgentCode::UnsupportedVersion => ErrorCode::AgentTooOld,
         AgentCode::NoVault => ErrorCode::NoVault,
         AgentCode::VaultLoggedOut => ErrorCode::VaultLoggedOut,
@@ -213,7 +211,7 @@ impl Port<'_> {
                 self.greeted = true;
                 return Ok(Response::Hello { protocol, version: env!("CARGO_PKG_VERSION") });
             }
-            Request::Challenge => self.agent.challenge(),
+            Request::Challenge => self.agent.call(None, &AgentRequest::BrowserChallenge),
             Request::Pair { proof, profile } => {
                 self.agent.call(vault, &AgentRequest::BrowserPair { proof, profile })
             }
@@ -272,16 +270,21 @@ fn send(browser: &Mutex<impl Write>, id: Option<u32>, response: Response) -> io:
     frame::write(&mut *locked(browser), &encoded)
 }
 
-/// Answers `messages` until there are no more, or the browser is gone.
+/// Answers `messages` until there are no more, or the browser or the agent is gone.
 fn answer_each(
     messages: &Receiver<Zeroizing<Vec<u8>>>,
     browser: &Mutex<impl Write>,
     control: &Endpoint,
     hangup: &Hangup,
 ) {
-    let agent = AgentLink { control, hangup, client: None };
+    let agent = AgentLink { control, hangup, client: None, lost: false };
     let mut port = Port { agent, greeted: false };
-    while let Ok(message) = messages.recv() {
+    while !port.agent.is_lost() {
+        let message = match messages.recv_timeout(AGENT_CHECK_INTERVAL) {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         // A request left behind by a browser that is gone opens no dialog.
         if hangup.is_gone() {
             return;
@@ -302,54 +305,73 @@ fn answer_each(
     }
 }
 
-/// Speaks with the extension over `input` and `output` until the browser closes the port,
-/// and with the agent on `control`.
+/// Hands each message of the browser to `sender` until the browser closes the port.
+fn read_each(
+    mut input: impl Read,
+    sender: &SyncSender<Zeroizing<Vec<u8>>>,
+    browser: &Mutex<impl Write>,
+) -> Result<(), FrameError> {
+    loop {
+        let message = match frame::read(&mut input) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                let told = HostError::new(ErrorCode::Malformed, error.to_string());
+                let _ = send(browser, None, Response::Error(told));
+                return Err(error);
+            }
+        };
+        match sender.try_send(message) {
+            Ok(()) => {}
+            Err(TrySendError::Full(message)) => {
+                let error = HostError::new(
+                    ErrorCode::Busy,
+                    format!(
+                        "(browser message): expected at most {MAX_WAITING} waiting for an answer \
+                         | received: one more"
+                    ),
+                );
+                if send(browser, id_of(&message), Response::Error(error)).is_err() {
+                    return Ok(());
+                }
+            }
+            // The port ended on the other side.
+            Err(TrySendError::Disconnected(_)) => return Ok(()),
+        }
+    }
+}
+
+/// Speaks with the extension over `input` and `output`, and with the agent on `control`,
+/// until one of them is gone. When it is the agent, a thread stays behind that reads
+/// `input`: nothing can wake it, so the program has to end.
 ///
 /// # Errors
 ///
 /// Why the messages of the browser could not be followed any more. The extension got the
 /// reason too, if the browser still listened.
 pub fn serve(
-    mut input: impl Read,
-    output: impl Write + Send,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
     control: &Endpoint,
 ) -> Result<(), FrameError> {
-    let browser = Mutex::new(output);
-    let hangup = Hangup::default();
-    thread::scope(|scope| {
-        let (sender, messages) = mpsc::sync_channel(MAX_WAITING);
-        let (browser, hangup) = (&browser, &hangup);
-        scope.spawn(move || answer_each(&messages, browser, control, hangup));
-        let result = loop {
-            match frame::read(&mut input) {
-                Ok(None) => break Ok(()),
-                Ok(Some(message)) => match sender.try_send(message) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(message)) => {
-                        let error = HostError::new(
-                            ErrorCode::Busy,
-                            format!(
-                                "(browser message): expected at most {MAX_WAITING} waiting for \
-                                 an answer | received: one more"
-                            ),
-                        );
-                        if send(browser, id_of(&message), Response::Error(error)).is_err() {
-                            break Ok(());
-                        }
-                    }
-                    // The browser stopped listening.
-                    Err(TrySendError::Disconnected(_)) => break Ok(()),
-                },
-                Err(error) => {
-                    let told = HostError::new(ErrorCode::Malformed, error.to_string());
-                    let _ = send(browser, None, Response::Error(told));
-                    break Err(error);
-                }
-            }
-        };
-        hangup.hang_up();
-        result
-    })
+    let browser = Arc::new(Mutex::new(output));
+    let hangup = Arc::new(Hangup::default());
+    let (sender, messages) = mpsc::sync_channel(MAX_WAITING);
+    let (told, ended) = mpsc::channel();
+    {
+        let (browser, hangup) = (Arc::clone(&browser), Arc::clone(&hangup));
+        thread::Builder::new()
+            .name("browser-reader".to_owned())
+            .spawn(move || {
+                let result = read_each(input, &sender, &browser);
+                // Before the hang-up and the drop of `sender`, each of which ends the other side.
+                let _ = told.send(result);
+                hangup.hang_up();
+            })
+            .map_err(FrameError::Io)?;
+    }
+    answer_each(&messages, &browser, control, &hangup);
+    ended.try_recv().unwrap_or(Ok(()))
 }
 
 #[cfg(test)]

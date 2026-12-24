@@ -4963,6 +4963,11 @@ impl<S: Read + Write> Client<S> {
         self.vault = vault;
     }
 
+    /// The stream, to look at while no request is in progress.
+    pub const fn get_ref(&self) -> &S {
+        self.stream.get_ref()
+    }
+
     /// Ends the conversation and gives the stream back.
     pub fn into_inner(self) -> S {
         self.stream.into_inner()

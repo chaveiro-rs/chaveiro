@@ -1974,8 +1974,9 @@ over standard input and output. The host passes on six requests (agree on a vers
 bytes to sign, pair, list, fill, unlock) and refuses any other message, so an extension cannot
 read a vault field or use a key through it. It keeps nothing: a password is in its memory for
 the one answer that carries it. When the browser closes the port, the host ends its request
-and the agent closes the dialog. It is not a guard: a program running as you can start it, or
-open the agent's socket itself, and gets no more than a browser that is not paired.
+and the agent closes the dialog. It ends with the agent too. It is not a guard: a program
+running as you can start it and gets no more than a browser that is not paired, and it can open
+the agent's socket itself, where the rules of the [control channel](#the-control-channel) hold.
 
 - **Pairing.** Each browser profile makes a P-256 key and signs 32 random bytes the agent
   picks for each connection. The key gets nothing until you pair it in the agent's dialog,

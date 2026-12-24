@@ -24,6 +24,8 @@
     elevation) and not as SYSTEM. It never fails the install: WixQuietExec writes the
     command's output and exit status to the installer log, and Return="ignore" goes on.
     The agent is not started again; docs/install.md says how.
+  - The browser host restricts access to its own process like the agent, and ends by itself
+    when the agent does. smoke-msi.ps1 reinstalls with both running.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package

@@ -16,9 +16,9 @@
 //! the host picks one or says which side is too old. A field either side does not know is
 //! ignored, so only a change the other side has to understand takes a new version.
 //!
-//! The proof of a request signs the challenge of the host's connection to the agent. When
-//! that connection ends ([`ErrorCode::AgentDisconnected`]), the extension asks for a new
-//! challenge, which connects again.
+//! The proof of a request signs the challenge of the port's connection to the agent. When
+//! there is no agent, or it goes away or does not answer, the host says so to the request in
+//! progress, if there is one, and ends the port. The extension opens another to try again.
 
 use chaveiro_proto::{BrowserLogin, BrowserProfile, BrowserProof, SecretText};
 use serde::{Deserialize, Serialize};
@@ -168,11 +168,11 @@ pub enum ErrorCode {
     HostTooOld,
     /// Too many requests wait for an answer.
     Busy,
-    /// No agent runs.
+    /// No agent runs. The port ends.
     AgentNotRunning,
-    /// An agent runs and could not be reached, or did not answer in time.
+    /// An agent runs and could not be reached, or did not answer in time. The port ends.
     AgentUnreachable,
-    /// The connection to the agent ended. A new challenge connects again.
+    /// The connection to the agent ended. The port ends.
     AgentDisconnected,
     /// The agent that runs is of an older release than the host: restart it.
     AgentTooOld,
