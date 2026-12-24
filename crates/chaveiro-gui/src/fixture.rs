@@ -3115,8 +3115,15 @@ impl FixtureDaemon {
                 Err(unknown_request("ssh-set-policy"))
             }
             Request::SshSetPolicy { key, policy } => self.set_policy(key, policy),
-            // The window does not add, make or delete keys; the command line does.
+            // The window does not add, make or delete keys; the command line does. The
+            // browser requests are the extension's.
             Request::SshAdd { .. }
+            | Request::BrowserChallenge
+            | Request::BrowserPair { .. }
+            | Request::BrowserLogins { .. }
+            | Request::BrowserFill { .. }
+            | Request::BrowserProfiles
+            | Request::BrowserRevoke { .. }
             | Request::SshTpmCreate { .. }
             | Request::SshTpmDelete { .. }
             | Request::SshEnclaveCreate { .. } => Err(refusal(

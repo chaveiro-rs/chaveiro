@@ -224,7 +224,9 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
     let action = match request.action {
         prompt::Action::Unlock => TerminalAction::Unlock,
         prompt::Action::Login => TerminalAction::Login,
-        prompt::Action::Reveal | prompt::Action::RevealForGit { .. } => TerminalAction::Reveal,
+        prompt::Action::Reveal
+        | prompt::Action::RevealForGit { .. }
+        | prompt::Action::FillInBrowser { .. } => TerminalAction::Reveal,
         prompt::Action::SearchSecrets { .. } => TerminalAction::Search,
         prompt::Action::SaveLogin { .. } => TerminalAction::Save,
         prompt::Action::SaveSshKey { .. } => TerminalAction::SaveSshKey,
@@ -262,6 +264,7 @@ fn terminal_ask(request: &prompt::PromptRequest) -> Option<TerminalAsk> {
         // answers it. The same goes for turning quick unlock on, which needs the dialog's
         // Windows Hello. Making and deleting a TPM or Secure Enclave key is the dialog's too.
         prompt::Action::ChangePolicy { .. }
+        | prompt::Action::PairBrowser { .. }
         | prompt::Action::CreateTpmKey { .. }
         | prompt::Action::DeleteTpmKey { .. }
         | prompt::Action::CreateEnclaveKey { .. }

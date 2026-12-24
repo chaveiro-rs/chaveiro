@@ -53,6 +53,7 @@ use crate::settings_edit;
 use crate::terminal::{Connection, ConnectionTerminal};
 use crate::tpm_keys;
 use crate::vault::approve_source;
+use crate::vault::items::browser::{self, BrowserSession};
 use crate::vault::keepass_commands::{self, KeyChangeRequest};
 use crate::vault::transfer::export::{self, ExportRequest};
 use crate::vault::transfer::import::{self, ImportRequest};
@@ -89,6 +90,9 @@ pub(crate) struct Caller<'a> {
     /// It is the daemon's own window: the process the daemon started, by id and start
     /// time. See [`crate::window`].
     pub(crate) window: bool,
+    /// What its connection asked a browser profile to sign; `None` for a caller without a
+    /// connection, which no browser is.
+    pub(crate) browser: Option<&'a BrowserSession>,
     /// The vault a vault request names; `None` for the default one.
     pub(crate) vault: Option<&'a str>,
     /// The name the audit records of the request give its vault: see
@@ -116,6 +120,7 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
     // Shared with the questions a request asks in the client's terminal.
     let connection: Connection = Mutex::new(WipingBufReader::new(stream));
     let locked = || connection.lock().unwrap_or_else(PoisonError::into_inner);
+    let browser = BrowserSession::default();
     loop {
         let request = match read_request(&mut *locked()) {
             Ok(Some(request)) => request,
@@ -185,6 +190,7 @@ fn serve_connection(stream: Stream, state: &DaemonState) {
                     terminal: incoming.terminal.then_some(&terminal as &dyn Approver),
                     // Asked at each request: the window may have ended since the last.
                     window: state.window.is_window(&requester),
+                    browser: Some(&browser),
                     vault: incoming.vault.as_deref(),
                     audit_vault: None,
                 };
@@ -294,6 +300,28 @@ pub(crate) fn respond(state: &DaemonState, request: &Request, caller: &Caller<'_
         }
         Request::VaultCredential { query } => {
             answer(items::credential(state, caller, query), Response::VaultCredential)
+        }
+        Request::BrowserChallenge => {
+            answer(browser::challenge(caller), |challenge| Response::BrowserChallenge { challenge })
+        }
+        Request::BrowserPair { proof, profile } => {
+            answer(browser::pair(state, caller, proof, profile), Response::BrowserPaired)
+        }
+        Request::BrowserLogins { proof, page } => {
+            answer(browser::logins(state, caller, proof, page), |logins| Response::BrowserLogins {
+                logins,
+            })
+        }
+        Request::BrowserFill { proof, page, item } => {
+            answer(browser::fill(state, caller, proof, page, item), Response::VaultCredential)
+        }
+        Request::BrowserProfiles => {
+            answer(browser::profiles(state, caller), |(profiles, verified)| {
+                Response::BrowserProfiles { profiles, verified }
+            })
+        }
+        Request::BrowserRevoke { profile } => {
+            answer(browser::revoke(state, caller, profile), Response::BrowserRevoked)
         }
         Request::VaultRun { program, fields } => {
             answer(items::run(state, caller, program, fields), |fields| Response::VaultRun {

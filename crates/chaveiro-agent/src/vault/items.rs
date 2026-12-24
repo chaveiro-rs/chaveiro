@@ -27,6 +27,7 @@ use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{FieldKind, ItemType, SecretField};
 use zeroize::Zeroizing;
 
+pub(crate) mod browser;
 mod login_match;
 mod program;
 mod search;

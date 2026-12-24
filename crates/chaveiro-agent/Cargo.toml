@@ -32,6 +32,8 @@ getrandom = { workspace = true }
 # in the build through chaveiro-vault.
 hkdf = { workspace = true }
 hmac = { workspace = true }
+# Verifies the signature a browser profile proves its key with.
+p256 = { workspace = true, features = ["ecdsa"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

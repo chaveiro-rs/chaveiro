@@ -201,6 +201,18 @@ msgstr "{vault} lê {identity}"
 msgid "Folder"
 msgstr "Pasta"
 
+msgid "Browser"
+msgstr "Navegador"
+
+msgid "Allowed"
+msgstr "Permitido"
+
+msgid "on this site until the vault locks"
+msgstr "neste site até o cofre ser bloqueado"
+
+msgid "Key"
+msgstr "Chave"
+
 msgid "Value"
 msgstr "Valor"
 
@@ -281,6 +293,12 @@ msgstr "Pesquisar"
 
 msgid "Allow"
 msgstr "Permitir"
+
+msgid "Fill"
+msgstr "Preencher"
+
+msgid "Pair"
+msgstr "Parear"
 
 msgid "Save"
 msgstr "Salvar"
@@ -423,6 +441,15 @@ msgstr "Entregar ao Git a senha de “{item}” para {server}?"
 
 msgid "Give Git a password for {server}?"
 msgstr "Entregar ao Git uma senha para {server}?"
+
+msgid "Fill “{item}” on {site}?"
+msgstr "Preencher “{item}” em {site}?"
+
+msgid "Fill a login on {site}?"
+msgstr "Preencher um login em {site}?"
+
+msgid "Pair the browser “{profile}” with the vault?"
+msgstr "Parear o navegador “{profile}” com o cofre?"
 
 msgid "Unlock the key {name}?"
 msgstr "Desbloquear a chave {name}?"
@@ -1260,9 +1287,6 @@ msgstr "{name} · chave Secure Enclave · nova, comparada com os padrões"
 msgid "{name} · Secure Enclave key"
 msgstr "{name} · chave Secure Enclave"
 
-msgid "Key"
-msgstr "Chave"
-
 msgid "Setting"
 msgstr "Ajuste"
 
@@ -1516,6 +1540,9 @@ msgstr "até {moment}"
 
 msgid "no expiry"
 msgstr "sem validade"
+
+msgid "Pair only if you just asked for it in the chaveiro extension of this browser. It will see which logins a page has, and tell the agent which page is open."
+msgstr "Pareie apenas se você acabou de pedir isso na extensão chaveiro deste navegador. Ela verá quais logins uma página tem e dirá ao agente qual página está aberta."
 
 msgid "The file is not encrypted. Anyone and any program that can read it can read every password, key and card in it."
 msgstr "O arquivo não é cifrado. Qualquer pessoa ou programa que consiga lê-lo lê todas as senhas, chaves e cartões nele."

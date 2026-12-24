@@ -433,6 +433,13 @@ impl Paths {
     pub fn config_baseline(&self) -> PathBuf {
         self.state_dir.join("config-baseline.json")
     }
+
+    /// The browser profiles paired with each vault, authenticated by a key the agent holds
+    /// only while that vault is unlocked.
+    #[must_use]
+    pub fn browser_pairings(&self) -> PathBuf {
+        self.state_dir.join("browser-pairings.json")
+    }
 }
 
 /// The pipe OpenSSH's agent serves, or the one that stands for it under `prefix_override`.
@@ -512,6 +519,10 @@ mod tests {
         assert_eq!(
             paths.config_baseline(),
             Path::new("/home/ana/.local/state/chaveiro/config-baseline.json")
+        );
+        assert_eq!(
+            paths.browser_pairings(),
+            Path::new("/home/ana/.local/state/chaveiro/browser-pairings.json")
         );
         // Without a session runtime directory the sockets go to a per-user directory.
         assert_eq!(paths.agent, Endpoint::UnixSocket("/tmp/chaveiro-1000/agent.sock".into()));

@@ -61,6 +61,7 @@ use crate::prompter::{DisplayFinder, ProcessApprover};
 use crate::server::serve;
 use crate::update_check::{self, ScheduleSource, UpdateCheckPlan};
 use crate::vault::client::{ClientAccount, CredentialTokenStore};
+use crate::vault::items::browser::BrowserPairings;
 use crate::vault::keepass::{Backups, KeePassAccount, KeePassLocation};
 use crate::vault::quick_unlock::QuickUnlockSettings;
 use crate::vault::sso_callback::SsoBrowser;
@@ -441,6 +442,8 @@ pub(crate) struct DaemonState {
     /// The items a `vault-move` is moving, as (vault, item id): a second move of one is
     /// refused while the first runs.
     pub(crate) moves_in_progress: Mutex<Vec<(String, String)>>,
+    /// The browser profiles paired with each vault, and what each may fill unasked.
+    pub(crate) browser_pairings: BrowserPairings,
 }
 
 /// What a key list is built to do with the baseline.
@@ -1034,6 +1037,7 @@ impl DaemonState {
             hung_up: &|| false,
             terminal: None,
             window: false,
+            browser: None,
             vault: None,
             audit_vault: None,
         };
@@ -2333,6 +2337,9 @@ impl Daemon {
             suspend_wait: OnceLock::new(),
             myself: OnceLock::new(),
             moves_in_progress: Mutex::new(Vec::new()),
+            browser_pairings: BrowserPairings::new(Box::new(SystemBaselineFile::at(
+                &options.paths.browser_pairings(),
+            ))),
         });
         let _ = state.myself.set(Arc::downgrade(&state));
         if !config.vaults.is_empty() {

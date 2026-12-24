@@ -1,0 +1,1 @@
+{"version":1,"id":"61","ask":"confirm","subject":{"type":"vault","account":"ana@example.com","server":"vault.example.com"},"action":{"type":"pair-browser","profile":"Firefox (Personal)","fingerprint":"SHA256:m9CxrISaicgWAC5Nc4o75o3g/rmrx7QtVK7faAssSac"},"origin":{"type":"local"},"process":{"pid":4212,"name":"chaveiro-browser-host","ancestors":["firefox"]},"timeout-ms":100000}

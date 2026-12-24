@@ -898,6 +898,53 @@ pub enum Request {
         /// What to change.
         changes: KeepassSettingsChanges,
     },
+    /// Asks for the bytes a browser profile signs to prove which one it is: see
+    /// [`BrowserProof`]. They are this connection's, so a signature seen on one is worth
+    /// nothing on another. Answered with [`Response::BrowserChallenge`]. A daemon older than
+    /// the browser requests answers each with [`ErrorCode::UnknownRequest`].
+    BrowserChallenge,
+    /// Pairs a browser profile with the vault, so that its extension may list and fill
+    /// logins. The daemon asks in its own dialog, never in a terminal, whatever
+    /// `[vault].cli_gate` says; a locked vault is unlocked first. Answered with
+    /// [`Response::BrowserPaired`]. Pairing the same key again gives it the new name.
+    BrowserPair {
+        /// The profile's key.
+        proof: BrowserProof,
+        /// What the user calls the profile, such as `Firefox (Personal)`: at most
+        /// [`MAX_BROWSER_PROFILE_CHARS`] characters.
+        profile: String,
+    },
+    /// The logins that belong to a page, without a secret, for a paired profile. Never opens
+    /// a dialog: a locked vault answers [`ErrorCode::VaultLocked`].
+    BrowserLogins {
+        /// The profile's key.
+        proof: BrowserProof,
+        /// The address of the page.
+        page: String,
+    },
+    /// The user name and password of one login, for a page it belongs to and a paired
+    /// profile. The first fill of a login on a site asks in the daemon's dialog, and allows
+    /// that profile to fill it there again until the vault locks. An item with the master
+    /// password re-prompt, and `cli_gate = "master"`, ask for the password every time.
+    /// Answered with [`Response::VaultCredential`].
+    BrowserFill {
+        /// The profile's key.
+        proof: BrowserProof,
+        /// The address of the page.
+        page: String,
+        /// The item's whole id.
+        item: String,
+    },
+    /// The browser profiles paired with the vault. Answered with
+    /// [`Response::BrowserProfiles`].
+    BrowserProfiles,
+    /// Ends the pairing of the profile called `profile`, and what it was allowed to fill.
+    /// Asks nothing, but a locked vault is unlocked first: its key seals the pairings.
+    /// Answered with [`Response::BrowserRevoked`].
+    BrowserRevoke {
+        /// The profile's name, in any case.
+        profile: String,
+    },
     /// Locks every key and ends the daemon.
     Stop,
     /// Turns the connection into a subscription: after [`Response::Watching`] the daemon
@@ -1022,6 +1069,12 @@ requests! {
     VaultDelete => "vault-delete", Vault;
     VaultCollections => "vault-collections", Vault;
     VaultCreateInCollections => "vault-create-in-collections", Vault;
+    BrowserChallenge => "browser-challenge", Agent;
+    BrowserPair => "browser-pair", Vault;
+    BrowserLogins => "browser-logins", Vault;
+    BrowserFill => "browser-fill", Vault;
+    BrowserProfiles => "browser-profiles", Vault;
+    BrowserRevoke => "browser-revoke", Vault;
     Stop => "stop", Agent;
     Watch => "watch", Agent;
     OpenWindow => "open-window", Agent;
@@ -1060,6 +1113,9 @@ impl Request {
             | Self::VaultGeneratePassword { .. }
             // Two items read and compared; no dialog, no write.
             | Self::VaultMergePreview { .. }
+            | Self::BrowserChallenge
+            | Self::BrowserLogins { .. }
+            | Self::BrowserProfiles
             | Self::Stop
             | Self::Watch
             | Self::OpenWindow
@@ -1096,6 +1152,9 @@ impl Request {
             | Self::VaultGet { prompt: true, .. }
             | Self::VaultRun { .. }
             | Self::VaultCredential { .. }
+            | Self::BrowserPair { .. }
+            | Self::BrowserFill { .. }
+            | Self::BrowserRevoke { .. }
             // A dialog, then a write and a sync that each wait on the server.
             | Self::VaultCreateLogin { .. }
             | Self::VaultCreateInCollections { .. }
@@ -1309,8 +1368,30 @@ pub enum Response {
     },
     /// Answer to [`Request::VaultGet`].
     VaultField(VaultFieldValue),
-    /// Answer to [`Request::VaultCredential`].
+    /// Answer to [`Request::VaultCredential`] and [`Request::BrowserFill`].
     VaultCredential(VaultCredential),
+    /// Answer to [`Request::BrowserChallenge`].
+    BrowserChallenge {
+        /// 32 random bytes, in Base64.
+        challenge: String,
+    },
+    /// Answer to [`Request::BrowserPair`].
+    BrowserPaired(BrowserProfile),
+    /// Answer to [`Request::BrowserLogins`].
+    BrowserLogins {
+        /// The logins, by name.
+        logins: Vec<BrowserLogin>,
+    },
+    /// Answer to [`Request::BrowserProfiles`].
+    BrowserProfiles {
+        /// The profiles, by name.
+        profiles: Vec<BrowserProfile>,
+        /// Whether the list was checked against the vault's key. False while the vault is
+        /// locked: the list then is what the file says.
+        verified: bool,
+    },
+    /// Answer to [`Request::BrowserRevoke`].
+    BrowserRevoked(BrowserProfile),
     /// Answer to [`Request::VaultRun`].
     VaultRun {
         /// The values, in the order they were asked for.
@@ -2485,7 +2566,53 @@ pub struct VaultCredential {
     pub password: SecretText,
 }
 
-/// The [`ControlError::reason`] of a [`Request::VaultCredential`] no login matches.
+/// The most characters the name of a browser profile has.
+pub const MAX_BROWSER_PROFILE_CHARS: usize = 64;
+
+/// The [`ControlError::reason`] of a browser request by a profile that is not paired.
+pub const BROWSER_NOT_PAIRED_REASON: &str = "browser-not-paired";
+
+/// What a browser profile signs starts with this and a zero byte. The bytes of the
+/// connection's [`Response::BrowserChallenge`] follow.
+pub const BROWSER_PROOF_CONTEXT: &str = "chaveiro browser extension v1";
+
+/// Shows that the client holds the key of a browser profile: an ECDSA P-256 key the
+/// extension made, whose private half its scripts cannot read out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserProof {
+    /// The public key, in Base64: the 65 bytes of an uncompressed point, which `WebCrypto`
+    /// exports as `raw`.
+    pub public_key: String,
+    /// The signature over [`BROWSER_PROOF_CONTEXT`], a zero byte and the challenge, with
+    /// SHA-256, in Base64: the 64 bytes of `r` and `s`, which `WebCrypto` returns.
+    pub signature: String,
+}
+
+/// A browser profile paired with a vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserProfile {
+    /// What the user calls it.
+    pub name: String,
+    /// The `SHA256:` fingerprint of its public key.
+    pub fingerprint: String,
+    /// When it was paired, in seconds since the Unix epoch.
+    pub paired_at: u64,
+}
+
+/// A login that belongs to a page: enough to pick one, and never a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserLogin {
+    /// The item's id, for [`Request::BrowserFill`].
+    pub id: String,
+    /// The item's name.
+    pub name: String,
+    /// Its user name, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
+/// The [`ControlError::reason`] of a [`Request::VaultCredential`] or a
+/// [`Request::BrowserFill`] no login matches.
 pub const NO_LOGIN_REASON: &str = "no-login";
 
 /// The most fields one [`Request::VaultRun`] may name: more would not be read in a dialog.
@@ -5059,6 +5186,19 @@ mod tests {
             Request::SshTpmCreate { name: "work".into(), pin: false },
             Request::SshTpmCreate { name: "work".into(), pin: true },
             Request::SshTpmDelete { name: "work".into() },
+            Request::BrowserChallenge,
+            Request::BrowserPair { proof: sample_browser_proof(), profile: "Firefox".into() },
+            Request::BrowserLogins {
+                proof: sample_browser_proof(),
+                page: "https://example.com/login".into(),
+            },
+            Request::BrowserFill {
+                proof: sample_browser_proof(),
+                page: "https://example.com/login".into(),
+                item: "item-2".into(),
+            },
+            Request::BrowserProfiles,
+            Request::BrowserRevoke { profile: "Firefox".into() },
             Request::SshAdd {
                 name: "work".into(),
                 path: "~/.ssh/id_ed25519".into(),
@@ -7187,6 +7327,18 @@ mod tests {
         assert_eq!((read.synced_seconds_ago, read.sync_problem), (None, None));
     }
 
+    fn sample_browser_proof() -> BrowserProof {
+        BrowserProof { public_key: "BAAA".into(), signature: "AAAA".into() }
+    }
+
+    fn sample_browser_profile() -> BrowserProfile {
+        BrowserProfile {
+            name: "Firefox (Personal)".into(),
+            fingerprint: "SHA256:abc".into(),
+            paired_at: 1_790_000_000,
+        }
+    }
+
     fn sample_key() -> SshKey {
         SshKey {
             name: "work".into(),
@@ -7775,6 +7927,20 @@ mod tests {
             Response::SshUnlocked { key: "work".into(), already: true, remaining_seconds: None },
             Response::SshTpmCreated { key: Box::new(sample_key()), pin: true },
             Response::SshTpmCreated { key: Box::new(sample_key()), pin: false },
+            Response::BrowserChallenge { challenge: "AAAA".into() },
+            Response::BrowserPaired(sample_browser_profile()),
+            Response::BrowserLogins {
+                logins: vec![
+                    BrowserLogin {
+                        id: "item-2".into(),
+                        name: "Mail".into(),
+                        username: Some("ana".into()),
+                    },
+                    BrowserLogin { id: "item-3".into(), name: "Wiki".into(), username: None },
+                ],
+            },
+            Response::BrowserProfiles { profiles: vec![sample_browser_profile()], verified: true },
+            Response::BrowserRevoked(sample_browser_profile()),
             Response::SshTpmDeleted {
                 name: "work".into(),
                 fingerprint: "SHA256:abc".into(),
@@ -8110,6 +8276,12 @@ mod tests {
             ("vault-delete", Vault),
             ("vault-collections", Vault),
             ("vault-create-in-collections", Vault),
+            ("browser-challenge", Agent),
+            ("browser-pair", Vault),
+            ("browser-logins", Vault),
+            ("browser-fill", Vault),
+            ("browser-profiles", Vault),
+            ("browser-revoke", Vault),
             ("stop", Agent),
             ("watch", Agent),
             ("open-window", Agent),
@@ -8457,7 +8629,10 @@ mod tests {
                 | "vault-keepass-change-key"
                 | "vault-keepass-settings-set"
                 | "vault-delete"
-                | "vault-create-in-collections" => AnswerWait::OnPerson,
+                | "vault-create-in-collections"
+                | "browser-pair"
+                | "browser-fill"
+                | "browser-revoke" => AnswerWait::OnPerson,
                 "vault-export" => AnswerWait::OnPerson,
                 "vault-import" => match request {
                     Request::VaultImport { dry_run: true, prompt: false, .. } => {
