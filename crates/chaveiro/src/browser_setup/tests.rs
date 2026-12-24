@@ -22,26 +22,33 @@ const DEVELOPMENT_KEY: &str = "\
 
 /// The user's registry, held in memory.
 #[derive(Default)]
-struct FakeUserRegistry(RefCell<BTreeMap<String, String>>);
+struct FakeUserRegistry {
+    values: RefCell<BTreeMap<String, String>>,
+    /// A key that cannot be written, as a policy may have it.
+    read_only: Option<&'static str>,
+}
 
 impl FakeUserRegistry {
     fn keys(&self) -> Vec<String> {
-        self.0.borrow().keys().cloned().collect()
+        self.values.borrow().keys().cloned().collect()
     }
 }
 
 impl UserRegistry for FakeUserRegistry {
     fn read(&self, key: &str) -> io::Result<Option<String>> {
-        Ok(self.0.borrow().get(key).cloned())
+        Ok(self.values.borrow().get(key).cloned())
     }
 
     fn write(&self, key: &str, value: &str) -> io::Result<()> {
-        self.0.borrow_mut().insert(key.into(), value.into());
+        if self.read_only == Some(key) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.values.borrow_mut().insert(key.into(), value.into());
         Ok(())
     }
 
     fn remove(&self, key: &str) -> io::Result<()> {
-        self.0.borrow_mut().remove(key);
+        self.values.borrow_mut().remove(key);
         Ok(())
     }
 }
@@ -330,16 +337,54 @@ fn on_windows_one_manifest_serves_each_family_and_keys_name_it() {
 fn a_write_that_fails_half_way_can_be_undone() {
     let scratch = ScratchDirectory::created("browser-setup-half");
     let home = scratch.path();
-    let (browsers, targets) = (two_browsers(home), targets(home, None));
-    // A file where Firefox's directory has to go.
-    fs::write(home.join("firefox"), "in the way").unwrap();
-    let half = Browsers { supported: browsers.supported.clone(), ..Browsers::default() };
-    let error = run_apply(&half, Path::new("/opt/host"), &targets, &mut yes).unwrap_err();
-    assert!(error.contains("firefox"), "expected the place named | received: {error}");
-    assert!(home.join("chrome/host.json").exists());
-    fs::remove_file(home.join("firefox")).unwrap();
+    let registry =
+        FakeUserRegistry { read_only: Some(r"Software\Edge"), ..FakeUserRegistry::default() };
+    let (browsers, targets) = (windows_browsers(), targets(home, Some(&registry)));
+    let error = run_apply(&browsers, Path::new("/opt/host"), &targets, &mut yes).unwrap_err();
+    assert!(error.contains(r"HKCU\Software\Edge"), "expected the key named | received: {error}");
+    assert_eq!(registry.keys(), [r"Software\Chrome"], "expected a failure half way");
+
     run_undo(&targets, &mut yes).unwrap();
-    assert!(!home.join("chrome").exists());
+    assert_eq!(registry.keys(), Vec::<String>::new());
+    assert!(!home.join("state").join("browser-host").exists());
+}
+
+#[test]
+fn a_failed_move_to_other_programs_keeps_what_undo_restores() {
+    let scratch = ScratchDirectory::created("browser-setup-moved");
+    let home = scratch.path();
+    let registry = FakeUserRegistry::default();
+    registry.write(r"Software\Edge", "theirs").unwrap();
+    let browsers = windows_browsers();
+    let host = Path::new("/opt/host");
+    let targets = targets(home, Some(&registry));
+    run_apply(&browsers, host, &targets, &mut yes).unwrap();
+    let ours = registry.read(r"Software\Edge").unwrap().unwrap();
+
+    // As a run leaves it that failed before it wrote Edge's key: the record names the value
+    // to come, and the key holds the one of the run before.
+    let mut records = targets.records().unwrap();
+    for record in &mut records {
+        record.written.push("the value to come".into());
+    }
+    targets.keep(&records).unwrap();
+    let plan = plan_undo(&targets).unwrap();
+    assert_eq!(plan.left, [], "expected nothing taken for someone else's");
+    let edge = |plan: &Plan| {
+        plan.changes
+            .iter()
+            .find(|change| change.place == Place::RegistryKey(r"Software\Edge".into()))
+            .map(|change| (change.current.clone(), change.new.clone()))
+    };
+    assert_eq!(edge(&plan), Some((Some(ours), Some("theirs".into()))));
+
+    // Another try does not take our own value for theirs.
+    let moved = Targets { state_directory: home.join("moved"), registry: Some(&registry) };
+    moved.keep(&records).unwrap();
+    run_apply(&browsers, host, &moved, &mut yes).unwrap();
+    assert!(moved.records().unwrap().iter().all(|record| record.written.len() == 1));
+    run_undo(&moved, &mut yes).unwrap();
+    assert_eq!(registry.read(r"Software\Edge").unwrap().as_deref(), Some("theirs"));
 }
 
 #[test]

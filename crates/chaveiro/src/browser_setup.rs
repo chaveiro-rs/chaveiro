@@ -289,7 +289,16 @@ struct Record {
     browser: String,
     place: Place,
     previous: Option<String>,
-    written: String,
+    /// What this command wrote there. More than one while a run is in progress: until the
+    /// last is written, an earlier one may still be there.
+    written: Vec<String>,
+}
+
+impl Record {
+    /// Whether `current` came from this command.
+    fn wrote(&self, current: Option<&str>) -> bool {
+        current.is_some_and(|current| self.written.iter().any(|written| written == current))
+    }
 }
 
 /// Where registrations are read and written.
@@ -391,16 +400,19 @@ fn plan_apply(browsers: &Browsers, host: &Path, targets: &Targets<'_>) -> Result
         let earlier = earlier.map(|index| plan.records.remove(index));
         // What an earlier run replaced is what to put back, unless someone wrote something
         // else since.
-        let previous = match earlier {
-            Some(record) if current.as_deref() == Some(record.written.as_str()) => record.previous,
-            _ => current.clone(),
+        let mut record = match earlier {
+            Some(record) if record.wrote(current.as_deref()) => {
+                Record { browser: browser.clone(), ..record }
+            }
+            _ => Record {
+                browser: browser.clone(),
+                place: place.clone(),
+                previous: current.clone(),
+                written: Vec::new(),
+            },
         };
-        plan.records.push(Record {
-            browser: browser.clone(),
-            place: place.clone(),
-            previous,
-            written: written.clone(),
-        });
+        record.written.push(written.clone());
+        plan.records.push(record);
         plan.changes.push(Change { browser, place, current, new: Some(written) });
     }
     Ok(plan)
@@ -414,7 +426,7 @@ fn plan_undo(targets: &Targets<'_>) -> Result<Plan, String> {
         if current == record.previous {
             continue;
         }
-        if current.as_deref() != Some(record.written.as_str()) {
+        if !record.wrote(current.as_deref()) {
             plan.left.push(record);
             continue;
         }
@@ -422,6 +434,14 @@ fn plan_undo(targets: &Targets<'_>) -> Result<Plan, String> {
         plan.changes.push(Change { browser, place, current, new: previous });
     }
     Ok(plan)
+}
+
+/// `records` once every place holds the last thing written for it.
+fn finished(mut records: Vec<Record>) -> Vec<Record> {
+    for record in &mut records {
+        record.written = record.written.pop().into_iter().collect();
+    }
+    records
 }
 
 fn write_changes(plan: &Plan, targets: &Targets<'_>) -> Result<(), String> {
@@ -526,6 +546,7 @@ pub fn run_apply(
         // First, so that a run that fails half way can still be undone.
         targets.keep(&plan.records)?;
         write_changes(&plan, targets)?;
+        targets.keep(&finished(plan.records))?;
         tr!("Done. `chaveiro browser setup --undo` takes it back.\n")
     } else {
         tr!("Nothing was changed.\n")
