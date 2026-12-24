@@ -51,6 +51,8 @@ class FakeHost {
 
 class FakeForm {
   typed: object[] = [];
+  /** Holds the answer to each value until it settles. */
+  answers: Promise<void> = Promise.resolve();
   closed = false;
   leave: () => void;
   gone: Promise<void>;
@@ -66,6 +68,7 @@ class FakeForm {
 
   async fill(values: { username?: string; password?: string }) {
     this.typed.push(values);
+    await this.answers;
     return {
       username: this.fields.username && values.username !== undefined,
       password: this.fields.password && values.password !== undefined,
@@ -137,7 +140,7 @@ test("lists the logins and fills the one that is picked", async () => {
   const site = "example.com";
   expect(views.at(-1)).toEqual({ show: "logins", site, logins: [LOGIN], notice: undefined });
   await controller.handle({ command: "pick", item: "a" });
-  expect(form.typed).toEqual([{ username: "ana", password: "secret" }]);
+  expect(form.typed).toEqual([{ username: "ana" }, { password: "secret" }]);
   expect(form.closed).toBe(true);
   expect(views.slice(-2)).toEqual([
     { show: "waiting", for: "fill" },
@@ -210,7 +213,7 @@ test("fills after the popup closed, and then ends the port", async () => {
   expect(host.isOver).toBe(false);
   resolve();
   await picked;
-  expect(form.typed).toHaveLength(1);
+  expect(form.typed).toHaveLength(2);
   expect(host.isOver).toBe(true);
   expect(marks).toEqual([undefined]);
 });
@@ -337,6 +340,37 @@ test("a fill that ends does not close a popup on another tab", async () => {
   await open(other);
   resolve();
   await picked;
-  expect(form.typed).toHaveLength(1);
+  expect(form.typed).toHaveLength(2);
   expect(views.map((view) => view.show)).not.toContain("filled");
+});
+
+test("a cancel while the page takes the user name keeps the password back", async () => {
+  const { controller, does, form, open, openPopup, views } = setUp();
+  openPopup();
+  await open();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  form.answers = promise;
+  const picked = does({ command: "pick", item: "a" });
+  await Bun.sleep(1);
+  expect(form.typed).toEqual([{ username: "ana" }]);
+  await controller.handle({ command: "cancel" });
+  await picked;
+  resolve();
+  await Bun.sleep(1);
+  expect(form.typed).toEqual([{ username: "ana" }]);
+  expect(views.at(-1)).toMatchObject({ show: "logins", notice: undefined });
+});
+
+test("a cancel after the password was sent says that it may be filled", async () => {
+  const { controller, does, form, open, openPopup, views } = setUp();
+  openPopup();
+  await open();
+  const picked = does({ command: "pick", item: "a" });
+  while (form.typed.length < 2) {
+    await Promise.resolve();
+    if (form.typed.length === 1) form.answers = new Promise(() => {});
+  }
+  await controller.handle({ command: "cancel" });
+  await picked;
+  expect(views.at(-1)).toMatchObject({ show: "logins", notice: "page-silent" });
 });

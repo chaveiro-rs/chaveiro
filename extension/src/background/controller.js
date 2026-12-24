@@ -39,6 +39,7 @@ const UNPAIRED = new Set(["browser-not-paired", "browser-pairings-changed"]);
  * @property {Tab} tab The tab it is for, whatever tab the popup is on by then.
  * @property {(why: Failure) => void} stop
  * @property {Promise<never>} stopped Fails once the request is to go no further.
+ * @property {boolean} isSent The page was sent the password, which nothing takes back.
  */
 
 /** @param {string} address */
@@ -97,7 +98,7 @@ export class Controller {
       case "unlock":
         return this.#carryOut("unlock", () => this.#session().unlock());
       case "cancel":
-        this.#work?.stop(new Failure("cancelled"));
+        this.#work?.stop(new Failure(this.#work.isSent ? "page-silent" : "cancelled"));
     }
   }
 
@@ -178,7 +179,7 @@ export class Controller {
     // Its failure is for whoever waits on it. There may be nobody yet.
     stopped.catch(() => {});
     /** @type {Work} */
-    const work = { kind, tab, stop, stopped };
+    const work = { kind, tab, stop, stopped, isSent: false };
     this.#work = work;
     this.#show({ show: "waiting", for: kind });
     /** @type {string | undefined} */
@@ -224,7 +225,8 @@ export class Controller {
    * @param {Work} work
    * @param {string} item
    */
-  async #fill({ tab, stop, stopped }, item) {
+  async #fill(work, item) {
+    const { tab, stop, stopped } = work;
     const form = await this.surroundings.attach(tab.id);
     try {
       // Throws when the request was stopped meanwhile.
@@ -234,9 +236,14 @@ export class Controller {
       void form.gone.then(() => stop(new Failure("page-closed")));
       const answer = this.#session().fill(form.url, item);
       const { username, password } = await Promise.race([stopped, answer]);
-      const filled = await form.fill({ username, password });
+      // Apart from the password: the page may take its time over each value, and the user can
+      // cancel until the password is sent.
+      const first = username === undefined ? undefined : form.fill({ username });
+      const typed = await Promise.race([stopped, first]);
+      work.isSent = true;
+      const filled = await form.fill({ password });
       if (!filled.password) throw new Failure("no-form");
-      return filled;
+      return { username: typed?.username ?? false, password: true };
     } finally {
       form.close();
     }
