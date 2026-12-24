@@ -4835,6 +4835,9 @@ pub(crate) mod tests {
         /// From this fetch on, the device no longer lists the item of this id: another
         /// device trashed it.
         gone_from_fetch: Mutex<Option<(u32, String)>>,
+        /// What a sync brought of items another device changed, in place of what the
+        /// account was made with. The secrets stay.
+        changed_items: Mutex<Vec<VaultItem>>,
         /// From this fetch on, a trash deletes for good: a KeePass database whose recycle
         /// bin was turned off.
         deletes_for_good_from_fetch: Mutex<Option<u32>>,
@@ -4858,6 +4861,11 @@ pub(crate) mod tests {
     }
 
     impl FakeVaultServer {
+        /// From now on, the device lists the item of `changed`'s id as `changed`.
+        pub(crate) fn sync_brings(&self, changed: VaultItem) {
+            self.changed_items.lock().unwrap().push(changed);
+        }
+
         pub(crate) fn full_listings(&self) -> u32 {
             self.full_listings.load(Ordering::Relaxed)
         }
@@ -5602,6 +5610,11 @@ pub(crate) mod tests {
                 .chain(others)
                 .filter(|item| gone.as_deref() != Some(item.id.as_str()))
                 .map(|mut item| {
+                    let changed = self.server.changed_items.lock().unwrap();
+                    if let Some(changed) = changed.iter().rfind(|other| other.id == item.id) {
+                        let stored_secrets = std::mem::take(&mut item.stored_secrets);
+                        item = VaultItem { stored_secrets, ..changed.clone() };
+                    }
                     item.attachments = self.files_of(&item.id);
                     item
                 })

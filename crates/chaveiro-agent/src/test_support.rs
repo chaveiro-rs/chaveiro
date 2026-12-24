@@ -122,7 +122,7 @@ impl Approver for ScriptedDialog {
     fn ask(
         &self,
         request: &prompt::PromptRequest,
-        _cancelled: &dyn Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
         respond: &mut dyn FnMut(prompt::PromptResponse) -> prompt::Verdict,
     ) -> AskOutcome {
         let while_open = {
@@ -132,6 +132,10 @@ impl Approver for ScriptedDialog {
         };
         if let Some(event) = while_open {
             event();
+            // The real dialog closes once nobody waits for its answer.
+            if cancelled() {
+                return AskOutcome::Cancelled;
+            }
         }
         loop {
             let Some(answer) = self.0.lock().unwrap().answers.pop_front() else {
@@ -207,6 +211,7 @@ pub(crate) fn client_caller(requester: &Requester) -> Caller<'_> {
         hung_up: &still_waiting,
         terminal: None,
         window: false,
+        browser: None,
         vault: None,
         audit_vault: None,
     }

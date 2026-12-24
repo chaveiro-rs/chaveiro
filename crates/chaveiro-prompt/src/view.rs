@@ -596,6 +596,21 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             }
             facts
         }
+        Action::FillInBrowser { profile, until_locked, .. } => {
+            let mut lines =
+                vec![Fact { label: tr!("Browser"), value: quoted(profile), caution: false }];
+            if *until_locked {
+                lines.push(Fact {
+                    label: tr!("Allowed"),
+                    value: tr!("on this site until the vault locks").into(),
+                    caution: false,
+                });
+            }
+            lines
+        }
+        Action::PairBrowser { fingerprint, .. } => {
+            vec![Fact { label: tr!("Key"), value: fingerprint.clone(), caution: false }]
+        }
         // Each field, and the variable its value arrives in.
         Action::RunProgram { fields } => fields
             .iter()
@@ -796,6 +811,8 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             Action::Reveal => tr!("Reveal"),
             Action::SearchSecrets { .. } => tr!("Search"),
             Action::RunProgram { .. } | Action::RevealForGit { .. } => tr!("Allow"),
+            Action::FillInBrowser { .. } => tr!("Fill"),
+            Action::PairBrowser { .. } => tr!("Pair"),
             Action::ChangePolicy { .. } | Action::ChangeDatabaseSettings { .. } => tr!("Save"),
             Action::ReloadConfiguration { first_vault: true, .. } => tr!("Set up"),
             Action::ReloadConfiguration { .. } => tr!("Load"),
@@ -985,6 +1002,20 @@ fn headline(action: &Action, subject: &Subject) -> String {
                 ),
                 _ => tr!("Give Git a password for {server}?", server = server),
             }
+        }
+        Action::FillInBrowser { site, .. } => {
+            // Whole: cut from its left, a host such as `<anyone>.s3.us-east-1.amazonaws.com`
+            // would lose the label that says whose it is.
+            let site = server_words(site, Fit::Whole);
+            match subject {
+                Subject::VaultField { item, .. } => {
+                    tr!("Fill \u{201c}{item}\u{201d} on {site}?", item = item, site = site)
+                }
+                _ => tr!("Fill a login on {site}?", site = site),
+            }
+        }
+        Action::PairBrowser { profile, .. } => {
+            tr!("Pair the browser \u{201c}{profile}\u{201d} with the vault?", profile = profile)
         }
         Action::Unlock => match subject {
             Subject::SshKey { name, .. } => tr!("Unlock the key {name}?", name = name),
@@ -2649,6 +2680,8 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
             .join(" ");
     } else if matches!(action, Action::ExportItems { unencrypted: true, .. }) {
         Some(unencrypted_export_warning())
+    } else if matches!(action, Action::PairBrowser { .. }) {
+        Some(pair_browser_warning())
     } else if matches!(action, Action::DeleteItem) {
         Some(delete_for_good_warning())
     } else if matches!(action, Action::DeleteFolderKeepingItems { .. }) {
@@ -2687,6 +2720,12 @@ fn warning(origin: &Origin, action: &Action, unrecognized: bool, loosening: bool
         loosening.then_some(loosening_warning())
     };
     about_action.into_iter().chain(about_origin).collect::<Vec<_>>().join(" ")
+}
+
+/// Whom a pairing trusts: the site a fill names is the extension's word.
+fn pair_browser_warning() -> &'static str {
+    tr!("Pair only if you just asked for it in the chaveiro extension of this browser. It will \
+         see which logins a page has, and tell the agent which page is open.")
 }
 
 /// What an export that is not encrypted gives away.
@@ -5975,6 +6014,51 @@ mod tests {
             assert_eq!(view.headline, headline);
             assert_eq!(view.approve_label, "Allow");
         }
+    }
+
+    #[test]
+    fn a_browser_fill_names_the_login_the_site_and_the_profile() {
+        let mut request = unapproved_vault_login(None);
+        request.subject =
+            Subject::VaultField { item: "Forge".to_owned(), field: "password".to_owned() };
+        for until_locked in [true, false] {
+            request.action = Action::FillInBrowser {
+                site: "https://forge.example".to_owned(),
+                profile: "Firefox (Personal)".to_owned(),
+                until_locked,
+            };
+            let view = describe(&request);
+            assert_eq!(view.headline, "Fill \u{201c}Forge\u{201d} on forge.example?");
+            assert_eq!(view.approve_label, "Fill");
+            let has = |label: &str| view.facts.iter().any(|fact| fact.label == label);
+            assert!(
+                view.facts.iter().any(|fact| fact.value.contains("Firefox (Personal)")),
+                "(facts of a fill): expected the profile | received: {:?}",
+                view.facts
+            );
+            assert_eq!(has("Allowed"), until_locked, "(until the vault locks: {until_locked})");
+        }
+    }
+
+    #[test]
+    fn a_browser_pairing_names_the_profile_and_says_whom_it_trusts() {
+        let mut request = unapproved_vault_login(None);
+        request.action = Action::PairBrowser {
+            profile: "Firefox (Personal)".to_owned(),
+            fingerprint: "SHA256:abc".to_owned(),
+        };
+        let view = describe(&request);
+        assert_eq!(
+            view.headline,
+            "Pair the browser \u{201c}Firefox (Personal)\u{201d} with the vault?"
+        );
+        assert_eq!(view.approve_label, "Pair");
+        assert!(view.facts.iter().any(|fact| fact.value == "SHA256:abc"), "{:?}", view.facts);
+        assert!(
+            view.warning.contains("Pair only if you just asked for it"),
+            "(pairing): expected the warning | received: {}",
+            view.warning
+        );
     }
 
     #[test]

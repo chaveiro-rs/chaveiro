@@ -27,6 +27,9 @@ use super::login::UriMatch;
 const MAX_ADDRESS_BYTES: usize = 8 * 1024;
 /// The longest regular expression that is compiled.
 const MAX_PATTERN_BYTES: usize = 1024;
+/// The longest page address a regular expression is tried on: the time it takes grows with
+/// both.
+const MAX_PATTERN_ADDRESS_BYTES: usize = 2 * 1024;
 /// What a compiled regular expression may take, repetitions written out.
 const MAX_COMPILED_PATTERN_BYTES: usize = 64 * 1024;
 /// How deep the groups of a regular expression may nest.
@@ -88,6 +91,7 @@ impl PageAddress {
         };
         if pattern.is_empty()
             || pattern.len() > MAX_PATTERN_BYTES
+            || self.0.as_str().len() > MAX_PATTERN_ADDRESS_BYTES
             || !(self.is_protected() || says_http())
         {
             return false;
@@ -321,6 +325,7 @@ mod tests {
         let group_bomb = format!("{}a{}", "(".repeat(100), ")".repeat(100));
         let long = "a".repeat(MAX_PATTERN_BYTES + 1);
         let page_of_as = format!("https://example.com/{}", "a".repeat(2000));
+        let long_page = format!("https://example.com/{}", "a".repeat(MAX_PATTERN_ADDRESS_BYTES));
         check(
             Some(UriMatch::RegularExpression),
             &[
@@ -333,6 +338,7 @@ mod tests {
                 (&page_of_as, r"((a{100}){100}){100}", false),
                 (&page_of_as, &group_bomb, false),
                 (&page_of_as, &long, false),
+                (&long_page, r"^https://example\.com/", false),
                 // Catastrophic for an engine that backtracks.
                 (&page_of_as, r"^https://example\.com/(a+)+$", true),
                 (&page_of_as, r"^https://example\.com/(a+)+b$", false),

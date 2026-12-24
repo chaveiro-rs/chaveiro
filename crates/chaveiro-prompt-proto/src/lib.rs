@@ -573,6 +573,30 @@ pub enum Action {
         /// `https://forge.example`.
         address: String,
     },
+    /// Let a browser profile fill the login in the subject on a site.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    FillInBrowser {
+        /// The scheme, host and port of the page, such as `https://example.com`.
+        site: String,
+        /// What the user calls the browser profile.
+        profile: String,
+        /// Whether an approval lets the profile fill the login there again until the vault
+        /// locks.
+        until_locked: bool,
+    },
+    /// Pair a browser profile with the vault in the subject: its extension may then list the
+    /// logins of a page, and ask to fill them.
+    ///
+    /// Added in version 1 of the contract without a change of number: a prompter older
+    /// than this action fails to read the request, which counts as a denial.
+    PairBrowser {
+        /// What the user calls the browser profile.
+        profile: String,
+        /// The `SHA256:` fingerprint of the profile's key.
+        fingerprint: String,
+    },
     /// Unlock for later use, with no single operation behind it.
     Unlock,
     /// Log in to the account on this device: the vault is downloaded and unlocked.
@@ -3726,6 +3750,36 @@ mod tests {
                         "to": "Argon2id, 32 MiB, 10 iterations, parallelism 2",
                         "loosens": true
                     }]
+                }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&action).unwrap(), json, "(wire form of {action:?})");
+            assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
+        }
+    }
+
+    #[test]
+    fn browser_actions_have_a_stable_wire_form() {
+        for (action, json) in [
+            (
+                Action::FillInBrowser {
+                    site: "https://example.com".into(),
+                    profile: "Firefox".into(),
+                    until_locked: true,
+                },
+                serde_json::json!({
+                    "type": "fill-in-browser",
+                    "site": "https://example.com",
+                    "profile": "Firefox",
+                    "until-locked": true,
+                }),
+            ),
+            (
+                Action::PairBrowser { profile: "Firefox".into(), fingerprint: "SHA256:abc".into() },
+                serde_json::json!({
+                    "type": "pair-browser",
+                    "profile": "Firefox",
+                    "fingerprint": "SHA256:abc",
                 }),
             ),
         ] {

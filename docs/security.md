@@ -1964,6 +1964,45 @@ What is checked, and what is not:
 - A value with a control character is refused, so an item someone else wrote cannot send a key
   such as Enter and run what follows it.
 
+## Filling a login in a browser
+
+The agent answers a browser extension over the control channel. The extension and the program
+between the two are not part of a release yet; this is what the agent holds them to.
+
+- **Pairing.** Each browser profile makes a P-256 key and signs 32 random bytes the agent
+  picks for each connection. The key gets nothing until you pair it in the agent's dialog,
+  which names the profile and the program that asks. No terminal answers that dialog, and
+  `cli_gate` does not skip it. Asking to pair, or to fill with a key the file below names, opens
+  the unlock dialog when the vault is locked, as `vault unlock` does for any program.
+- **Where pairings are kept.** `browser-pairings.json` in the state directory holds the public
+  keys, authenticated by a key derived from the vault's own. A program that writes the file
+  adds no browser: the agent refuses the whole list until you pair a browser again, which
+  starts a new one. An older copy of the file, put back, brings a revoked browser back, as for the baseline of the configuration.
+  A KeePass database that a key file alone opens cannot be paired.
+- **What a paired browser learns unasked.** While the vault is unlocked: the name and user name
+  of each login of the page it names. No password, and no login of another site.
+- **What leaves.** The user name and password of one login, after the agent checked the page
+  against the URIs of the item itself. The first fill of a login on a site asks. That
+  profile may then fill it there until the vault locks, and the audit log records each fill
+  and each refusal
+  with the site and the profile. The dialog shows the host whole. After you answer, the agent
+  reads the item again, so a sync that landed meanwhile counts. An item with the master password re-prompt, and
+  `cli_gate = "master"`, ask for the password at each fill. `cli_gate = "none"` still asks
+  about the first one.
+- **How a page matches.** By the match setting of each URI, and by base domain without one, as
+  in the Bitwarden clients. The public suffix list is the one built into the release. A page
+  over `http` needs a URI that says `http`, unless it is a page of this machine.
+
+What it does not protect against:
+
+- The agent cannot see the browser's tab. The page is the extension's word, so a compromised
+  browser, or a program that can use the profile's key, can name a page that is not open. It
+  still has to get past the dialog for each login and site it was not allowed yet.
+- A filled password is in the page, where the page's scripts read it.
+- A regular expression is tried on the whole address. One that does not name the start of the
+  address, such as `example\.com`, also matches a page that only mentions it. The first 16 of
+  an item are tried, on addresses of up to 2 KiB.
+
 ## Editing a policy
 
 Any control client may send `ssh-set-policy`, the window included, and the window's trust

@@ -1,0 +1,1 @@
+{"version":1,"id":"62","ask":"confirm","subject":{"type":"vault-field","item":"GitHub","field":"password"},"action":{"type":"fill-in-browser","site":"https://github.com","profile":"Firefox (Personal)","until-locked":true},"origin":{"type":"local"},"process":{"pid":4212,"name":"chaveiro-browser-host","ancestors":["firefox"]},"timeout-ms":100000}
