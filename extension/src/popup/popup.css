@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* The colors of ui/theme.slint, which the dialog and the window use. */
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#f6f6f7, #202124);
+  --raised: light-dark(#ffffff, #2c2d31);
+  --hover: light-dark(#00000010, #ffffff14);
+  --hairline: light-dark(#0000001f, #ffffff1f);
+  --text: light-dark(#1a1b1e, #f3f3f4);
+  --muted: light-dark(#5a5e66, #a8abb2);
+  --brass: light-dark(#8f6210, #e6b866);
+  --on-brass: light-dark(#ffffff, #1a1b1e);
+  --caution: light-dark(#9c4a00, #ffb35c);
+  --caution-wash: light-dark(#9c4a001a, #ffb35c21);
+  --focus-ring: light-dark(#1a5fd0, #8ab4ff);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  width: 320px;
+  margin: 0;
+  padding: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+p {
+  margin: 0 0 12px;
+}
+
+p:last-child {
+  margin-bottom: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+code {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--raised);
+  font: 12px/1.4 ui-monospace, monospace;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+#notice {
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--caution-wash);
+  color: var(--caution);
+}
+
+label {
+  display: block;
+  margin-bottom: 4px;
+}
+
+input {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+ul {
+  max-height: 320px;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+ul button {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+ul button:hover,
+ul button:focus-visible {
+  background: var(--hover);
+}
+
+ul button span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action {
+  padding: 7px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.action.primary {
+  border-color: transparent;
+  background: var(--brass);
+  color: var(--on-brass);
+}

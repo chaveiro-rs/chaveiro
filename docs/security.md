@@ -1966,8 +1966,8 @@ What is checked, and what is not:
 
 ## Filling a login in a browser
 
-The agent answers a browser extension over the control channel. The extension is not part of
-a release yet; this is what the agent holds it to.
+The agent answers a [browser extension](../extension/README.md) over the control channel. The
+extension is not in the stores yet and is loaded from its source.
 
 A browser cannot open the agent's socket. It starts `chaveiro-browser-host` and speaks to it
 over standard input and output. The host passes on six requests (agree on a version, get the
@@ -2001,6 +2001,20 @@ the agent's socket itself, where the rules of the [control channel](#the-control
 - **How a page matches.** By the match setting of each URI, and by base domain without one, as
   in the Bitwarden clients. The public suffix list is the one built into the release. A page
   over `http` needs a URI that says `http`, unless it is a page of this machine.
+
+The extension adds to that:
+
+- **No access to your pages.** It has no permission for any site. Pressing its button or
+  shortcut gives it the tab in front, until the tab goes to another site, and it reads that
+  page only when you pick a login. It puts no button or menu into pages, which a page could
+  cover or fake.
+- **One document.** The values go over a port that ends with the document the login was picked
+  for. When the page is left while the dialog is open, the dialog closes and nothing is filled.
+- **What it fills.** Visible fields of the top document. It skips fields for a new password, does
+  not fill a form in a frame, and never sends the form.
+- **What it keeps.** The profile's key, whose private half no script can read out, not even its
+  own. No login, address or password is stored or logged. A page that asks for the user name
+  first gets that alone, and the agent is not asked for the password.
 
 What it does not protect against:
 

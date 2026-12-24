@@ -11,14 +11,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 
-/// The `key` of the extension's own manifest while it is loaded from its source: the public
-/// half of a key whose private half was thrown away. It fixes the id, whatever the folder.
-const DEVELOPMENT_KEY: &str = "\
-    MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwJg9OhdrO5/YwaydpzeC8kP88rmR4xvQTsNjT9NSx3wR\
-    2R5Z7lqKM/nQA0f45AqNR5YKzWYyBhrXDcfyj/DuffVMEAtbxF+gFVSX4bjZnuPsKQAGcsvqxO91Fn77ktPHV4nx\
-    pSIGApMIvEoI/7Y5btXpI3GGeA4duSazXe1cck+1iXO/MOjQZ7vl43Lcb5NXmui3c4MSsRH0wlViktKNA1nZXdIX\
-    bRTXBkab91iRuhvUkyzsnui/9mgsz85geugbG8RK1lDAyybq9rDvRLEn1jB37PQ2lv4RQMTpVzrc/G+LU4EK6OVB\
-    MWN4wpfZFAGDaUMEIJV0W5BF3rMVftlXYQIDAQAB";
+/// The extension's manifest.
+const EXTENSION_MANIFEST: &str = include_str!("../../../../extension/src/manifest.json");
 
 /// The user's registry, held in memory.
 #[derive(Default)]
@@ -120,9 +114,14 @@ fn no_question(preview: &str) -> Result<bool, String> {
 }
 
 #[test]
-fn the_development_id_is_the_one_of_its_key() {
+fn the_ids_are_those_of_the_extension() {
+    let manifest: serde_json::Value = serde_json::from_str(EXTENSION_MANIFEST).unwrap();
+    assert_eq!(manifest["browser_specific_settings"]["gecko"]["id"], FIREFOX_EXTENSION);
+    // The public half of a key whose private half was thrown away. It fixes the id of an
+    // extension loaded from source, whatever the folder.
+    let key = manifest["key"].as_str().unwrap();
     // Chromium's rule: the first 16 bytes of the key's SHA-256, a hex digit as a to p.
-    let digest = Sha256::digest(BASE64.decode(DEVELOPMENT_KEY).unwrap());
+    let digest = Sha256::digest(BASE64.decode(key).unwrap());
     let id: String = digest[..16]
         .iter()
         .flat_map(|byte| [byte >> 4, byte & 15])

@@ -32,7 +32,7 @@ const FIREFOX_EXTENSION: &str = "chaveiro@chaveiro-rs.github.io";
 /// The extension's ids in the browsers built on Chromium. One manifest names them all: Edge
 /// reads the first it finds, and falls back to the one of Chrome.
 ///
-/// This one is of `DEVELOPMENT_KEY` in the tests, for an extension loaded from source. The
+/// This one is of the `key` in `extension/src/manifest.json`, for loading it from source. The
 /// ids of the Chrome Web Store and of Edge Add-ons take its place before the extension is
 /// released.
 const CHROMIUM_EXTENSIONS: [&str; 1] = ["ndgonamohpllijkddnkhhamlfaeidbdm"];

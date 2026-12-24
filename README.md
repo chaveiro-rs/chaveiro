@@ -166,6 +166,7 @@ The pictures show the sample data in `crates/chaveiro-gui/fixtures` and
 | SSH user certificates: next to a key file or in a vault field, checked for validity, renewed without a reload | yes | yes |
 | Items of a vault on the command line: list, one field at a time | yes | yes |
 | WSL relay: `ssh` inside WSL 2 through the Windows agent | n/a | yes |
+| Browser extension for Chrome, Edge and Firefox (tested in Chromium and Firefox): fills the user name and password of a login. Not in the stores yet, [loaded from its source](extension/README.md) | yes | yes |
 | Password manager window: vault items, new and edited items, SSH keys, clipboard clearing | X11, XWayland | yes |
 
 **macOS** is experimental: it builds and passes the test suite in CI, and the release workflow
@@ -211,6 +212,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
 git cliff --unreleased            # preview the next changelog section
 ```
+
+The browser extension is in [`extension/`](extension/README.md), with its own tests.
 
 Two suites need a server and skip without one: logins through the agent to a local
 `sshd` ([how to run them](crates/chaveiro-agent/tests/sshd/README.md)) and the vault

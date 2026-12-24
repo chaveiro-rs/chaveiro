@@ -48,6 +48,35 @@ jobs:
       # CHAVEIRO_UPDATE_CATALOGS=1 rewrites the templates.
       - run: cargo test -p chaveiro-i18n --test catalogs --locked
 
+  # The browser extension: its types, its background against fakes, and the whole of it in
+  # Chromium and Firefox with the real host and an agent in a sandbox, whose dialogs a test
+  # program answers.
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: extension/package.json
+      - run: bun install --frozen-lockfile
+        working-directory: extension
+      - run: bun run check
+        working-directory: extension
+      - run: bun run test
+        working-directory: extension
+      - run: .github/scripts/prune-rust-toolchains.sh
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p chaveiro -p chaveiro-agent -p chaveiro-browser-host
+      # The browsers of the version in bun.lock, with the libraries they need.
+      - run: bunx playwright-core install --with-deps --no-shell chromium firefox
+        working-directory: extension
+      - run: bun run test:browser
+        working-directory: extension
+
   # The scripts that sign and publish a release (docs/release-signing.md), run against a
   # fake gh and a private ssh-agent that holds throwaway keys. The real signing keys and
   # the real agent are never involved.
