@@ -5,20 +5,23 @@
 import type { Tab } from "./browser.ts";
 import { until } from "./socket.ts";
 
-export const popupText = (tab: Tab) => tab.popup.run("return document.body.innerText");
+export const popupText = (tab: Tab) => tab.popup.run(`return document.body?.innerText ?? ""`);
 
 /** Waits until the popup shows `view`, and gives its text. */
 export async function shows(tab: Tab, view: string): Promise<string> {
   let last = "";
   try {
-    await until(`the popup to show ${view}`, async () => {
-      last = await tab.popup.run(`return document.querySelector("main").dataset.show ?? ""`);
-      return last === view;
+    // Both at once: the next popup may take its place in between.
+    return await until(`the popup to show ${view}`, async () => {
+      const [shown, text] = await tab.popup.run(
+        `return [document.querySelector("main")?.dataset.show ?? "", document.body?.innerText]`,
+      );
+      last = shown;
+      return shown === view && text;
     });
   } catch (error) {
     throw new Error(`(popup): expected ${view} | received: ${last} (${error})`);
   }
-  return popupText(tab);
 }
 
 export const popupGone = (tab: Tab) =>

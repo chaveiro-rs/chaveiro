@@ -188,7 +188,9 @@ export function testFilling(
     expect(await values(tab)).toEqual({ user: "", password: "" });
     // The browser kept the page that was left, which is when its port could outlive it.
     await tab.run("setTimeout(() => history.back())");
-    await until("the first page", () => tab.run(`return location.pathname === "/plain"`));
+    await until("the first page", () =>
+      tab.run(`return location.pathname === "/plain" && "cameBack" in window`),
+    );
     expect(await tab.run("return cameBack")).toBe(true);
     expect(await values(tab)).toEqual({ user: "", password: "" });
   }, LIMIT_MS);
