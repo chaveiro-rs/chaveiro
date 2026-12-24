@@ -29,6 +29,7 @@ pub(crate) mod card;
 pub(crate) mod identity;
 pub(crate) mod login;
 pub(crate) mod note;
+mod page_match;
 
 pub(crate) mod ssh;
 mod summary;
@@ -40,6 +41,7 @@ pub use chaveiro_core::synced_policy::ssh_key_policy;
 pub use identity::IdentityItem;
 pub use login::{CustomField, CustomValue, LoginItem, LoginUri, UriMatch};
 pub use note::NoteItem;
+pub use page_match::PageAddress;
 pub use ssh::SshKeyItem;
 pub(crate) use vault::{StoredItem, parse_sync};
 

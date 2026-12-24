@@ -23,6 +23,9 @@ hkdf = { workspace = true }
 hmac = { workspace = true, features = ["zeroize"] }
 ml-dsa = { workspace = true, features = ["zeroize"] }
 pbkdf2 = { workspace = true, features = ["hmac"] }
+# Both decide whether a login's URI stands for a page (`model::page_match`).
+psl = { workspace = true }
+regex-lite = { workspace = true }
 rand_core = { workspace = true }
 rsa = { workspace = true, features = ["std", "encoding"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
@@ -31,7 +34,7 @@ serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 ureq = { workspace = true, features = ["rustls-no-provider", "platform-verifier"] }
-# Builds the address single sign-on opens in the browser.
+# Builds the address single sign-on opens in the browser, and reads the address of a page.
 url = { workspace = true }
 zeroize = { workspace = true, features = ["alloc", "serde"] }
 
