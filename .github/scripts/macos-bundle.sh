@@ -3,12 +3,12 @@
 #
 #   macos-bundle.sh <programs-dir> <version> <destination-dir> [<target>]
 #
-# <programs-dir> holds chaveiro, chaveiro-agent, chaveiro-gui and chaveiro-prompt (such as
-# target/release). The bundle goes to <destination-dir>/Chaveiro.app, replacing one that is
+# <programs-dir> holds chaveiro, chaveiro-agent, chaveiro-browser-host, chaveiro-gui and
+# chaveiro-prompt (such as target/release). The bundle goes to <destination-dir>/Chaveiro.app, replacing one that is
 # there. The release workflow builds the archives with it and the CI workflow runs it on
 # debug builds, so the bundle that ships is the one that is tested.
 #
-# All four programs sit in Contents/MacOS, as the agent expects: it starts the dialog and the
+# All five programs sit in Contents/MacOS, as the agent expects: it starts the dialog and the
 # window from its own directory. The window, chaveiro-gui, is the bundle's main executable,
 # so opening the app shows it. LSUIElement keeps every program of the bundle out of the Dock
 # and the application switcher: the agent and the dialog are not apps to switch to.
@@ -43,7 +43,7 @@ if [[ ! "$core" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-PROGRAMS=(chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt)
+PROGRAMS=(chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt)
 MAIN_EXECUTABLE=chaveiro-gui
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 packaging="$here/../../packaging/macos"

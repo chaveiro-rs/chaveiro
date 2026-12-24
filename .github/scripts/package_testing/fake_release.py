@@ -21,7 +21,14 @@ import sys
 import tarfile
 from pathlib import Path
 
-PROGRAMS = ("chaveiro", "chaveiro-agent", "chaveiro-wsl", "chaveiro-prompt", "chaveiro-gui")
+PROGRAMS = (
+    "chaveiro",
+    "chaveiro-agent",
+    "chaveiro-browser-host",
+    "chaveiro-wsl",
+    "chaveiro-prompt",
+    "chaveiro-gui",
+)
 DOCUMENTS = ("LICENSE", "README.md", "CHANGELOG.md", "THIRD-PARTY-LICENSES.txt")
 LINUX_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
 OTHER_FILES = (
@@ -48,7 +55,7 @@ def add_member(archive: tarfile.TarFile, name: str, content: bytes, mode: int) -
 
 
 def linux_archive(version: str, target: str) -> bytes:
-    """A .tar.gz as the release makes them: one directory, five programs and the documents."""
+    """A .tar.gz as the release makes them: one directory, six programs and the documents."""
     buffer = io.BytesIO()
     top = f"chaveiro-{version}-{target}"
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:

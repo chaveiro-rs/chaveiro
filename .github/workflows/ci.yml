@@ -279,7 +279,7 @@ jobs:
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the programs
-        run: cargo build --locked -p chaveiro -p chaveiro-agent -p chaveiro-gui -p chaveiro-prompt
+        run: cargo build --locked -p chaveiro -p chaveiro-agent -p chaveiro-browser-host -p chaveiro-gui -p chaveiro-prompt
       - name: Read the workspace version
         run: |
           # The workspace version: the first `version =` line of Cargo.toml.
@@ -377,7 +377,7 @@ jobs:
           [[ -x "$app/$bundle_program" ]] || { echo "::error::(bundled LaunchAgent BundleProgram): expected an executable in the bundle | received: $bundle_program"; exit 1; }
 
           packaging/macos/make-dmg.sh "$scratch/package" "$scratch/out/chaveiro.dmg"
-          .github/scripts/macos-check-disk-image.sh "$scratch/out/chaveiro.dmg" "$scratch/image" "chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt"
+          .github/scripts/macos-check-disk-image.sh "$scratch/out/chaveiro.dmg" "$scratch/image" "chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt"
           # An ad-hoc image is left unsigned: a signature of no one proves nothing.
           signature=$(codesign --display "$scratch/out/chaveiro.dmg" 2>&1 || true)
           if [[ "$signature" != *"not signed at all"* ]]; then
@@ -447,20 +447,20 @@ jobs:
           grep -q '^Authority=Developer ID Application: Chaveiro CI Test (TEST123456)$' <<< "$signature" || { echo "::error::(app signature): expected the test Developer ID Application authority | received: $signature"; exit 1; }
           grep -q 'flags=0x10000(runtime)' <<< "$signature" || { echo "::error::(app signature): expected the hardened runtime flag | received: $signature"; exit 1; }
           [[ -f "$app/Contents/embedded.provisionprofile" ]] || { echo "::error::(embedded provisioning profile): expected it in the bundle | received: none"; exit 1; }
-          for program in chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt; do
+          for program in chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt; do
             group=$(codesign --display --entitlements :- "$app/Contents/MacOS/$program" 2> /dev/null | plutil -extract keychain-access-groups.0 raw -o - -)
             [[ "$group" == TEST123456.io.github.chaveiro-rs.chaveiro ]] || { echo "::error::(keychain-access-groups of $program): expected TEST123456.io.github.chaveiro-rs.chaveiro | received: $group"; exit 1; }
           done
 
           packaging/macos/make-dmg.sh "$scratch/package" "$scratch/out/chaveiro.dmg"
-          .github/scripts/macos-check-disk-image.sh "$scratch/out/chaveiro.dmg" "$scratch/image" "chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt"
+          .github/scripts/macos-check-disk-image.sh "$scratch/out/chaveiro.dmg" "$scratch/image" "chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt"
           image_signature=$(codesign --display --verbose=2 "$scratch/out/chaveiro.dmg" 2>&1)
           grep -q '^Authority=Developer ID Application: Chaveiro CI Test (TEST123456)$' <<< "$image_signature" || { echo "::error::(disk image signature): expected the test Developer ID Application authority | received: $image_signature"; exit 1; }
 
           # Notarization needs Apple, but the checks around it do not. An image whose app
           # carries no ticket must fail the stapled-app check the release asks of a
           # notarized one, and notarize.sh names the secret it lacks before any upload.
-          if CHAVEIRO_REQUIRE_STAPLED_APP=1 .github/scripts/macos-check-disk-image.sh "$scratch/out/chaveiro.dmg" "$scratch/image-stapled" "chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt" > /dev/null 2>&1; then
+          if CHAVEIRO_REQUIRE_STAPLED_APP=1 .github/scripts/macos-check-disk-image.sh "$scratch/out/chaveiro.dmg" "$scratch/image-stapled" "chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt" > /dev/null 2>&1; then
             echo "::error::(stapled app check on an unnotarized image): expected a failure | received: success"
             exit 1
           fi
@@ -476,7 +476,7 @@ jobs:
             exit 1
           fi
       # Intel builds carry no signature of their own, where the linker signs Apple silicon
-      # ones, and the bundle signing once failed on them only. Four small programs for
+      # ones, and the bundle signing once failed on them only. Five small programs for
       # x86_64 stand in for the real ones: only their signing is in question.
       - name: Assemble the bundle from unsigned Intel programs
         run: |
@@ -485,7 +485,7 @@ jobs:
           scratch=$(mktemp -d)
           mkdir "$scratch/programs"
           echo 'fn main() {}' > "$scratch/stub.rs"
-          for program in chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt; do
+          for program in chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt; do
             rustc --target x86_64-apple-darwin -o "$scratch/programs/$program" "$scratch/stub.rs"
           done
           # Captured first: with pipefail, `grep -q` ending the pipe early fails it.

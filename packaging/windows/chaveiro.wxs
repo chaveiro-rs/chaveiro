@@ -90,6 +90,10 @@
       <Component Id="ChaveiroAgent" Guid="*">
         <File Id="chaveiro_agent.exe" Source="$(BinDir)\chaveiro-agent.exe" KeyPath="yes" />
       </Component>
+      <!-- What a browser starts for the extension; `chaveiro browser setup` tells it where. -->
+      <Component Id="ChaveiroBrowserHost" Guid="*">
+        <File Id="chaveiro_browser_host.exe" Source="$(BinDir)\chaveiro-browser-host.exe" KeyPath="yes" />
+      </Component>
       <Component Id="ChaveiroPrompt" Guid="*">
         <File Id="chaveiro_prompt.exe" Source="$(BinDir)\chaveiro-prompt.exe" KeyPath="yes" />
       </Component>

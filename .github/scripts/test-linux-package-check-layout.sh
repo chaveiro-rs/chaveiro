@@ -21,6 +21,8 @@ make_tree() {
     chmod 0755 "$root/usr/lib/chaveiro/$program"
     ln -s "../lib/chaveiro/$program" "$root/usr/bin/$program"
   done
+  printf '#!/bin/sh\n' > "$root/usr/lib/chaveiro/chaveiro-browser-host"
+  chmod 0755 "$root/usr/lib/chaveiro/chaveiro-browser-host"
   for program in chaveiro-prompt chaveiro-gui; do
     printf '#!/bin/sh\n' > "$root/usr/lib/chaveiro/$program"
     chmod 0711 "$root/usr/lib/chaveiro/$program"
@@ -71,7 +73,7 @@ mutate() { rm "$1/usr/lib/chaveiro/chaveiro-wsl"; }
 expect_failure missing-relay "(/usr/lib/chaveiro/chaveiro-wsl): expected a regular file"
 
 mutate() { touch "$1/usr/lib/chaveiro/chaveiro-extra"; chmod 0755 "$1/usr/lib/chaveiro/chaveiro-extra"; }
-expect_failure extra-program "(/usr/lib/chaveiro contents): expected chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt chaveiro-wsl | received: chaveiro chaveiro-agent chaveiro-extra"
+expect_failure extra-program "(/usr/lib/chaveiro contents): expected chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt chaveiro-wsl | received: chaveiro chaveiro-agent chaveiro-browser-host chaveiro-extra"
 
 mutate() { chmod 0775 "$1/usr/lib/chaveiro"; }
 expect_failure writable-directory "(/usr/lib/chaveiro mode): expected 0755 $owner | received: 0775 $owner"

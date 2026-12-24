@@ -2,7 +2,7 @@
 # Builds the .deb and the .rpm from release binaries that are already built:
 # `build-packages.sh <target> <programs-directory> <version> <output-directory>`.
 #
-# `programs-directory` holds the five programs for `target` (an x86_64 or aarch64
+# `programs-directory` holds the six programs for `target` (an x86_64 or aarch64
 # `unknown-linux-gnu` triple), such as the unpacked release archive. The packages come out as
 # `chaveiro-<version>-<target>.deb` and `.rpm`. The .deb is made by `cargo-deb` from the
 # metadata in `crates/chaveiro/Cargo.toml`, the .rpm by `rpmbuild` from `chaveiro.spec` in
@@ -23,7 +23,7 @@ programs_directory=$(realpath "$2")
 version=$3
 output=$4
 
-programs=(chaveiro chaveiro-agent chaveiro-gui chaveiro-prompt chaveiro-wsl)
+programs=(chaveiro chaveiro-agent chaveiro-browser-host chaveiro-gui chaveiro-prompt chaveiro-wsl)
 repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # The version inside the packages: a pre-release suffix is `~` there (see package-version.sh).
 # The file names keep the version as the release has it, like the archives.
@@ -58,7 +58,7 @@ trap 'rm -rf "$build"' EXIT
 export SOURCE_DATE_EPOCH
 
 # cargo-deb looks for the programs in the target directory of cargo, where a build leaves
-# them. The directory here holds only a copy of the five.
+# them. The directory here holds only a copy of the six.
 mkdir -p "$build/cargo/$target/release"
 for program in "${programs[@]}"; do
   cp "$programs_directory/$program" "$build/cargo/$target/release/$program"

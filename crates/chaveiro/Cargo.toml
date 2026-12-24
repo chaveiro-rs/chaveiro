@@ -56,7 +56,7 @@ rsa = { workspace = true, features = ["std", "encoding"] }
 [lints]
 workspace = true
 
-# The .deb holds all five programs, not only this crate's. It is built from the release
+# The .deb holds all six programs, not only this crate's. It is built from the release
 # binaries by packaging/linux/build-packages.sh, which release.yml runs, and the layout is
 # checked by .github/scripts/linux-package-check-layout.sh. The .rpm is built from
 # packaging/linux/chaveiro.spec, which installs the same files.
@@ -95,6 +95,8 @@ assets = [
     ["target/release/chaveiro", "usr/lib/chaveiro/", "755"],
     ["target/release/chaveiro-agent", "usr/lib/chaveiro/", "755"],
     ["target/release/chaveiro-wsl", "usr/lib/chaveiro/", "755"],
+    # A browser starts it by the path in its manifest, so it has no link in /usr/bin.
+    ["target/release/chaveiro-browser-host", "usr/lib/chaveiro/", "755"],
     ["target/release/chaveiro-prompt", "usr/lib/chaveiro/", "711"],
     ["target/release/chaveiro-gui", "usr/lib/chaveiro/", "711"],
     # `dest` is where the link goes and `link_name` what it holds, relative to its directory.

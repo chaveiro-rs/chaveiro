@@ -58,6 +58,8 @@ for program in chaveiro chaveiro-agent chaveiro-wsl; do
     install -m 0755 "%{program_directory}/$program" %{buildroot}/usr/lib/chaveiro/
     ln -s "../lib/chaveiro/$program" %{buildroot}/usr/bin/"$program"
 done
+# A browser starts it by the path in its manifest, so it has no link.
+install -m 0755 "%{program_directory}/chaveiro-browser-host" %{buildroot}/usr/lib/chaveiro/
 for program in chaveiro-prompt chaveiro-gui; do
     install -m 0711 "%{program_directory}/$program" %{buildroot}/usr/lib/chaveiro/
 done
@@ -71,6 +73,7 @@ install -m 0644 %{notice_directory}/LICENSE %{notice_directory}/CHANGELOG.md \
 %dir %attr(0755,root,root) /usr/lib/chaveiro
 %attr(0755,root,root) /usr/lib/chaveiro/chaveiro
 %attr(0755,root,root) /usr/lib/chaveiro/chaveiro-agent
+%attr(0755,root,root) /usr/lib/chaveiro/chaveiro-browser-host
 %attr(0755,root,root) /usr/lib/chaveiro/chaveiro-wsl
 %attr(0711,root,root) /usr/lib/chaveiro/chaveiro-prompt
 %attr(0711,root,root) /usr/lib/chaveiro/chaveiro-gui

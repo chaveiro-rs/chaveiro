@@ -31,7 +31,7 @@ in daily use, and neither has the Developer ID path. The Intel build is cross-co
 its programs are not run in CI. If anything misbehaves, build from source with `cargo
 build --release`.
 
-Each archive holds one directory with the five programs, in the Windows ones also the Linux
+Each archive holds one directory with the six programs, in the Windows ones also the Linux
 listener for WSL (`chaveiro-wsl-linux`), `LICENSE`, `README.md`,
 `CHANGELOG.md`, the changes of every release, and `THIRD-PARTY-LICENSES.txt`, the licences
 of the libraries built into them. The macOS
@@ -45,6 +45,7 @@ archives hold `Chaveiro.app` in place of the programs, with all but `chaveiro-ws
 | `chaveiro` | The command that talks to it. |
 | `chaveiro-prompt` | The approval dialog. The agent starts it. |
 | `chaveiro-gui` | The password manager [window](window.md). |
+| `chaveiro-browser-host` | What a browser starts to reach the agent. The extension that uses it is not released yet. |
 | `chaveiro-wsl` | The [WSL](wsl.md) relay on Windows, and its listener inside WSL. |
 
 ## Download and verify
@@ -124,7 +125,7 @@ with the debugger entitlement from reading the agent's memory; `codesign --displ
 signature. Sign them ad hoc with it before putting them in place:
 
 ```sh
-codesign --force --sign - --options runtime target/release/chaveiro target/release/chaveiro-agent target/release/chaveiro-gui target/release/chaveiro-prompt
+codesign --force --sign - --options runtime target/release/chaveiro target/release/chaveiro-agent target/release/chaveiro-browser-host target/release/chaveiro-gui target/release/chaveiro-prompt
 ```
 
 ## Install a Linux package
@@ -144,6 +145,7 @@ Then go on to [First run](#first-run). The two packages install the same files:
 | Path | Mode and owner | What it is |
 | --- | --- | --- |
 | `/usr/lib/chaveiro/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | `0755 root:root` | The command, the agent and the WSL relay. |
+| `/usr/lib/chaveiro/chaveiro-browser-host` | `0755 root:root` | What a browser starts for the extension. |
 | `/usr/lib/chaveiro/chaveiro-prompt`, `chaveiro-gui` | `0711 root:root` | The dialog and the window: you can run them and not read them. |
 | `/usr/bin/chaveiro`, `chaveiro-agent`, `chaveiro-wsl` | links | To the programs in `/usr/lib/chaveiro`. The agent and `chaveiro autostart` follow them there, so the dialog and the window are found beside the real file. |
 | `/usr/share/doc/chaveiro/` | `0644 root:root` | `LICENSE`, `CHANGELOG.md` and `THIRD-PARTY-LICENSES.txt`, and in the `.deb` a `copyright` file that cargo-deb adds. |
@@ -266,7 +268,7 @@ from.
 
 ### Windows installer (MSI)
 
-The `.msi` installs the five programs, the Linux listener for WSL, `LICENSE`, `README.md`, `CHANGELOG.md` and
+The `.msi` installs the six programs, the Linux listener for WSL, `LICENSE`, `README.md`, `CHANGELOG.md` and
 `THIRD-PARTY-LICENSES.txt` into `C:\Program Files\chaveiro` for every user of the machine,
 and adds that directory to the machine `PATH`. It asks for administrator rights. Double-click
 it, or from an elevated PowerShell:

@@ -27,7 +27,7 @@ $NextMsi = (Resolve-Path -LiteralPath $NextMsi).Path
 $msiVersion = $Version.Split('-')[0]
 $installDirectory = Join-Path $env:ProgramFiles 'chaveiro'
 $logDirectory = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
-$programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl')
+$programs = @('chaveiro', 'chaveiro-agent', 'chaveiro-browser-host', 'chaveiro-prompt', 'chaveiro-gui', 'chaveiro-wsl')
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $machinePathKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
 
