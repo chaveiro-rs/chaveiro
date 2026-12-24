@@ -316,11 +316,19 @@ msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
+msgid "The browser profiles paired with the vault, whose extension may\nfill logins"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "End the pairing of a browser profile, by the name you gave it"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
 msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, browser, log)"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -1594,6 +1602,33 @@ msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
+msgid "No browser is paired with the vault.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "BROWSER"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "PAIRED"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgctxt "column title"
+msgid "KEY"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The vault is locked, so this list is not checked yet.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
 msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
 msgstr ""
 
@@ -1869,11 +1904,6 @@ msgstr ""
 #: crates/chaveiro/src/render.rs
 msgctxt "column title"
 msgid "WHAT"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "KEY"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs

@@ -1855,6 +1855,11 @@ pub fn execute<S: Read + Write + Sync>(
                 allow_unencrypted: add.allow_unencrypted,
             }
         }
+        Command::BrowserList => Request::BrowserProfiles,
+        Command::BrowserRevoke { profile } => {
+            announce_a_locked_vault(client, notice, offers_terminal)?;
+            Request::BrowserRevoke { profile: profile.clone() }
+        }
         Command::SshTpmRemove { name, .. } => {
             notice(delete_device_key_notice());
             Request::SshTpmDelete { name: name.clone() }
@@ -2092,6 +2097,21 @@ pub fn execute<S: Read + Write + Sync>(
             printed(json, &serde_json::json!({ "key": key, "config_file": config_file }), |_| {
                 render::file_key_added(&config_file, &entry, &key)
             })
+        }
+        (Command::BrowserList, Response::BrowserProfiles { profiles, verified }) => printed(
+            json,
+            &serde_json::json!({ "profiles": profiles, "verified": verified }),
+            |_| {
+                render::browser_profiles(
+                    style,
+                    &profiles,
+                    verified,
+                    &chaveiro_platform::local_time::SystemUtcOffsets,
+                )
+            },
+        ),
+        (Command::BrowserRevoke { .. }, Response::BrowserRevoked(profile)) => {
+            printed(json, &profile, render::browser_revoked)
         }
         (Command::SshTpmRemove { .. }, Response::SshEntryRemoved { name, path }) => {
             printed(json, &serde_json::json!({ "name": name, "path": path }), |_| {
@@ -2598,6 +2618,44 @@ mod tests {
             sent.ends_with("{\"version\":1,\"request\":\"vault-trashed\"}\n"),
             "(vault list --trash): expected a vault-trashed request | received: {sent}"
         );
+    }
+
+    #[test]
+    fn browser_list_asks_for_the_profiles_and_revoke_names_one() {
+        let firefox = chaveiro_proto::BrowserProfile {
+            name: "Firefox".into(),
+            fingerprint: "SHA256:abc".into(),
+            paired_at: 1_790_000_000,
+        };
+        let listed =
+            || Response::BrowserProfiles { profiles: vec![firefox.clone()], verified: true };
+        let (result, sent, _) = converse(&Command::BrowserList, &[listed()]);
+        assert!(result.unwrap().contains("Firefox"), "(browser list): expected the profile");
+        assert_eq!(sent, "{\"version\":1,\"request\":\"browser-profiles\"}\n");
+        let (result, _, _) = converse(in_json(&Command::BrowserList), &[listed()]);
+        let printed: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert_eq!(
+            printed,
+            serde_json::json!({
+                "profiles": [
+                    {"name": "Firefox", "fingerprint": "SHA256:abc", "paired_at": 1_790_000_000}
+                ],
+                "verified": true
+            })
+        );
+
+        let locked = Response::Vault(sample_vault(VaultState::Locked));
+        let revoke = Command::BrowserRevoke { profile: "firefox".into() };
+        let (result, sent, notices) =
+            converse(&revoke, &[locked, Response::BrowserRevoked(firefox)]);
+        assert!(result.unwrap().starts_with("Revoked Firefox."));
+        assert!(
+            sent.ends_with(
+                "{\"version\":1,\"request\":\"browser-revoke\",\"profile\":\"firefox\"}\n"
+            ),
+            "(browser revoke) received: {sent}"
+        );
+        assert_eq!(notices, [unlock_notice()]);
     }
 
     fn folder_listing() -> Response {

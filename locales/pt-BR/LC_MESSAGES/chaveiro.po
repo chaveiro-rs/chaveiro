@@ -239,11 +239,17 @@ msgstr "Opções:"
 msgid "The vault a vault command, ssh new or ssh import acts on, by its\nname in the configuration; without it, the vault called default,\nor the only one. vault lock without it locks every vault"
 msgstr "O cofre em que age um comando vault, ssh new ou ssh import, pelo\nnome na configuração; sem ela, o cofre chamado default, ou o\núnico. vault lock sem ela bloqueia todos os cofres"
 
+msgid "The browser profiles paired with the vault, whose extension may\nfill logins"
+msgstr "Os perfis de navegador pareados com o cofre, cuja extensão pode\npreencher logins"
+
+msgid "End the pairing of a browser profile, by the name you gave it"
+msgstr "Encerrar o pareamento de um perfil de navegador, pelo nome dado a ele"
+
 msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
 msgstr "Auxiliar de credenciais do Git: get entrega ao Git o login que corresponde\nao endereço; store e erase não fazem nada"
 
-msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, log)"
-msgstr "Imprimir JSON para programas (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, log)"
+msgid "Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, browser, log)"
+msgstr "Imprimir JSON para programas (status, ssh keys, ssh new, ssh import,\nssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\nvault add, vault edit, vault rm, vault move, vault import,\nvault export, vault restore, vault folder, vault trash empty,\nvault history, vault keepass, browser, log)"
 
 msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
 msgstr "Ativa o desbloqueio rápido sem perguntar aqui (vault quick-unlock\nenable); o diálogo do agente ainda pergunta. Instala a atualização\nsem perguntar antes (update apply)"
@@ -1215,6 +1221,27 @@ msgstr "A entrada {name} foi removida da configuração. O arquivo de chave {pat
 msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
 msgstr "Removida a chave Secure Enclave {name}, {fingerprint}. A chave protegida estava na entrada, então não pode ser criada de novo, e um servidor que lista a chave pública deixa de aceitá-la.\n"
 
+msgid "No browser is paired with the vault.\n"
+msgstr "Nenhum navegador está pareado com o cofre.\n"
+
+msgctxt "column title"
+msgid "BROWSER"
+msgstr "NAVEGADOR"
+
+msgctxt "column title"
+msgid "PAIRED"
+msgstr "PAREADO"
+
+msgctxt "column title"
+msgid "KEY"
+msgstr "CHAVE"
+
+msgid "The vault is locked, so this list is not checked yet.\n"
+msgstr "O cofre está bloqueado, então esta lista ainda não foi verificada.\n"
+
+msgid "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n"
+msgstr "{name} revogado. A extensão dele não recebe nada do cofre até você pareá-lo de novo.\n"
+
 msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
 msgstr "Excluída a chave TPM {name}, {fingerprint}. Um servidor que lista a chave pública dela deixa de aceitá-la.\n"
 
@@ -1430,10 +1457,6 @@ msgstr "RESULTADO"
 msgctxt "column title"
 msgid "WHAT"
 msgstr "AÇÃO"
-
-msgctxt "column title"
-msgid "KEY"
-msgstr "CHAVE"
 
 msgctxt "column title"
 msgid "FOR"

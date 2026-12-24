@@ -19,10 +19,10 @@ use chaveiro_platform::autostart::AutostartState;
 use chaveiro_platform::local_time::UtcOffsets;
 use chaveiro_platform::paths::{Endpoint, System};
 use chaveiro_proto::{
-    AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, DaemonStatus,
-    KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged, MachineNote,
-    Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SignSessionStatus, SshEnclaveAccess, SshKey,
-    SshKeyCertificate, SshKeyCertificateState, SshKeyState, TransferCounts, TransferLoss,
+    AuditAction, AuditChainBreak, AuditChainProblem, AuditOutcome, AuditRecord, BrowserProfile,
+    DaemonStatus, KeepassCreated, KeepassKeyChanged, KeepassSettings, KeepassSettingsChanged,
+    MachineNote, Problem, ProblemKind, SHORT_ITEM_ID_LENGTH, SignSessionStatus, SshEnclaveAccess,
+    SshKey, SshKeyCertificate, SshKeyCertificateState, SshKeyState, TransferCounts, TransferLoss,
     VaultExportReport, VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryWritten,
     VaultImportReport, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
     VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
@@ -1129,13 +1129,7 @@ pub fn vault_history(style: Style, history: &VaultHistory, offsets: &dyn UtcOffs
             .and_then(parse_rfc3339_utc)
             .and_then(|instant| instant.duration_since(UNIX_EPOCH).ok())
             .map(|since_epoch| since_epoch.as_secs())
-            .map_or_else(
-                || "-".to_owned(),
-                |seconds| match offsets.utc_offset_at(seconds) {
-                    Some(offset) => local_time_words(seconds, offset),
-                    None => utc_time_words(seconds),
-                },
-            );
+            .map_or_else(|| "-".to_owned(), |seconds| seconds_words(seconds, offsets));
         let differs = if version.differs.is_empty() {
             tr!("nothing: it equals the item").to_owned()
         } else {
@@ -1148,6 +1142,15 @@ pub fn vault_history(style: Style, history: &VaultHistory, offsets: &dyn UtcOffs
         ]);
     }
     table(style, &rows)
+}
+
+/// `seconds` since the Unix epoch as a time of day here, or in UTC when the system does not
+/// say how far here is from it.
+fn seconds_words(seconds: u64, offsets: &dyn UtcOffsets) -> String {
+    match offsets.utc_offset_at(seconds) {
+        Some(offset) => local_time_words(seconds, offset),
+        None => utc_time_words(seconds),
+    }
 }
 
 /// `chaveiro vault history restore` and `remove`: what the write did to the versions.
@@ -1520,6 +1523,47 @@ pub fn enclave_key_deleted(name: &str, fingerprint: &str) -> String {
          so it cannot be made again, and a server that lists its public key no longer lets it in.\n",
         name = name,
         fingerprint = fingerprint
+    )
+}
+
+/// `chaveiro browser list`. `verified` is false while the vault is locked: its key, which
+/// authenticates the list, is not there to check it with.
+#[must_use]
+pub fn browser_profiles(
+    style: Style,
+    profiles: &[BrowserProfile],
+    verified: bool,
+    offsets: &dyn UtcOffsets,
+) -> String {
+    if profiles.is_empty() {
+        return tr!("No browser is paired with the vault.\n").to_owned();
+    }
+    let header = [
+        tr!("column title" => "BROWSER"),
+        tr!("column title" => "PAIRED"),
+        tr!("column title" => "KEY"),
+    ];
+    let mut rows = vec![header_row(&header)];
+    for profile in profiles {
+        rows.push(vec![
+            (profile.name.clone(), Some(Tone::Strong)),
+            (seconds_words(profile.paired_at, offsets), None),
+            (profile.fingerprint.clone(), None),
+        ]);
+    }
+    let mut text = table(style, &rows);
+    if !verified {
+        text.push_str(tr!("The vault is locked, so this list is not checked yet.\n"));
+    }
+    text
+}
+
+/// `chaveiro browser revoke`.
+#[must_use]
+pub fn browser_revoked(profile: &BrowserProfile) -> String {
+    tr!(
+        "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n",
+        name = profile.name
     )
 }
 
@@ -4066,6 +4110,26 @@ mod tests {
              deleted for good: that database has no recycle bin.\nThe server has it, but this \
              device does not show it yet: offline. `chaveiro vault sync` brings it.\n"
         );
+    }
+
+    #[test]
+    fn browser_profiles_are_listed_and_an_unchecked_list_says_so() {
+        let edge = BrowserProfile {
+            name: "Edge (Work)".into(),
+            fingerprint: "SHA256:abc".into(),
+            paired_at: 1_790_000_000,
+        };
+        let shown = |profiles: &[BrowserProfile], verified| {
+            browser_profiles(Style::PLAIN, profiles, verified, &UnknownOffsets)
+        };
+        let checked = shown(std::slice::from_ref(&edge), true);
+        for part in ["BROWSER", "Edge (Work)", "SHA256:abc", "2026-09-21"] {
+            assert!(checked.contains(part), "({part}): expected it | received:\n{checked}");
+        }
+        assert!(!checked.contains("not checked"), "(unlocked) received:\n{checked}");
+        assert!(shown(std::slice::from_ref(&edge), false).contains("not checked yet"));
+        assert_eq!(shown(&[], true), "No browser is paired with the vault.\n");
+        assert!(browser_revoked(&edge).starts_with("Revoked Edge (Work)."));
     }
 
     #[test]
