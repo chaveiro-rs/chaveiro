@@ -299,6 +299,12 @@ impl Record {
     fn wrote(&self, current: Option<&str>) -> bool {
         current.is_some_and(|current| self.written.iter().any(|written| written == current))
     }
+
+    /// Makes `value` the last one written.
+    fn will_write(&mut self, value: String) {
+        self.written.retain(|written| *written != value);
+        self.written.push(value);
+    }
 }
 
 /// Where registrations are read and written.
@@ -393,10 +399,16 @@ fn plan_apply(browsers: &Browsers, host: &Path, targets: &Targets<'_>) -> Result
     let mut plan = Plan { records: targets.records()?, ..Plan::default() };
     for (browser, place, written) in browsers.registrations(host, &targets.state_directory) {
         let current = targets.read(&place)?;
+        let earlier = plan.records.iter().position(|record| record.place == place);
         if current.as_deref() == Some(written.as_str()) {
+            // A run that failed may have left a record of a value it never wrote.
+            if let Some(record) = earlier.and_then(|index| plan.records.get_mut(index))
+                && record.wrote(current.as_deref())
+            {
+                record.will_write(written);
+            }
             continue;
         }
-        let earlier = plan.records.iter().position(|record| record.place == place);
         let earlier = earlier.map(|index| plan.records.remove(index));
         // What an earlier run replaced is what to put back, unless someone wrote something
         // else since.
@@ -411,7 +423,7 @@ fn plan_apply(browsers: &Browsers, host: &Path, targets: &Targets<'_>) -> Result
                 written: Vec::new(),
             },
         };
-        record.written.push(written.clone());
+        record.will_write(written.clone());
         plan.records.push(record);
         plan.changes.push(Change { browser, place, current, new: Some(written) });
     }

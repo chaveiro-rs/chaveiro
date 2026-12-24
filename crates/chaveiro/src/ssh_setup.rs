@@ -166,16 +166,18 @@ impl GitConfig for GitCli {
     }
 
     fn replace(&self, key: &str, values: &[String]) -> Result<(), String> {
-        self.run(&["--unset-all", key])?;
-        for value in values {
-            let (status, _) = self.run(&["--add", key, value])?;
-            if status != Some(0) {
-                return Err(format!(
-                    "(git config --add {key}): expected success | received: status {status:?}"
-                ));
-            }
-        }
-        Ok(())
+        let Some((first, rest)) = values.split_first() else {
+            return self.run(&["--unset-all", key]).map(|_| ());
+        };
+        let write = |option: &str, value: &str| match self.run(&[option, key, value])? {
+            (Some(0), _) => Ok(()),
+            (status, _) => Err(format!(
+                "(git config {option} {key}): expected success | received: status {status:?}"
+            )),
+        };
+        // In one step, so that a failure never leaves the key unset.
+        write("--replace-all", first)?;
+        rest.iter().try_for_each(|value| write("--add", value))
     }
 }
 
@@ -211,6 +213,32 @@ struct Record {
     #[serde(default)]
     previous_expands: bool,
     written: String,
+    /// What earlier runs wrote, while a run is in progress: until `written` is in place, one
+    /// of these may still be there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<String>,
+}
+
+impl Record {
+    /// Whether `current` came from this command.
+    fn wrote(&self, current: &[String]) -> bool {
+        let [current] = current else { return false };
+        *current == self.written || self.earlier.contains(current)
+    }
+
+    /// Makes `value` what is written, and keeps what may be there until it is.
+    fn will_write(&mut self, value: String) {
+        self.earlier.retain(|earlier| *earlier != value);
+        let before = std::mem::replace(&mut self.written, value);
+        if before != self.written && !self.earlier.contains(&before) {
+            self.earlier.push(before);
+        }
+    }
+}
+
+/// `records` once every setting holds what was written last.
+fn finished(records: &[Record]) -> Vec<Record> {
+    records.iter().map(|record| Record { earlier: Vec::new(), ..record.clone() }).collect()
 }
 
 /// Where the settings are.
@@ -496,26 +524,36 @@ pub fn plan_apply(wanted: &Wanted, targets: &Targets<'_>) -> Result<Plan, String
     let mut plan = Plan { records: targets.records()?, overridden, ..Plan::default() };
     for (setting, value) in settings(wanted, targets) {
         let (current, expands) = targets.read(&setting)?;
+        let earlier = plan.records.iter().position(|record| record.setting == setting);
         if current == [value.as_str()] {
+            // A run that failed may have left a record of a value it never wrote.
+            if let Some(record) = earlier.and_then(|index| plan.records.get_mut(index))
+                && record.wrote(&current)
+            {
+                record.will_write(value);
+            }
             continue;
         }
-        let earlier = plan.records.iter().position(|record| record.setting == setting);
         let earlier = earlier.map(|index| plan.records.remove(index));
         // What a previous run replaced is what to put back, unless the user wrote
         // something else since. The block is ours: undoing removes it.
-        let (previous, previous_expands) = match earlier {
-            _ if setting == Setting::SshConfig => (Vec::new(), false),
-            Some(record) if current == [record.written.as_str()] => {
-                (record.previous, record.previous_expands)
+        let record = match earlier {
+            Some(mut record) if record.wrote(&current) => {
+                record.will_write(value.clone());
+                record
             }
-            _ => (current.clone(), expands),
+            _ => {
+                let ours = setting == Setting::SshConfig;
+                Record {
+                    setting: setting.clone(),
+                    previous: if ours { Vec::new() } else { current.clone() },
+                    previous_expands: expands && !ours,
+                    written: value.clone(),
+                    earlier: Vec::new(),
+                }
+            }
         };
-        plan.records.push(Record {
-            setting: setting.clone(),
-            previous,
-            previous_expands,
-            written: value.clone(),
-        });
+        plan.records.push(record);
         plan.changes.push(Change { setting, current, new: vec![value], new_expands: false });
     }
     Ok(plan)
@@ -533,7 +571,7 @@ pub fn plan_undo(targets: &Targets<'_>) -> Result<Plan, String> {
         if current == record.previous {
             continue;
         }
-        if current != [record.written.as_str()] {
+        if !record.wrote(&current) {
             plan.left.push(record.setting);
             continue;
         }
@@ -561,7 +599,8 @@ fn write_changes(plan: &Plan, targets: &Targets<'_>) -> Result<(), String> {
 /// The message for the first setting that cannot be written.
 pub fn apply(plan: &Plan, targets: &Targets<'_>) -> Result<(), String> {
     targets.keep(&plan.records)?;
-    write_changes(plan, targets)
+    write_changes(plan, targets)?;
+    targets.keep(&finished(&plan.records))
 }
 
 /// Carries out a plan of [`plan_undo`] and forgets the records.

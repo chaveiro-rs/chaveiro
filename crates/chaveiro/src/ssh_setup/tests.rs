@@ -93,6 +93,27 @@ fn wanted(signing_key: Option<&str>) -> Wanted {
     }
 }
 
+/// Git's settings while another program holds the lock of its file: they can only be read.
+struct LockedGit<'a>(&'a GitCli);
+
+impl GitConfig for LockedGit<'_> {
+    fn values(&self, key: &str) -> Result<Vec<String>, String> {
+        self.0.values(key)
+    }
+
+    fn replace(&self, key: &str, _: &[String]) -> Result<(), String> {
+        Err(format!("(git config {key}): could not lock config file"))
+    }
+}
+
+/// Plans `wanted` and fails to write its git settings.
+fn fails_half_way(wanted: &Wanted, home: &Home, environment: &dyn UserEnvironment) {
+    let git = LockedGit(&home.git);
+    let targets = Targets { git: Some(&git), ..home.targets(Some(environment)) };
+    let error = apply(&plan_apply(wanted, &targets).unwrap(), &targets).unwrap_err();
+    assert!(error.contains("could not lock"), "(--apply): expected the lock | received: {error}");
+}
+
 fn applied(wanted: &Wanted, targets: &Targets<'_>) -> Plan {
     let plan = plan_apply(wanted, targets).unwrap();
     apply(&plan, targets).unwrap();
@@ -175,6 +196,75 @@ fn undo_leaves_what_the_user_changed_since() {
         "(undo): expected both named | received:\n{said}"
     );
     assert!(!fs::read_to_string(home.ssh_config()).unwrap().contains("chaveiro"));
+}
+
+#[test]
+fn undo_after_a_second_run_that_failed_puts_the_old_values_back() {
+    let home = Home::new("ssh-setup-half-way");
+    let environment = FakeUserEnvironment::holding("before");
+    home.set_git("user.signingkey", "ABCD");
+    let targets = home.targets(Some(&environment));
+    let (first, second) = (wanted(Some("ssh-ed25519 AAAA a")), wanted(Some("ssh-ed25519 AAAA b")));
+    let second = Wanted { auth_sock: "moved".into(), ..second };
+    applied(&first, &targets);
+
+    fails_half_way(&second, &home, &environment);
+    // Failing again, or going back to what is there, forgets nothing either.
+    fails_half_way(&second, &home, &environment);
+    applied(&first, &targets);
+    let plan = undone(&targets);
+
+    assert_eq!(plan.left, [], "(undo): expected no setting left as it is");
+    assert_eq!(home.git_values("user.signingkey"), ["ABCD"]);
+    assert_eq!(environment.auth_sock().map(|value| value.text), Some("before".into()));
+}
+
+#[test]
+fn undo_after_a_failed_run_takes_the_earlier_block_away() {
+    let home = Home::new("ssh-setup-half-way-block");
+    let targets = home.targets(None);
+    let first = wanted(None);
+    applied(&first, &targets);
+    // The records of a second run that ended before it wrote anything.
+    let second = Wanted { identity_agent: "/run/moved.sock".into(), ..first };
+    targets.keep(&plan_apply(&second, &targets).unwrap().records).unwrap();
+
+    let plan = undone(&targets);
+
+    assert_eq!(plan.left, [], "(undo): expected no setting left as it is");
+    let config = fs::read_to_string(home.ssh_config()).unwrap();
+    assert_eq!(config, "", "(~/.ssh/config): expected no block");
+}
+
+#[test]
+fn a_value_of_an_earlier_run_is_the_users_once_the_next_one_is_done() {
+    let home = Home::new("ssh-setup-done");
+    let targets = home.targets(None);
+    applied(&wanted(Some("ssh-ed25519 AAAA a")), &targets);
+    applied(&wanted(Some("ssh-ed25519 AAAA b")), &targets);
+    home.set_git("user.signingkey", "key::ssh-ed25519 AAAA a");
+
+    let plan = undone(&targets);
+
+    assert_eq!(plan.left, [Setting::Git("user.signingkey".into())]);
+    assert_eq!(home.git_values("user.signingkey"), ["key::ssh-ed25519 AAAA a"]);
+}
+
+#[test]
+fn records_of_the_first_release_are_read() {
+    let text = r#"[{"setting":{"git":"gpg.format"},"previous":["x509"],"written":"ssh"}]"#;
+    let records: Vec<Record> = serde_json::from_str(text).unwrap();
+    assert!(records[0].wrote(&["ssh".into()]) && records[0].earlier.is_empty());
+    assert_eq!(serde_json::to_value(finished(&records)).unwrap()[0].get("earlier"), None);
+}
+
+#[test]
+fn git_values_are_replaced_and_removed_together() {
+    let home = Home::new("ssh-setup-git-values");
+    for values in [vec!["one".to_owned(), "two".into()], vec!["three".into()], Vec::new()] {
+        home.git.replace("chaveiro.test", &values).unwrap();
+        assert_eq!(home.git_values("chaveiro.test"), values);
+    }
 }
 
 #[test]

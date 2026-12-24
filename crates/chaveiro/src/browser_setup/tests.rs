@@ -388,6 +388,28 @@ fn a_failed_move_to_other_programs_keeps_what_undo_restores() {
 }
 
 #[test]
+fn going_back_after_a_failed_move_keeps_what_undo_restores() {
+    let scratch = ScratchDirectory::created("browser-setup-back");
+    let home = scratch.path();
+    let (browsers, targets) = (two_browsers(home), targets(home, None));
+    let host = Path::new("/opt/host");
+    run_apply(&browsers, host, &targets, &mut yes).unwrap();
+    // As a run to other programs leaves it that failed before it wrote anything.
+    let mut records = targets.records().unwrap();
+    for record in &mut records {
+        record.written.push("the value to come".into());
+    }
+    targets.keep(&records).unwrap();
+    // Something to write, so that the run ends with new records.
+    fs::remove_file(home.join("firefox").join("host.json")).unwrap();
+
+    run_apply(&browsers, host, &targets, &mut yes).unwrap();
+    assert_eq!(plan_undo(&targets).unwrap().left, [], "expected our own values recognized");
+    run_undo(&targets, &mut yes).unwrap();
+    assert!(!home.join("chrome").join("host.json").exists(), "(Chrome): expected it removed");
+}
+
+#[test]
 fn without_a_browser_or_a_host_it_says_what_it_looked_for() {
     let scratch = ScratchDirectory::created("browser-setup-none");
     let home = scratch.path();
