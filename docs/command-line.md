@@ -249,6 +249,11 @@ chaveiro vault keepass settings [--name <text>] [--cipher <name>] [--kdf <name>]
 chaveiro browser list        The browser profiles paired with the vault
 chaveiro browser revoke <name>
                              End the pairing of one
+chaveiro browser setup       Which of your browsers can start chaveiro for the extension
+chaveiro browser setup --apply [--yes]
+                             Register chaveiro with them, after showing it and asking
+chaveiro browser setup --undo [--yes]
+                             Take that back
 chaveiro gui                 Open the agent's password manager window, or bring it forward
 chaveiro log                 The latest entries of the audit log, and a check of its hash chain
 chaveiro reload              Read the configuration and the keys again
@@ -2088,6 +2093,30 @@ Revoked Firefox (Personal). Its extension gets nothing from the vault until you 
 `revoke` takes the name in any case and ends at once what that browser was allowed to fill.
 It asks for the master password when the vault is locked, whose key authenticates the list.
 `list` asks nothing; while the vault is locked it says the list is not checked yet.
+
+### Setting up the browsers
+
+The extension reaches the agent through `chaveiro-browser-host`, which a browser starts only
+when it is registered. `chaveiro browser setup` lists the browsers it found and changes
+nothing. With `--apply` it shows what it would write, asks once at the terminal (`--yes`
+answers) and registers the host for your user only:
+
+| | Chrome, Edge, Chromium | Firefox |
+| --- | --- | --- |
+| Windows | a key under `HKCU\Software\<browser>\NativeMessagingHosts` | the same under `HKCU\Software\Mozilla` |
+| macOS | `NativeMessagingHosts` in the browser's data directory | `~/Library/Application Support/Mozilla/NativeMessagingHosts` |
+| Linux | `NativeMessagingHosts` in the browser's data directory | `~/.mozilla/native-messaging-hosts` |
+
+The key or file is called `io.github.chaveiro_rs.chaveiro`; those of other programs are not
+touched. On Windows the keys name manifests in `browser-host` in the
+[state directory](configuration.md#locations).
+
+- A browser is found by its data directory, which it makes when it is first opened.
+- A Flatpak or Snap browser is named and left out: its sandbox does not let it start the host.
+- Run `--apply` again after moving the programs to another directory.
+- `--undo` removes what was written, or puts back what was there before. What changed since
+  is left as it is and named. The earlier values are in `browser-setup.json` in the state
+  directory.
 
 ### Secrets from standard input
 

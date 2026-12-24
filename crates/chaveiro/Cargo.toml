@@ -51,6 +51,8 @@ chaveiro-ssh-parse = { workspace = true }
 # The named fake feed and the throwaway signing keys of the update tests.
 chaveiro-update = { workspace = true, features = ["test-support"] }
 chaveiro-vault = { workspace = true }
+# The id Chromium makes of the extension's public key.
+sha2 = { workspace = true }
 rsa = { workspace = true, features = ["std", "encoding"] }
 
 [lints]

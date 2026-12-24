@@ -446,6 +446,7 @@ Windows keeps a running program locked: use the MSI, or unpack the new archive y
 While the agent runs:
 
 ```sh
+chaveiro browser setup --undo   # if you set up a browser
 chaveiro vault logout       # if you logged in: removes the session, API key (from the keyring or the files) and offline copy
 chaveiro autostart disable
 chaveiro stop

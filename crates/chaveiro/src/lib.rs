@@ -9,6 +9,7 @@
 //! - [`force_stop`]: `stop --force`, which ends an agent that does not answer.
 //! - [`hardening`]: keeping the memory of a command that handles a secret out of dumps and
 //!   swap.
+//! - [`browser_setup`]: `browser setup`, telling the browsers where the extension's host is.
 //! - [`language`]: the language of the command, from the configuration or the system.
 //! - [`offers`]: what the vault's source can do, from its status.
 //! - [`password_input`]: reading the password of a login to write, never from the command
@@ -38,6 +39,7 @@ pub mod explanation;
 pub mod api_key_input;
 mod attachment;
 pub mod autostart;
+pub mod browser_setup;
 pub mod cli;
 pub mod copy;
 #[path = "../../../shared/window-and-cli/duration.rs"]

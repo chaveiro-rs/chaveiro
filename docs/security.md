@@ -2011,6 +2011,10 @@ What it does not protect against:
 - A regular expression is tried on the whole address. One that does not name the start of the
   address, such as `example\.com`, also matches a page that only mentions it. The first 16 of
   an item are tried, on addresses of up to 2 KiB.
+- `chaveiro browser setup --apply` registers the host for your user, and its manifests let in
+  the chaveiro extension alone. They bind the browsers, not other programs. A program running
+  as you can register a host of its own under the same name. It then stands between the
+  extension and the agent, and reads each password you let that browser fill.
 
 ## Editing a policy
 
