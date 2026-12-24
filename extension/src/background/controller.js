@@ -13,7 +13,8 @@ import { Failure, codeOf } from "./failure.js";
  * @property {() => HostSession} connect Opens a port to the host.
  * @property {(tabId: number) => Promise<import("./types").PageForm>} attach
  * @property {() => string} browserName What to propose as the name of this profile.
- * @property {() => Promise<void>} openPopup Fails where the browser wants a click for it.
+ * @property {(tabId: number) => Promise<void>} openPopup Fails when the tab is not in front any
+ *   more, and where the browser wants a click for it.
  * @property {(tabId: number, mark: "ready" | "failed" | undefined) => void} mark Marks the
  *   toolbar button for a popup that is closed; `undefined` takes the mark off.
  * @property {NoticeStore} notices
@@ -29,8 +30,16 @@ import { Failure, codeOf } from "./failure.js";
 
 /** Failures that are shown as a view of their own, whatever was going on. */
 const UNPAIRED = new Set(["browser-not-paired", "browser-pairings-changed"]);
-/** Failures of the name the user typed: the same view asks again. */
-const NAME_FAILURES = new Set(["bad-browser-name", "browser-name-taken"]);
+
+/**
+ * One request that may wait for the user.
+ *
+ * @typedef {object} Work
+ * @property {import("./types").Waiting} kind
+ * @property {Tab} tab The tab it is for, whatever tab the popup is on by then.
+ * @property {(why: Failure) => void} stop
+ * @property {Promise<never>} stopped Fails once the request is to go no further.
+ */
 
 /** @param {string} address */
 function originOf(address) {
@@ -47,14 +56,14 @@ function originOf(address) {
 export class Controller {
   /** @type {((view: View) => void) | undefined} */
   #popup;
-  /** @type {Tab | undefined} */
+  /** The tab the popup is on. @type {Tab | undefined} */
   #tab;
   /** The address the listed logins belong to. */
   #page = "";
   /** @type {HostSession | undefined} */
   #open;
-  /** @type {import("./types").Waiting | undefined} */
-  #busy;
+  /** @type {Work | undefined} */
+  #work;
   /** Counts what the popup was asked to show, so that a late list does not cover it. */
   #turn = 0;
 
@@ -82,13 +91,13 @@ export class Controller {
       case "open":
         return this.#opened(command.tab);
       case "pick":
-        return this.#work("fill", (tab) => this.#fill(tab, command.item));
+        return this.#carryOut("fill", (work) => this.#fill(work, command.item));
       case "pair":
-        return this.#work("pair", () => this.#session().pair(command.profile));
+        return this.#carryOut("pair", () => this.#session().pair(command.profile));
       case "unlock":
-        return this.#work("unlock", () => this.#session().unlock());
+        return this.#carryOut("unlock", () => this.#session().unlock());
       case "cancel":
-        this.#open?.close();
+        this.#work?.stop(new Failure("cancelled"));
     }
   }
 
@@ -104,15 +113,15 @@ export class Controller {
   }
 
   #closeUnused() {
-    if (this.#popup || this.#busy) return;
+    if (this.#popup || this.#work) return;
     this.#open?.close();
     this.#open = undefined;
   }
 
   /** @param {Tab} tab */
   async #opened(tab) {
-    if (this.#busy) return this.#show({ show: "waiting", for: this.#busy });
     this.#tab = tab;
+    if (this.#work) return this.#show({ show: "waiting", for: this.#work.kind });
     this.surroundings.mark(tab.id, undefined);
     await this.#list(await this.surroundings.notices.take(tab.id));
   }
@@ -124,6 +133,7 @@ export class Controller {
    */
   async #list(notice) {
     const page = this.#tab?.url ?? "";
+    if (page === "") return this.#show({ show: "problem", code: "no-access" });
     if (!/^https?:/i.test(page)) return this.#show({ show: "problem", code: "not-a-web-page" });
     this.#show({ show: "loading" });
     const turn = this.#turn;
@@ -155,43 +165,46 @@ export class Controller {
 
   /**
    * Carries out one request that may wait for the user, then says how it went: in the popup
-   * if there is one, and on the toolbar button if not.
+   * if it is open on the same tab, and on the tab's toolbar button if not.
    *
    * @param {import("./types").Waiting} kind
-   * @param {(tab: Tab) => Promise<import("./types").FormFields | void>} run
+   * @param {(work: Work) => Promise<import("./types").FormFields | void>} run
    */
-  async #work(kind, run) {
+  async #carryOut(kind, run) {
     const tab = this.#tab;
-    if (this.#busy || !tab) return;
-    this.#busy = kind;
+    if (this.#work || !tab) return;
+    /** @type {PromiseWithResolvers<never>} */
+    const { promise: stopped, reject: stop } = Promise.withResolvers();
+    // Its failure is for whoever waits on it. There may be nobody yet.
+    stopped.catch(() => {});
+    /** @type {Work} */
+    const work = { kind, tab, stop, stopped };
+    this.#work = work;
     this.#show({ show: "waiting", for: kind });
     /** @type {string | undefined} */
     let failure;
     /** @type {import("./types").FormFields | void} */
     let filled = undefined;
     try {
-      filled = await run(tab);
+      filled = await Promise.race([run(work), stopped]);
     } catch (error) {
       failure = codeOf(error);
+      // Whatever it still does goes no further, and the agent takes its dialog away.
+      work.stop(new Failure(failure));
+      if (failure === "cancelled" || failure === "page-closed") this.#open?.close(failure);
     }
-    this.#busy = undefined;
+    this.#work = undefined;
     // The user said no, or closed it: nothing to tell them.
-    if (failure === "cancelled" || failure === "not-approved") failure = undefined;
-    else if (failure === undefined && this.#popup === undefined && !filled) return this.#reopen(tab);
+    const isNews = failure !== undefined && failure !== "cancelled" && failure !== "not-approved";
+    if (failure && isNews) await this.surroundings.notices.keep(tab.id, failure);
 
-    if (!this.#popup) {
-      if (failure) {
-        await this.surroundings.notices.keep(tab.id, failure);
-        this.surroundings.mark(tab.id, "failed");
-      }
-      return this.#closeUnused();
-    }
-    if (filled) return this.#show({ show: "filled", fields: filled });
-    if (kind === "pair" && failure && NAME_FAILURES.has(failure)) {
-      const profile = this.surroundings.browserName();
-      return this.#show({ show: "unpaired", profile, notice: failure });
-    }
-    await this.#list(failure);
+    const popupIsHere = this.#popup !== undefined && this.#tab?.id === tab.id;
+    if (isNews && !popupIsHere) this.surroundings.mark(tab.id, "failed");
+    if (popupIsHere && filled) this.#show({ show: "filled", fields: filled });
+    // The tab may show another page by now, or the popup be on another tab: it asks again.
+    else if (this.#popup) this.#show({ show: "again" });
+    else if (kind !== "fill" && failure === undefined) await this.#reopen(tab);
+    this.#closeUnused();
   }
 
   /**
@@ -201,29 +214,26 @@ export class Controller {
    */
   async #reopen(tab) {
     try {
-      await this.surroundings.openPopup();
+      await this.surroundings.openPopup(tab.id);
     } catch {
       this.surroundings.mark(tab.id, "ready");
-      this.#closeUnused();
     }
   }
 
   /**
-   * @param {Tab} tab
+   * @param {Work} work
    * @param {string} item
    */
-  async #fill(tab, item) {
+  async #fill({ tab, stop, stopped }, item) {
     const form = await this.surroundings.attach(tab.id);
     try {
+      // Throws when the request was stopped meanwhile.
+      await Promise.race([stopped, Promise.resolve()]);
       if (originOf(form.url) !== originOf(this.#page)) throw new Failure("page-changed");
-      if (!form.fields.password) return await this.#fillUserName(form, item);
-      const session = this.#session();
-      const closed = form.gone.then(() => {
-        // Takes the agent's dialog away: its answer could fill nothing any more.
-        session.close("page-closed");
-        throw new Failure("page-closed");
-      });
-      const { username, password } = await Promise.race([session.fill(form.url, item), closed]);
+      if (!form.fields.password) return await this.#fillUserName(form, item, stopped);
+      void form.gone.then(() => stop(new Failure("page-closed")));
+      const answer = this.#session().fill(form.url, item);
+      const { username, password } = await Promise.race([stopped, answer]);
       const filled = await form.fill({ username, password });
       if (!filled.password) throw new Failure("no-form");
       return filled;
@@ -238,10 +248,11 @@ export class Controller {
    *
    * @param {import("./types").PageForm} form
    * @param {string} item
+   * @param {Promise<never>} stopped
    */
-  async #fillUserName(form, item) {
+  async #fillUserName(form, item, stopped) {
     if (!form.fields.username) throw new Failure("no-form");
-    const logins = await this.#session().logins(form.url);
+    const logins = await Promise.race([stopped, this.#session().logins(form.url)]);
     const username = logins.find((login) => login.id === item)?.username;
     if (!username) throw new Failure("no-user-name");
     const filled = await form.fill({ username });

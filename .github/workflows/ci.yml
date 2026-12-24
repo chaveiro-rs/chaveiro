@@ -71,8 +71,9 @@ jobs:
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked -p chaveiro -p chaveiro-agent -p chaveiro-browser-host
-      # The browsers of the version in bun.lock, with the libraries they need.
-      - run: bunx playwright-core install --with-deps --no-shell chromium firefox
+      # Chromium of the version in bun.lock, with the libraries it needs. Firefox is the one of
+      # the runner's image: Playwright's differs where it matters here (tests/browser/firefox.ts).
+      - run: bunx playwright-core install --with-deps --no-shell chromium
         working-directory: extension
       - run: bun run test:browser
         working-directory: extension

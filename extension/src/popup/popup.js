@@ -43,10 +43,27 @@ function element(name, properties = {}, ...children) {
 
 const main = /** @type {HTMLElement} */ (document.getElementById("main"));
 const noticeLine = /** @type {HTMLElement} */ (document.getElementById("notice"));
-const port = chrome.runtime.connect({ name: "popup" });
+/** @type {chrome.runtime.Port | undefined} */
+let port;
+
+function connect() {
+  const made = chrome.runtime.connect({ name: "popup" });
+  made.onMessage.addListener(render);
+  // The browser ends an idle background, as after a problem was shown for a while.
+  made.onDisconnect.addListener(() => (port = undefined));
+  return made;
+}
 
 /** @param {Command} command */
-const send = (command) => port.postMessage(command);
+function send(command) {
+  if (port || command.command === "open") {
+    port ??= connect();
+    port.postMessage(command);
+  } else {
+    // A new background knows nothing of what is shown here.
+    void openTab();
+  }
+}
 
 async function openTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -155,7 +172,7 @@ function problemView(code) {
   const command = COMMANDS.get(code);
   const said = element("p", { textContent: problemText(code) });
   if (command) said.append(element("code", { textContent: command }));
-  if (code === "not-a-web-page") return [said];
+  if (code === "not-a-web-page" || code === "no-access") return [said];
   return [said, button(text("tryAgain"), () => void openTab(), "primary")];
 }
 
@@ -185,11 +202,14 @@ function contentOf(view) {
       return [element("p", { textContent: text("filledUserName") })];
     case "problem":
       return problemView(view.code);
+    case "again":
+      return [];
   }
 }
 
 /** @param {View} view */
 function render(view) {
+  if (view.show === "again") return void openTab();
   // The form shows it. After a user name alone there is something to say.
   if (view.show === "filled" && view.fields.password) return window.close();
   const notice = "notice" in view ? view.notice : undefined;
@@ -202,5 +222,4 @@ function render(view) {
 }
 
 document.documentElement.lang = text("language");
-port.onMessage.addListener(render);
 void openTab();

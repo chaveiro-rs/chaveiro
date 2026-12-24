@@ -20,6 +20,11 @@ const KNOWN_REASONS = new Set([
   "browser-name-taken",
   "too-many-browsers",
   "browser-pairings-changed",
+  // Why nobody approved, other than a no.
+  "no-prompter",
+  "recently-denied",
+  "timeout",
+  "too-many-attempts",
 ]);
 
 /**

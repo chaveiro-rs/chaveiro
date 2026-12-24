@@ -73,7 +73,12 @@ const controller = new Controller({
   connect,
   attach: (tabId) => forms.attach(tabId),
   browserName,
-  openPopup: () => chrome.action.openPopup(),
+  async openPopup(tabId) {
+    const { active, windowId } = await chrome.tabs.get(tabId);
+    // Chromium lets a popup it opens itself see only a tab the user opened one on.
+    if (!active) throw new Error("(tab): expected it in front | received: another");
+    await chrome.action.openPopup({ windowId });
+  },
   mark,
   notices,
 });

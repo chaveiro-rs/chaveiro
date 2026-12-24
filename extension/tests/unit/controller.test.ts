@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 
 import { Controller } from "../../src/background/controller.js";
 import { Failure } from "../../src/background/failure.js";
-import type { FormFields, Login, View } from "../../src/background/types";
+import type { Command, FormFields, Login, View } from "../../src/background/types";
 
 const TAB = { id: 7, url: "https://example.com/login" };
 const LOGIN: Login = { id: "a", name: "A", username: "ana" };
@@ -77,7 +77,14 @@ class FakeForm {
   }
 }
 
-function setUp({ form = new FakeForm(), popupReopens = true } = {}) {
+interface SetUp {
+  form?: FakeForm;
+  /** Settles when the page is reached. */
+  attached?: Promise<void>;
+  popupReopens?: boolean;
+}
+
+function setUp({ form = new FakeForm(), attached, popupReopens = true }: SetUp = {}) {
   const host = new FakeHost();
   const views: View[] = [];
   const marks: (string | undefined)[] = [];
@@ -88,7 +95,10 @@ function setUp({ form = new FakeForm(), popupReopens = true } = {}) {
       host.isOver = false;
       return host as any;
     },
-    attach: async () => form,
+    attach: async () => {
+      await attached;
+      return form;
+    },
     browserName: () => "Firefox",
     openPopup: async () => {
       if (!popupReopens) throw new Error("needs a click");
@@ -104,9 +114,20 @@ function setUp({ form = new FakeForm(), popupReopens = true } = {}) {
       },
     },
   });
-  const openPopup = () => controller.popupOpened((view) => views.push(view));
-  const open = () => controller.handle({ command: "open", tab: TAB });
-  return { controller, form, host, kept, marks, open, openPopup, reopened: () => reopened, views };
+  let asking = Promise.resolve();
+  /** Opens the popup on `tab`. Like the real one, it asks again when it is told to. */
+  const openPopup = (tab = TAB) =>
+    controller.popupOpened((view) => {
+      if (view.show === "again") asking = controller.handle({ command: "open", tab });
+      else views.push(view);
+    });
+  const open = (tab = TAB) => controller.handle({ command: "open", tab });
+  /** Has the popup ask for something, and waits for all that follows. */
+  const does = async (command: Command) => {
+    await controller.handle(command);
+    await asking;
+  };
+  return { controller, does, form, host, kept, marks, open, openPopup, reopened: () => reopened, views };
 }
 
 test("lists the logins and fills the one that is picked", async () => {
@@ -128,7 +149,9 @@ test("lists the logins and fills the one that is picked", async () => {
 test("asks no host about a page that is not of the web", async () => {
   const { controller, host, openPopup, views } = setUp();
   openPopup();
-  for (const url of ["", "about:config", "file:///etc/passwd", "chrome://settings"]) {
+  await controller.handle({ command: "open", tab: { id: 1, url: "" } });
+  expect(views.at(-1)).toEqual({ show: "problem", code: "no-access" });
+  for (const url of ["about:config", "file:///etc/passwd", "chrome://settings"]) {
     await controller.handle({ command: "open", tab: { id: 1, url } });
     expect(views.at(-1)).toEqual({ show: "problem", code: "not-a-web-page" });
   }
@@ -148,10 +171,10 @@ test("a page that asks for the user name alone gets no password from the agent",
 
 test("asks for nothing when the tab shows another site by then", async () => {
   const form = new FakeForm(undefined, "https://example.net/login");
-  const { controller, host, open, openPopup, views } = setUp({ form });
+  const { does, host, open, openPopup, views } = setUp({ form });
   openPopup();
   await open();
-  await controller.handle({ command: "pick", item: "a" });
+  await does({ command: "pick", item: "a" });
   expect(views.at(-1)).toMatchObject({ show: "logins", notice: "page-changed" });
   expect(host.asked).not.toContain("fill");
   expect(form.typed).toEqual([]);
@@ -193,11 +216,11 @@ test("fills after the popup closed, and then ends the port", async () => {
 });
 
 test("a popup opened during a request shows it, and can cancel it", async () => {
-  const { controller, form, host, open, openPopup, views } = setUp();
+  const { controller, does, form, host, open, openPopup, views } = setUp();
   openPopup();
   await open();
   host.held = new Promise(() => {});
-  const picked = controller.handle({ command: "pick", item: "a" });
+  const picked = does({ command: "pick", item: "a" });
   openPopup();
   await open();
   expect(views.at(-1)).toEqual({ show: "waiting", for: "fill" });
@@ -211,7 +234,7 @@ test("a popup opened during a request shows it, and can cancel it", async () => 
 });
 
 test("unlocks and pairs step by step, bringing a closed popup back", async () => {
-  const { controller, host, open, openPopup, reopened, views } = setUp();
+  const { controller, does, host, open, openPopup, reopened, views } = setUp();
   host.failWith = { logins: "vault-locked" };
   const closePopup = openPopup();
   await open();
@@ -225,10 +248,10 @@ test("unlocks and pairs step by step, bringing a closed popup back", async () =>
   openPopup();
   await open();
   expect(views.at(-1)).toMatchObject({ show: "unpaired", profile: "Firefox" });
-  await controller.handle({ command: "pair", profile: "Firefox" });
+  await does({ command: "pair", profile: "Firefox" });
   expect(views.at(-1)).toMatchObject({ show: "unpaired", notice: "browser-name-taken" });
   host.failWith = {};
-  await controller.handle({ command: "pair", profile: "Firefox 2" });
+  await does({ command: "pair", profile: "Firefox 2" });
   expect(views.at(-1)).toMatchObject({ show: "logins" });
 });
 
@@ -253,4 +276,67 @@ test("a no of the user is not reported to them", async () => {
   await picked;
   expect(kept.size).toBe(0);
   expect(marks).toEqual([undefined]);
+});
+
+test("a cancel while the page is being reached types nothing", async () => {
+  const { promise: attached, resolve } = Promise.withResolvers<void>();
+  const { controller, does, form, host, open, openPopup, views } = setUp({ attached });
+  openPopup();
+  await open();
+  const picked = does({ command: "pick", item: "a" });
+  await controller.handle({ command: "cancel" });
+  await picked;
+  expect(views.at(-1)).toMatchObject({ show: "logins", notice: undefined });
+  resolve();
+  await Bun.sleep(1);
+  expect(form.closed).toBe(true);
+  expect(form.typed).toEqual([]);
+  expect(host.asked).not.toContain("fill");
+});
+
+test("a page that never answers keeps no other request from being carried out", async () => {
+  const { controller, does, host, open, openPopup } = setUp({ attached: new Promise(() => {}) });
+  openPopup();
+  await open();
+  const picked = does({ command: "pick", item: "a" });
+  await controller.handle({ command: "cancel" });
+  await picked;
+  await does({ command: "unlock" });
+  expect(host.asked).toContain("unlock");
+});
+
+test("a popup on another tab gets the logins of that tab", async () => {
+  const { does, host, kept, marks, open, openPopup, views } = setUp();
+  openPopup();
+  await open();
+  host.failWith = { fill: "no-login" };
+  const { promise, resolve } = Promise.withResolvers<void>();
+  host.held = promise;
+  const picked = does({ command: "pick", item: "a" });
+  const other = { id: 8, url: "https://example.org/" };
+  openPopup(other);
+  await open(other);
+  expect(views.at(-1)).toEqual({ show: "waiting", for: "fill" });
+  resolve();
+  await picked;
+  expect(views.at(-1)).toMatchObject({ show: "logins", site: "example.org", notice: undefined });
+  // What failed is kept for the tab it was about.
+  expect(kept.get(TAB.id)).toBe("no-login");
+  expect(marks).toContain("failed");
+});
+
+test("a fill that ends does not close a popup on another tab", async () => {
+  const { does, form, host, open, openPopup, views } = setUp();
+  openPopup();
+  await open();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  host.held = promise;
+  const picked = does({ command: "pick", item: "a" });
+  const other = { id: 8, url: "https://example.org/" };
+  openPopup(other);
+  await open(other);
+  resolve();
+  await picked;
+  expect(form.typed).toHaveLength(1);
+  expect(views.map((view) => view.show)).not.toContain("filled");
 });

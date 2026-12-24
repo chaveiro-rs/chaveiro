@@ -142,6 +142,24 @@
   "problem_vault_locked": {
     "message": "The vault was locked."
   },
+  "problem_no_access": {
+    "message": "chaveiro cannot see the address of this page. On a web page, close this and press the chaveiro button again."
+  },
+  "problem_page_silent": {
+    "message": "The page did not answer in time. Look at what was filled before you go on."
+  },
+  "problem_no_prompter": {
+    "message": "chaveiro has no way to ask you: its dialog cannot open."
+  },
+  "problem_recently_denied": {
+    "message": "You said no a moment ago. Wait a little, then try again."
+  },
+  "problem_timeout": {
+    "message": "The chaveiro dialog was not answered in time."
+  },
+  "problem_too_many_attempts": {
+    "message": "The master password was wrong too many times. Try again."
+  },
   "problem_failed": {
     "message": "Something went wrong. Nothing was filled."
   }

@@ -98,6 +98,11 @@ export function testFilling(
     const filled = { user: "plain@example.com", password: "secret of Plain" };
     expect(await tab.run("return window.model")).toEqual(filled);
 
+    await tab.go(`${pages.site}/fixed`);
+    await pick(tab, "Plain");
+    await popupGone(tab);
+    expect(await values(tab)).toEqual(filled);
+
     await tab.go(`${pages.site}/shadow`);
     await pick(tab, "Plain");
     await popupGone(tab);
@@ -131,6 +136,11 @@ export function testFilling(
     await pick(tab, "Plain");
     await popupGone(tab);
     expect(await values(tab)).toMatchObject({ new: "", repeat: "", password: "secret of Plain" });
+
+    await tab.go(`${pages.site}/unlabelled-sign-up`);
+    await pick(tab, "Plain");
+    await until("the reason", async () => (await popupText(tab)).includes("No login form"));
+    expect(await values(tab)).toEqual({ user: "", new: "", repeat: "" });
   }, LIMIT_MS);
 
   test("does not fill a form in a frame of another site, and asks for no password", async () => {
@@ -176,6 +186,20 @@ export function testFilling(
     await tab.openPopup();
     await shows(tab, "logins");
     expect(await values(tab)).toEqual({ user: "", password: "" });
+    // The browser kept the page that was left, which is when its port could outlive it.
+    await tab.run("setTimeout(() => history.back())");
+    await until("the first page", () => tab.run(`return location.pathname === "/plain"`));
+    expect(await tab.run("return cameBack")).toBe(true);
+    expect(await values(tab)).toEqual({ user: "", password: "" });
+  }, LIMIT_MS);
+
+  test("a page that keeps busy does not block the next request", async () => {
+    const tab = await open("/busy");
+    await pick(tab, "Plain");
+    await until("the reason", async () => (await popupText(tab)).includes("did not answer"));
+    const other = await open("/plain");
+    await pick(other, "Plain");
+    await until("the form filled", async () => (await values(other)).password !== "");
   }, LIMIT_MS);
 
   test("takes the dialog back on cancel", async () => {
@@ -197,7 +221,7 @@ export function testFilling(
     expect(await shows(tab, "logins")).toContain("No login in the vault has this address.");
     await tab.go("about:blank");
     await tab.openPopup();
-    expect(await shows(tab, "problem")).toContain("web pages only");
+    expect(await shows(tab, "problem")).toMatch(/web pages?/);
   }, LIMIT_MS);
 
   test("says that the agent does not run, and works again once it does", async () => {

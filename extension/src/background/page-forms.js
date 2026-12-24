@@ -4,7 +4,7 @@ import { Failure } from "./failure.js";
 
 /** The name of the port the script in the page opens. */
 export const PAGE_PORT = "page";
-/** How long the script in the page has to say what it found. */
+/** How long the script in the page has for each answer. A page can keep it from running. */
 const ANSWER_LIMIT_MS = 5_000;
 
 /**
@@ -41,23 +41,38 @@ export class PageForms {
    * @returns {Promise<import("./types").PageForm>}
    */
   async attach(tabId) {
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let timer;
+    /** @type {PromiseWithResolvers<chrome.runtime.Port>} */
+    const { promise: connected, resolve: take } = Promise.withResolvers();
+    this.#expected.set(tabId, take);
     try {
-      const connected = new Promise((resolve, reject) => {
-        this.#expected.set(tabId, resolve);
-        timer = setTimeout(() => reject(new Failure("page-closed")), ANSWER_LIMIT_MS);
-      });
       const injected = this.inject(tabId).catch((error) => {
         // A page of the browser or its store, or a tab that is gone.
         throw new Failure("page-refused", String(error));
       });
-      const [port] = await Promise.all([connected, injected]);
+      const [port] = await inTime(Promise.all([connected, injected]));
       return await formOver(port);
     } finally {
-      clearTimeout(timer);
-      this.#expected.delete(tabId);
+      // A request that was cancelled may end after the next one began.
+      if (this.#expected.get(tabId) === take) this.#expected.delete(tabId);
     }
+  }
+}
+
+/**
+ * @template Result
+ * @param {Promise<Result>} answer
+ * @returns {Promise<Result>}
+ */
+async function inTime(answer) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Failure("page-silent")), ANSWER_LIMIT_MS);
+  });
+  try {
+    return await Promise.race([answer, /** @type {Promise<never>} */ (late)]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -74,13 +89,21 @@ async function formOver(port) {
   );
   /** @returns {Promise<any>} */
   const next = () =>
-    Promise.race([
-      new Promise((resolve) => (answered = resolve)),
-      gone.then(() => Promise.reject(new Failure("page-closed"))),
-    ]);
+    inTime(
+      Promise.race([
+        new Promise((resolve) => (answered = resolve)),
+        gone.then(() => Promise.reject(new Failure("page-closed"))),
+      ]),
+    ).then((answer) => {
+      if (answer.fields) return answer;
+      throw new Failure("failed", "(page): expected the fields | received: a failure");
+    });
   const found = next();
   port.postMessage({ ask: "fields" });
-  const { fields } = await found;
+  const { fields } = await found.catch((error) => {
+    port.disconnect();
+    throw error;
+  });
   return {
     // The browser's word for it, not the page's.
     url: port.sender?.url ?? "",

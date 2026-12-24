@@ -142,6 +142,24 @@
   "problem_vault_locked": {
     "message": "O cofre foi bloqueado."
   },
+  "problem_no_access": {
+    "message": "O chaveiro não consegue ver o endereço desta página. Em uma página da web, feche isto e pressione o botão do chaveiro de novo."
+  },
+  "problem_page_silent": {
+    "message": "A página não respondeu a tempo. Confira o que foi preenchido antes de continuar."
+  },
+  "problem_no_prompter": {
+    "message": "O chaveiro não tem como perguntar: o diálogo dele não consegue abrir."
+  },
+  "problem_recently_denied": {
+    "message": "Você recusou há pouco. Espere um momento e tente de novo."
+  },
+  "problem_timeout": {
+    "message": "O diálogo do chaveiro não foi respondido a tempo."
+  },
+  "problem_too_many_attempts": {
+    "message": "A senha mestra foi digitada errada vezes demais. Tente de novo."
+  },
   "problem_failed": {
     "message": "Algo deu errado. Nada foi preenchido."
   }

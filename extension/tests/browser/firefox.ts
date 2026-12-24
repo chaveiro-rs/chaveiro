@@ -3,8 +3,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { firefox } from "playwright-core";
-
 import { type Browser, browserProgram, EXTENSION, type Page, type Tab } from "./browser.ts";
 import { ControlSocket } from "./socket.ts";
 
@@ -14,6 +12,9 @@ const SAID = "chaveiro-test:said";
 /**
  * Starts Firefox and speaks WebDriver BiDi with it. BiDi does not reach the toolbar or an
  * extension's popup, so those go through the code of the browser's own window.
+ *
+ * It has to be Mozilla's build. Playwright's never keeps a page that was left, so it does not
+ * show what happens to the port of one.
  */
 export async function startFirefox(home: string, env: Record<string, string>): Promise<Browser> {
   const profile = join(home, "firefox-profile");
@@ -21,7 +22,7 @@ export async function startFirefox(home: string, env: Record<string, string>): P
   const log = join(home, "firefox.log");
   const process = Bun.spawn(
     [
-      browserProgram("CHAVEIRO_TEST_FIREFOX", firefox),
+      browserProgram("CHAVEIRO_TEST_FIREFOX", "/usr/bin/firefox"),
       "--headless",
       "--no-remote",
       "--profile",

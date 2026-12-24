@@ -101,7 +101,8 @@ export class Sandbox {
 
   async startAgent() {
     this.#agent = Bun.spawn([join(PROGRAMS, "chaveiro-agent")], {
-      env: this.env,
+      // The agent asks nothing where no window can open. The test's dialog opens none.
+      env: { ...this.env, DISPLAY: "none" },
       stdout: "ignore",
       stderr: Bun.file(join(this.directory, "agent.log")),
     });

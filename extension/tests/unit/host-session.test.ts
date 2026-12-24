@@ -59,6 +59,8 @@ test("gives the host's code, or the agent's reason when there are words for it",
     [{ code: "vault-locked" }, "vault-locked"],
     [{ code: "not-allowed", reason: "browser-not-paired" }, "browser-not-paired"],
     [{ code: "not-allowed", reason: "something-new" }, "not-allowed"],
+    [{ code: "not-approved", reason: "no-prompter" }, "no-prompter"],
+    [{ code: "not-approved", reason: "user-denied" }, "not-approved"],
   ] as const) {
     const { port, session } = opened();
     const asked = failure(session.logins(PAGE));

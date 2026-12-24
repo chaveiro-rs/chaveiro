@@ -40,15 +40,24 @@
     // Left of or above where the page can scroll to.
     if (box.right + scrollX <= 0 || box.bottom + scrollY <= 0) return false;
     let opacity = 1;
+    // What the input, or the box around it, is placed by: only that box and those above it
+    // can cut it off.
+    let position = "static";
     /** @type {Element | null} */
     let element = input;
     while (element) {
       const style = getComputedStyle(element);
       opacity *= Number(style.opacity);
-      if (element !== input && style.overflow !== "visible" && style.display !== "contents") {
+      const holds =
+        position !== "fixed" && (position !== "absolute" || style.position !== "static");
+      // The overflow of these two is that of the window.
+      const isPage = element === document.body || element === document.documentElement;
+      if (element !== input && holds && !isPage && style.overflow !== "visible") {
         const clip = element.getBoundingClientRect();
-        if (clip.width < SMALLEST_SIDE || clip.height < SMALLEST_SIDE) return false;
+        const cuts = clip.width < SMALLEST_SIDE || clip.height < SMALLEST_SIDE;
+        if (cuts && style.display !== "contents") return false;
       }
+      if (holds) position = style.position;
       const root = element.getRootNode();
       element =
         element.assignedSlot ??
@@ -69,21 +78,24 @@
   const isFor = (input, ...wanted) => purposes(input).some((purpose) => wanted.includes(purpose));
 
   /**
-   * The password field to fill: the one that says so, else one in the form in use, else one
-   * that is alone in its form. Two in a form are a sign-up or a change of password.
+   * The password field to fill: the one that says so, else one that is alone in its form,
+   * the form in use first. Several in a form are a sign-up or a change of password, and
+   * nothing tells which of them is for the password the user has.
    *
-   * @param {HTMLInputElement[]} inputs
+   * @param {HTMLInputElement[]} all The password fields a person sees.
    */
-  function passwordAmong(inputs) {
-    const all = inputs.filter((input) => input.type === "password");
-    const usable = all.filter((input) => !isFor(input, "new-password", "one-time-code"));
+  function passwordAmong(all) {
+    const alone = all.filter(
+      (input) =>
+        !isFor(input, "new-password", "one-time-code") &&
+        all.every((other) => other === input || other.form !== input.form),
+    );
     const active = document.activeElement;
     const inUse = active instanceof HTMLInputElement ? active.form : null;
     return (
-      usable.find((input) => isFor(input, "current-password")) ??
-      usable.find((input) => inUse !== null && input.form === inUse) ??
-      usable.find((input) => all.every((other) => other === input || other.form !== input.form)) ??
-      usable[0]
+      all.find((input) => isFor(input, "current-password")) ??
+      alone.find((input) => inUse !== null && input.form === inUse) ??
+      alone[0]
     );
   }
 
@@ -101,7 +113,9 @@
     const inputs = inputsIn(document).filter(
       (input) => !input.matches(":disabled") && !input.readOnly && isSeen(input),
     );
-    const password = passwordAmong(inputs);
+    const passwords = inputs.filter((input) => input.type === "password");
+    const password = passwordAmong(passwords);
+    if (!password && passwords.length > 0) return {};
     const texts = inputs.filter(
       (input) => TEXT_TYPES.has(input.type) && !isFor(input, "one-time-code"),
     );
@@ -141,14 +155,13 @@
     return input.value === value;
   }
 
-  const port = chrome.runtime.connect({ name: "page" });
-  port.onMessage.addListener((message) => {
+  /**
+   * @param {any} message
+   * @returns {{ username: boolean, password: boolean }} The fields there are, or those filled.
+   */
+  function answer(message) {
     const { username, password } = findFields();
-    if (message.ask === "fields") {
-      port.postMessage({ fields: { username: !!username, password: !!password } });
-      return;
-    }
-    if (message.ask !== "fill") return;
+    if (message.ask === "fields") return { username: !!username, password: !!password };
     // The password last: the focus stays there, for Enter.
     const fields = { username: false, password: false };
     if (username && message.username !== undefined) {
@@ -157,6 +170,17 @@
     if (password && message.password !== undefined) {
       fields.password = type(password, message.password);
     }
-    port.postMessage({ fields });
+    return fields;
+  }
+
+  const port = chrome.runtime.connect({ name: "page" });
+  // Firefox keeps the port of a page it may come back to, and drops what is sent over it.
+  addEventListener("pagehide", () => port.disconnect(), { once: true });
+  port.onMessage.addListener((message) => {
+    try {
+      port.postMessage({ fields: answer(message) });
+    } catch {
+      port.postMessage({ failed: true });
+    }
   });
 })();

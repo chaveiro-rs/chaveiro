@@ -16,7 +16,7 @@ export async function startChromium(home: string, env: Record<string, string>): 
   const data = join(home, ".config", "chromium");
   const process = Bun.spawn(
     [
-      browserProgram("CHAVEIRO_TEST_CHROMIUM", chromium),
+      browserProgram("CHAVEIRO_TEST_CHROMIUM", chromium.executablePath()),
       "--headless=new",
       // Ubuntu lets only packaged browsers make the namespaces the sandbox needs.
       "--no-sandbox",

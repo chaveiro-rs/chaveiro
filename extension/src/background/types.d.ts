@@ -42,6 +42,7 @@ export interface MessagePort {
 /** The tab the popup was opened on. */
 export interface Tab {
   id: number;
+  /** Empty when the browser does not tell it. */
   url: string;
 }
 
@@ -73,7 +74,9 @@ export type View =
   | { show: "unpaired"; profile: string; notice?: string }
   | { show: "waiting"; for: Waiting }
   | { show: "filled"; fields: FormFields }
-  | { show: "problem"; code: string };
+  | { show: "problem"; code: string }
+  /** Nothing to show: the popup is to ask again for the tab it is on. */
+  | { show: "again" };
 
 /** What the popup asks for. */
 export type Command =

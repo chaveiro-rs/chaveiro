@@ -44,9 +44,10 @@ bun run test           # the background, against fakes
 
 `bun run test:browser` runs the extension in real Chromium and Firefox on Linux, with the real
 host and agent in directories of their own and a program that answers the agent's dialogs. It
-needs the programs and the browsers first:
+needs the programs, Chromium, and Mozilla's Firefox at `/usr/bin/firefox` or where
+`CHAVEIRO_TEST_FIREFOX` says:
 
 ```sh
 cargo build -p chaveiro -p chaveiro-agent -p chaveiro-browser-host
-bunx playwright-core install --no-shell chromium firefox
+bunx playwright-core install --no-shell chromium
 ```

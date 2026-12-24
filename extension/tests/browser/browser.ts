@@ -29,15 +29,11 @@ export interface Browser {
 
 export const EXTENSION = new URL("../../src", import.meta.url).pathname;
 
-/**
- * The browser to run: the one `variable` names, or the one Playwright installed. Playwright
- * does no more than that here, because it cannot load an extension into Firefox.
- */
-export function browserProgram(variable: string, installed: { executablePath(): string }): string {
-  const path = process.env[variable] ?? installed.executablePath();
+/** The browser to run: the one `variable` names, or the `usual` one. */
+export function browserProgram(variable: string, usual: string): string {
+  const path = process.env[variable] ?? usual;
   if (!existsSync(path)) {
-    throw new Error(`(${variable}): expected a program | received: no file at ${path}; install \
-the browsers with \`bunx playwright-core install chromium firefox\``);
+    throw new Error(`(${variable}): expected a browser | received: no file at ${path}`);
   }
   return path;
 }
