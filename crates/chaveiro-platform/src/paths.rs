@@ -463,7 +463,8 @@ fn short_base_for(temp_dir: PathBuf) -> PathBuf {
 }
 
 /// Whether `path` is absolute on `system`, whatever system this code runs on.
-fn is_absolute_for(system: System, path: &Path) -> bool {
+#[must_use]
+pub fn is_absolute_for(system: System, path: &Path) -> bool {
     let Some(text) = path.to_str() else { return path.is_absolute() };
     match system {
         System::Linux | System::MacOs => text.starts_with('/'),

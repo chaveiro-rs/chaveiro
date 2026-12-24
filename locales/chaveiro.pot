@@ -15,6 +15,66 @@ msgstr ""
 msgid "API key client_secret: "
 msgstr ""
 
+#: crates/chaveiro/src/browser_setup.rs
+msgid "{browser} from {kind} is not supported yet: its sandbox keeps it from starting chaveiro.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "No supported browser was found. chaveiro looks for Google Chrome, Microsoft Edge, Chromium and Firefox. Open a new one once, then run this again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "something chaveiro cannot read"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "  {browser}: write {place}\n      -> {new}\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "  {browser}: write {place}\n      -> {new}\n    replacing\n      -> {current}\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "  {browser}: remove {place}\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "  {browser}: {place} changed since it was set up, so it stays as it is\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "{browser}: set up\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "{browser}: not set up\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "\nRun `chaveiro browser setup --apply` to let them start chaveiro for the extension.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs crates/chaveiro/src/ssh_setup.rs
+msgid "Everything is already set up.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "Done. `chaveiro browser setup --undo` takes it back.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs crates/chaveiro/src/ssh_setup.rs
+msgid "Nothing was changed.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs crates/chaveiro/src/ssh_setup.rs
+msgid "There is nothing to undo.\n"
+msgstr ""
+
+#: crates/chaveiro/src/browser_setup.rs
+msgid "The browsers are as they were before.\n"
+msgstr ""
+
 #: crates/chaveiro/src/cli.rs
 msgid "chaveiro: talk to the chaveiro agent"
 msgstr ""
@@ -321,6 +381,18 @@ msgstr ""
 
 #: crates/chaveiro/src/cli.rs
 msgid "End the pairing of a browser profile, by the name you gave it"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Which of your browsers can start chaveiro for the extension"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Register chaveiro with them, for your user only, after showing\nthe changes and asking once; --yes does not ask"
+msgstr ""
+
+#: crates/chaveiro/src/cli.rs
+msgid "Take back what browser setup --apply did"
 msgstr ""
 
 #: crates/chaveiro/src/cli.rs
@@ -2359,10 +2431,6 @@ msgid "git was not found, so its settings are left as they are."
 msgstr ""
 
 #: crates/chaveiro/src/ssh_setup.rs
-msgid "Everything is already set up.\n"
-msgstr ""
-
-#: crates/chaveiro/src/ssh_setup.rs
 msgid "Done. `chaveiro ssh setup --undo` puts the old values back.\n"
 msgstr ""
 
@@ -2371,15 +2439,7 @@ msgid "Open a new terminal to get the new SSH_AUTH_SOCK.\n"
 msgstr ""
 
 #: crates/chaveiro/src/ssh_setup.rs
-msgid "Nothing was changed.\n"
-msgstr ""
-
-#: crates/chaveiro/src/ssh_setup.rs
 msgid "For ssh-add and other programs that read only the environment, add this line to your shell profile:\n\n    {line}"
-msgstr ""
-
-#: crates/chaveiro/src/ssh_setup.rs
-msgid "There is nothing to undo.\n"
 msgstr ""
 
 #: crates/chaveiro/src/ssh_setup.rs

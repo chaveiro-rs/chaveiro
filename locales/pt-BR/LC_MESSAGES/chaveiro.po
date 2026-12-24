@@ -14,6 +14,51 @@ msgstr "client_id da chave de API: "
 msgid "API key client_secret: "
 msgstr "client_secret da chave de API: "
 
+msgid "{browser} from {kind} is not supported yet: its sandbox keeps it from starting chaveiro.\n"
+msgstr "O {browser} do {kind} ainda não é compatível: o isolamento dele o impede de iniciar o chaveiro.\n"
+
+msgid "No supported browser was found. chaveiro looks for Google Chrome, Microsoft Edge, Chromium and Firefox. Open a new one once, then run this again.\n"
+msgstr "Nenhum navegador compatível foi encontrado. O chaveiro procura o Google Chrome, o Microsoft Edge, o Chromium e o Firefox. Abra uma vez o que for novo e execute isto de novo.\n"
+
+msgid "something chaveiro cannot read"
+msgstr "algo que o chaveiro não consegue ler"
+
+msgid "  {browser}: write {place}\n      -> {new}\n"
+msgstr "  {browser}: gravar {place}\n      -> {new}\n"
+
+msgid "  {browser}: write {place}\n      -> {new}\n    replacing\n      -> {current}\n"
+msgstr "  {browser}: gravar {place}\n      -> {new}\n    no lugar de\n      -> {current}\n"
+
+msgid "  {browser}: remove {place}\n"
+msgstr "  {browser}: remover {place}\n"
+
+msgid "  {browser}: {place} changed since it was set up, so it stays as it is\n"
+msgstr "  {browser}: {place} mudou desde a configuração, então fica como está\n"
+
+msgid "{browser}: set up\n"
+msgstr "{browser}: configurado\n"
+
+msgid "{browser}: not set up\n"
+msgstr "{browser}: não configurado\n"
+
+msgid "\nRun `chaveiro browser setup --apply` to let them start chaveiro for the extension.\n"
+msgstr "\nExecute `chaveiro browser setup --apply` para que eles possam iniciar o chaveiro para a extensão.\n"
+
+msgid "Everything is already set up.\n"
+msgstr "Tudo já está configurado.\n"
+
+msgid "Done. `chaveiro browser setup --undo` takes it back.\n"
+msgstr "Pronto. `chaveiro browser setup --undo` desfaz isso.\n"
+
+msgid "Nothing was changed.\n"
+msgstr "Nada foi alterado.\n"
+
+msgid "There is nothing to undo.\n"
+msgstr "Não há nada a desfazer.\n"
+
+msgid "The browsers are as they were before.\n"
+msgstr "Os navegadores estão como eram antes.\n"
+
 msgid "chaveiro: talk to the chaveiro agent"
 msgstr "chaveiro: converse com o agente chaveiro"
 
@@ -244,6 +289,15 @@ msgstr "Os perfis de navegador pareados com o cofre, cuja extensão pode\npreenc
 
 msgid "End the pairing of a browser profile, by the name you gave it"
 msgstr "Encerrar o pareamento de um perfil de navegador, pelo nome dado a ele"
+
+msgid "Which of your browsers can start chaveiro for the extension"
+msgstr "Quais dos seus navegadores podem iniciar o chaveiro para a extensão"
+
+msgid "Register chaveiro with them, for your user only, after showing\nthe changes and asking once; --yes does not ask"
+msgstr "Registra o chaveiro neles, só para o seu usuário, depois de mostrar\nas mudanças e perguntar uma vez; --yes não pergunta"
+
+msgid "Take back what browser setup --apply did"
+msgstr "Desfaz o que browser setup --apply fez"
 
 msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
 msgstr "Auxiliar de credenciais do Git: get entrega ao Git o login que corresponde\nao endereço; store e erase não fazem nada"
@@ -1801,23 +1855,14 @@ msgstr "A assinatura de commits fica como está: o agente serve várias chaves (
 msgid "git was not found, so its settings are left as they are."
 msgstr "O git não foi encontrado, então as configurações dele ficam como estão."
 
-msgid "Everything is already set up.\n"
-msgstr "Tudo já está configurado.\n"
-
 msgid "Done. `chaveiro ssh setup --undo` puts the old values back.\n"
 msgstr "Pronto. `chaveiro ssh setup --undo` restaura os valores anteriores.\n"
 
 msgid "Open a new terminal to get the new SSH_AUTH_SOCK.\n"
 msgstr "Abra um novo terminal para receber o novo SSH_AUTH_SOCK.\n"
 
-msgid "Nothing was changed.\n"
-msgstr "Nada foi alterado.\n"
-
 msgid "For ssh-add and other programs that read only the environment, add this line to your shell profile:\n\n    {line}"
 msgstr "Para o ssh-add e outros programas que leem só o ambiente, adicione esta linha ao perfil do seu shell:\n\n    {line}"
-
-msgid "There is nothing to undo.\n"
-msgstr "Não há nada a desfazer.\n"
 
 msgid "The old values are back.\n"
 msgstr "Os valores anteriores foram restaurados.\n"

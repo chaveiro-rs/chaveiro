@@ -352,6 +352,13 @@ pub fn usage() -> String {
             "  browser revoke <name>",
             tr!("End the pairing of a browser profile, by the name you gave it"),
         ),
+        ("  browser setup", tr!("Which of your browsers can start chaveiro for the extension")),
+        (
+            "  browser setup --apply",
+            tr!("Register chaveiro with them, for your user only, after showing\n\
+                 the changes and asking once; --yes does not ask"),
+        ),
+        ("  browser setup --undo", tr!("Take back what browser setup --apply did")),
         (
             "  git-credential get|store|erase",
             tr!("Git's credential helper: get hands Git the login that matches the\n\
@@ -755,6 +762,18 @@ pub enum Command {
     BrowserRevoke {
         /// What the user calls the profile.
         profile: String,
+    },
+    /// `chaveiro browser setup`.
+    BrowserSetup,
+    /// `chaveiro browser setup --apply`.
+    BrowserSetupApply {
+        /// Change the settings without asking here.
+        yes: bool,
+    },
+    /// `chaveiro browser setup --undo`.
+    BrowserSetupUndo {
+        /// Change the settings without asking here.
+        yes: bool,
     },
     /// `chaveiro ssh setup`.
     SshSetup,
@@ -1560,7 +1579,7 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         generate | \
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
                         keepass [create <file> | change-key | settings]] | \
-                        browser list | browser revoke <name> | gui | log | reload | stop | \
+                        browser list | browser revoke <name> | browser setup | gui | log | reload | stop | \
                         autostart [enable | disable] | \
                         wsl install [<distribution>] | wsl status [<distribution>] | \
                         wsl uninstall [<distribution>] | update check | update stage | update apply";
@@ -1584,6 +1603,19 @@ fn ssh_setup_command(
             Err("(--yes): expected it with --apply or --undo | received: it without".to_owned())
         }
         (false, false) => Ok(Command::SshSetup),
+    }
+}
+
+/// `browser setup` with `--apply`, `--undo` or neither.
+fn browser_setup_command(apply: bool, undo: bool, yes: bool) -> Result<Command, String> {
+    match (apply, undo) {
+        (true, true) => Err("(--apply, --undo): expected one of them | received: both".to_owned()),
+        (true, false) => Ok(Command::BrowserSetupApply { yes }),
+        (false, true) => Ok(Command::BrowserSetupUndo { yes }),
+        (false, false) if yes => {
+            Err("(--yes): expected it with --apply or --undo | received: it without".to_owned())
+        }
+        (false, false) => Ok(Command::BrowserSetup),
     }
 }
 
@@ -1632,7 +1664,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "quick-unlock",
             "keepass",
         ],
-        Some("browser") => &["list", "revoke"],
+        Some("browser") => &["list", "revoke", "setup"],
         Some("autostart") => &["enable", "disable"],
         Some("wsl") => &["install", "status", "uninstall"],
         Some("update") => &["check", "stage", "apply"],
@@ -1665,7 +1697,7 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "ssh import" => Some("one key file"),
         "ssh add" => Some("one key file"),
         "ssh rm" => Some("one key"),
-        "browser" => Some("list or revoke <name>"),
+        "browser" => Some("list, revoke <name> or setup"),
         "browser revoke" => Some("one paired browser"),
         "vault list" => Some("at most one search"),
         "vault get" => Some("one item and at most one field"),
@@ -3226,6 +3258,7 @@ pub fn parse_invocation(
                 Command::SshEnclaveNew { name, access }
             }
         }
+        ["browser", "setup"] => browser_setup_command(apply, undo, yes)?,
         ["browser", "list"] => Command::BrowserList,
         ["browser", "revoke", profile] => Command::BrowserRevoke { profile: (*profile).to_owned() },
         ["ssh", "rm", name] => Command::SshTpmRemove { name: (*name).to_owned() },
@@ -3547,8 +3580,16 @@ pub fn parse_invocation(
             | Command::Update { action: UpdateAction::Apply { .. } }
             | Command::SshSetupApply { .. }
             | Command::SshSetupUndo { .. }
+            | Command::BrowserSetupApply { .. }
+            | Command::BrowserSetupUndo { .. }
     );
-    let sets_up = matches!(command, Command::SshSetupApply { .. } | Command::SshSetupUndo { .. });
+    let sets_up = matches!(
+        command,
+        Command::SshSetupApply { .. }
+            | Command::SshSetupUndo { .. }
+            | Command::BrowserSetupApply { .. }
+            | Command::BrowserSetupUndo { .. }
+    );
     // Each option the command does not take, with where it belongs. The first one is
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
@@ -3620,10 +3661,11 @@ pub fn parse_invocation(
         (ansi_code_page && !force_stops).then_some(("--ansi-code-page", "stop --force")),
         (yes && !takes_yes).then_some((
             "--yes",
-            "vault quick-unlock enable, update apply, or ssh setup --apply or --undo",
+            "vault quick-unlock enable, update apply, or ssh setup or browser setup with --apply \
+             or --undo",
         )),
-        (apply && !sets_up).then_some(("--apply", "ssh setup")),
-        (undo && !sets_up).then_some(("--undo", "ssh setup")),
+        (apply && !sets_up).then_some(("--apply", "ssh setup or browser setup")),
+        (undo && !sets_up).then_some(("--undo", "ssh setup or browser setup")),
         signing_key.is_some().then_some(("--signing-key", "ssh setup --apply")),
         (copy && !matches!(command, Command::VaultGet { .. })).then_some(("--copy", "vault get")),
         (show && !matches!(command, Command::VaultGet { .. })).then_some(("--show", "vault get")),
@@ -3884,7 +3926,7 @@ mod tests {
             key: "work".into(),
             keep_for: keep_for.map(str::to_owned),
         };
-        let cases: [(&str, Command); 62] = [
+        let cases: [(&str, Command); 66] = [
             ("stop --force", Command::ForceStop { ansi_code_page: false }),
             ("--force stop", Command::ForceStop { ansi_code_page: false }),
             ("stop --force --ansi-code-page", Command::ForceStop { ansi_code_page: true }),
@@ -3992,6 +4034,10 @@ mod tests {
                 Command::SshSetupApply { yes: true, signing_key: Some("work".into()) },
             ),
             ("ssh setup --undo --yes", Command::SshSetupUndo { yes: true }),
+            ("browser setup", Command::BrowserSetup),
+            ("browser setup --apply", Command::BrowserSetupApply { yes: false }),
+            ("browser setup --apply --yes", Command::BrowserSetupApply { yes: true }),
+            ("browser setup --undo", Command::BrowserSetupUndo { yes: false }),
             ("log", Command::Log { lines: DEFAULT_LOG_LINES }),
             ("reload", Command::Reload),
             ("stop", Command::Stop),
@@ -4373,7 +4419,7 @@ mod tests {
                 "(--source): expected vault | tpm | secure-enclave | received: \"enclave\"",
             ),
             ("ssh rm", "(ssh rm): expected one key | received: none"),
-            ("browser", "(browser): expected list or revoke <name> | received: none"),
+            ("browser", "(browser): expected list, revoke <name> or setup | received: none"),
             ("browser revoke", "(browser revoke): expected one paired browser | received: none"),
         ] {
             let error = parse_line(arguments).unwrap_err();
@@ -4381,6 +4427,21 @@ mod tests {
                 error.starts_with(expected),
                 "({arguments}): expected an error starting {expected:?} | received: {error:?}"
             );
+        }
+    }
+
+    #[test]
+    fn browser_setup_refuses_options_that_do_not_go_with_it() {
+        for (line, expected) in [
+            ("browser setup --yes", "(--yes): expected it with --apply or --undo"),
+            ("browser setup --apply --undo", "(--apply, --undo): expected one of them"),
+            ("browser setup --apply --signing-key work", "(--signing-key): expected it with ssh"),
+            ("browser setup --vault work", "(--vault): expected it with"),
+            ("browser setup --json", "(--json): expected it with"),
+            ("browser list --apply", "(--apply): expected it with ssh setup or browser setup"),
+        ] {
+            let error = parse_line(line).unwrap_err();
+            assert!(error.starts_with(expected), "({line}): received: {error}");
         }
     }
 
@@ -4443,8 +4504,8 @@ mod tests {
         assert!(parse_line("stop --force --json").unwrap_err().starts_with("(--json)"));
         assert_eq!(
             parse_line("vault quick-unlock disable --yes").unwrap_err(),
-            "(--yes): expected it with vault quick-unlock enable, update apply, or ssh setup --apply \
-             or --undo | received: it with vault quick-unlock"
+            "(--yes): expected it with vault quick-unlock enable, update apply, or ssh setup or \
+             browser setup with --apply or --undo | received: it with vault quick-unlock"
         );
         assert!(
             parse_line("vault quick-unlock enable --json").unwrap_err().starts_with("(--json)")
@@ -4505,6 +4566,8 @@ mod tests {
             "ssh rm <name>",
             "browser list",
             "browser revoke <name>",
+            "browser setup --apply",
+            "browser setup --undo",
             "--source <source>",
             "--access <access>",
             "--accept-kdf-change",

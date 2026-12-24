@@ -2025,6 +2025,9 @@ pub fn execute<S: Read + Write + Sync>(
         | Command::SshSetup
         | Command::SshSetupApply { .. }
         | Command::SshSetupUndo { .. }
+        | Command::BrowserSetup
+        | Command::BrowserSetupApply { .. }
+        | Command::BrowserSetupUndo { .. }
         | Command::Autostart(_)
         | Command::Wsl(_)
         | Command::Update { .. }
@@ -5104,6 +5107,9 @@ mod tests {
             Command::Help,
             Command::Version,
             Command::SshSetup,
+            Command::BrowserSetup,
+            Command::BrowserSetupApply { yes: true },
+            Command::BrowserSetupUndo { yes: true },
             Command::Autostart(AutostartAction::Enable),
             Command::Update { action: UpdateAction::Check { channel: None } },
             Command::Update { action: UpdateAction::Stage },

@@ -29,7 +29,8 @@ use chaveiro::secrets_stdin::SecretsFromStdin;
 use chaveiro::ssh_setup::{self, GitCli};
 use chaveiro::terminal_prompt::TerminalPrompter;
 use chaveiro::{
-    autostart, force_stop, git_credential, hardening, program_launch, run, ssh_add, update, wsl,
+    autostart, browser_setup, force_stop, git_credential, hardening, program_launch, run, ssh_add,
+    update, wsl,
 };
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 #[cfg(windows)]
@@ -352,6 +353,39 @@ fn set_up_ssh(command: &Command, paths: &Paths) -> Result<String, String> {
     ssh_setup::run_apply(run, &mut confirm)
 }
 
+/// `browser setup`, with `--apply`, `--undo` or neither, on the user's own browsers.
+fn set_up_browsers(command: &Command, paths: &Paths) -> Result<String, String> {
+    #[cfg(windows)]
+    let registry = chaveiro_platform::user_registry::CurrentUserRegistry;
+    let targets = browser_setup::Targets {
+        state_directory: paths.state_dir.clone(),
+        #[cfg(windows)]
+        registry: Some(&registry),
+        #[cfg(not(windows))]
+        registry: None,
+    };
+    let yes = matches!(
+        command,
+        Command::BrowserSetupApply { yes: true } | Command::BrowserSetupUndo { yes: true }
+    );
+    let mut confirm = |preview: &str| confirm_setup_here(preview, yes);
+    if matches!(command, Command::BrowserSetupUndo { .. }) {
+        return browser_setup::run_undo(&targets, &mut confirm);
+    }
+    let executable = autostart::running_executable()
+        .map_err(|error| format!("(current executable): expected its path | received: {error}"))?;
+    let host = browser_setup::host_beside(&executable)?;
+    let browsers =
+        browser_setup::Browsers::find(System::current(), &|name| std::env::var_os(name), &|path| {
+            path.is_dir()
+        });
+    if matches!(command, Command::BrowserSetupApply { .. }) {
+        browser_setup::run_apply(&browsers, &host, &targets, &mut confirm)
+    } else {
+        browser_setup::status(&browsers, &host, &targets)
+    }
+}
+
 /// The keys the agent serves, or `None` when it does not run.
 fn served_keys(paths: &Paths) -> Result<Option<Vec<SshKey>>, String> {
     let failed = |error: &dyn std::fmt::Display| {
@@ -378,7 +412,7 @@ fn served_keys(paths: &Paths) -> Result<Option<Vec<SshKey>>, String> {
     }
 }
 
-/// Shows what `ssh setup` would change and asks at the controlling terminal; with `--yes`,
+/// Shows what `ssh setup` or `browser setup` would change and asks at the controlling terminal; with `--yes`,
 /// only shows it, on standard error.
 fn confirm_setup_here(preview: &str, yes: bool) -> Result<bool, String> {
     if yes {
@@ -495,6 +529,20 @@ fn main() -> ExitCode {
     }
     if matches!(command, Command::SshSetupApply { .. } | Command::SshSetupUndo { .. }) {
         return match set_up_ssh(&command, &paths) {
+            Ok(text) => print(&text),
+            Err(message) => {
+                eprintln!("chaveiro: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if matches!(
+        command,
+        Command::BrowserSetup
+            | Command::BrowserSetupApply { .. }
+            | Command::BrowserSetupUndo { .. }
+    ) {
+        return match set_up_browsers(&command, &paths) {
             Ok(text) => print(&text),
             Err(message) => {
                 eprintln!("chaveiro: {message}");
