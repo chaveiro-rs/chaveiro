@@ -896,6 +896,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chaveiro-browser-host"
+version = "0.1.0-rc.1"
+dependencies = [
+ "chaveiro-platform",
+ "chaveiro-prompt-proto",
+ "chaveiro-proto",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "chaveiro-clipboard"
 version = "0.1.0-rc.1"
 dependencies = [

@@ -1966,8 +1966,16 @@ What is checked, and what is not:
 
 ## Filling a login in a browser
 
-The agent answers a browser extension over the control channel. The extension and the program
-between the two are not part of a release yet; this is what the agent holds them to.
+The agent answers a browser extension over the control channel. The extension is not part of
+a release yet; this is what the agent holds it to.
+
+A browser cannot open the agent's socket. It starts `chaveiro-browser-host` and speaks to it
+over standard input and output. The host passes on six requests (agree on a version, get the
+bytes to sign, pair, list, fill, unlock) and refuses any other message, so an extension cannot
+read a vault field or use a key through it. It keeps nothing: a password is in its memory for
+the one answer that carries it. When the browser closes the port, the host ends its request
+and the agent closes the dialog. It is not a guard: a program running as you can start it, or
+open the agent's socket itself, and gets no more than a browser that is not paired.
 
 - **Pairing.** Each browser profile makes a P-256 key and signs 32 random bytes the agent
   picks for each connection. The key gets nothing until you pair it in the agent's dialog,
