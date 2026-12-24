@@ -245,6 +245,9 @@ chaveiro vault keepass change-key [--key-file <file> | --no-key-file] [--keep-pa
                              Change the master key of the KeePass database of the vault
 chaveiro vault keepass settings [--name <text>] [--cipher <name>] [--kdf <name>] [--recycle-bin-group <path>] [--history-max-items <n>] ...
                              Show the database's settings, or change them; see below
+chaveiro browser list        The browser profiles paired with the vault
+chaveiro browser revoke <name>
+                             End the pairing of one
 chaveiro gui                 Open the agent's password manager window, or bring it forward
 chaveiro log                 The latest entries of the audit log, and a check of its hash chain
 chaveiro reload              Read the configuration and the keys again
@@ -280,7 +283,7 @@ and `ssh import` write to the file.
 
 `--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
 `ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault import`, `vault export`, `vault restore`,
-`vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
+`vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings`, `browser list`, `browser revoke` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
@@ -2066,6 +2069,24 @@ text, and leaves out an entry holding a field reference (`{REF:...}`).
 were, except for what is listed above. It does not read a `.kdbx` file: the agent serves a
 KeePass export as a [KeePass database](#a-keepass-database), and KeePass and KeePassXC open
 it. A folder or a sync client that copies files elsewhere copies an export too.
+
+### Paired browsers
+
+The browser extension that fills logins is not released yet. The agent already keeps the
+[pairings](security.md#filling-a-login-in-a-browser) it will use, one for each browser
+profile and vault:
+
+```console
+$ chaveiro browser list
+BROWSER             PAIRED                         KEY
+Firefox (Personal)  2026-12-24 09:12:40 UTC-03:00  SHA256:m9CxrISaicgWAC5Nc4o75o3g/rmrx7QtVK7faAssSac
+$ chaveiro browser revoke "Firefox (Personal)"
+Revoked Firefox (Personal). Its extension gets nothing from the vault until you pair it again.
+```
+
+`revoke` takes the name in any case and ends at once what that browser was allowed to fill.
+It asks for the master password when the vault is locked, whose key authenticates the list.
+`list` asks nothing; while the vault is locked it says the list is not checked yet.
 
 ### Secrets from standard input
 

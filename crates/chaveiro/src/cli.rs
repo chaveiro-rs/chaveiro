@@ -344,6 +344,15 @@ pub fn usage() -> String {
                  or the only one. vault lock without it locks every vault"),
         ),
         (
+            "  browser list",
+            tr!("The browser profiles paired with the vault, whose extension may\n\
+                 fill logins"),
+        ),
+        (
+            "  browser revoke <name>",
+            tr!("End the pairing of a browser profile, by the name you gave it"),
+        ),
+        (
             "  git-credential get|store|erase",
             tr!("Git's credential helper: get hands Git the login that matches the\n\
                  address; store and erase do nothing"),
@@ -354,7 +363,7 @@ pub fn usage() -> String {
                  ssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
                  vault add, vault edit, vault rm, vault move, vault import,\n\
                  vault export, vault restore, vault folder, vault trash empty,\n\
-                 vault history, vault keepass, log)"),
+                 vault history, vault keepass, browser, log)"),
         ),
         (
             "      --yes",
@@ -739,6 +748,13 @@ pub enum Command {
     SshTpmRemove {
         /// The configuration name of the key.
         name: String,
+    },
+    /// `chaveiro browser list`: the browser profiles paired with the vault.
+    BrowserList,
+    /// `chaveiro browser revoke <name>`: ends the pairing of a browser profile.
+    BrowserRevoke {
+        /// What the user calls the profile.
+        profile: String,
     },
     /// `chaveiro ssh setup`.
     SshSetup,
@@ -1544,7 +1560,7 @@ const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh 
                         generate | \
                         login [<email>] | logout | quick-unlock [status | enable | disable] | \
                         keepass [create <file> | change-key | settings]] | \
-                        gui | log | reload | stop | \
+                        browser list | browser revoke <name> | gui | log | reload | stop | \
                         autostart [enable | disable] | \
                         wsl install [<distribution>] | wsl status [<distribution>] | \
                         wsl uninstall [<distribution>] | update check | update stage | update apply";
@@ -1616,6 +1632,7 @@ fn command_words(words: &[String]) -> (String, usize) {
             "quick-unlock",
             "keepass",
         ],
+        Some("browser") => &["list", "revoke"],
         Some("autostart") => &["enable", "disable"],
         Some("wsl") => &["install", "status", "uninstall"],
         Some("update") => &["check", "stage", "apply"],
@@ -1648,6 +1665,8 @@ fn arguments_expected(command: &str) -> Option<&'static str> {
         "ssh import" => Some("one key file"),
         "ssh add" => Some("one key file"),
         "ssh rm" => Some("one key"),
+        "browser" => Some("list or revoke <name>"),
+        "browser revoke" => Some("one paired browser"),
         "vault list" => Some("at most one search"),
         "vault get" => Some("one item and at most one field"),
         "vault add" => Some("one name"),
@@ -2876,6 +2895,8 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
         command,
         Command::SshNew { .. }
             | Command::SshImport { .. }
+            | Command::BrowserList
+            | Command::BrowserRevoke { .. }
             | Command::VaultStatus
             | Command::VaultUnlock
             | Command::VaultLock
@@ -2920,7 +2941,7 @@ pub const fn acts_on_a_vault(command: &Command) -> bool {
 /// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
 const VAULT_COMMANDS: &str = "run, vault, vault status, unlock, lock, login, logout, sync, \
      approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, trash delete, \
-     history, keepass change-key, keepass settings, ssh new \
+     history, keepass change-key, keepass settings, browser list, browser revoke, ssh new \
      or ssh import";
 
 /// Parses the arguments after the program name into the command alone; see
@@ -3205,6 +3226,8 @@ pub fn parse_invocation(
                 Command::SshEnclaveNew { name, access }
             }
         }
+        ["browser", "list"] => Command::BrowserList,
+        ["browser", "revoke", profile] => Command::BrowserRevoke { profile: (*profile).to_owned() },
         ["ssh", "rm", name] => Command::SshTpmRemove { name: (*name).to_owned() },
         ["ssh", "add", file] => {
             let file = (*file).to_owned();
@@ -3479,6 +3502,8 @@ pub fn parse_invocation(
             | Command::SshEnclaveNew { .. }
             | Command::SshTpmRemove { .. }
             | Command::SshAdd(_)
+            | Command::BrowserList
+            | Command::BrowserRevoke { .. }
             | Command::VaultStatus
             | Command::VaultQuickUnlock(QuickUnlockAction::Status)
             | Command::VaultList { .. }
@@ -3533,7 +3558,7 @@ pub fn parse_invocation(
             "--json",
             "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
              vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, \
-             vault folder, vault trash empty, vault history, vault keepass, log, update check, \
+             vault folder, vault trash empty, vault history, vault keepass, browser list, browser revoke, log, update check, \
              update stage or update apply",
         )),
         move_into.is_some().then_some(("--into", "vault folder create or vault folder move")),
@@ -4348,6 +4373,8 @@ mod tests {
                 "(--source): expected vault | tpm | secure-enclave | received: \"enclave\"",
             ),
             ("ssh rm", "(ssh rm): expected one key | received: none"),
+            ("browser", "(browser): expected list or revoke <name> | received: none"),
+            ("browser revoke", "(browser revoke): expected one paired browser | received: none"),
         ] {
             let error = parse_line(arguments).unwrap_err();
             assert!(
@@ -4358,14 +4385,27 @@ mod tests {
     }
 
     #[test]
+    fn browser_commands_take_a_vault_and_json() {
+        for (line, command) in [
+            ("browser list", Command::BrowserList),
+            ("browser revoke Edge", Command::BrowserRevoke { profile: "Edge".into() }),
+        ] {
+            let words = format!("{line} --vault work --json");
+            let parsed = parse_invocation(words.split(' ').map(OsString::from)).unwrap();
+            let expected = Invocation { command, vault: Some("work".into()), json: true };
+            assert_eq!(parsed, expected, "({words})");
+        }
+    }
+
+    #[test]
     fn option_on_a_command_that_ignores_it_is_refused() {
         assert_eq!(
             parse_line("stop --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with stop"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, vault folder, vault trash empty, vault history, vault keepass, browser list, browser revoke, log, update check, update stage or update apply | received: it with stop"
         );
         assert_eq!(
             parse_line("vault unlock --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, vault folder, vault trash empty, vault history, vault keepass, log, update check, update stage or update apply | received: it with vault unlock"
+            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, vault folder, vault trash empty, vault history, vault keepass, browser list, browser revoke, log, update check, update stage or update apply | received: it with vault unlock"
         );
         assert_eq!(
             parse_line("status --public").unwrap_err(),
@@ -4463,6 +4503,8 @@ mod tests {
             "ssh new <name> --source tpm",
             "ssh new <name> --source secure-enclave",
             "ssh rm <name>",
+            "browser list",
+            "browser revoke <name>",
             "--source <source>",
             "--access <access>",
             "--accept-kdf-change",
