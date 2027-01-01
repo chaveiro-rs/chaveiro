@@ -591,7 +591,9 @@ impl Job {
             }
             Self::EmptyTrash { .. } => Request::VaultTrashEmpty,
             Self::ReplaceWindow => Request::ReplaceWindow,
-            // Not sent through `call`: see `run_job`.
+            // A subscription dropped once its first answer says whether the daemon took this
+            // process for its window. Sent as any request, that answer has a time limit, which
+            // `Daemon::watch` has not: a raise waits for it.
             Self::CheckStanding => Request::Watch,
             // Not reached: `request` reads an import first.
             Self::CreateSshKey { key, .. } => generated_key_request(key),
@@ -827,17 +829,12 @@ pub fn start_withdrawable_job(
 }
 
 /// Sends `job`'s request, for `vault` when there is one, and waits for the answer.
-/// [`Job::CheckStanding`] subscribes instead, reads only whether the daemon took this
-/// process for its window, and hangs up.
 fn run_job(
     daemon: &dyn Daemon,
     vault: Option<&str>,
     job: &Job,
     withdrawal: Option<&Withdrawal>,
 ) -> Result<Response, DaemonError> {
-    if *job == Job::CheckStanding {
-        return daemon.watch().map(|feed| Response::Watching { window: feed.is_window() });
-    }
     job.request().and_then(|request| match (withdrawal, vault) {
         (Some(withdrawal), vault) => daemon.call_withdrawable(vault, &request, withdrawal),
         (None, Some(vault)) => daemon.call_in_vault(vault, &request),
@@ -1215,6 +1212,42 @@ mod tests {
         assert_eq!(watch_once(&old, sink.as_ref()), WatchOutcome::Unsupported);
         assert!(matches!(next(&events), Event::WatchUnsupported));
         assert_eq!(*old.calls.lock().unwrap(), ["watch"]);
+    }
+
+    /// An agent that hangs as a request given up on meets it: a subscription, which has no
+    /// bound, waits for good.
+    struct SilentDaemon;
+
+    impl Daemon for SilentDaemon {
+        fn call(&self, _request: &Request) -> Result<Response, DaemonError> {
+            Err(DaemonError::NoAnswer("given up on".to_owned()))
+        }
+
+        fn watch(&self) -> Result<Box<dyn crate::daemon::EventFeed>, DaemonError> {
+            loop {
+                thread::park();
+            }
+        }
+    }
+
+    /// A raise waits for this answer, so a hung agent must not hold it back.
+    #[test]
+    fn asking_where_the_window_stands_gives_up_on_a_hung_agent() {
+        let daemon: Arc<dyn Daemon> = Arc::new(SilentDaemon);
+        let (sink, events) = channel_sink();
+        start_job(&daemon, None, Job::CheckStanding, &sink);
+        let event = next(&events);
+        assert!(
+            matches!(
+                event,
+                Event::Finished {
+                    job: Job::CheckStanding,
+                    outcome: Err(DaemonError::NoAnswer(_)),
+                    ..
+                }
+            ),
+            "(check standing): expected no answer reported | received: {event:?}"
+        );
     }
 
     fn channel_sink() -> (EventSink, Receiver<Event>) {

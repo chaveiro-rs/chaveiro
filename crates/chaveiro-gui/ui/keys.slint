@@ -208,6 +208,9 @@ component KeyCard inherits Rectangle {
 // Escape cancels, withdraws or closes.
 export component KeysPane inherits Rectangle {
     in-out property <int> active-key;
+    // The key the keyboard is on: `active-key`, held inside the list, which may have got
+    // shorter since.
+    property <int> key-cursor: clamp(root.active-key, 0, max(0, App.keys.length - 1));
 
     // One page: the view's height, less a few lines of the page before it.
     function scroll-by-page(direction: int) {
@@ -317,27 +320,27 @@ export component KeysPane inherits Rectangle {
                 return reject;
             }
             if (event.text == Key.UpArrow) {
-                root.active-key = max(0, root.active-key - 1);
+                root.active-key = max(0, root.key-cursor - 1);
                 return accept;
             }
             if (event.text == Key.DownArrow) {
-                root.active-key = min(App.keys.length - 1, root.active-key + 1);
+                root.active-key = min(App.keys.length - 1, root.key-cursor + 1);
                 return accept;
             }
             if (event.text == Key.Return) {
-                Actions.copy-key(root.active-key, event.modifiers.shift);
+                Actions.copy-key(root.key-cursor, event.modifiers.shift);
                 return accept;
             }
             if (event.text == Key.Delete) {
-                Actions.lock-key(root.active-key);
+                Actions.lock-key(root.key-cursor);
                 return accept;
             }
             if (event.text == " ") {
-                Actions.unlock-key(root.active-key);
+                Actions.unlock-key(root.key-cursor);
                 return accept;
             }
             if (event.text == "e" || event.text == "E") {
-                Actions.edit-policy(root.active-key);
+                Actions.edit-policy(root.key-cursor);
                 return accept;
             }
             if ((event.text == "n" || event.text == "N") && App.newkey-offered) {
@@ -449,7 +452,7 @@ export component KeysPane inherits Rectangle {
                             for key[index] in App.keys: KeyCard {
                                 key: key;
                                 index: index;
-                                active: scope.has-focus && index == root.active-key;
+                                active: scope.has-focus && index == root.key-cursor;
                             }
                         }
                     }

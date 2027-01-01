@@ -3514,6 +3514,29 @@ fn a_reload_reads_the_settings_again_only_while_the_page_is_up() {
     );
 }
 
+/// So may the items and the age limit of quick unlock: the poll that follows reads them.
+#[test]
+fn a_subscription_that_opens_again_reads_the_items_and_quick_unlock_again() {
+    let (mut model, _, now) = unlocked_model();
+    let daemon = fixture("vault");
+    model.apply(Event::Watching { window: false }, now);
+    let reads = [Effect::Run(Job::FetchQuickUnlock), Effect::Run(Job::FetchItems)];
+    let steady = model.apply(poll_once(&daemon), now);
+    assert!(
+        reads.iter().all(|read| !steady.contains(read)),
+        "(subscribed, nothing changed): expected no read | received: {steady:?}"
+    );
+
+    model.apply(Event::WatchEnded, now);
+    model.apply(Event::Watching { window: false }, now);
+    let effects = model.apply(poll_once(&daemon), now);
+
+    assert!(
+        reads.iter().all(|read| effects.contains(read)),
+        "(poll after subscribing again): expected {reads:?} | received: {effects:?}"
+    );
+}
+
 /// The configuration may have changed while the window heard nothing of it.
 #[test]
 fn a_subscription_that_opens_again_reads_the_settings_again() {
