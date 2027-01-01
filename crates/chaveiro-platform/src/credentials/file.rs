@@ -3,7 +3,7 @@
 //! One file per secret, in a directory only the user can enter.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,6 +11,7 @@ use chaveiro_core::secret::SecretBytes;
 use zeroize::Zeroize;
 
 use super::{CredentialStore, MAX_SECRET_LENGTH, validate_name, validate_secret_length};
+use crate::safe_replace::{ReplaceSteps, SystemSteps};
 
 /// Secrets as files under `<state_dir>/credentials/`.
 ///
@@ -40,7 +41,7 @@ impl FileCredentialStore {
             directory: state_dir.join("credentials"),
             #[cfg(unix)]
             owner: crate::ipc::effective_user_id(),
-            sync_directory: sync_directory_to_disk,
+            sync_directory: |directory| SystemSteps::new().sync_directory(directory),
         }
     }
 
@@ -123,27 +124,6 @@ fn open_for_reading(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Creates `path`, which must not exist, private to the user from the start, writes
-/// `contents` and flushes them to disk.
-fn write_new_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()
-}
-
-/// Makes a rename or removal inside `directory` durable. Windows has no directory handle
-/// to flush.
-fn sync_directory_to_disk(directory: &Path) -> io::Result<()> {
-    if cfg!(unix) { File::open(directory)?.sync_all() } else { Ok(()) }
-}
-
 impl CredentialStore for FileCredentialStore {
     fn get(&self, name: &str) -> io::Result<Option<SecretBytes>> {
         let path = self.path_of(name)?;
@@ -197,8 +177,9 @@ impl CredentialStore for FileCredentialStore {
             std::process::id(),
             TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let written =
-            write_new_private_file(&temporary, secret).and_then(|()| fs::rename(&temporary, &path));
+        let written = SystemSteps::new()
+            .write_new(&temporary, secret, None)
+            .and_then(|()| fs::rename(&temporary, &path));
         if let Err(error) = written {
             let _ = fs::remove_file(&temporary);
             return Err(error);
@@ -224,6 +205,7 @@ impl CredentialStore for FileCredentialStore {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::atomic::AtomicU32;
 
     use super::*;

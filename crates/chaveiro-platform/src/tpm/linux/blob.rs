@@ -296,6 +296,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+    use crate::scratch_directory::ScratchDirectory;
 
     fn sample() -> KeyFile {
         KeyFile {
@@ -305,24 +306,6 @@ mod tests {
                 public: Writer::new().sized(&[4, 5]).to_bytes(),
             },
             pin_required: true,
-        }
-    }
-
-    /// A directory of its own under the system's temporary one, removed on drop.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("chaveiro-tpm-blob-{label}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -384,15 +367,19 @@ mod tests {
 
     #[test]
     fn a_key_is_written_once_private_to_the_user_and_read_and_removed_by_name() {
-        let scratch = Scratch::new("lifecycle");
-        let directory = KeyDirectory::new(scratch.0.join("tpm-keys"));
+        let scratch = ScratchDirectory::new("tpm-blob-lifecycle");
+        let directory = KeyDirectory::new(scratch.path().join("tpm-keys"));
         assert_eq!(directory.read("chaveiro-ssh-a-b"), Err(TpmFailure::KeyMissing));
 
         directory.write_new("chaveiro-ssh-a-b", &sample()).unwrap();
         assert_eq!(directory.read("chaveiro-ssh-a-b"), Ok(sample()));
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&scratch.0.join("tpm-keys")), 0o700, "(directory mode)");
-        assert_eq!(mode(&scratch.0.join("tpm-keys/chaveiro-ssh-a-b.tpmkey")), 0o600, "(file mode)");
+        assert_eq!(mode(&scratch.path().join("tpm-keys")), 0o700, "(directory mode)");
+        assert_eq!(
+            mode(&scratch.path().join("tpm-keys/chaveiro-ssh-a-b.tpmkey")),
+            0o600,
+            "(file mode)"
+        );
 
         let other = KeyFile { pin_required: false, ..sample() };
         assert_eq!(
@@ -421,8 +408,8 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_named_with_its_path_and_what_is_wrong() {
-        let scratch = Scratch::new("damaged");
-        let keys = scratch.0.join("tpm-keys");
+        let scratch = ScratchDirectory::new("tpm-blob-damaged");
+        let keys = scratch.path().join("tpm-keys");
         fs::create_dir_all(&keys).unwrap();
         fs::write(keys.join("chaveiro-ssh-x.tpmkey"), b"garbage").unwrap();
         let error = KeyDirectory::new(keys.clone()).read("chaveiro-ssh-x").unwrap_err();
@@ -449,8 +436,8 @@ mod tests {
 
     #[test]
     fn a_directory_others_can_write_is_refused_for_reading_and_for_writing_with_its_mode() {
-        let scratch = Scratch::new("group-writable-directory");
-        let keys = scratch.0.join("tpm-keys");
+        let scratch = ScratchDirectory::new("tpm-blob-group-writable-directory");
+        let keys = scratch.path().join("tpm-keys");
         make_directory(&keys, 0o770);
         let directory = KeyDirectory::new(keys.clone());
 
@@ -479,8 +466,8 @@ mod tests {
 
     #[test]
     fn a_key_file_others_can_write_is_refused_with_its_path_and_mode() {
-        let scratch = Scratch::new("group-writable-file");
-        let keys = scratch.0.join("tpm-keys");
+        let scratch = ScratchDirectory::new("tpm-blob-group-writable-file");
+        let keys = scratch.path().join("tpm-keys");
         let directory = KeyDirectory::new(keys.clone());
         directory.write_new("chaveiro-ssh-a", &sample()).unwrap();
         let file = keys.join("chaveiro-ssh-a.tpmkey");
@@ -496,8 +483,8 @@ mod tests {
 
     #[test]
     fn a_symlink_in_place_of_a_key_file_or_of_the_directory_is_refused_not_followed() {
-        let scratch = Scratch::new("symlinks");
-        let keys = scratch.0.join("tpm-keys");
+        let scratch = ScratchDirectory::new("tpm-blob-symlinks");
+        let keys = scratch.path().join("tpm-keys");
         let directory = KeyDirectory::new(keys.clone());
         directory.write_new("chaveiro-ssh-real", &sample()).unwrap();
 
@@ -513,7 +500,7 @@ mod tests {
             "(symlinked key file): expected a refusal naming the link | received: {text}"
         );
 
-        let linked = scratch.0.join("linked-keys");
+        let linked = scratch.path().join("linked-keys");
         std::os::unix::fs::symlink(&keys, &linked).unwrap();
         let linked_directory = KeyDirectory::new(linked.clone());
         for text in [
@@ -556,8 +543,8 @@ mod tests {
 
     #[test]
     fn a_file_far_larger_than_any_key_is_refused_before_it_is_read() {
-        let scratch = Scratch::new("oversize");
-        let keys = scratch.0.join("tpm-keys");
+        let scratch = ScratchDirectory::new("tpm-blob-oversize");
+        let keys = scratch.path().join("tpm-keys");
         let directory = KeyDirectory::new(keys.clone());
         directory.write_new("chaveiro-ssh-a", &sample()).unwrap();
         fs::write(keys.join("chaveiro-ssh-a.tpmkey"), vec![0u8; 20_000]).unwrap();

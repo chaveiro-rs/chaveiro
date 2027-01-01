@@ -13,71 +13,29 @@
 // The framework's own names, kept as they are so they can be searched for in Apple's docs.
 #![allow(non_upper_case_globals, non_camel_case_types)]
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::io;
 use std::ptr;
 
 use chaveiro_core::secret::SecretBytes;
-use zeroize::Zeroize;
 
 use super::keychain_selection::{KeychainEntitlements, KeychainKind};
 use super::migrating::MigrationTarget;
 use super::{
     CredentialStore, LEGACY_NAMESPACE, MAX_SECRET_LENGTH, validate_name, validate_secret_length,
 };
-use crate::corefoundation::{CF_STRING_ENCODING_UTF8, Owned, string_from_str};
+use crate::corefoundation::{
+    CFDictionaryRef, CFStringRef, CFTypeRef, Owned, SecretData, bytes, dictionary, kCFBooleanFalse,
+    kCFBooleanTrue, string_from_str, text_of,
+};
 
 type OSStatus = i32;
-type CFIndex = isize;
-type CFTypeRef = *const c_void;
-type CFAllocatorRef = *const c_void;
-type CFStringRef = *const c_void;
-type CFDataRef = *const c_void;
-type CFMutableDataRef = *mut c_void;
-type CFDictionaryRef = *const c_void;
-type CFBooleanRef = *const c_void;
-type Boolean = u8;
-
 const errSecSuccess: OSStatus = 0;
 const errSecUserCanceled: OSStatus = -128;
 const errSecAuthFailed: OSStatus = -25293;
 const errSecDuplicateItem: OSStatus = -25299;
 const errSecItemNotFound: OSStatus = -25300;
 const errSecInteractionNotAllowed: OSStatus = -25308;
-
-/// The callback tables of `CFDictionaryCreate`, never read here, only passed by address.
-#[repr(C)]
-struct CFDictionaryCallBacks {
-    _opaque: [u8; 0],
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    static kCFTypeDictionaryKeyCallBacks: CFDictionaryCallBacks;
-    static kCFTypeDictionaryValueCallBacks: CFDictionaryCallBacks;
-    static kCFBooleanTrue: CFBooleanRef;
-    static kCFBooleanFalse: CFBooleanRef;
-
-    fn CFDictionaryCreate(
-        allocator: CFAllocatorRef,
-        keys: *const CFTypeRef,
-        values: *const CFTypeRef,
-        count: CFIndex,
-        key_callbacks: *const CFDictionaryCallBacks,
-        value_callbacks: *const CFDictionaryCallBacks,
-    ) -> CFDictionaryRef;
-    fn CFStringGetCString(
-        string: CFStringRef,
-        buffer: *mut c_char,
-        buffer_size: CFIndex,
-        encoding: u32,
-    ) -> Boolean;
-    fn CFDataCreateMutable(allocator: CFAllocatorRef, capacity: CFIndex) -> CFMutableDataRef;
-    fn CFDataAppendBytes(data: CFMutableDataRef, bytes: *const u8, length: CFIndex);
-    fn CFDataGetLength(data: CFDataRef) -> CFIndex;
-    fn CFDataGetBytePtr(data: CFDataRef) -> *const u8;
-    fn CFDataGetMutableBytePtr(data: CFMutableDataRef) -> *mut u8;
-}
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
@@ -99,7 +57,7 @@ unsafe extern "C" {
     fn SecItemUpdate(query: CFDictionaryRef, attributes_to_update: CFDictionaryRef) -> OSStatus;
     fn SecItemDelete(query: CFDictionaryRef) -> OSStatus;
     fn SecCopyErrorMessageString(status: OSStatus, reserved: *mut c_void) -> CFStringRef;
-    fn SecTaskCreateFromSelf(allocator: CFAllocatorRef) -> CFTypeRef;
+    fn SecTaskCreateFromSelf(allocator: CFTypeRef) -> CFTypeRef;
     fn SecTaskCopyValueForEntitlement(
         task: CFTypeRef,
         entitlement: CFStringRef,
@@ -107,87 +65,15 @@ unsafe extern "C" {
     ) -> CFTypeRef;
 }
 
-/// A `CFDictionary` of `entries` (key, value). The dictionary retains what it is given, so
-/// the caller may release its own references once this returns.
-fn cf_dictionary(entries: &[(CFTypeRef, CFTypeRef)]) -> io::Result<Owned> {
-    let keys: Vec<CFTypeRef> = entries.iter().map(|(key, _)| *key).collect();
-    let values: Vec<CFTypeRef> = entries.iter().map(|(_, value)| *value).collect();
-    let count = CFIndex::try_from(entries.len())
-        .map_err(|_| io::Error::other("(CFDictionary): expected fewer entries"))?;
-    // SAFETY: `keys` and `values` each hold `count` valid CoreFoundation objects that
-    // outlive the call. The two statics are the framework's standard callback tables,
-    // which retain and release keys and values as CFTypes; only their addresses are taken.
-    // The result follows the Create rule.
-    let dictionary = unsafe {
-        CFDictionaryCreate(
-            ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            count,
-            &raw const kCFTypeDictionaryKeyCallBacks,
-            &raw const kCFTypeDictionaryValueCallBacks,
-        )
-    };
-    Owned::from_call(dictionary, "CFDictionaryCreate")
+/// A `CFDictionary` of `entries` (key, value), which it retains, so the caller may release
+/// its own references once this returns.
+fn keychain_dictionary(entries: &[(CFTypeRef, CFTypeRef)]) -> io::Result<Owned> {
+    dictionary(entries).map_err(|failure| failure.in_call_of("Keychain"))
 }
 
-/// A secret in a `CFMutableData`, wiped before it is released. `CFDataCreate` would make an
-/// immutable copy that could not be wiped.
-struct SecretData(Owned);
-
-impl SecretData {
-    fn new(secret: &[u8]) -> io::Result<Self> {
-        let length = CFIndex::try_from(secret.len())
-            .map_err(|_| io::Error::other("(CFData): expected a secret under isize::MAX bytes"))?;
-        // SAFETY: a null allocator is the default one; capacity zero means unbounded. The
-        // result follows the Create rule.
-        let data = unsafe { CFDataCreateMutable(ptr::null(), 0) };
-        // From here `Owned` holds the reference and releases it on drop, after `drop` below
-        // has wiped the bytes.
-        let held = Self(Owned::from_call(data.cast_const(), "CFDataCreateMutable")?);
-        // SAFETY: `data` is a valid mutable CFData and `secret` is valid for `length` bytes.
-        // Appended in one call so the buffer is sized once and not moved.
-        unsafe { CFDataAppendBytes(data, secret.as_ptr(), length) };
-        Ok(held)
-    }
-
-    fn as_object(&self) -> CFTypeRef {
-        self.0.0
-    }
-}
-
-impl Drop for SecretData {
-    fn drop(&mut self) {
-        let data = self.0.0.cast_mut();
-        let length = data_length(&self.0);
-        if length == 0 {
-            return;
-        }
-        // SAFETY: `data` is the mutable CFData this value created and owns, so writing to it
-        // is allowed; nothing else holds a view of its bytes.
-        let pointer = unsafe { CFDataGetMutableBytePtr(data) };
-        // SAFETY: the pointer covers the `length` bytes the object holds, read just above.
-        unsafe { std::slice::from_raw_parts_mut(pointer, length) }.zeroize();
-    }
-}
-
-/// The number of bytes in `data`, a `CFData`.
-fn data_length(data: &Owned) -> usize {
-    // SAFETY: `data` owns a valid CFData reference. The length is never negative.
-    usize::try_from(unsafe { CFDataGetLength(data.0) }).unwrap_or(0)
-}
-
-/// The bytes of `data`, a `CFData`, which stay valid while it is borrowed.
-fn data_bytes(data: &Owned) -> &[u8] {
-    let length = data_length(data);
-    if length == 0 {
-        return &[];
-    }
-    // SAFETY: `data` owns a valid CFData reference.
-    let pointer = unsafe { CFDataGetBytePtr(data.0) };
-    // SAFETY: the pointer covers `length` bytes for as long as the CFData lives, which the
-    // borrow of `data` guarantees; nothing mutates a CFData this code received.
-    unsafe { std::slice::from_raw_parts(pointer, length) }
+/// A `CFData` with a copy of `secret`, wiped before it is released.
+fn keychain_secret(secret: &[u8]) -> io::Result<SecretData> {
+    SecretData::copy_of(secret, "copy the secret").map_err(|failure| failure.in_call_of("Keychain"))
 }
 
 /// The text the system has for `status`, or a note that it has none.
@@ -197,22 +83,8 @@ fn status_message(status: OSStatus) -> String {
     let Ok(message) = Owned::from_call(message, "SecCopyErrorMessageString") else {
         return "no message for this status".to_owned();
     };
-    let mut buffer = [0 as c_char; 512];
-    // SAFETY: `message` is a valid CFString and `buffer` is writable for its full size; on
-    // success the function wrote a NUL-terminated UTF-8 string within it.
-    let written = unsafe {
-        CFStringGetCString(
-            message.0,
-            buffer.as_mut_ptr(),
-            buffer.len() as CFIndex,
-            CF_STRING_ENCODING_UTF8,
-        )
-    };
-    if written == 0 {
-        return "message does not fit 512 bytes".to_owned();
-    }
-    // SAFETY: the call above NUL-terminated the buffer.
-    unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned()
+    // SAFETY: `message` is a live CFString.
+    unsafe { text_of(message.0) }.unwrap_or_else(|| "message does not fit 1 KiB".to_owned())
 }
 
 /// How a status maps to an error kind: the ones that mean the user, or a locked or
@@ -351,7 +223,7 @@ impl KeychainStore {
         entries.extend_from_slice(extra);
         // The dictionary retains the strings; `service` and `account` release their own
         // references when they drop at the end of this function.
-        cf_dictionary(&entries)
+        keychain_dictionary(&entries)
     }
 
     /// `SecItemAdd` of a new item holding `data`: the status, `errSecDuplicateItem` when
@@ -360,7 +232,7 @@ impl KeychainStore {
         // SAFETY: constants, see `dictionary_for`.
         let attributes = self.dictionary_for(name, &unsafe {
             [
-                (kSecValueData, data.as_object()),
+                (kSecValueData, data.0.0),
                 (kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
                 (kSecAttrSynchronizable, kCFBooleanFalse),
             ]
@@ -374,7 +246,7 @@ impl MigrationTarget for KeychainStore {
     fn add_if_absent(&self, name: &str, secret: &[u8]) -> io::Result<bool> {
         validate_name(name)?;
         validate_secret_length(secret)?;
-        let data = SecretData::new(secret)?;
+        let data = keychain_secret(secret)?;
         match self.add_item(name, &data)? {
             errSecSuccess => Ok(true),
             errSecDuplicateItem => Ok(false),
@@ -408,7 +280,7 @@ impl CredentialStore for KeychainStore {
         }
         let data = Owned::from_call(found, "SecItemCopyMatching")?;
         // A CFData: the query asked for the value data of one item.
-        let secret = data_bytes(&data);
+        let secret = bytes(&data);
         let length = secret.len();
         if length > MAX_SECRET_LENGTH {
             return Err(io::Error::new(
@@ -429,13 +301,13 @@ impl CredentialStore for KeychainStore {
         validate_name(name)?;
         validate_secret_length(secret)?;
         // Declared first, so it is wiped after every dictionary holding it is released.
-        let data = SecretData::new(secret)?;
+        let data = keychain_secret(secret)?;
         let entry = self.entry(name);
 
         let find = self.dictionary_for(name, &[])?;
-        let new_value = cf_dictionary(&[
+        let new_value = keychain_dictionary(&[
             // SAFETY: a constant, see `dictionary_for`.
-            (unsafe { kSecValueData }, data.as_object()),
+            (unsafe { kSecValueData }, data.0.0),
         ])?;
         // SAFETY: both dictionaries are valid for the call.
         let mut status = unsafe { SecItemUpdate(find.0, new_value.0) };
@@ -636,8 +508,8 @@ mod tests {
 
     #[test]
     fn a_secret_data_object_holds_the_bytes_it_was_given() {
-        let data = SecretData::new(b"abc").unwrap();
-        assert_eq!(data_bytes(&data.0), b"abc");
-        assert_eq!(data_bytes(&SecretData::new(b"").unwrap().0), b"");
+        let data = keychain_secret(b"abc").unwrap();
+        assert_eq!(bytes(&data.0), b"abc");
+        assert_eq!(bytes(&keychain_secret(b"").unwrap().0), b"");
     }
 }

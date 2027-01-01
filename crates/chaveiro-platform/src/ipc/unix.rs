@@ -1175,16 +1175,6 @@ mod tests {
     const SOCKET_TO_HOLD: &str = "CHAVEIRO_TEST_UNIX_SOCKET_TO_HOLD";
     const HOLDER_READY: &str = "chaveiro-test-holder-ready";
 
-    /// Kills the child it holds when dropped, so a failed assertion leaves no process.
-    struct KillOnDrop(std::process::Child);
-
-    impl Drop for KillOnDrop {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     /// Runs twice: as the test, it starts this same test binary as a child that binds the
     /// socket (the branch at the top) and kills it with SIGKILL, so nothing gets to clean up.
     #[test]
@@ -1198,7 +1188,7 @@ mod tests {
 
         let endpoint = unique_endpoint("killed");
         let path = path_of(&endpoint);
-        let mut holder = KillOnDrop(
+        let mut holder = crate::killed_on_drop::KilledOnDrop(
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["a_socket_left_by_a_killed_process_is_replaced", "--nocapture"])
                 .env(SOCKET_TO_HOLD, path)

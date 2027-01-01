@@ -21,15 +21,13 @@ use std::process::Command;
 use std::ptr;
 
 use super::service_management::{CodeSigning, ServiceManagement, ServiceStatus, is_developer_id};
-use crate::corefoundation::{CF_STRING_ENCODING_UTF8, string_from_str};
+use crate::corefoundation::{string_from_str, text_of};
 
 /// An Objective-C object, `id`.
 type Id = *mut c_void;
 /// A selector, `SEL`.
 type Selector = *const c_void;
 type NSInteger = isize;
-type CFIndex = isize;
-type CFStringRef = *const c_void;
 /// The C `bool` of `BOOL`, read as nonzero: Intel macOS declares it `signed char`, Apple
 /// silicon `bool`, and both fit a byte.
 type ObjcBool = u8;
@@ -59,16 +57,6 @@ unsafe extern "C" {}
 #[link(name = "Foundation", kind = "framework")]
 unsafe extern "C" {}
 
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFStringGetCString(
-        string: CFStringRef,
-        buffer: *mut c_char,
-        buffer_size: CFIndex,
-        encoding: u32,
-    ) -> u8;
-}
-
 /// The autorelease pool the messages below put their results in, drained on drop. The
 /// calling thread may have none of its own.
 struct AutoreleasePool(*mut c_void);
@@ -87,29 +75,6 @@ impl Drop for AutoreleasePool {
         // that made it.
         unsafe { objc_autoreleasePoolPop(self.0) };
     }
-}
-
-/// The text of `string`, an `NSString`, or `None` for nil or text over 1 KiB.
-fn text_of(string: Id) -> Option<String> {
-    if string.is_null() {
-        return None;
-    }
-    let mut buffer = [0 as c_char; 1024];
-    // SAFETY: `string` is a live NSString, which is a CFString; `buffer` is writable for its
-    // full size, and on success the function wrote a NUL-terminated UTF-8 string within it.
-    let written = unsafe {
-        CFStringGetCString(
-            string.cast_const(),
-            buffer.as_mut_ptr(),
-            buffer.len() as CFIndex,
-            CF_STRING_ENCODING_UTF8,
-        )
-    };
-    if written == 0 {
-        return None;
-    }
-    // SAFETY: the call above NUL-terminated the buffer.
-    Some(unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
 }
 
 fn selector(name: &CStr) -> Selector {
@@ -222,8 +187,10 @@ impl SystemServiceManagement {
         let reason = if error.is_null() {
             "no error object".to_owned()
         } else {
-            let description = text_of(Message::object(error, c"localizedDescription"))
-                .unwrap_or_else(|| "no description".to_owned());
+            let description = Message::object(error, c"localizedDescription");
+            // SAFETY: nil or a live NSString, kept by the pool.
+            let description =
+                unsafe { text_of(description) }.unwrap_or_else(|| "no description".to_owned());
             format!("{description} (code {})", Message::integer(error, c"code"))
         };
         Err(io::Error::other(format!(

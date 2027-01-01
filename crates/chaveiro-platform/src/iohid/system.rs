@@ -40,16 +40,14 @@ use super::{
     Candidate, DeviceId, FIDO_USAGE_CTAPHID, FIDO_USAGE_PAGE, MAX_ENTRIES_EXAMINED, REPORT_SIZE,
     Report, io_return_error, select_fido_devices,
 };
-use crate::corefoundation::{CFRelease, Owned, string_from_str};
+use crate::corefoundation::{
+    CF_NUMBER_SINT32, CFDictionaryRef, CFIndex, CFRelease, CFRetain, CFStringRef, CFTypeRef, Owned,
+    dictionary, number, string_from_str,
+};
 
-type CFTypeRef = *const c_void;
-type CFAllocatorRef = *const c_void;
-type CFStringRef = *const c_void;
-type CFDictionaryRef = *const c_void;
 type CFSetRef = *const c_void;
 type CFRunLoopRef = *mut c_void;
 type CFRunLoopSourceRef = *mut c_void;
-type CFIndex = isize;
 type CFTypeID = usize;
 type Boolean = u8;
 type IOReturn = i32;
@@ -58,8 +56,6 @@ type IOHIDDeviceRef = *mut c_void;
 /// A `mach_port_t`, which is what an `io_service_t` is.
 type IoService = u32;
 
-/// `kCFNumberSInt32Type`.
-const CF_NUMBER_SINT32_TYPE: CFIndex = 3;
 /// What `CFRunLoopRunInMode` returns: `kCFRunLoopRunFinished` and `kCFRunLoopRunHandledSource`.
 const RUN_LOOP_FINISHED: i32 = 1;
 const RUN_LOOP_HANDLED_SOURCE: i32 = 4;
@@ -91,11 +87,6 @@ const LOOP_SLICE_SECONDS: f64 = 30.0;
 /// manager has seen the devices that are plugged in before the first listing.
 const STARTUP_TURNS: usize = 64;
 
-#[repr(C)]
-struct CFDictionaryCallBacks {
-    _opaque: [u8; 0],
-}
-
 /// `CFRunLoopSourceContext`, version 0. The members this code leaves out are null.
 #[repr(C)]
 struct CFRunLoopSourceContext {
@@ -126,27 +117,11 @@ type RemovalCallback = extern "C" fn(context: *mut c_void, result: IOReturn, sen
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    static kCFTypeDictionaryKeyCallBacks: CFDictionaryCallBacks;
-    static kCFTypeDictionaryValueCallBacks: CFDictionaryCallBacks;
     static kCFRunLoopDefaultMode: CFStringRef;
 
-    fn CFRetain(object: CFTypeRef) -> CFTypeRef;
     fn CFGetTypeID(object: CFTypeRef) -> CFTypeID;
-    fn CFNumberCreate(
-        allocator: CFAllocatorRef,
-        number_type: CFIndex,
-        value: *const c_void,
-    ) -> CFTypeRef;
     fn CFNumberGetTypeID() -> CFTypeID;
     fn CFNumberGetValue(number: CFTypeRef, number_type: CFIndex, value: *mut c_void) -> Boolean;
-    fn CFDictionaryCreate(
-        allocator: CFAllocatorRef,
-        keys: *const CFTypeRef,
-        values: *const CFTypeRef,
-        count: CFIndex,
-        key_callbacks: *const CFDictionaryCallBacks,
-        value_callbacks: *const CFDictionaryCallBacks,
-    ) -> CFDictionaryRef;
     fn CFSetGetCount(set: CFSetRef) -> CFIndex;
     fn CFSetGetValues(set: CFSetRef, values: *mut CFTypeRef);
 
@@ -161,7 +136,7 @@ unsafe extern "C" {
     fn CFRunLoopAddSource(run_loop: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
     fn CFRunLoopRemoveSource(run_loop: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
     fn CFRunLoopSourceCreate(
-        allocator: CFAllocatorRef,
+        allocator: CFTypeRef,
         order: CFIndex,
         context: *mut CFRunLoopSourceContext,
     ) -> CFRunLoopSourceRef;
@@ -171,7 +146,7 @@ unsafe extern "C" {
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
-    fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: u32) -> IOHIDManagerRef;
+    fn IOHIDManagerCreate(allocator: CFTypeRef, options: u32) -> IOHIDManagerRef;
     fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
     fn IOHIDManagerScheduleWithRunLoop(
         manager: IOHIDManagerRef,
@@ -221,12 +196,7 @@ fn default_mode() -> CFStringRef {
 fn cf_number(value: u32) -> io::Result<Owned> {
     let value = i32::try_from(value)
         .map_err(|_| io::Error::other("(CFNumber): expected a value that fits 32 bits"))?;
-    // SAFETY: `value` is a live i32, which `kCFNumberSInt32Type` reads and copies. The
-    // result follows the Create rule.
-    let number = unsafe {
-        CFNumberCreate(ptr::null(), CF_NUMBER_SINT32_TYPE, (&raw const value).cast::<c_void>())
-    };
-    Owned::from_call(number, "CFNumberCreate")
+    number(value, "make a number").map_err(|failure| failure.in_call_of("IOHIDManager"))
 }
 
 /// The matching dictionary of the manager: usage page `0xF1D0`, usage `0x01`.
@@ -235,23 +205,8 @@ fn fido_matching() -> io::Result<Owned> {
     let usage_key = string_from_str("DeviceUsage")?;
     let page = cf_number(FIDO_USAGE_PAGE)?;
     let usage = cf_number(FIDO_USAGE_CTAPHID)?;
-    let keys = [page_key.0, usage_key.0];
-    let values = [page.0, usage.0];
-    // SAFETY: `keys` and `values` each hold 2 valid CoreFoundation objects that outlive the
-    // call. The two statics are the framework's standard callback tables, which retain and
-    // release keys and values as CFTypes; only their addresses are taken. The dictionary
-    // retains what it is given. The result follows the Create rule.
-    let dictionary = unsafe {
-        CFDictionaryCreate(
-            ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            2,
-            &raw const kCFTypeDictionaryKeyCallBacks,
-            &raw const kCFTypeDictionaryValueCallBacks,
-        )
-    };
-    Owned::from_call(dictionary, "CFDictionaryCreate")
+    dictionary(&[(page_key.0, page.0), (usage_key.0, usage.0)])
+        .map_err(|failure| failure.in_call_of("IOHIDManager"))
 }
 
 /// What a device's primary usage is read from.
@@ -286,9 +241,8 @@ fn number_property(device: IOHIDDeviceRef, key: &Owned) -> Option<u32> {
     }
     let mut number = 0i32;
     // SAFETY: `value` is a CFNumber, and `number` is room for an `SInt32`.
-    let read = unsafe {
-        CFNumberGetValue(value, CF_NUMBER_SINT32_TYPE, (&raw mut number).cast::<c_void>())
-    };
+    let read =
+        unsafe { CFNumberGetValue(value, CF_NUMBER_SINT32, (&raw mut number).cast::<c_void>()) };
     if read == 0 {
         return None;
     }
