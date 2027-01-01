@@ -13,6 +13,7 @@ use chaveiro_agent::arguments::{self, Invocation};
 use chaveiro_agent::daemon::{self, Daemon, Options, Replacements, StartError, StopReason};
 use chaveiro_agent::update_check::UpdateCheckPlan;
 use chaveiro_agent::{autostart_notice, check, diagnostics, hardening};
+use chaveiro_core::config::EXIT_CONFIGURATION_REFUSED;
 use chaveiro_platform::console;
 use chaveiro_platform::environment::{self, LoaderStart};
 use chaveiro_platform::memory::{HardeningScope, harden_process};
@@ -77,22 +78,32 @@ fn check(config_file: Option<PathBuf>) -> ExitCode {
             let config_file = config_file.unwrap_or_else(|| paths.config_file());
             let (mut report, checked) =
                 check::check_configuration(&config_file, &home, &paths.state_dir, explicit);
-            // After the verdict's text, and not part of it: see `install_report`.
-            report.text.push_str(&check::install_report(&checked, &home));
-            report.text.push_str(&check::sealing_report());
-            // Notes, never a failure: see `machine_report`.
-            let stored_dirs = [paths.state_dir.as_path(), paths.cache_dir.as_path()];
-            report.text.push_str(&check::machine_report(&checked, &stored_dirs));
+            // Of a file the agent refuses, only why: nothing was read that the rest could be
+            // about, and `chaveiro update apply` shows this text as the reason.
+            if report.verdict != check::Verdict::Refused {
+                // After the verdict's text, and not part of it: see `install_report`.
+                report.text.push_str(&check::install_report(&checked, &home));
+                report.text.push_str(&check::sealing_report());
+                // Notes, never a failure: see `machine_report`.
+                let stored_dirs = [paths.state_dir.as_path(), paths.cache_dir.as_path()];
+                report.text.push_str(&check::machine_report(&checked, &stored_dirs));
+            }
             report
         }
-        (Err(error), _) => check::Report { text: format!("{error}\n"), passed: false },
+        (Err(error), _) => {
+            check::Report { text: format!("{error}\n"), verdict: check::Verdict::Problems }
+        }
         (_, None) => check::Report {
             text: "(home directory): expected one for this user | received: none\n".to_owned(),
-            passed: false,
+            verdict: check::Verdict::Problems,
         },
     };
     print!("{}", report.text);
-    if report.passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    match report.verdict {
+        check::Verdict::Passed => ExitCode::SUCCESS,
+        check::Verdict::Problems => ExitCode::FAILURE,
+        check::Verdict::Refused => ExitCode::from(EXIT_CONFIGURATION_REFUSED),
+    }
 }
 
 /// [`environment::start_without_loader_variables`], which `main` calls first.
@@ -124,7 +135,9 @@ fn main() -> ExitCode {
     // a daemon holding one would end when that terminal closed. In a debug build, and on
     // other systems, the process has its streams already and this does nothing.
     let (config_file, started_signal) = match arguments::parse(std::env::args_os().skip(1)) {
-        Ok(Invocation::Run { config_file, started_signal }) => (config_file, started_signal),
+        Ok(Invocation::Run { config_file, started_signal }) => {
+            (config_file.map(daemon::whole_config_path), started_signal)
+        }
         Ok(Invocation::Check { config_file }) => {
             // The check reads the key files the configuration names, so what it holds
             // gets what the prompter and the window get: no dumps, no reach for the

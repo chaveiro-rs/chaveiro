@@ -293,7 +293,7 @@ fn check_says_secrets_would_only_be_pinned_where_seccomp_refuses_af_alg() {
 }
 
 #[test]
-fn check_prints_every_problem_and_exits_1_for_a_file_with_problems() {
+fn check_prints_every_problem_and_exits_4_for_a_file_the_agent_refuses() {
     let sandbox = Sandbox::new("check-invalid");
     let file = sandbox.path("bad.toml");
     fs::write(&file, "[keys.work]\npath = \"~/id_ed25519\"\ngate = \"sometimes\"\n").unwrap();
@@ -301,7 +301,7 @@ fn check_prints_every_problem_and_exits_1_for_a_file_with_problems() {
     let output = sandbox.run(&[Path::new("--check"), Path::new("--config"), &file]);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "(exit status): expected 1 | stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(4), "(exit status): expected 4 | stdout: {stdout}");
     assert!(
         stdout.starts_with(&format!("the configuration {} has problems:", file.display()))
             && stdout.contains("keys.work.gate"),
@@ -310,14 +310,14 @@ fn check_prints_every_problem_and_exits_1_for_a_file_with_problems() {
 }
 
 #[test]
-fn check_of_a_config_path_that_does_not_exist_exits_1() {
+fn check_of_a_config_path_that_does_not_exist_exits_4() {
     let sandbox = Sandbox::new("check-missing");
     let typo = sandbox.path("confg.toml");
 
     let output = sandbox.run(&[Path::new("--check"), Path::new("--config"), &typo]);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "(exit status): expected 1 | stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(4), "(exit status): expected 4 | stdout: {stdout}");
     assert!(
         stdout.contains("expected a file that exists | received: no such file"),
         "(stdout): expected the missing --config file named | received: {stdout}"
@@ -337,7 +337,23 @@ fn check_without_a_config_option_reads_the_default_file() {
     fs::write(sandbox.path("config").join("config.toml"), "[agent]\nbogus = 1\n").unwrap();
     let broken = sandbox.run(&[Path::new("--check")]);
     let stdout = String::from_utf8_lossy(&broken.stdout);
-    assert_eq!(broken.status.code(), Some(1), "(exit status): expected 1 | stdout: {stdout}");
+    assert_eq!(broken.status.code(), Some(4), "(exit status): expected 4 | stdout: {stdout}");
+}
+
+#[test]
+fn check_exits_1_for_a_configuration_the_agent_starts_with_and_a_key_that_does_not_load() {
+    let sandbox = Sandbox::new("check-key-gone");
+    let file = sandbox.path("key-gone.toml");
+    fs::write(&file, "[keys.gone]\npath = \"~/no-such-key\"\n").unwrap();
+
+    let output = sandbox.run(&[Path::new("--check"), Path::new("--config"), &file]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "(exit status): expected 1 | stdout: {stdout}");
+    assert!(
+        stdout.contains("is valid, but 1 key did not load"),
+        "(stdout): expected the key counted | received: {stdout}"
+    );
 }
 
 /// A run of an agent that serves returns, and leaves no agent behind. On Windows the agent

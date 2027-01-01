@@ -137,80 +137,146 @@ struct Moves<'a> {
 /// The name of the archive in messages: its bytes come from memory, so there is no path.
 const ARCHIVE_NAME: &str = "downloaded archive";
 
-/// Unpacks `archive` (the bytes of a `.tar.gz`), whose top directory is `root`, and puts its
-/// programs in place.
+impl Moves<'static> {
+    /// The file system's own.
+    fn real() -> Self {
+        Self {
+            rename: &|from, to| fs::rename(from, to),
+            exchange: &exchange,
+            hard_link: &|from, to| fs::hard_link(from, to),
+        }
+    }
+}
+
+/// An archive unpacked beside the install it is for, with nothing of the install changed
+/// yet. Dropping it removes what was unpacked.
+#[derive(Debug)]
+pub struct UnpackedArchive {
+    /// The private directory the files are in.
+    work: PathBuf,
+    /// The directory the install is in, which `work` is in too.
+    parent: PathBuf,
+    placement: Placement,
+    /// What to put in place, in that order.
+    names: Vec<String>,
+    /// The work directories of earlier runs.
+    leftovers: Vec<PathBuf>,
+    /// Whether `work` holds the only copy of an old file, and is not removed.
+    keeps_old_files: bool,
+}
+
+impl Drop for UnpackedArchive {
+    fn drop(&mut self) {
+        if !self.keeps_old_files {
+            let _ = fs::remove_dir_all(&self.work);
+        }
+    }
+}
+
+/// Unpacks `archive` (the bytes of a `.tar.gz`), whose top directory is `root`, beside the
+/// install. Nothing of the install is changed, but for a program it is missing because an
+/// earlier run was killed, which goes back to its place.
 ///
 /// # Errors
 ///
 /// [`ReplaceError`]: an archive that is not gzip or not tar, an entry that is not a regular
 /// file or a directory, a path outside `root`, more data or entries than `limits` allow, no
-/// `chaveiro` program in it, or a file that cannot be written or renamed. The install is the
-/// old one after any of these.
-pub fn replace_from_archive(
+/// `chaveiro` program in it, or a file that cannot be written. What was unpacked is removed.
+pub fn unpack_archive(
     archive: &[u8],
     root: &str,
     placement: &Placement,
     limits: Limits,
-) -> Result<Replaced, ReplaceError> {
-    replace_with(
-        archive,
-        root,
-        placement,
-        limits,
-        &Moves {
-            rename: &|from, to| fs::rename(from, to),
-            exchange: &exchange,
-            hard_link: &|from, to| fs::hard_link(from, to),
-        },
-    )
+) -> Result<UnpackedArchive, ReplaceError> {
+    unpack_with(archive, root, placement, limits, &Moves::real())
 }
 
-/// [`replace_from_archive`] with the rename given, so that a test can make one fail.
-fn replace_with(
+/// [`unpack_archive`] with the rename given, so that a test can make one fail.
+fn unpack_with(
     archive: &[u8],
     root: &str,
     placement: &Placement,
     limits: Limits,
     moves: &Moves<'_>,
-) -> Result<Replaced, ReplaceError> {
-    let (parent, installed_name) = match placement {
-        Placement::Programs { directory } => (directory.clone(), None),
-        Placement::Bundle { bundle } => {
-            let parent = bundle.parent().ok_or_else(|| {
-                ReplaceError::new(
-                    bundle.display().to_string(),
-                    "expected a bundle inside a directory | received: none",
-                )
-            })?;
-            let name = bundle.file_name().map(|name| name.to_string_lossy().into_owned());
-            (parent.to_path_buf(), name)
-        }
+) -> Result<UnpackedArchive, ReplaceError> {
+    let parent = match placement {
+        Placement::Programs { directory } => directory.as_path(),
+        Placement::Bundle { bundle } => bundle.parent().ok_or_else(|| {
+            ReplaceError::new(
+                bundle.display().to_string(),
+                "expected a bundle inside a directory | received: none",
+            )
+        })?,
     };
-    let leftovers = leftovers_in(&parent);
-    restore_missing_programs(&leftovers, &parent, moves.rename);
-    let work = make_work_directory(&parent)?;
-    let result =
-        unpack(archive, root, placement, limits, &work).map_err(Failed::clean).and_then(|names| {
-            swap_in(&work, &parent, placement, installed_name.as_deref(), &names, moves)
-        });
-    match result {
-        Ok(names) => {
-            // The new files that were moved out of the work directory are in place, and the
-            // old ones it holds are the install's copy, kept only until now.
-            let _ = fs::remove_dir_all(&work);
-            remove_leftovers(&leftovers, &parent);
-            // The caller deletes the download next: the renames must outlast a power cut first.
-            #[cfg(unix)]
-            let _ = fs::File::open(&parent).and_then(|directory| directory.sync_all());
-            Ok(Replaced { names })
-        }
-        Err(failed) => {
-            // Unless the old files could not all be put back: then they are in the work
-            // directory, the only copy of them, and the error names where.
-            if !failed.old_files_are_in_work {
-                let _ = fs::remove_dir_all(&work);
+    let leftovers = leftovers_in(parent);
+    restore_missing_programs(&leftovers, parent, moves.rename);
+    let mut unpacked = UnpackedArchive {
+        work: make_work_directory(parent)?,
+        parent: parent.to_path_buf(),
+        placement: placement.clone(),
+        names: Vec::new(),
+        leftovers,
+        keeps_old_files: false,
+    };
+    unpacked.names = unpack(archive, root, placement, limits, &unpacked.work)?;
+    Ok(unpacked)
+}
+
+impl UnpackedArchive {
+    /// Where the program `name` of the archive was unpacked, when it holds one.
+    #[must_use]
+    pub fn program(&self, name: &str) -> Option<PathBuf> {
+        let directory = match self.placement {
+            Placement::Programs { .. } => self.work.clone(),
+            Placement::Bundle { .. } => self.work.join("Chaveiro.app").join("Contents/MacOS"),
+        };
+        Some(directory.join(name)).filter(|program| program.is_file())
+    }
+
+    /// Puts the unpacked programs in place of the installed ones.
+    ///
+    /// # Errors
+    ///
+    /// [`ReplaceError`]: a file that cannot be renamed. The install is the old one after it,
+    /// unless [`ReplaceError::leaves_old_files_elsewhere`] says otherwise.
+    pub fn swap_in(self) -> Result<Replaced, ReplaceError> {
+        self.swap_in_with(&Moves::real())
+    }
+
+    /// [`UnpackedArchive::swap_in`] with the moves given, so that a test can make one fail.
+    fn swap_in_with(mut self, moves: &Moves<'_>) -> Result<Replaced, ReplaceError> {
+        let installed_name = match &self.placement {
+            Placement::Programs { .. } => None,
+            Placement::Bundle { bundle } => {
+                bundle.file_name().map(|name| name.to_string_lossy().into_owned())
             }
-            Err(failed.error)
+        };
+        let swapped = swap_in(
+            &self.work,
+            &self.parent,
+            &self.placement,
+            installed_name.as_deref(),
+            &self.names,
+            moves,
+        );
+        match swapped {
+            Ok(names) => {
+                // The new files that were moved out of the work directory are in place, and
+                // the old ones it holds are the install's copy, kept only until now.
+                let _ = fs::remove_dir_all(&self.work);
+                remove_leftovers(&self.leftovers, &self.parent);
+                // The caller deletes the download next: the renames must outlast a power cut
+                // first.
+                #[cfg(unix)]
+                let _ = fs::File::open(&self.parent).and_then(|directory| directory.sync_all());
+                Ok(Replaced { names })
+            }
+            Err(failed) => {
+                // The old files could not all be put back: then they are in the work
+                // directory, the only copy of them, and the error names where.
+                self.keeps_old_files = failed.old_files_are_in_work;
+                Err(failed.error)
+            }
         }
     }
 }
@@ -276,19 +342,14 @@ fn remove_leftovers(leftovers: &[PathBuf], parent: &Path) {
 
 /// A new empty directory in `parent`, which only the user can enter.
 fn make_work_directory(parent: &Path) -> Result<PathBuf, ReplaceError> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "only Unix sets a mode"))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     for attempt in 0..100u32 {
         let work = parent.join(format!("{WORK_PREFIX}{}-{attempt}", std::process::id()));
-        match fs::create_dir(&work) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).map_err(
-                        |error| ReplaceError::io(&work, "make the work directory private", &error),
-                    )?;
-                }
-                return Ok(work);
-            }
+        match builder.create(&work) {
+            Ok(()) => return Ok(work),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(ReplaceError::io(&work, "make a directory beside the install", &error));
@@ -692,6 +753,47 @@ mod tests {
 
     fn programs(install: &Install) -> Placement {
         Placement::Programs { directory: install.directory.clone() }
+    }
+
+    /// Unpacks an archive and puts its programs in place.
+    fn replace_from_archive(
+        archive: &[u8],
+        root: &str,
+        placement: &Placement,
+        limits: Limits,
+    ) -> Result<Replaced, ReplaceError> {
+        replace_with(archive, root, placement, limits, &Moves::real())
+    }
+
+    /// [`replace_from_archive`] with the moves given.
+    fn replace_with(
+        archive: &[u8],
+        root: &str,
+        placement: &Placement,
+        limits: Limits,
+        moves: &Moves<'_>,
+    ) -> Result<Replaced, ReplaceError> {
+        unpack_with(archive, root, placement, limits, moves)?.swap_in_with(moves)
+    }
+
+    #[test]
+    fn an_unpacked_archive_that_is_not_put_in_place_leaves_the_install_as_it_was() {
+        let install = install_with(
+            "unpack-only",
+            &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent")],
+            &[
+                file(&format!("{ROOT}/chaveiro"), b"new cli"),
+                file(&format!("{ROOT}/chaveiro-agent"), b"new agent"),
+            ],
+        );
+        let unpacked =
+            unpack_archive(&install.archive, ROOT, &programs(&install), Limits::default()).unwrap();
+        let agent = unpacked.program("chaveiro-agent").unwrap();
+        assert_eq!(text(&agent), "new agent");
+        assert_eq!(unpacked.program("chaveiro-gui"), None, "(program the archive lacks)");
+        drop(unpacked);
+        assert_eq!(names_in(&install.directory), ["chaveiro", "chaveiro-agent"]);
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "old agent");
     }
 
     fn replace(install: &Install) -> Result<Replaced, ReplaceError> {

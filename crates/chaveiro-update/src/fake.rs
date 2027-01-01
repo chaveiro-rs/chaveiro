@@ -20,7 +20,8 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, LineEnding, PrivateKey};
 
 use crate::apply::{
-    AgentControl, AgentState, Confirm, InstallDone, InstallFailure, Installer, Question,
+    AgentControl, AgentState, ConfigurationCheck, Confirm, InstallDone, InstallFailure, Installer,
+    Question, ReadyPackage,
 };
 use crate::manifest::{AssetKind, SignedManifest};
 use crate::signers::{NAMESPACE, TrustedSigners};
@@ -340,11 +341,16 @@ struct AgentScript {
     stops_made: u32,
     later_stop_error: Option<String>,
     cannot_start: Option<String>,
+    configuration: ConfigurationCheck,
+    state_after_check: Option<AgentState>,
+    file: Result<Option<PathBuf>, String>,
+    file_after_start: Option<PathBuf>,
     calls: Vec<String>,
 }
 
 /// An agent that does what a test scripted and keeps the calls made on it, in order, as
-/// `state`, `stop` and `start`. It stands in for the real one, which no test touches.
+/// `state`, `stop`, `start` and `check <program>`, the last two with the `--config <file>`
+/// they were given. It stands in for the real one, which no test touches.
 #[derive(Clone)]
 pub struct ScriptedAgent {
     script: Arc<Mutex<AgentScript>>,
@@ -363,6 +369,10 @@ impl ScriptedAgent {
                 stops_made: 0,
                 later_stop_error: None,
                 cannot_start: None,
+                configuration: ConfigurationCheck::Loads,
+                state_after_check: None,
+                file: Ok(None),
+                file_after_start: None,
                 calls: Vec::new(),
             })),
         }
@@ -426,6 +436,44 @@ impl ScriptedAgent {
         self
     }
 
+    /// The new agent answers `answer` when it is asked about the configuration, and not that
+    /// it loads it.
+    #[must_use]
+    pub fn checking_as(self, answer: ConfigurationCheck) -> Self {
+        self.edit(|script| script.configuration = answer);
+        self
+    }
+
+    /// An agent that runs with the configuration `file`, and not with the default one.
+    #[must_use]
+    pub fn with_file(self, file: &str) -> Self {
+        self.edit(|script| script.file = Ok(Some(file.into())));
+        self
+    }
+
+    /// Whatever file it is started with, it runs with `file` after that, as a service whose
+    /// environment names another one does.
+    #[must_use]
+    pub fn starting_with_file(self, file: &str) -> Self {
+        self.edit(|script| script.file_after_start = Some(file.into()));
+        self
+    }
+
+    /// An agent whose file cannot be named to another one, for `reason`.
+    #[must_use]
+    pub fn with_unnameable_file(self, reason: &str) -> Self {
+        self.edit(|script| script.file = Err(reason.to_owned()));
+        self
+    }
+
+    /// The user unlocks this agent, which then is in `state`, while the new one is asked about
+    /// the configuration.
+    #[must_use]
+    pub fn unlocked_during_the_check(self, state: AgentState) -> Self {
+        self.edit(|script| script.state_after_check = Some(state));
+        self
+    }
+
     /// A start that fails with `reason`.
     #[must_use]
     pub fn start_fails(self, reason: &str) -> Self {
@@ -442,6 +490,14 @@ impl ScriptedAgent {
     #[allow(clippy::expect_used)]
     fn edit<T>(&self, change: impl FnOnce(&mut AgentScript) -> T) -> T {
         change(&mut self.script.lock().expect("(ScriptedAgent): expected an unpoisoned script"))
+    }
+}
+
+/// `call`, with the `--config` it was given.
+fn with_option(call: &str, configuration: Option<&Path>) -> String {
+    match configuration {
+        Some(file) => format!("{call} --config {}", file.display()),
+        None => call.to_owned(),
     }
 }
 
@@ -483,13 +539,35 @@ impl AgentControl for ScriptedAgent {
         })
     }
 
-    fn start(&self) -> Result<(), String> {
+    fn configuration(&self) -> Result<Option<PathBuf>, String> {
+        self.edit(|script| script.file.clone())
+    }
+
+    fn check_configuration(
+        &self,
+        agent_program: &Path,
+        configuration: Option<&Path>,
+    ) -> ConfigurationCheck {
         self.edit(|script| {
-            script.calls.push("start".to_owned());
+            let call = with_option(&format!("check {}", agent_program.display()), configuration);
+            script.calls.push(call);
+            if let Some(state) = script.state_after_check {
+                script.state = state;
+            }
+            script.configuration.clone()
+        })
+    }
+
+    fn start(&self, configuration: Option<&Path>) -> Result<(), String> {
+        self.edit(|script| {
+            script.calls.push(with_option("start", configuration));
             if let Some(reason) = &script.start_error {
                 return Err(reason.clone());
             }
             script.state = script.state_after_start;
+            if let Some(file) = &script.file_after_start {
+                script.file = Ok(Some(file.clone()));
+            }
             Ok(())
         })
     }
@@ -504,6 +582,7 @@ pub struct RecordingInstaller {
     refuses: Option<String>,
     watched: Option<ScriptedAgent>,
     breaks_the_install: bool,
+    unpacks_an_agent: bool,
     restart_required: bool,
     brings_back: Option<ScriptedAgent>,
     swap: Option<Vec<u8>>,
@@ -521,6 +600,7 @@ impl RecordingInstaller {
             refuses: None,
             watched: None,
             breaks_the_install: false,
+            unpacks_an_agent: false,
             restart_required: false,
             brings_back: None,
             swap: None,
@@ -538,6 +618,13 @@ impl RecordingInstaller {
     #[must_use]
     pub fn breaking(reason: &str) -> Self {
         Self { error: Some(reason.to_owned()), breaks_the_install: true, ..Self::working() }
+    }
+
+    /// One whose package has an agent that can run before the install, at
+    /// `/unpacked/chaveiro-agent`, where there is none.
+    #[must_use]
+    pub fn unpacking_an_agent(self) -> Self {
+        Self { unpacks_an_agent: true, ..self }
     }
 
     /// One that, while it installs, has `agent` start by itself, as systemd does for an
@@ -601,8 +688,35 @@ impl Installer for RecordingInstaller {
         self.refuses.clone().map_or(Ok(()), Err)
     }
 
+    fn prepare<'a>(
+        &'a self,
+        verified: &'a Verified,
+        executable: &'a Path,
+    ) -> Result<Box<dyn ReadyPackage + 'a>, InstallFailure> {
+        Ok(Box::new(RecordedPackage { installer: self, verified, executable }))
+    }
+}
+
+/// What a [`RecordingInstaller`] made ready.
+struct RecordedPackage<'a> {
+    installer: &'a RecordingInstaller,
+    verified: &'a Verified,
+    executable: &'a Path,
+}
+
+impl ReadyPackage for RecordedPackage<'_> {
+    fn agent_program(&self) -> Option<PathBuf> {
+        self.installer.unpacks_an_agent.then(|| PathBuf::from("/unpacked/chaveiro-agent"))
+    }
+
+    fn install(self: Box<Self>) -> Result<InstallDone, InstallFailure> {
+        self.installer.record_install(self.verified, self.executable)
+    }
+}
+
+impl RecordingInstaller {
     #[allow(clippy::expect_used)]
-    fn install(
+    fn record_install(
         &self,
         verified: &Verified,
         executable: &Path,

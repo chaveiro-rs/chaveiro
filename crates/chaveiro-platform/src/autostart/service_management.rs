@@ -239,6 +239,18 @@ impl<Services: ServiceManagement, Signing: CodeSigning, Launch: Launchctl>
         Ok(enabled)
     }
 
+    /// Starts `program` through the registration [`enable`](Self::enable) makes, when it is
+    /// there. Returns false when nothing was started: no registration, a property list that
+    /// is the user's own, or no login session to start it in. `executable` is as in
+    /// [`status`](Self::status).
+    pub(crate) fn start_registered(&self, program: &Path, executable: &Path) -> io::Result<bool> {
+        // `enable` writes the property list again.
+        let runs_it = self.launch_agents.is_absent_or_as_written(&agent_launch_agent(program))?
+            && matches!(self.status(executable), Ok(AutostartState::Registered { .. }));
+        // At the next login is too late for who waits for the agent now.
+        Ok(runs_it && self.enable(program)? == Enabled::Now)
+    }
+
     /// Stops starting the agent at login, whichever way it was registered. Returns false
     /// when nothing was registered.
     pub(crate) fn disable(&self, executable: &Path) -> io::Result<bool> {
@@ -638,6 +650,32 @@ TeamIdentifier=not set
             "(launchctl calls): expected nothing booted out | received: {:?}",
             launchctl.calls()
         );
+    }
+
+    #[test]
+    fn a_registration_counts_as_started_only_when_it_starts_now() {
+        let program = Path::new("/opt/a");
+        let start = |label: &str, launchctl: RecordingLaunchctl, written_for: Option<&str>| {
+            let install = ScratchInstall::new(label);
+            if let Some(written_for) = written_for {
+                let text = agent_launch_agent(Path::new(written_for)).plist_text().unwrap();
+                fs::create_dir_all(install.launch_agents_directory()).unwrap();
+                fs::write(install.legacy_plist(), text).unwrap();
+            }
+            let services = RecordingServiceManagement::new(ServiceStatus::NotRegistered);
+            registrar_with(&install, &services, &launchctl)
+                .start_registered(program, program)
+                .unwrap()
+        };
+        let session = RecordingLaunchctl::default;
+        assert!(start("start-now", session(), Some("/opt/a")), "(in a login session)");
+        let no_session = RecordingLaunchctl::without_session(&["bootstrap"]);
+        assert!(
+            !start("start-no-session", no_session, Some("/opt/a")),
+            "(no login session): expected not started, the agent waits for the next login"
+        );
+        assert!(!start("start-none", session(), None), "(no registration)");
+        assert!(!start("start-other", session(), Some("/opt/b")), "(another program)");
     }
 
     #[test]

@@ -499,6 +499,34 @@ impl<M: ServiceManager> UserUnits<M> {
         Ok(true)
     }
 
+    /// Starts the service `name` as its unit file is, when it is enabled and its command is
+    /// `program` with arguments `accepts` takes. Returns false, with nothing started, for any
+    /// other unit.
+    pub(crate) fn start_running(
+        &self,
+        name: &str,
+        program: &Path,
+        accepts: &dyn Fn(&[String]) -> bool,
+    ) -> io::Result<bool> {
+        let Ok(UserServiceState::Installed {
+            program: unit_program,
+            arguments: given,
+            enabled: true,
+        }) = self.state(name)
+        else {
+            return Ok(false);
+        };
+        // The unit can name a link to the program.
+        let same_program = unit_program == program
+            || fs::canonicalize(&unit_program)
+                .is_ok_and(|unit| fs::canonicalize(program).is_ok_and(|other| unit == other));
+        if !same_program || !accepts(&given) {
+            return Ok(false);
+        }
+        run_checked(&self.manager, &["start", name])?;
+        Ok(true)
+    }
+
     /// Writes the unit of `service`, then enables and starts it.
     pub(crate) fn install(&self, service: &UserService, on_install: OnInstall) -> io::Result<()> {
         let text = service.unit_text()?;
@@ -659,6 +687,30 @@ pub fn stop(name: &str) -> io::Result<bool> {
     }
 }
 
+/// Starts the user service `name` without changing its unit, when it is enabled and runs
+/// `program` with arguments `accepts` takes. Returns false, with nothing started, when it is
+/// not so.
+///
+/// # Errors
+///
+/// A message naming the `systemctl` command that failed; [`io::ErrorKind::Unsupported`]
+/// outside Linux.
+pub fn start_running(
+    name: &str,
+    program: &Path,
+    accepts: &dyn Fn(&[String]) -> bool,
+) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        UserUnits::for_current_user()?.start_running(name, program, accepts)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (name, program, accepts);
+        Err(unsupported())
+    }
+}
+
 /// Disables the user service `name` and removes its unit file. `on_remove` says whether a
 /// running copy keeps running or stops. Returns false when there was no unit file.
 ///
@@ -766,6 +818,57 @@ mod tests {
                 meaning: "something already listens on the socket".to_owned(),
             }],
             restart_pacing: None,
+        }
+    }
+
+    #[test]
+    fn only_a_unit_that_runs_this_very_command_is_started_and_none_is_changed() {
+        let scratch = ScratchUnitDirectory::new("start-running");
+        fs::create_dir_all(scratch.directory()).unwrap();
+        // As a user writes it: quoted nowhere, with a setting of their own.
+        let own = |arguments: &str| {
+            format!("[Service]\nNice=5\nExecStart=/opt/chaveiro-agent{arguments}\n")
+        };
+        let program = Path::new("/opt/chaveiro-agent");
+        let default = Path::new("/home/ana/.config/chaveiro/config.toml");
+        let start = |arguments: &str, is_enabled, program: &Path, file: Option<&str>| {
+            let unit = own(arguments);
+            fs::write(scratch.unit_file(AGENT_SERVICE_NAME), &unit).unwrap();
+            let manager = RecordingServiceManager::answering_is_enabled(is_enabled);
+            let started = UserUnits::new(scratch.directory(), &manager)
+                .start_running(AGENT_SERVICE_NAME, program, &|given| {
+                    crate::autostart::reads_configuration(given, file.map(Path::new), default)
+                })
+                .unwrap();
+            assert_eq!(fs::read_to_string(scratch.unit_file(AGENT_SERVICE_NAME)).unwrap(), unit);
+            let asked_to_start =
+                manager.calls().iter().any(|call| call.ends_with("start chaveiro-agent.service"));
+            assert_eq!(started, asked_to_start, "(systemctl calls): {:?}", manager.calls());
+            started
+        };
+        let alt = Some("/home/ana/alt.toml");
+        for given in [
+            " --config /home/ana/alt.toml",
+            " -c /home/ana/alt.toml",
+            " --config=/home/ana/alt.toml",
+        ] {
+            assert!(start(given, "enabled", program, alt), "(the same file as{given})");
+            assert!(!start(given, "enabled", program, None), "(the default file, not{given})");
+            assert!(!start(given, "enabled", program, Some("/etc/other.toml")), "(not{given})");
+            assert!(!start(given, "enabled", Path::new("/usr/bin/other"), alt), "(other program)");
+            assert!(!start(given, "disabled", program, alt), "(a unit that is off)");
+        }
+        for given in [
+            "",
+            " --config /home/ana/.config/chaveiro/config.toml",
+            " --config=/home/ana/.config/chaveiro/config.toml",
+        ] {
+            assert!(start(given, "enabled", program, None), "(the default file as {given:?})");
+            assert!(!start(given, "enabled", program, alt), "(another file than {given:?})");
+        }
+        for given in [" --check", " --config", " --config /home/ana/alt.toml --check"] {
+            assert!(!start(given, "enabled", program, alt), "(a command of its own:{given})");
+            assert!(!start(given, "enabled", program, None), "(a command of its own:{given})");
         }
     }
 

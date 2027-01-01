@@ -3160,6 +3160,10 @@ msgid "Windows asks for a restart to finish the install; the new version is inst
 msgstr ""
 
 #: crates/chaveiro/src/update_apply.rs
+msgid "Your configuration was not checked with the new version before the install: {reason}\n"
+msgstr ""
+
+#: crates/chaveiro/src/update_apply.rs
 msgid "The publisher of the package was not compared with yours: releases are not signed yet, and the signed manifest vouched for the file.\n"
 msgstr ""
 
