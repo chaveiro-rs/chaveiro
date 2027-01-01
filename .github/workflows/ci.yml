@@ -250,6 +250,35 @@ jobs:
         env:
           CHAVEIRO_TEST_SCREEN_LOCK: "1"
 
+  # The tests that need a real server, which the jobs above skip: the vault client, the agent
+  # with it, and a whole run searched for its secrets afterwards
+  # (crates/chaveiro-vault/tests/vaultwarden/README.md). Every start of the container is an
+  # empty server, and each test registers a random account of its own. The test of the
+  # official client needs CHAVEIRO_TEST_BW and is left out.
+  vaultwarden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_FILE: crates/chaveiro-vault/tests/vaultwarden/compose.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Also drops the image's own toolchains, which would otherwise key the cache.
+      - run: .github/scripts/prune-rust-toolchains.sh
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest
+      - run: docker compose up -d --wait --wait-timeout 120
+      - run: cargo nextest run --locked --profile ci -p chaveiro-vault -p chaveiro-agent -p chaveiro --test vaultwarden --test secret_search
+        env:
+          CHAVEIRO_TEST_VAULTWARDEN_URL: http://localhost:8224
+      - name: the server's log
+        if: failure()
+        run: docker compose logs --no-color
+
   # The same tests as built for a release. Code that is wrong only when optimized, such as
   # a pointer left behind by a value the unoptimized build happens not to move, shows here.
   # Compiling took nine of its ten minutes, so the build is split in two jobs per system:
