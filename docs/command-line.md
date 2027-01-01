@@ -1807,7 +1807,7 @@ is fixed:
 
 | The moved item's | With `target` |
 | --- | --- |
-| password | Goes to the target's history, as the old password does with `source`. |
+| password | Goes to the target's history, as the old password does with `source`. Where a KeePass database's history limits have no room for it beside the entry as it was, it is kept in the target as a hidden field named `password (from <vault>)`. |
 | TOTP secret, hidden custom field | Kept in the target as a hidden field named `<field> (from <vault>)`, as `both` does. |
 | card number, card security code, social security, passport or licence number | Kept the same way, as a hidden field named `card number (from <vault>)`, `card security code (from <vault>)`, `social security number (from <vault>)` and so on. A secret is never left out. |
 | a card's expiry and cardholder, when its number or code is kept this way | Kept beside them, as shown fields named `expiry date (from <vault>)` and `cardholder name (from <vault>)`, so that the saved number stays usable. Only a value that differs from the target's is kept, and a value the pick leaves out is not "Not moved" then. |
@@ -1821,9 +1821,9 @@ number, an identity's numbers, a TOTP secret or a hidden custom field, so a `sou
 one replaces the target's value for good. That is the pick, and the dialog names each
 such field on a line of its own, "Replaced", as one whose old value is not kept anywhere
 (the audit record writes `<name> replaced, old value not kept`, never the value), so the
-loss is approved by name. The dialog says the same for a KeePass database that keeps no
-history items, and for an entry that is larger on its own than the database's
-`HistoryMaxSize`. With `both` nothing is lost. A merge whose set-aside field would take
+loss is approved by name. The dialog says the same, of the old password too, for a KeePass
+database that keeps no history items, and for an entry that is larger on its own than the
+database's `HistoryMaxSize`. With `both` nothing is lost. A merge whose set-aside field would take
 the name of a field either item already has, such as `password (from home)` left by an
 earlier merge, is refused as `not-mergeable` before the dialog, naming the field: rename
 that field first.

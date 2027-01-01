@@ -1153,18 +1153,25 @@ impl Editor {
         history.children = kept;
     }
 
-    /// Whether an edit of entry `uuid` leaves the entry as it is now in its history: the
-    /// database keeps history items, and the entry alone fits in `HistoryMaxSize`. `false`
-    /// for an entry that is not there.
+    /// Whether an edit of entry `uuid` leaves the entry as it is now in its history, and with
+    /// it `earlier_password`, when given, as the [`EntryEdit::earlier_passwords`] of the
+    /// edit: the history limits have room for both. `false` for an entry that is not there.
     #[must_use]
-    pub fn edit_keeps_old_values(&self, uuid: Uuid) -> bool {
-        // The state before an edit is the newest item, which [`Editor::trim_history`] drops
-        // last.
-        self.entry(uuid).is_some_and(|entry| {
-            let max_size = self.meta_number("HistoryMaxSize", DEFAULT_HISTORY_MAX_SIZE);
-            self.meta_number("HistoryMaxItems", DEFAULT_HISTORY_MAX_ITEMS) != 0
-                && usize::try_from(max_size).map_or(true, |limit| self.entry_size(entry) <= limit)
-        })
+    pub fn edit_keeps_old_values(&self, uuid: Uuid, earlier_password: Option<&str>) -> bool {
+        let Some(mut old) = self.entry(uuid).cloned() else { return false };
+        old.remove_children("History");
+        // The newest items, which [`Editor::trim_history`] drops last, so what the history
+        // holds already does not count.
+        let mut history = Element::new("History");
+        if let Some(password) = earlier_password {
+            let mut item = old.clone();
+            set_string(&mut item, &NewField::new("Password", password), false);
+            history.push(item);
+        }
+        history.push(old);
+        let added = history.children.len();
+        self.trim_history(&mut history);
+        history.children.len() == added
     }
 
     /// What a history item counts as for `HistoryMaxSize`: its strings and attachments.
