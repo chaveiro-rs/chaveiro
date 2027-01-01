@@ -200,11 +200,12 @@ fn burst_loosens(old: &KeyPolicy, new: &KeyPolicy) -> bool {
 
 /// The policy that asks for at least as much as `approved` and as `wanted`, setting by
 /// setting: the stricter gate, the shorter retentions, the events of both, the origins both
-/// allow, `gui-only` if either says so, and a burst only when every side whose gate asks
-/// offers one. A side whose gate asks nothing has no say on the burst, since the flag does
-/// nothing there (as `burst_loosens` judges it): without that, a file that turned the gate off
-/// would also turn the approved burst off, and putting the approved file back would read as
-/// a burst turned on.
+/// allow, in the order of `wanted`, `gui-only` if either says so, and a burst only when every
+/// side whose gate asks offers one. A side whose gate asks nothing has no say on the burst,
+/// since the flag does nothing there (as `burst_loosens` judges it): without that, a file that
+/// turned the gate off would also turn the approved burst off, and putting the approved file
+/// back would read as a burst turned on. Where neither asks, `wanted` keeps its flag, so a
+/// `wanted` that loosens nothing comes back as it is.
 ///
 /// It is what a restart serves until the user approves what the file loosens:
 /// `policy_changes(approved, &merged)` and `policy_changes(wanted, &merged)` list no
@@ -226,10 +227,10 @@ pub fn stricter_policy(approved: &KeyPolicy, wanted: &KeyPolicy) -> KeyPolicy {
         retain: approved.retain.min(wanted.retain),
         max_retain: approved.max_retain.min(wanted.max_retain),
         relock_on: approved.relock_on.union(&wanted.relock_on).copied().collect(),
-        origins: approved
+        origins: wanted
             .origins
             .iter()
-            .filter(|rule| wanted.origins.contains(rule))
+            .filter(|rule| approved.origins.contains(rule))
             .cloned()
             .collect(),
         prompt: if approved.prompt == PromptMode::GuiOnly || wanted.prompt == PromptMode::GuiOnly {
@@ -248,19 +249,19 @@ fn stricter_sign_session(approved: &KeyPolicy, wanted: &KeyPolicy) -> Duration {
     let asks = |policy: &KeyPolicy| policy.gate != Gate::None;
     match (asks(approved), asks(wanted)) {
         (true, false) => approved.sign_session,
-        (false, true) => wanted.sign_session,
-        (true, true) | (false, false) => approved.sign_session.min(wanted.sign_session),
+        (false, _) => wanted.sign_session,
+        (true, true) => approved.sign_session.min(wanted.sign_session),
     }
 }
 
 /// The burst of [`stricter_policy`]: the flags of the sides whose gate asks, all of which
-/// have to offer it. With no side that asks, the flag means nothing and both are kept.
+/// have to offer it. With no side that asks, the flag means nothing and `wanted` keeps its own.
 fn stricter_burst(approved: &KeyPolicy, wanted: &KeyPolicy) -> bool {
     let asks = |policy: &KeyPolicy| policy.gate != Gate::None;
     match (asks(approved), asks(wanted)) {
         (true, false) => approved.burst,
-        (false, true) => wanted.burst,
-        (true, true) | (false, false) => approved.burst && wanted.burst,
+        (false, _) => wanted.burst,
+        (true, true) => approved.burst && wanted.burst,
     }
 }
 
@@ -658,10 +659,31 @@ mod tests {
         assert!(!stricter_policy(&with_burst, &without_burst).burst);
         assert!(!stricter_policy(&without_burst, &with_burst).burst);
         assert!(stricter_policy(&with_burst, &with_burst).burst);
-        // Neither side asks: the flag means nothing, and the two are combined as before.
-        let free = |burst| KeyPolicy { gate: Gate::None, burst, ..confirm_policy() };
-        assert!(!stricter_policy(&free(true), &free(false)).burst);
-        assert!(stricter_policy(&free(true), &free(true)).burst);
+    }
+
+    /// A start holds a file back when this differs from what the file says, so a file that
+    /// loosens nothing has to come back as written.
+    #[test]
+    fn a_file_that_loosens_nothing_comes_back_as_written() {
+        let origins = |rules: &[&str]| rules.iter().map(|rule| rule.parse().unwrap()).collect();
+        let approved = KeyPolicy { origins: origins(&["local", "wsl"]), ..confirm_policy() };
+        let reordered = KeyPolicy { origins: origins(&["wsl", "local"]), ..confirm_policy() };
+        let free = |burst, hours: u64| KeyPolicy {
+            gate: Gate::None,
+            burst,
+            sign_session: Duration::from_secs(hours * 3600),
+            ..confirm_policy()
+        };
+        for (what, approved, wanted) in [
+            ("origins in another order", approved, reordered),
+            ("a burst under a gate that asks nothing", free(false, 0), free(true, 0)),
+            ("no burst under a gate that asks nothing", free(true, 0), free(false, 0)),
+            ("a signing session under a gate that asks nothing", free(false, 1), free(false, 8)),
+        ] {
+            let changes = policy_changes(&approved, &wanted);
+            assert!(!changes.iter().any(|change| change.loosens), "({what}): {changes:?}");
+            assert_eq!(stricter_policy(&approved, &wanted), wanted, "({what})");
+        }
     }
 
     #[test]
