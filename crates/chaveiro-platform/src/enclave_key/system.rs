@@ -102,18 +102,19 @@ impl SystemEnclaveKeys {
         Ok(bytes(&exported).to_vec())
     }
 
-    /// The key of a blob the caller will encrypt or decrypt with. A load that fails for any
-    /// other reason than a blob that is no key must not read as a key that is gone: the
-    /// caller deletes the envelope for that.
-    fn load_for_use(blob: &[u8]) -> Result<Owned, EnclaveFailure> {
+    /// The key the blob gives back. A load that fails for any other reason than a blob that is
+    /// no key must not read as a key that is gone: the caller deletes an envelope for that, and
+    /// a user the key.
+    fn load(blob: &[u8]) -> Result<Owned, EnclaveFailure> {
         if let Some(refusal) = blob_shape_failure(blob) {
             return Err(refusal);
         }
-        Self::load(blob).map_err(|failure| load_failure(failure.code, failure.to_string()))
+        Self::load_unchecked(blob)
+            .map_err(|failure| load_failure(failure.code, failure.to_string()))
     }
 
-    /// The key the blob gives back.
-    fn load(blob: &[u8]) -> Result<Owned, CfFailure> {
+    /// [`load`](Self::load), with the framework's failure as it is.
+    fn load_unchecked(blob: &[u8]) -> Result<Owned, CfFailure> {
         let key_data = data(blob, "wrap the key's blob")?;
         let oid = token_oid_attribute()?;
         // SAFETY: the statics are constants the framework defines, valid for the whole
@@ -211,15 +212,14 @@ impl EnclaveKeys for SystemEnclaveKeys {
     }
 
     fn public_point(&self, blob: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
-        let rejected = |failure: CfFailure| EnclaveFailure::BlobRejected(failure.to_string());
-        let key = Self::load(blob).map_err(rejected)?;
-        Self::public_point_of(&key).map_err(rejected)
+        let key = Self::load(blob)?;
+        Self::public_point_of(&key).map_err(|failure| EnclaveFailure::Failed(failure.to_string()))
     }
 
     fn encrypt(&self, blob: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
-        let private = Self::load_for_use(blob)?;
+        let private = Self::load(blob)?;
         let failed = |failure: CfFailure| EnclaveFailure::Failed(failure.to_string());
-        // SAFETY: `load_for_use` gave a SecKey.
+        // SAFETY: `load` gave a SecKey.
         let public =
             unsafe { copy_public_key(&private, "copy the key's public half") }.map_err(failed)?;
         // SAFETY: a SecKey just copied.
@@ -235,17 +235,16 @@ impl EnclaveKeys for SystemEnclaveKeys {
     }
 
     fn decrypt(&self, blob: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, EnclaveFailure> {
-        let key = Self::load_for_use(blob)?;
+        let key = Self::load(blob)?;
         let encrypted = data(ciphertext, "copy the data to decrypt")
             .map_err(|failure| EnclaveFailure::Failed(failure.to_string()))?;
-        // SAFETY: `load_for_use` gave a SecKey and `data` a CFData.
+        // SAFETY: `load` gave a SecKey and `data` a CFData.
         unsafe { ecies_decrypt(&key, &encrypted, "decrypt with the Secure Enclave key") }
             .map_err(|failure| decryption_failure(failure.code, &failure.detail))
     }
 
     fn sign(&self, blob: &[u8], to_sign: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
-        let key = Self::load(blob)
-            .map_err(|failure| EnclaveFailure::BlobRejected(failure.to_string()))?;
+        let key = Self::load(blob)?;
         let message = data(to_sign, "copy the data to sign")
             .map_err(|failure| EnclaveFailure::Failed(failure.to_string()))?;
         let mut error: CFErrorRef = ptr::null();

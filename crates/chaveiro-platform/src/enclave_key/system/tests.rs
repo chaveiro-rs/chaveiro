@@ -126,18 +126,28 @@ fn a_blob_that_is_not_a_key_neither_encrypts_nor_decrypts() {
     );
 
     // Bytes of an unknown format are the framework's to judge. The runner answers `-3` for
-    // them, which is too general a code to delete an envelope for, so it is `Failed`; a
-    // framework that answers with a code that says the blob is no key gives BlobRejected.
-    // Either way it is a refusal, and never a key.
+    // them, which is too general a code to delete an envelope for, so it is
+    // `BlobUnreadable`; a framework that answers with a code that says the blob is no key
+    // gives BlobRejected. Either way it is a refusal, and never a key.
     let garbage = vec![0x5a; 40];
     let encrypted = SystemEnclaveKeys.encrypt(&garbage, b"x");
     assert!(
-        matches!(encrypted, Err(EnclaveFailure::BlobRejected(_) | EnclaveFailure::Failed(_))),
+        matches!(
+            encrypted,
+            Err(EnclaveFailure::BlobRejected(_)
+                | EnclaveFailure::BlobUnreadable(_)
+                | EnclaveFailure::Failed(_))
+        ),
         "(encryption with a blob of 40 bytes that is no key): expected a refusal | received: {encrypted:?}"
     );
     let decrypted = SystemEnclaveKeys.decrypt(&garbage, &sealed);
     assert!(
-        matches!(decrypted, Err(EnclaveFailure::BlobRejected(_) | EnclaveFailure::Failed(_))),
+        matches!(
+            decrypted,
+            Err(EnclaveFailure::BlobRejected(_)
+                | EnclaveFailure::BlobUnreadable(_)
+                | EnclaveFailure::Failed(_))
+        ),
         "(decryption with a blob of 40 bytes that is no key): expected a refusal | received: {decrypted:?}"
     );
 }
@@ -157,23 +167,40 @@ fn a_blob_that_is_not_one_of_this_enclave_is_refused_not_replaced_by_a_new_key()
         ("the blob with its last bytes flipped", corrupted),
     ] {
         match SystemEnclaveKeys.public_point(&blob) {
-            Err(EnclaveFailure::BlobRejected(reason)) => assert!(
-                reason.starts_with("(Secure Enclave): expected to "),
-                "({label}): expected the framework's refusal worded `(what): expected X | received: Y` | received: {reason}"
+            // Which of the three depends on the framework's code, as above.
+            Err(
+                EnclaveFailure::BlobRejected(reason)
+                | EnclaveFailure::BlobUnreadable(reason)
+                | EnclaveFailure::Failed(reason),
+            ) => assert!(
+                reason.starts_with("(Secure Enclave"),
+                "({label}): expected a refusal worded `(what): expected X | received: Y` | received: {reason}"
             ),
             // A framework that loads a damaged blob must still give the key it was made as.
             Ok(point) => assert_eq!(
                 point, created.public_point,
                 "({label}): expected a refusal, or the original key | received: another key"
             ),
-            Err(other) => panic!("({label}): expected BlobRejected | received: {other:?}"),
+            Err(other) => panic!("({label}): expected a refusal | received: {other:?}"),
         }
     }
-    for blob in [vec![0x5a; 40], Vec::new()] {
-        assert!(
-            matches!(SystemEnclaveKeys.sign(&blob, b"x"), Err(EnclaveFailure::BlobRejected(_))),
-            "(signature with a blob of {} bytes that is no key): expected BlobRejected",
-            blob.len()
-        );
-    }
+    let signed = SystemEnclaveKeys.sign(&[], b"x");
+    assert!(
+        matches!(signed, Err(EnclaveFailure::BlobRejected(_))),
+        "(signature with an empty blob): expected BlobRejected | received: {signed:?}"
+    );
+}
+
+/// Regression: signing and reading the public half reported every failed load as a blob that
+/// is no key. The same load must mean the same to every call that makes it.
+#[test]
+fn a_failed_load_means_the_same_to_every_call() {
+    let Some(created) = unprompted_key("failed load") else { return };
+    let sealed = SystemEnclaveKeys.encrypt(&created.blob, b"x").unwrap();
+    let garbage = vec![0x5a; 40];
+    let expected = SystemEnclaveKeys.decrypt(&garbage, &sealed).map(drop).unwrap_err();
+    let signed = SystemEnclaveKeys.sign(&garbage, b"x").map(drop);
+    assert_eq!(signed, Err(expected.clone()), "(signature)");
+    let public = SystemEnclaveKeys.public_point(&garbage).map(drop);
+    assert_eq!(public, Err(expected), "(public half)");
 }

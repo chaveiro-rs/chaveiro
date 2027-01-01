@@ -20,7 +20,9 @@ fn every_code_the_framework_answers_to_a_signature_maps_to_the_failure_the_agent
             EnclaveFailure::Cancelled(_) => "Cancelled",
             EnclaveFailure::NotAuthenticated(_) => "NotAuthenticated",
             EnclaveFailure::Failed(_) => "Failed",
-            EnclaveFailure::NoEnclave(_) | EnclaveFailure::BlobRejected(_) => "Other",
+            EnclaveFailure::NoEnclave(_)
+            | EnclaveFailure::BlobRejected(_)
+            | EnclaveFailure::BlobUnreadable(_) => "Other",
         };
         assert_eq!(kind, expected, "(code {code:?}): expected the failure the table names");
     }
@@ -46,6 +48,7 @@ fn every_code_the_framework_answers_to_a_decryption_maps_to_the_failure_quick_un
             EnclaveFailure::Cancelled(_) => "Cancelled",
             EnclaveFailure::NotAuthenticated(_) => "NotAuthenticated",
             EnclaveFailure::BlobRejected(_) => "BlobRejected",
+            EnclaveFailure::BlobUnreadable(_) => "BlobUnreadable",
             EnclaveFailure::Failed(_) => "Failed",
             EnclaveFailure::NoEnclave(_) => "NoEnclave",
         };
@@ -63,8 +66,9 @@ fn only_the_codes_of_a_blob_that_is_no_key_make_a_load_failure_a_rejected_blob()
     let table: [(Option<isize>, &str); 10] = [
         (Some(-50), "BlobRejected"),
         // CryptoTokenKit's TKErrorCodeCorruptedData ("corrupted objectID detected"), as a
-        // garbage blob gets on macOS: the code comes without its domain, so it is not enough.
-        (Some(-3), "Failed"),
+        // garbage blob gets on macOS: the code comes without its domain, so it is not enough
+        // to delete anything for, and the user is told that the blob may be corrupted.
+        (Some(-3), "BlobUnreadable"),
         (Some(-26_275), "BlobRejected"),
         (Some(-25_300), "BlobRejected"),
         (Some(-25_308), "Failed"),
@@ -75,14 +79,17 @@ fn only_the_codes_of_a_blob_that_is_no_key_make_a_load_failure_a_rejected_blob()
         (None, "Failed"),
     ];
     for (code, expected) in table {
-        let kind =
-            match load_failure(code, "(Secure Enclave): expected to load | received: x".into()) {
-                EnclaveFailure::BlobRejected(_) => "BlobRejected",
-                EnclaveFailure::Failed(_) => "Failed",
-                other => panic!(
-                    "(load code {code:?}): expected BlobRejected | Failed | received: {other:?}"
-                ),
-            };
+        let kind = match load_failure(
+            code,
+            "(Secure Enclave): expected to load | received: x".into(),
+        ) {
+            EnclaveFailure::BlobRejected(_) => "BlobRejected",
+            EnclaveFailure::BlobUnreadable(_) => "BlobUnreadable",
+            EnclaveFailure::Failed(_) => "Failed",
+            other => panic!(
+                "(load code {code:?}): expected BlobRejected | BlobUnreadable | Failed | received: {other:?}"
+            ),
+        };
         assert_eq!(kind, expected, "(load code {code:?}): expected the failure the table names");
     }
 }

@@ -30,7 +30,7 @@ struct State {
     no_enclave: Option<String>,
     made: u32,
     keys: BTreeMap<Vec<u8>, FakeKey>,
-    rejects_every_blob: bool,
+    every_load_is: Option<EnclaveFailure>,
     /// Keys that are made from now on have a blob that gives back another key.
     makes_blobs_of_another_key: bool,
     next_signature_is: Option<EnclaveFailure>,
@@ -77,7 +77,15 @@ impl FakeEnclaveKeys {
 
     /// The enclave takes no blob from now on, as one holding the keys of another Mac would.
     pub fn reject_every_blob(&self) {
-        self.lock().rejects_every_blob = true;
+        self.fail_every_load_with(EnclaveFailure::BlobRejected(
+            "(Secure Enclave): expected a blob of this chip | received: one the fake rejects"
+                .to_owned(),
+        ));
+    }
+
+    /// Every load of a key from its blob fails with `failure` from now on.
+    pub fn fail_every_load_with(&self, failure: EnclaveFailure) {
+        self.lock().every_load_is = Some(failure);
     }
 
     /// The enclave forgets the key `blob` gives back, as a reset of the chip would.
@@ -161,11 +169,8 @@ impl FakeEnclaveKeys {
         blob: &[u8],
     ) -> Result<&'state FakeKey, EnclaveFailure> {
         Self::refuse_without_enclave(state)?;
-        if state.rejects_every_blob {
-            return Err(EnclaveFailure::BlobRejected(
-                "(Secure Enclave): expected a blob of this chip | received: one the fake rejects"
-                    .to_owned(),
-            ));
+        if let Some(failure) = &state.every_load_is {
+            return Err(failure.clone());
         }
         state.keys.get(blob).ok_or_else(|| {
             EnclaveFailure::BlobRejected(format!(

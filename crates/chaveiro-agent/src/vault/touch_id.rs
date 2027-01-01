@@ -410,7 +410,10 @@ fn provider_error(failure: EnclaveFailure) -> ProviderError {
             ),
         },
         EnclaveFailure::BlobRejected(reason) => ProviderError::CredentialGone { reason },
-        EnclaveFailure::Failed(reason) => ProviderError::Failed { reason },
+        // Not certain enough to delete the envelope for.
+        EnclaveFailure::BlobUnreadable(reason) | EnclaveFailure::Failed(reason) => {
+            ProviderError::Failed { reason }
+        }
     }
 }
 
