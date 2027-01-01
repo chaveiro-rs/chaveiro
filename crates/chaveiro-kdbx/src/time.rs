@@ -8,13 +8,13 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT;
-use chaveiro_core::timestamp::{civil_from_days, days_from_civil};
+use chaveiro_core::timestamp::{civil_from_days, days_from_civil, days_in_month};
 
 /// Seconds from 0001-01-01 to 1970-01-01.
 const EPOCH_OFFSET_SECONDS: i64 = 62_135_596_800;
 
 // The format's clients keep times in .NET's `DateTime`, which ends with the year 9999.
-const LAST_YEAR: i64 = 9999;
+const LAST_YEAR: u32 = 9999;
 /// Seconds from 0001-01-01 to the last second of [`LAST_YEAR`].
 const LAST_SECOND: i64 = 315_537_897_599;
 
@@ -36,35 +36,25 @@ fn parse_iso(text: &str) -> Option<i64> {
     let text = text.strip_suffix('Z').unwrap_or(text);
     let (date, time) = text.split_once('T')?;
     let mut date_parts = date.splitn(3, '-');
-    let year: i64 = date_parts.next()?.parse().ok()?;
-    let month: i64 = date_parts.next()?.parse().ok()?;
-    let day: i64 = date_parts.next()?.parse().ok()?;
+    let year: u32 = date_parts.next()?.parse().ok()?;
+    let month: u32 = date_parts.next()?.parse().ok()?;
+    let day: u32 = date_parts.next()?.parse().ok()?;
     let time = time.split_once('.').map_or(time, |(whole, _fraction)| whole);
     let mut time_parts = time.splitn(3, ':');
     let hour: i64 = time_parts.next()?.parse().ok()?;
     let minute: i64 = time_parts.next()?.parse().ok()?;
     let second: i64 = time_parts.next()?.parse().ok()?;
-    let days_in_month = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap(year) => 29,
-        2 => 28,
-        _ => return None,
-    };
     if !(1..=LAST_YEAR).contains(&year)
-        || !(1..=days_in_month).contains(&day)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year.into(), month.into())).contains(&day.into())
         || !(0..=23).contains(&hour)
         || !(0..=59).contains(&minute)
         || !(0..=60).contains(&second)
     {
         return None;
     }
-    let days = days_from_civil(year, month, day);
+    let days = days_from_civil(year.into(), month.into(), day.into());
     days.checked_mul(86_400)?.checked_add(hour * 3600 + minute * 60 + second)
-}
-
-fn is_leap(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
 /// The KDBX 4 spelling of `unix` seconds.
@@ -219,8 +209,12 @@ mod tests {
 
     #[test]
     fn leap_years_follow_the_gregorian_rule() {
-        assert!(is_leap(2000) && is_leap(2024) && !is_leap(1900) && !is_leap(2023));
-        assert!(parse_time("2000-02-29T00:00:00Z").is_some());
-        assert!(parse_time("1900-02-29T00:00:00Z").is_none());
+        for (year, leap) in [(2000, true), (2024, true), (1900, false), (2023, false)] {
+            let read = parse_time(&format!("{year}-02-29T00:00:00Z")).is_some();
+            assert_eq!(
+                read, leap,
+                "(29 February {year}): expected read: {leap} | received: {read}"
+            );
+        }
     }
 }

@@ -27,38 +27,24 @@ use zeroize::Zeroizing;
 
 use crate::blocks::{write_hashed_blocks, write_hmac_blocks};
 use crate::crypto::{DerivedKeys, InnerStream, block_hmac_key, encrypt_outer, hmac_sha256};
+use crate::database::{INNER_BINARY, INNER_END, INNER_STREAM_ID, INNER_STREAM_KEY};
 use crate::editor::Editor;
 use crate::error::KdbxError;
 use crate::gzip::gzip_compress;
-use crate::header::Compression;
+use crate::header::{
+    Compression, FIELD_CIPHER_ID, FIELD_COMPRESSION, FIELD_ENCRYPTION_IV, FIELD_END,
+    FIELD_INNER_STREAM_ID, FIELD_KDF_PARAMETERS, FIELD_MASTER_SEED, FIELD_PROTECTED_STREAM_KEY,
+    FIELD_STREAM_START_BYTES, FIELD_TRANSFORM_ROUNDS, FIELD_TRANSFORM_SEED, SIGNATURE_1,
+    SIGNATURE_2_KDBX,
+};
 use crate::kdf::{KdfEngine, KdfParameters, RustCryptoEngine, TransformLimits};
 use crate::key::{CompositeKey, TransformedKey};
 use crate::limits::ParseLimits;
 use crate::tree::{Kdbx3Meta, write_tree};
 use crate::variant::VariantDictionary;
 
-const SIGNATURE_1: u32 = 0x9AA2_D903;
-const SIGNATURE_2_KDBX: u32 = 0xB54B_FB67;
-
 /// The size of one block of the payload, as KeePass clients write them.
 const BLOCK_BYTES: usize = 1 << 20;
-
-const FIELD_END: u8 = 0;
-const FIELD_CIPHER_ID: u8 = 2;
-const FIELD_COMPRESSION: u8 = 3;
-const FIELD_MASTER_SEED: u8 = 4;
-const FIELD_TRANSFORM_SEED: u8 = 5;
-const FIELD_TRANSFORM_ROUNDS: u8 = 6;
-const FIELD_ENCRYPTION_IV: u8 = 7;
-const FIELD_PROTECTED_STREAM_KEY: u8 = 8;
-const FIELD_STREAM_START_BYTES: u8 = 9;
-const FIELD_INNER_STREAM_ID: u8 = 10;
-const FIELD_KDF_PARAMETERS: u8 = 11;
-
-const INNER_END: u8 = 0;
-const INNER_STREAM_ID: u8 = 1;
-const INNER_STREAM_KEY: u8 = 2;
-const INNER_BINARY: u8 = 3;
 
 /// A file written by [`Editor::save`].
 pub struct Saved {
@@ -199,15 +185,15 @@ impl Editor {
         // header (a byte and a length) and flag byte; 128 covers the inner header fields.
         let binaries: usize = pool.iter().map(|binary| binary.data.len() + 6).sum();
         let mut payload = Zeroizing::new(Vec::with_capacity(xml.len() + binaries + 128));
-        write_inner_field(&mut payload, INNER_STREAM_ID, &self.inner_stream.id().to_le_bytes());
-        write_inner_field(&mut payload, INNER_STREAM_KEY, &seeds.inner_key);
+        write_kdbx4_field(&mut payload, INNER_STREAM_ID, &self.inner_stream.id().to_le_bytes());
+        write_kdbx4_field(&mut payload, INNER_STREAM_KEY, &seeds.inner_key);
         for binary in pool {
             payload.push(INNER_BINARY);
             payload.extend(((binary.data.len() + 1) as u32).to_le_bytes());
             payload.push(binary.flags);
             payload.extend(binary.data.expose());
         }
-        write_inner_field(&mut payload, INNER_END, &[]);
+        write_kdbx4_field(&mut payload, INNER_END, &[]);
         payload.extend(xml.as_bytes());
 
         let payload = self.compress(payload);
@@ -275,15 +261,15 @@ impl Editor {
     fn kdbx4_header(&self, seeds: &Seeds, dictionary: &[u8]) -> Vec<u8> {
         let compression = u32::from(self.compression == Compression::Gzip);
         let mut out = self.signature();
-        write_header_field(&mut out, FIELD_CIPHER_ID, &self.cipher.id_bytes());
-        write_header_field(&mut out, FIELD_COMPRESSION, &compression.to_le_bytes());
-        write_header_field(&mut out, FIELD_MASTER_SEED, &seeds.master_seed);
-        write_header_field(&mut out, FIELD_ENCRYPTION_IV, &seeds.encryption_iv);
-        write_header_field(&mut out, FIELD_KDF_PARAMETERS, dictionary);
+        write_kdbx4_field(&mut out, FIELD_CIPHER_ID, &self.cipher.id_bytes());
+        write_kdbx4_field(&mut out, FIELD_COMPRESSION, &compression.to_le_bytes());
+        write_kdbx4_field(&mut out, FIELD_MASTER_SEED, &seeds.master_seed);
+        write_kdbx4_field(&mut out, FIELD_ENCRYPTION_IV, &seeds.encryption_iv);
+        write_kdbx4_field(&mut out, FIELD_KDF_PARAMETERS, dictionary);
         for (id, data) in &self.extra_header_fields {
-            write_header_field(&mut out, *id, data);
+            write_kdbx4_field(&mut out, *id, data);
         }
-        write_header_field(&mut out, FIELD_END, b"\r\n\r\n");
+        write_kdbx4_field(&mut out, FIELD_END, b"\r\n\r\n");
         out
     }
 
@@ -339,13 +325,7 @@ impl Editor {
     }
 }
 
-fn write_header_field(out: &mut Vec<u8>, id: u8, data: &[u8]) {
-    out.push(id);
-    out.extend((data.len() as u32).to_le_bytes());
-    out.extend(data);
-}
-
-fn write_inner_field(out: &mut Vec<u8>, id: u8, data: &[u8]) {
+fn write_kdbx4_field(out: &mut Vec<u8>, id: u8, data: &[u8]) {
     out.push(id);
     out.extend((data.len() as u32).to_le_bytes());
     out.extend(data);
