@@ -1694,37 +1694,11 @@ msgstr "Para verificar commits assinados, liste cada assinante em um arquivo, um
 msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
 msgstr "Depois, com SSH_AUTH_SOCK definida, `ssh-add -l` lista as chaves que o agente serve.\n"
 
-msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`; if you did not, the server may not be the one you think it is."
-msgstr "{refusal}\nNada foi enviado ao servidor. Se a sua conta usa essas configurações porque você as definiu no cofre web, execute `{command}`; se não foi você, o servidor pode não ser o que você pensa."
-
-msgid "{refusal}\nThis account signs in with single sign-on. Run `{command}`."
-msgstr "{refusal}\nEsta conta entra com login único (SSO). Execute `{command}`."
-
-msgid "{refusal}\nThe agent is older than this chaveiro. Restart it to use this command: `chaveiro stop`, then start `chaveiro-agent` again."
-msgstr "{refusal}\nO agente é mais antigo que este chaveiro. Reinicie-o para usar este comando: `chaveiro stop`, depois inicie `chaveiro-agent` de novo."
-
-msgid "Type the master password in the chaveiro dialog."
-msgstr "Digite a senha mestra no diálogo do chaveiro."
-
-msgid "Type the master password in the chaveiro dialog. It asks for a code next if the account needs one."
-msgstr "Digite a senha mestra no diálogo do chaveiro. Em seguida ele pede um código, se a conta exigir."
-
-msgid "Sign in in the web browser the agent opens, then type the master password in the chaveiro dialog."
-msgstr "Entre no navegador que o agente abrir e depois digite a senha mestra no diálogo do chaveiro."
-
-msgid "Sign in in the web browser the agent opens."
-msgstr "Entre no navegador que o agente abrir."
-
 msgid "If the edit loosens a key or a setting, approve it in the chaveiro dialog."
 msgstr "Se a edição afrouxar uma chave ou uma configuração, aprove no diálogo do chaveiro."
 
 msgid "The agent is older than the hash chain of the audit log, so the log was not checked for edits. Restart it to check: `chaveiro stop`, then start `chaveiro-agent` again.\n"
 msgstr "O agente é mais antigo que a cadeia de hashes do registro de auditoria, então o registro não foi verificado quanto a alterações. Reinicie-o para verificar: `chaveiro stop` e depois inicie `chaveiro-agent` de novo.\n"
-
-msgid "The code is good for {seconds} more second."
-msgid_plural "The code is good for {seconds} more seconds."
-msgstr[0] "O código vale por mais {seconds} segundo."
-msgstr[1] "O código vale por mais {seconds} segundos."
 
 msgid "Approve the new vault in the chaveiro dialog."
 msgstr "Aprove o novo cofre no diálogo do chaveiro."
@@ -1735,14 +1709,14 @@ msgstr "(--save): esperado um agente sem cofre | recebido: um com cofre; crie o 
 msgid "(--save): expected an agent that can add a vault | received: an older one; restart it with the new version"
 msgstr "(--save): esperado um agente capaz de adicionar um cofre | recebido: um mais antigo; reinicie-o com a nova versão"
 
-msgid "Approve the export in the chaveiro dialog."
-msgstr "Aprove a exportação no diálogo do chaveiro."
-
-msgid "Approve the export in the chaveiro dialog, then choose a password for the file there."
-msgstr "Aprove a exportação no diálogo do chaveiro e escolha ali uma senha para o arquivo."
-
 msgid "Type the new database's master password twice in the chaveiro dialog."
 msgstr "Digite duas vezes a senha mestra do novo banco de dados no diálogo do chaveiro."
+
+msgid "Type the current master password in the chaveiro dialog."
+msgstr "Digite a senha mestra atual no diálogo do chaveiro."
+
+msgid "Type the current master password in the chaveiro dialog, then the new one twice."
+msgstr "Digite a senha mestra atual no diálogo do chaveiro e depois a nova duas vezes."
 
 msgid "Type the new key's PIN twice in the chaveiro dialog."
 msgstr "Digite duas vezes o PIN da nova chave no diálogo do chaveiro."
@@ -1759,17 +1733,52 @@ msgstr "Uma chave no TPM ou no Secure Enclave é apagada depois que você confir
 msgid "If the chaveiro dialog opens, approve the settings the new entry loosens."
 msgstr "Se a janela do chaveiro abrir, aprove as configurações que a nova entrada afrouxa."
 
-msgid "Type the current master password in the chaveiro dialog."
-msgstr "Digite a senha mestra atual no diálogo do chaveiro."
-
-msgid "Type the current master password in the chaveiro dialog, then the new one twice."
-msgstr "Digite a senha mestra atual no diálogo do chaveiro e depois a nova duas vezes."
-
 msgid "Type the passphrase of {key} in the chaveiro dialog."
 msgstr "Digite a frase secreta de {key} no diálogo do chaveiro."
 
+msgid "Approve the new key in the chaveiro dialog."
+msgstr "Aprove a nova chave no diálogo do chaveiro."
+
+msgid "Passphrase for {file}: "
+msgstr "Frase secreta de {file}: "
+
+msgid "Approve the export in the chaveiro dialog."
+msgstr "Aprove a exportação no diálogo do chaveiro."
+
+msgid "Approve the export in the chaveiro dialog, then choose a password for the file there."
+msgstr "Aprove a exportação no diálogo do chaveiro e escolha ali uma senha para o arquivo."
+
+msgid "Type the master password in the chaveiro dialog."
+msgstr "Digite a senha mestra no diálogo do chaveiro."
+
+msgid "Type the master password in the chaveiro dialog. It asks for a code next if the account needs one."
+msgstr "Digite a senha mestra no diálogo do chaveiro. Em seguida ele pede um código, se a conta exigir."
+
+msgid "Sign in in the web browser the agent opens, then type the master password in the chaveiro dialog."
+msgstr "Entre no navegador que o agente abrir e depois digite a senha mestra no diálogo do chaveiro."
+
+msgid "Sign in in the web browser the agent opens."
+msgstr "Entre no navegador que o agente abrir."
+
 msgid "Once the server takes the key, type the master password in the chaveiro dialog."
 msgstr "Depois que o servidor aceitar a chave, digite a senha mestra no diálogo do chaveiro."
+
+msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
+msgstr "Digite a senha mestra no diálogo do chaveiro e depois toque no sensor do Touch ID."
+
+msgid "Type the master password in the chaveiro dialog, then pass Windows Hello."
+msgstr "Digite a senha mestra no diálogo do chaveiro e depois passe pelo Windows Hello."
+
+msgid "Choose a PIN in the chaveiro dialog, typed twice, then type the master password."
+msgstr "Escolha um PIN no diálogo do chaveiro, digitado duas vezes, e depois digite a senha mestra."
+
+msgid "The code is good for {seconds} more second."
+msgid_plural "The code is good for {seconds} more seconds."
+msgstr[0] "O código vale por mais {seconds} segundo."
+msgstr[1] "O código vale por mais {seconds} segundos."
+
+msgid "Saved {size} bytes to {path}"
+msgstr "{size} bytes salvos em {path}"
 
 msgid "Approve the change in the chaveiro dialog."
 msgstr "Aprove a alteração no diálogo do chaveiro."
@@ -1789,12 +1798,6 @@ msgstr "Código de segurança de {item}: "
 msgid "Notes for {item}: "
 msgstr "Notas de {item}: "
 
-msgid "Approve the new key in the chaveiro dialog."
-msgstr "Aprove a nova chave no diálogo do chaveiro."
-
-msgid "Passphrase for {file}: "
-msgstr "Frase secreta de {file}: "
-
 msgctxt "kind of item"
 msgid "login"
 msgstr "login"
@@ -1811,20 +1814,17 @@ msgctxt "kind of item"
 msgid "identity"
 msgstr "identidade"
 
-msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
-msgstr "Digite a senha mestra no diálogo do chaveiro e depois toque no sensor do Touch ID."
+msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`; if you did not, the server may not be the one you think it is."
+msgstr "{refusal}\nNada foi enviado ao servidor. Se a sua conta usa essas configurações porque você as definiu no cofre web, execute `{command}`; se não foi você, o servidor pode não ser o que você pensa."
 
-msgid "Type the master password in the chaveiro dialog, then pass Windows Hello."
-msgstr "Digite a senha mestra no diálogo do chaveiro e depois passe pelo Windows Hello."
+msgid "{refusal}\nThis account signs in with single sign-on. Run `{command}`."
+msgstr "{refusal}\nEsta conta entra com login único (SSO). Execute `{command}`."
 
-msgid "Choose a PIN in the chaveiro dialog, typed twice, then type the master password."
-msgstr "Escolha um PIN no diálogo do chaveiro, digitado duas vezes, e depois digite a senha mestra."
+msgid "{refusal}\nThe agent is older than this chaveiro. Restart it to use this command: `chaveiro stop`, then start `chaveiro-agent` again."
+msgstr "{refusal}\nO agente é mais antigo que este chaveiro. Reinicie-o para usar este comando: `chaveiro stop`, depois inicie `chaveiro-agent` de novo."
 
 msgid "The agent locked its keys and is stopping.\n"
 msgstr "O agente bloqueou as chaves e está parando.\n"
-
-msgid "Saved {size} bytes to {path}"
-msgstr "{size} bytes salvos em {path}"
 
 msgid "(key file {file}): expected a private key file | received: a public key; name the file beside it, without .pub"
 msgstr "(arquivo de chave {file}): esperado um arquivo de chave privada | recebido: uma chave pública; informe o arquivo ao lado, sem .pub"
