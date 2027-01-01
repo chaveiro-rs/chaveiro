@@ -184,6 +184,8 @@ chaveiro vault get <item> [<field>]
                              Print one field of an item: password unless named. A secret
                              goes to a pipe or a file, and to a terminal only with --show;
                              --copy puts it on the clipboard instead
+chaveiro run --env NAME=<item>/<field> -- <program>
+                             Start a program with fields of vault items in its environment
 chaveiro git-credential get|store|erase
                              Git's credential helper: get hands Git the login that matches
                              the address; store and erase do nothing
@@ -231,6 +233,8 @@ chaveiro vault history remove <item> [<number>]
 chaveiro vault generate      Print a new random password; needs no agent
 chaveiro vault login [<email>]
                              Log in on this device; the agent asks for the master password
+chaveiro vault login --sso [<identifier>]
+                             Log in with single sign-on in the web browser
 chaveiro vault login --api-key
                              Log in with the account's personal API key instead
 chaveiro vault logout        Remove the account, its session and API key from this device
@@ -278,8 +282,9 @@ chaveiro update apply        Install the downloaded release: check it again, sto
                              locked (--yes installs without asking)
 ```
 
-`--vault <name>` picks one of [several vaults](#the-vault) for the `vault` commands and for
-`ssh new` and `ssh import`.
+`--vault <name>` picks one of [several vaults](#the-vault) for the `vault` commands but
+`vault generate` and `vault keepass create`, and for `ssh new`, `ssh import`, `run`,
+`git-credential`, `browser list` and `browser revoke`.
 
 A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout` and
 `sync` do not apply to it. `add`, `edit`, `rm`, `restore`, `import`, `folder rename`, `folder move`,
@@ -287,9 +292,11 @@ A [KeePass database](#a-keepass-database) has no account: `vault login`, `logout
 `keepass settings` with an option, `ssh new`
 and `ssh import` write to the file.
 
-`--json` prints machine-readable output for `status`, `ssh keys`, `ssh new`, `ssh import`,
-`ssh add`, `ssh rm`, `vault`, `vault quick-unlock`, `vault list`, `vault get`, `vault add`, `vault edit`, `vault rm`, `vault move`, `vault import`, `vault export`, `vault restore`,
-`vault folder`, `vault trash empty`, `vault history`, `vault keepass create`, `vault keepass change-key`, `vault keepass settings`, `browser list`, `browser revoke` and `log`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
+`--json` prints machine-readable output for `status`, `ssh keys`, `ssh status`, `ssh new`,
+`ssh import`, `ssh add`, `ssh rm`, `vault`, `vault status`, `vault list`, `vault get`,
+`vault add`, `vault edit`, `vault rm`, `vault import`, `vault export`, `vault move`,
+`vault restore`, `vault folder`, `vault trash`, `vault history`, `vault quick-unlock`,
+`vault keepass`, `browser list`, `browser revoke`, `log` and `update`. Colour is used on a terminal only, and never when `NO_COLOR` is set.
 A command the running agent does not know yet says so: the agent is older than `chaveiro`,
 and restarting it fixes that. `status --json` lists what the agent knows under
 `capabilities`: the names of the requests it answers, and features such as
@@ -1224,7 +1231,7 @@ unlock is the one that gets the new key, with what that program wrote.
 Afterwards the agent holds the new key: the vault stays unlocked, and the next unlock asks
 for the new password. [Quick unlock](#quick-unlock) turns off, since it sealed the old
 key; turn it on again. When the key file is another than the configuration's `key_file`,
-the command says how to change `key_file` under `[vault]`: until you do, a restarted
+the command says how to change `key_file` in the database's table: until you do, a restarted
 agent opens the database with the old key file, which no longer opens it.
 
 ```console
@@ -2284,8 +2291,8 @@ same setting is removed, so the item carries the value given and no other. Every
 string of the entry stays as it was. The dialog lists each setting that changes, worded as
 for an [edit of a key's policy](window.md#editing-a-keys-policy) in the window, marks a
 change that asks for less or answers more places, and then starts on Deny. A change that
-asks for less needs the master password, as `chaveiro ssh-set-policy` does. Once saved, the agent reads the database again and serves
-the key under its new policy, from its new group too.
+asks for less needs the master password, as that edit does. Once saved, the agent reads the
+database again and serves the key under its new policy, from its new group too.
 
 Refused before the dialog: a policy value the reader would not read back as given, an
 unknown setting, a setting both set and reset, a reset of a setting the item does not

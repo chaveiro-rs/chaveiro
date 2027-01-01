@@ -23,8 +23,11 @@ use crate::daemon::{Daemon, Replacements};
 use crate::test_support::freed_memory::unwiped_copies_freed;
 use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 use crate::vault::keepass::{KeePassAccount, KeePassLocation};
+use crate::vault::move_item::vaults_to_sync;
 use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, fixture};
-use crate::vault::{EditableItem, ItemExtras, VaultAccount, VaultWriting, WriteError};
+use crate::vault::{
+    EditableItem, ItemExtras, SyncError, VaultAccount, VaultWriting, WriteError, Written,
+};
 
 mod merging;
 
@@ -367,6 +370,40 @@ fn a_source_that_fails_to_trash_says_the_item_is_in_both_vaults() {
         "(trash failed): received: {}",
         error.message
     );
+}
+
+/// A client tells the user to sync these, and syncing the other vault changes nothing.
+#[test]
+fn the_vaults_to_sync_are_those_whose_sync_failed() {
+    let write = |problem: Option<&str>| Written {
+        item_id: "a1".into(),
+        sync_problem: problem.map(str::to_owned),
+    };
+    for (target, source, expected) in [
+        (None, None, &[][..]),
+        (Some("offline"), None, &["work"]),
+        (None, Some("offline"), &["home"]),
+        (Some("offline"), Some("offline"), &["work", "home"]),
+    ] {
+        let found = vaults_to_sync([("work", &write(target)), ("home", &write(source))]);
+        assert_eq!(found, expected, "(target {target:?}, source {source:?}): vaults to sync");
+    }
+}
+
+#[test]
+fn a_move_whose_original_was_trashed_offline_names_the_vault_it_left() {
+    let moving = Moving::two(
+        "move-source-sync-fails",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    moving
+        .server("home")
+        .fail_syncs_after_writes_with(SyncError::Unavailable("(sync): offline".into()));
+    let answer = moved(moving.move_item("home", "GitHub", "work"));
+    assert_eq!(answer.sync_problem.as_deref(), Some("(sync): offline"));
+    assert_eq!(answer.sync_problem_vaults, ["home"]);
 }
 
 #[test]
