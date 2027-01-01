@@ -30,18 +30,21 @@ const FIELDS: [(&str, &[&str]); 10] = [
 
 type Row = Vec<Zeroizing<String>>;
 
-/// The rows of `text`, quoted as RFC 4180 writes them.
-fn rows(text: &str) -> Result<Vec<Row>, String> {
+/// The rows of `text` with their numbers from 1, quoted as RFC 4180 writes them. A blank
+/// line counts as a row and is left out.
+fn rows(text: &str) -> Result<Vec<(usize, Row)>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows = Vec::new();
     let mut row = Row::new();
-    // Sized for the whole file, so a value is never copied by growing and left behind.
+    // Sized for the whole file, so a value is never copied by growing and left behind. It is
+    // wiped once, when it drops: a wipe covers the whole capacity, so one for each cell
+    // would cost the file's size times its cells.
     let mut cell = Zeroizing::new(String::with_capacity(text.len()));
     let mut quoted = false;
     let mut characters = text.chars().peekable();
     let take = |cell: &mut Zeroizing<String>| {
         let value = Zeroizing::new(cell.as_str().to_owned());
-        zeroize::Zeroize::zeroize(&mut **cell);
+        cell.clear();
         value
     };
     while let Some(character) = characters.next() {
@@ -73,9 +76,75 @@ fn rows(text: &str) -> Result<Vec<Row>, String> {
         row.push(take(&mut cell));
         rows.push(row);
     }
-    // A blank line holds nothing.
-    rows.retain(|row| row.iter().any(|cell| !cell.is_empty()));
-    Ok(rows)
+    Ok((1..).zip(rows).filter(|(_, row)| row.iter().any(|cell| !cell.is_empty())).collect())
+}
+
+/// The addresses of a `login_uri` cell, where a Bitwarden export joins those of a login
+/// with commas and escapes none. An address can hold commas too, and a login filled on a
+/// site its address never named gives the password away: a comma that may belong to the
+/// address is kept in it ([`starts_another`]).
+fn joined_addresses(cell: &str) -> Vec<String> {
+    let mut addresses = Vec::new();
+    let mut address = String::new();
+    let mut rest = Some(cell);
+    while let Some(text) = rest {
+        let (part, after) =
+            text.split_once(',').map_or((text, None), |(part, after)| (part, Some(after)));
+        address.push_str(part);
+        match after {
+            Some(after) if !starts_another(&address, after) => address.push(','),
+            _ => addresses.push(std::mem::take(&mut address).trim().to_owned()),
+        }
+        rest = after;
+    }
+    addresses.retain(|address| !address.is_empty());
+    addresses
+}
+
+/// Whether the comma between `address` and `after` ends the address. Before a scheme it
+/// does, unless a query or a fragment, which may hold a whole address, has begun. Without
+/// one it does between two plain hosts: a user name, which may hold commas, ends in an `@`
+/// that can come after more of them. An address without a host (`data:`, `mailto:`) never
+/// ends, as any text may follow its scheme.
+fn starts_another(address: &str, after: &str) -> bool {
+    if has_scheme_without_host(address) {
+        return false;
+    }
+    if starts_with_scheme(after) {
+        return !address.contains(['?', '#']);
+    }
+    let host = match address.split_once("://") {
+        Some((_, rest)) if starts_with_scheme(address) => rest,
+        _ => address,
+    };
+    let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
+    let next = authority.split(',').next().unwrap_or_default();
+    is_plain_host(host) && is_plain_host(next) && !authority.contains('@')
+}
+
+/// Whether `text` can be read only as a host and a port, blanks around it aside.
+fn is_plain_host(text: &str) -> bool {
+    text.trim().chars().all(|c| c.is_alphanumeric() || ".-:[]".contains(c))
+}
+
+/// Whether `text` starts with `<scheme>://`, blanks before it aside.
+fn starts_with_scheme(text: &str) -> bool {
+    text.trim_start().split_once("://").is_some_and(|(scheme, _)| is_scheme(scheme))
+}
+
+/// Whether `text` starts with `<scheme>:` and no `//`, blanks before it aside. A host and
+/// its port (`localhost:8443/x`) read the same but for the digits, and are none.
+fn has_scheme_without_host(text: &str) -> bool {
+    text.trim_start().split_once(':').is_some_and(|(scheme, rest)| {
+        let port = rest.split(['/', '?', '#']).next().unwrap_or_default().trim_end();
+        let is_port = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+        is_scheme(scheme) && !rest.starts_with("//") && !is_port
+    })
+}
+
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_alphabetic())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
 }
 
 /// The column of each field of [`FIELDS`], by the mapping and then by the usual headers.
@@ -133,7 +202,7 @@ fn mapping(
 /// The items of the CSV `text`, one for each row after the header.
 pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedFile, String> {
     let rows = rows(text)?;
-    let Some((header, rows)) = rows.split_first() else {
+    let Some(((_, header), rows)) = rows.split_first() else {
         return Err("(CSV): expected a header row | received: an empty file".to_owned());
     };
     let mapped = mapping(header, columns)?;
@@ -146,22 +215,29 @@ pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedF
             .collect(),
         ..ParsedFile::default()
     };
-    for (index, row) in rows.iter().enumerate() {
+    let column = |field: &str| {
+        let field = FIELDS.iter().position(|(name, _)| *name == field)?;
+        mapped.get(field).copied().flatten()
+    };
+    let joins_addresses = column("uri")
+        .and_then(|column| header.get(column))
+        .is_some_and(|header| header.trim().eq_ignore_ascii_case("login_uri"));
+    for (number, row) in rows {
         if row.len() > header.len() {
             return Err(format!(
-                "(CSV row {}): expected at most {} cells, as the header has | received: {}",
-                index + 2,
+                "(CSV row {number}): expected at most {} cells, as the header has | received: {}",
                 header.len(),
                 row.len()
             ));
         }
-        let cell = |field: &str| {
-            let field = FIELDS.iter().position(|(name, _)| *name == field)?;
-            row.get(mapped.get(field).copied().flatten()?).filter(|cell| !cell.is_empty())
-        };
+        let cell = |field: &str| row.get(column(field)?).filter(|cell| !cell.is_empty());
         let text = |field: &str| cell(field).map(|value| value.to_string());
         let secret = |field: &str| cell(field).cloned();
-        let name = text("name").or_else(|| text("uri")).unwrap_or_default();
+        let addresses = match text("uri") {
+            Some(joined) if joins_addresses => joined_addresses(&joined),
+            address => address.into_iter().collect(),
+        };
+        let name = text("name").or_else(|| addresses.first().cloned()).unwrap_or_default();
         let folder = text("folder");
         let favorite = text("favorite").is_some_and(|value| is_yes(&value));
         let reprompt = text("reprompt").is_some_and(|value| is_yes(&value));
@@ -191,7 +267,7 @@ pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedF
                 username: text("username"),
                 password: secret("password"),
                 totp: secret("totp"),
-                uris: text("uri").map(LoginUri::new).into_iter().collect(),
+                uris: addresses.into_iter().map(LoginUri::new).collect(),
                 fields: Vec::new(),
                 favorite,
                 folder_id: None,
@@ -230,9 +306,116 @@ mod tests {
     fn quoted_cells_keep_commas_quotes_and_newlines() {
         let rows = rows("\u{feff}a,b\r\n\"x,y\",\"say \"\"hi\"\"\nagain\"\r\n\r\n1,2").unwrap();
         let read: Vec<Vec<&str>> =
-            rows.iter().map(|row| row.iter().map(|cell| cell.as_str()).collect()).collect();
+            rows.iter().map(|(_, row)| row.iter().map(|cell| cell.as_str()).collect()).collect();
 
         assert_eq!(read, [vec!["a", "b"], vec!["x,y", "say \"hi\"\nagain"], vec!["1", "2"]]);
+    }
+
+    /// Regression: every cell wiped a buffer of the file's size, so this took 48 s.
+    #[test]
+    fn a_file_of_many_cells_is_read_in_time_that_follows_its_size() {
+        let text =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde,".repeat(125_000);
+        let started = std::time::Instant::now();
+
+        let rows = rows(&text).unwrap();
+
+        let (taken, limit) = (started.elapsed(), std::time::Duration::from_secs(10));
+        assert_eq!(rows[0].1.len(), 125_001, "(cells)");
+        assert!(
+            taken < limit,
+            "(8 MB, 125001 cells): expected under {limit:?} | received: {taken:?}"
+        );
+    }
+
+    /// Regression: blank lines were dropped before the rows were numbered.
+    #[test]
+    fn an_error_counts_the_blank_lines_above_its_row() {
+        let error = parse("name,url\n\nMail,https://mail.example,extra\n", &[]).unwrap_err();
+
+        assert_eq!(error, "(CSV row 3): expected at most 2 cells, as the header has | received: 3");
+    }
+
+    /// Regression: the addresses Bitwarden joins in one cell became one address.
+    #[test]
+    fn a_login_uri_cell_is_split_into_its_addresses() {
+        let cases = [
+            ("https://a.example", vec!["https://a.example"]),
+            (
+                "https://a.example,https://b.example/x",
+                vec!["https://a.example", "https://b.example/x"],
+            ),
+            (
+                "https://a.example/x, androidapp://com.example",
+                vec!["https://a.example/x", "androidapp://com.example"],
+            ),
+            ("a.example,b.example:8443", vec!["a.example", "b.example:8443"]),
+            ("https://a.example,,b.example,", vec!["https://a.example", "b.example"]),
+            // A comma inside an address stays in it.
+            (
+                "https://a.example/@1,2,https://b.example",
+                vec!["https://a.example/@1,2", "https://b.example"],
+            ),
+            (
+                "https://a.example/@1,2?q=3,4,https://b.example",
+                vec!["https://a.example/@1,2?q=3,4,https://b.example"],
+            ),
+            (
+                "https://a.example?next=1,to=https://b.example",
+                vec!["https://a.example?next=1,to=https://b.example"],
+            ),
+            // One address of bank.example: what is before the `@` is a user name.
+            (
+                "https://evil.example,x@bank.example/login",
+                vec!["https://evil.example,x@bank.example/login"],
+            ),
+            (
+                "https://evil.example,x,y@bank.example",
+                vec!["https://evil.example,x,y@bank.example"],
+            ),
+            ("https://x@bank.example,evil.example", vec!["https://x@bank.example,evil.example"]),
+            (
+                "https://bank.example/login?next=a,https://evil.example",
+                vec!["https://bank.example/login?next=a,https://evil.example"],
+            ),
+            (
+                "https://bank.example/#a,https://evil.example",
+                vec!["https://bank.example/#a,https://evil.example"],
+            ),
+            // No host before the comma, so nothing says where such an address ends.
+            ("data:,evil.example", vec!["data:,evil.example"]),
+            ("javascript:a,evil.example", vec!["javascript:a,evil.example"]),
+            ("mailto:a,https://evil.example", vec!["mailto:a,https://evil.example"]),
+            ("data:text/html,https://evil.example", vec!["data:text/html,https://evil.example"]),
+            (
+                "https://a.example,data:,evil.example",
+                vec!["https://a.example", "data:,evil.example"],
+            ),
+            // A port is no such address.
+            ("localhost:8443,b.example", vec!["localhost:8443", "b.example"]),
+            ("a.example:8443/x,https://b.example", vec!["a.example:8443/x", "https://b.example"]),
+        ];
+        let wrong: Vec<_> = cases
+            .into_iter()
+            .map(|(cell, expected)| (cell, expected, joined_addresses(cell)))
+            .filter(|(_, expected, received)| expected != received)
+            .collect();
+        assert!(wrong.is_empty(), "(login_uri, expected, received): {wrong:#?}");
+    }
+
+    #[test]
+    fn only_a_login_uri_column_joins_addresses_and_the_first_names_the_login() {
+        let row = ",\"https://a.example,https://b.example\"\n";
+        let joined = parse(&format!("name,Login_URI\n{row}"), &[]).unwrap();
+        let single = parse(&format!("name,url\n{row}"), &[]).unwrap();
+
+        let (joined, single) = (login(&joined, 0), login(&single, 0));
+        assert_eq!(
+            joined.uris,
+            [LoginUri::new("https://a.example"), LoginUri::new("https://b.example")]
+        );
+        assert_eq!(joined.name, "https://a.example");
+        assert_eq!(single.uris, [LoginUri::new("https://a.example,https://b.example")]);
     }
 
     #[test]
