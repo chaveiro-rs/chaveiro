@@ -43,6 +43,7 @@ pub mod autostart;
 pub mod browser_setup;
 pub mod cli;
 pub mod command_table;
+mod configuration_check;
 pub mod copy;
 #[path = "../../../shared/window-and-cli/duration.rs"]
 mod duration;

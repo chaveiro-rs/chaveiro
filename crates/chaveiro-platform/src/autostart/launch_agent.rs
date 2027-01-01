@@ -403,6 +403,15 @@ impl<L: Launchctl> LaunchAgents<L> {
             .map(|output| is_disabled_in(&output.stdout, label)))
     }
 
+    /// Whether the property list of `agent` is not there or is exactly as
+    /// [`install`](Self::install) writes it. Any other is the user's own.
+    pub(crate) fn is_absent_or_as_written(&self, agent: &LaunchAgent) -> io::Result<bool> {
+        match fs::read_to_string(self.plist_file(&agent.label)?) {
+            Ok(text) => Ok(text == agent.plist_text()?),
+            Err(error) => Ok(error.kind() == io::ErrorKind::NotFound),
+        }
+    }
+
     /// Whether the agent `label` starts at login, and which program does. A property list
     /// that `launchctl disable` overrides starts nothing, as `systemctl is-enabled` saying
     /// `disabled` does on Linux.
@@ -607,6 +616,11 @@ pub(in crate::autostart) mod tests {
             Self { loaded: true, running: true, ..Self::default() }
         }
 
+        /// A Mac where nobody is logged in at the screen, for the commands `failing`.
+        pub(in crate::autostart) fn without_session(failing: &'static [&'static str]) -> Self {
+            Self { without_session: failing, ..Self::default() }
+        }
+
         pub(in crate::autostart) fn calls(&self) -> Vec<String> {
             self.calls.borrow().clone()
         }
@@ -709,6 +723,22 @@ pub(in crate::autostart) mod tests {
             [format!("print {DOMAIN}/{AGENT_LABEL}")],
             "(launchctl calls for a running job): expected print alone, nothing restarted"
         );
+    }
+
+    #[test]
+    fn a_property_list_the_user_changed_is_told_from_the_one_install_writes() {
+        let scratch = ScratchLaunchAgentsDirectory::new("as-written");
+        let launchctl = RecordingLaunchctl::default();
+        let agents = agents(&scratch, &launchctl);
+        let agent = agent_launch_agent(Path::new("/opt/a"));
+        assert!(agents.is_absent_or_as_written(&agent).unwrap(), "(no property list)");
+        agents.install(&agent).unwrap();
+        assert!(agents.is_absent_or_as_written(&agent).unwrap(), "(the one install wrote)");
+
+        let own = LaunchAgent { arguments: vec!["--config".into(), "/alt".into()], ..agent };
+        agents.install(&own).unwrap();
+        let plain = agent_launch_agent(Path::new("/opt/a"));
+        assert!(!agents.is_absent_or_as_written(&plain).unwrap(), "(one with an argument)");
     }
 
     #[test]

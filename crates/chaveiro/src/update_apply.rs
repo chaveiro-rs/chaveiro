@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use chaveiro_core::config::UpdateInstall;
 use chaveiro_i18n::tr;
-use chaveiro_platform::autostart::{self, AutostartState};
+use chaveiro_platform::autostart;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::process::ChildRequest;
@@ -26,8 +26,8 @@ use chaveiro_platform::self_update::is_elevated;
 use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
 use chaveiro_proto::{Client, DaemonStatus, Request, Response, VaultState};
 use chaveiro_update::apply::{
-    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, Confirm, InstallDone,
-    InstallFailure, Installer, PublisherPolicy, Question, apply,
+    AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, ConfigurationCheck, Confirm,
+    InstallDone, InstallFailure, Installer, PublisherPolicy, Question, ReadyPackage, apply,
 };
 use chaveiro_update::managed::homebrew_refusal;
 use chaveiro_update::manifest::AssetKind;
@@ -39,6 +39,7 @@ use chaveiro_update::version::Version;
 use serde_json::json;
 
 use crate::autostart::wait_until;
+use crate::configuration_check::check_configuration;
 use crate::force_stop::{ControlChannelAccess, FORCE_STOP_WAITS, force_stop};
 use crate::quick_unlock_input::says_yes;
 
@@ -87,6 +88,7 @@ pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
         control: paths.control.clone(),
         agent_program: crate::autostart::agent_path_beside(&executable),
         agent_log: paths.state_dir.join("agent.log"),
+        default_configuration: paths.config_file(),
     };
     run(
         json,
@@ -166,6 +168,8 @@ fn render(json: bool, applied: &Applied) -> String {
                 "agent_restarted": applied.agent_restarted,
                 "publisher_checked": applied.publisher_checked,
                 "restart_required": applied.restart_required,
+                "configuration_checked": applied.configuration_checked,
+                "configuration_check_failure": applied.configuration_check_failure,
             })
         );
     }
@@ -182,6 +186,12 @@ fn render(json: bool, applied: &Applied) -> String {
     if applied.restart_required {
         text.push_str(tr!(
             "Windows asks for a restart to finish the install; the new version is installed and the agent runs from it.\n"
+        ));
+    }
+    if let Some(reason) = &applied.configuration_check_failure {
+        text.push_str(&tr!(
+            "Your configuration was not checked with the new version before the install: {reason}\n",
+            reason = reason,
         ));
     }
     if !applied.publisher_checked {
@@ -247,6 +257,8 @@ struct RealAgent {
     agent_program: PathBuf,
     /// Where a started agent says why it stopped.
     agent_log: PathBuf,
+    /// The file an agent reads that is given none.
+    default_configuration: PathBuf,
 }
 
 /// What asking the control endpoint for its status came to.
@@ -303,6 +315,29 @@ fn approved_install_in(answer: &StatusAnswer) -> Option<UpdateInstall> {
         StatusAnswer::Status(status) => approved_install_named(status.update_install.as_deref()),
         StatusAnswer::NoAgent | StatusAnswer::Silent => None,
     }
+}
+
+/// The configuration the answer says the agent runs with: `None` for `default`, which an
+/// agent finds by itself and needs not exist, and for no status.
+fn configuration_in(answer: &StatusAnswer, default: &Path) -> Result<Option<PathBuf>, String> {
+    match answer {
+        StatusAnswer::Status(status) => configuration_named(&status.config_file, default),
+        StatusAnswer::NoAgent | StatusAnswer::Silent => Ok(None),
+    }
+}
+
+/// See [`configuration_in`]. Agents before 0.1.0 report the file as it was typed, and a
+/// relative path is relative to where that agent was started.
+fn configuration_named(file: &str, default: &Path) -> Result<Option<PathBuf>, String> {
+    let file = Path::new(file);
+    if !file.is_absolute() {
+        return Err(format!(
+            "(configuration of the running agent): expected an absolute path | received: {}; \
+             start the agent again with the whole path after --config, then run this again",
+            file.display()
+        ));
+    }
+    Ok((file != default).then(|| file.to_path_buf()))
 }
 
 /// The setting a status names, when it names one of the two this program knows.
@@ -378,15 +413,33 @@ impl AgentControl for RealAgent {
         start_refusal(is_elevated())
     }
 
-    fn start(&self) -> Result<(), String> {
+    fn configuration(&self) -> Result<Option<PathBuf>, String> {
+        configuration_in(&self.ask(STATUS_WAIT), &self.default_configuration)
+    }
+
+    fn check_configuration(
+        &self,
+        agent_program: &Path,
+        configuration: Option<&Path>,
+    ) -> ConfigurationCheck {
+        check_configuration(agent_program, configuration)
+    }
+
+    fn start(&self, configuration: Option<&Path>) -> Result<(), String> {
         start_refusal(is_elevated())?;
-        // The login registration, when there is one, starts it the way the system does;
-        // otherwise it is started detached, as `autostart enable` does on Windows.
-        let registered = matches!(autostart::status(), Ok(AutostartState::Registered { .. }));
-        let started = if registered {
-            autostart::enable(&self.agent_program).map(|_| ())
-        } else {
-            ChildRequest::new(&self.agent_program).spawn().map(|_| ())
+        // The login registration starts it the way the system does, when it starts this very
+        // command. Otherwise it is started detached, and the registration is left alone.
+        let started = match autostart::start_registered(
+            &self.agent_program,
+            configuration,
+            &self.default_configuration,
+        ) {
+            Ok(true) => Ok(()),
+            Ok(false) => ChildRequest::new(&self.agent_program)
+                .args(autostart::configuration_arguments(configuration))
+                .spawn()
+                .map(|_| ()),
+            Err(error) => Err(error),
         };
         started.map_err(|error| {
             format!(
@@ -467,15 +520,29 @@ impl Installer for PlatformInstaller {
         }
     }
 
-    fn install(
-        &self,
-        verified: &Verified,
-        executable: &Path,
-    ) -> Result<InstallDone, InstallFailure> {
-        let staged = verified.staged();
-        if staged.kind != AssetKind::Msi {
-            return self.archives.install(verified, executable);
+    fn prepare<'a>(
+        &'a self,
+        verified: &'a Verified,
+        executable: &'a Path,
+    ) -> Result<Box<dyn ReadyPackage + 'a>, InstallFailure> {
+        if verified.staged().kind == AssetKind::Msi {
+            return Ok(Box::new(MsiPackage(verified)));
         }
+        self.archives.prepare(verified, executable)
+    }
+}
+
+/// A Windows Installer package. Its agent is not on the disk before the install, so the
+/// configuration is not checked with it.
+struct MsiPackage<'a>(&'a Verified);
+
+impl ReadyPackage for MsiPackage<'_> {
+    fn agent_program(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn install(self: Box<Self>) -> Result<InstallDone, InstallFailure> {
+        let staged = self.0.staged();
         // `verified` keeps the package open for as long as it lives, which is past the
         // `wait` below: on Windows nobody can write or swap the file meanwhile.
         let program = msiexec_program();
@@ -593,9 +660,25 @@ mod tests {
             Ok(())
         }
 
-        fn install(&self, _: &Verified, _: &Path) -> Result<InstallDone, InstallFailure> {
-            let attempt = UpdateStore::new(self.state_dir).try_lock().map(|lock| lock.is_none());
-            self.lock_was_held.set(attempt.ok());
+        fn prepare<'a>(
+            &'a self,
+            _: &'a Verified,
+            _: &'a Path,
+        ) -> Result<Box<dyn ReadyPackage + 'a>, InstallFailure> {
+            Ok(Box::new(LockProbingPackage(self)))
+        }
+    }
+
+    struct LockProbingPackage<'a>(&'a LockProbingInstaller<'a>);
+
+    impl ReadyPackage for LockProbingPackage<'_> {
+        fn agent_program(&self) -> Option<PathBuf> {
+            None
+        }
+
+        fn install(self: Box<Self>) -> Result<InstallDone, InstallFailure> {
+            let attempt = UpdateStore::new(self.0.state_dir).try_lock().map(|lock| lock.is_none());
+            self.0.lock_was_held.set(attempt.ok());
             Ok(InstallDone::default())
         }
     }
@@ -780,6 +863,45 @@ mod tests {
     }
 
     #[test]
+    fn the_file_of_the_running_agent_is_named_unless_it_is_the_default_one() {
+        let directory = TempState::new("apply-config-file");
+        let default = directory.path().join("config.toml");
+        let other = directory.path().join("alt.toml");
+        assert_eq!(configuration_named(&default.to_string_lossy(), &default), Ok(None));
+        assert_eq!(
+            configuration_named(&other.to_string_lossy(), &default),
+            Ok(Some(other.clone())),
+            "(a file that is not there): expected it named, so that the check refuses it"
+        );
+        assert_eq!(
+            configuration_named("alt.toml", &default).unwrap_err(),
+            "(configuration of the running agent): expected an absolute path | received: \
+             alt.toml; start the agent again with the whole path after --config, then run this \
+             again"
+        );
+        for no_status in [StatusAnswer::NoAgent, StatusAnswer::Silent] {
+            assert_eq!(configuration_in(&no_status, &default), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_configuration_that_could_not_be_checked_is_said_after_the_install() {
+        let machine = Machine::new("apply-unchecked", Some(TAR_GZ_RECEIPT));
+        let agent = ScriptedAgent::running(LOCKED)
+            .starting_as(LOCKED)
+            .checking_as(ConfigurationCheck::NotChecked("it was ended".to_owned()));
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let text = machine.run(false, true, &agent, &installer, &FixedAnswer::no()).unwrap();
+        assert!(
+            text.contains(
+                "Your configuration was not checked with the new version before the install: \
+                 it was ended\n"
+            ),
+            "received: {text}"
+        );
+    }
+
+    #[test]
     fn apply_in_json_is_one_object() {
         let machine = Machine::new("apply-json", Some(TAR_GZ_RECEIPT));
         let text = machine
@@ -802,6 +924,8 @@ mod tests {
                 "agent_restarted": false,
                 "publisher_checked": false,
                 "restart_required": false,
+                "configuration_checked": false,
+                "configuration_check_failure": null,
             })
         );
         assert!(text.ends_with('\n') && text.matches('\n').count() == 1, "{text:?}");
@@ -967,6 +1091,7 @@ mod tests {
             control: hung.control.clone(),
             agent_program: PathBuf::from("unused"),
             agent_log: PathBuf::from("unused"),
+            default_configuration: PathBuf::from("unused"),
         };
         let limit = Duration::from_millis(200);
         let started = Instant::now();

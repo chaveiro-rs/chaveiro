@@ -22,7 +22,8 @@ Options:
                        must exist
       --check          Read the configuration and the key files the way the daemon
                        does, print what is wrong with them and exit: 0 when nothing
-                       is, 1 otherwise. Nothing is served and no running agent is
+                       is, 1 for a key file or a database, 4 for a configuration the
+                       daemon refuses. Nothing is served and no running agent is
                        touched
   -V, --version        Print the version
   -h, --help           Print this help

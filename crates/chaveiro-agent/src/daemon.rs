@@ -2056,6 +2056,13 @@ pub(crate) fn read_configuration_silently(
     }
 }
 
+/// `path` from the root, as `chaveiro status` reports it: `chaveiro update apply` starts the
+/// agent of the new version with the same file, and from another directory.
+#[must_use]
+pub fn whole_config_path(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 /// Refuses a file `--config` names when it does not exist.
 ///
 /// The default file may be absent: a first run has none, and the daemon then serves what
@@ -4393,6 +4400,13 @@ pub(crate) mod tests {
         let accepted = require_config_file(&existing);
         fs::remove_dir_all(&directory).unwrap();
         accepted.expect("(existing --config file): expected it to be accepted");
+    }
+
+    #[test]
+    fn a_relative_config_path_is_reported_from_the_root() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(whole_config_path("alt.toml".into()), here.join("alt.toml"));
+        assert_eq!(whole_config_path(here.join("alt.toml")), here.join("alt.toml"));
     }
 
     #[test]

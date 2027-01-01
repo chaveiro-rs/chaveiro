@@ -18,6 +18,7 @@
 //! [`systemd`] holds the general form of the Linux side, for other user services such as
 //! the WSL listener.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -182,6 +183,65 @@ pub fn enable(program: &Path) -> io::Result<Enabled> {
     {
         let _ = program;
         Err(unsupported())
+    }
+}
+
+/// The arguments of an agent that is to read `configuration`, or its default file for `None`.
+#[must_use]
+pub fn configuration_arguments(configuration: Option<&Path>) -> Vec<OsString> {
+    configuration.map_or_else(Vec::new, |file| vec!["--config".into(), file.into()])
+}
+
+/// Whether an agent given `arguments` reads `configuration`, `None` being the file at
+/// `default`, and is asked for nothing else. The agent takes its file in three ways, and one
+/// that names the default file is as good as none.
+#[cfg(any(target_os = "linux", test))]
+fn reads_configuration(arguments: &[String], configuration: Option<&Path>, default: &Path) -> bool {
+    let read = match arguments {
+        [] => default,
+        [option, file] if option == "--config" || option == "-c" => Path::new(file),
+        [both] => match both.strip_prefix("--config=") {
+            Some(file) => Path::new(file),
+            None => return false,
+        },
+        _ => return false,
+    };
+    read == configuration.unwrap_or(default)
+}
+
+/// Starts the agent through its registration, when that runs `program` on `configuration`,
+/// `None` being the file at `default`, and with no other argument. Returns false when nothing
+/// was started: there is no such registration, or no login session to start it in. A
+/// registration is never changed: the user may have written it.
+///
+/// On Windows it is always false: the `Run` value starts programs at a login only.
+///
+/// # Errors
+///
+/// The system refused to start it.
+pub fn start_registered(
+    program: &Path,
+    configuration: Option<&Path>,
+    default: &Path,
+) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        systemd::start_running(AGENT_SERVICE_NAME, program, &|arguments| {
+            reads_configuration(arguments, configuration, default)
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // A login item has no arguments, and neither has the property list `enable` writes.
+        if configuration.is_some_and(|file| file != default) {
+            return Ok(false);
+        }
+        macos_registrar()?.start_registered(program, &running_executable())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (program, configuration, default);
+        Ok(false)
     }
 }
 

@@ -19,7 +19,7 @@ use chaveiro_platform::machine_settings::read_machine_settings;
 use chaveiro_ssh::agent::KeyEntry;
 use chaveiro_ssh::certificate::{CertificateReading, Validity};
 
-use crate::daemon::{read_configuration_silently, require_config_file};
+use crate::daemon::{StartError, read_configuration_silently, require_config_file};
 use crate::helpers::{InstallWarning, SystemInstallAccess, install_warnings};
 use crate::keys::{LoadedKeys, load_file_keys};
 use crate::machine_notes::{
@@ -28,22 +28,29 @@ use crate::machine_notes::{
 use crate::unix_now;
 use crate::vault::keepass::KeePassAccount;
 
+/// What a start would make of the configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It would serve everything the file asks for.
+    Passed,
+    /// It would start, without the keys or the vault the report names.
+    Problems,
+    /// It would refuse the file, and not start.
+    Refused,
+}
+
 /// What `--check` found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     /// What to print.
     pub text: String,
-    /// True when a start would serve everything the file asks for.
-    pub passed: bool,
+    /// What a start would do.
+    pub verdict: Verdict,
 }
 
 impl Report {
-    fn passed(text: String) -> Self {
-        Self { text, passed: true }
-    }
-
-    fn failed(text: String) -> Self {
-        Self { text, passed: false }
+    fn refused(error: &StartError) -> Self {
+        Self { text: format!("{error}\n"), verdict: Verdict::Refused }
     }
 }
 
@@ -75,17 +82,20 @@ pub fn check_configuration(
     explicit: bool,
 ) -> (Report, Checked) {
     if explicit && let Err(error) = require_config_file(config_file) {
-        return (Report::failed(format!("{error}\n")), Checked::default());
+        return (Report::refused(&error), Checked::default());
     }
     match read_configuration_silently(config_file) {
         // The error names the file, and for a file that does not parse every problem.
-        Err(error) => (Report::failed(format!("{error}\n")), Checked::default()),
+        Err(error) => (Report::refused(&error), Checked::default()),
         Ok((_, None)) => {
-            let report = Report::passed(format!(
-                "No configuration at {}: the agent would start with no keys from files. \
+            let report = Report {
+                text: format!(
+                    "No configuration at {}: the agent would start with no keys from files. \
                  Create the file, with a [keys.<name>] table per key, to serve some.\n",
-                config_file.display()
-            ));
+                    config_file.display()
+                ),
+                verdict: Verdict::Passed,
+            };
             (report, Checked::default())
         }
         Ok((config, Some(_))) => {
@@ -151,7 +161,12 @@ fn verdict(config_file: &Path, home: &Path, checked: &Checked) -> Report {
             vault.source.label()
         );
     }
-    Report { text: report, passed: loaded.problems.is_empty() && vault_passed }
+    let verdict = if loaded.problems.is_empty() && vault_passed {
+        Verdict::Passed
+    } else {
+        Verdict::Problems
+    };
+    Report { text: report, verdict }
 }
 
 /// What `--check` adds about where the programs the agent starts live: the lines under
@@ -326,7 +341,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Passed, "received: {}", report.text);
         assert_eq!(
             report.text,
             format!("The configuration {} is valid: 2 keys would be served.\n", file.display())
@@ -342,7 +357,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(!report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Refused, "received: {}", report.text);
         assert!(
             report.text.starts_with(&format!("the configuration {} has problems:", file.display())),
             "received: {}",
@@ -361,7 +376,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(!report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Problems, "received: {}", report.text);
         let expected_start = format!(
             "The configuration {} is valid, but 1 key did not load; 1 key would be served:\n",
             file.display()
@@ -378,7 +393,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Passed, "received: {}", report.text);
         assert!(
             report.text.starts_with(&format!("No configuration at {}", file.display())),
             "received: {}",
@@ -393,7 +408,7 @@ mod tests {
 
         let report = scratch.check(&file, true);
 
-        assert!(!report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Refused, "received: {}", report.text);
         assert_eq!(
             report.text,
             format!(
@@ -410,7 +425,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Passed, "received: {}", report.text);
         assert!(
             report.text.ends_with(
                 "The vault https://vault.example.com was not contacted: its keys are not checked.\n"
@@ -430,7 +445,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Passed, "received: {}", report.text);
         assert!(
             report.text.ends_with(
                 "The database ~/work.kdbx is KDBX 4.0 with Argon2d with 2 iterations, 2 MiB and \
@@ -448,7 +463,7 @@ mod tests {
         let file = scratch.config("[vault]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n");
 
         let missing = scratch.check(&file, false);
-        assert!(!missing.passed, "received: {}", missing.text);
+        assert_eq!(missing.verdict, Verdict::Problems, "received: {}", missing.text);
         assert!(
             missing.text.contains("The database ~/work.kdbx would not open: (database "),
             "received: {}",
@@ -457,7 +472,7 @@ mod tests {
 
         fs::write(scratch.path().join("work.kdbx"), b"not a database").unwrap();
         let other = scratch.check(&file, false);
-        assert!(!other.passed, "received: {}", other.text);
+        assert_eq!(other.verdict, Verdict::Problems, "received: {}", other.text);
         assert!(other.text.contains("would not open: "), "received: {}", other.text);
     }
 
@@ -487,7 +502,7 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(report.passed, "received: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Passed, "received: {}", report.text);
         assert!(
             report.text.contains(
                 "Certificates:\n  work  offered until 2100-03-01 00:00:00 UTC (\"alice[2Jlaptop\", serial 12)\n"
@@ -522,8 +537,9 @@ mod tests {
 
         let report = scratch.check(&file, false);
 
-        assert!(
-            report.passed,
+        assert_eq!(
+            report.verdict,
+            Verdict::Passed,
             "(verdict): a bad certificate keeps the key | received: {}",
             report.text
         );
@@ -602,7 +618,7 @@ mod tests {
             "(prompter in a writable directory): expected its name among the replaceable programs | {report}"
         );
         // The verdict about the configuration itself is not touched by the install.
-        assert!(scratch.check(&file, true).passed);
+        assert_eq!(scratch.check(&file, true).verdict, Verdict::Passed);
     }
 
     /// The block reads this machine, so its rows vary; what holds everywhere is that it is
