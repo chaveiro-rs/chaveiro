@@ -607,6 +607,14 @@ struct Described {
     host_label: Option<String>,
 }
 
+impl Described {
+    /// Whether `policy` allows every hop of a forwarded path, not only the last one: a key
+    /// that trusts one bastion does not thereby trust whatever that bastion forwards.
+    fn is_allowed_by(&self, policy: &KeyPolicy) -> bool {
+        self.required_origins.iter().all(|origin| policy.allows_origin(origin))
+    }
+}
+
 /// What signs a request once it may be signed: the decrypted private key, or the device
 /// that keeps it.
 enum KeyAtHand<'entry> {
@@ -1224,19 +1232,21 @@ impl Agent {
         event.host.clone_from(&described.host_label);
         event.origin = Some(described.audit_origin.clone());
 
-        // Every hop of a forwarded path has to be allowed, not only the last one: a key
-        // that trusts one bastion does not thereby trust whatever that bastion forwards.
-        let allows_every_hop = |policy: &KeyPolicy| {
-            described.required_origins.iter().all(|origin| policy.allows_origin(origin))
-        };
+        let allows_every_hop = |policy: &KeyPolicy| described.is_allowed_by(policy);
 
         let lineage = context.requester.lineage.as_ref();
         let process = lineage.map(|lineage| &lineage.process);
-        let about = DialogAbout::signature(&entry);
         let mut turn: Option<MutexGuard<'_, ()>> = None;
         loop {
-            // Asked again on every round: a dialog in front of this one may have unlocked
-            // the vault, and with it the policy this key really carries.
+            // Looked up again on every round: a reload while this request waited in line may
+            // have given the key another policy, or dropped it.
+            let Some(entry) = self.entry_where(|entry| entry.public.blob == listed_blob) else {
+                return Err(self.refuse(event, AuditOutcome::Refused, "unknown-key"));
+            };
+            event.subject = Some(entry.name.clone());
+            let about = DialogAbout::signature(&entry);
+            // A dialog in front of this one may also have unlocked the vault, and with it the
+            // policy this key really carries.
             let mut policy = policy_in_effect(&entry);
             if !allows_every_hop(&policy) {
                 // A locked vault's key may yet allow this path; ask for the unlock under
@@ -1352,8 +1362,13 @@ impl Agent {
                     // gate is settled: the strongest secret was just typed for this very
                     // request, or a quick unlock opened the key and the dialog asked for
                     // the secret too where the gate wants it. Origins, the prompt mode and
-                    // the limits are not settled.
-                    let revealed = policy_in_effect(&entry);
+                    // the limits are not settled. A reload while the dialog was open counts the
+                    // same way, so the key is looked up again.
+                    let Some(served) = self.entry_where(|entry| entry.public.blob == listed_blob)
+                    else {
+                        return Err(self.refuse(event, AuditOutcome::Refused, "unknown-key"));
+                    };
+                    let revealed = policy_in_effect(&served);
                     if *revealed != *policy {
                         if !allows_every_hop(&revealed) {
                             return Err(self.refuse(
@@ -1365,7 +1380,7 @@ impl Agent {
                         let again = decide(&UseRequest {
                             policy: &revealed,
                             origin: &described.origin,
-                            protection: entry.source.protection(),
+                            protection: served.source.protection(),
                             material: Material::Ready,
                             burst_granted: false,
                             prompter: self.approver.available(),
@@ -1379,14 +1394,14 @@ impl Agent {
                     // sync since may have tightened the gate to one that wants the secret
                     // typed, which neither proves.
                     if (approved.by_quick_unlock || plan.ask == Ask::Confirm)
-                        && self.secret_still_owed(&entry, &described, context.requester, &revealed)
+                        && self.secret_still_owed(&served, &described, context.requester, &revealed)
                     {
                         return Err(self.refuse(event, AuditOutcome::Refused, GATE_TIGHTENED));
                     }
                     // Retention and burst count from the answer, not from when the dialog
                     // opened: time spent typing is not time the key was usable.
                     self.apply(
-                        &entry,
+                        &served,
                         &described.origin,
                         session_namespace(&described),
                         lineage,
@@ -1463,6 +1478,20 @@ impl Agent {
         }
     }
 
+    /// Why the key of `entry`, approved for the request `described`, may not sign it any more:
+    /// a reload since then dropped the key or the origin. `None` when it may.
+    fn refused_since_reload(
+        &self,
+        entry: &KeyEntry,
+        described: &Described,
+    ) -> Option<&'static str> {
+        let Some(served) = self.entry_where(|served| served.public.blob == entry.public.blob)
+        else {
+            return Some("unknown-key");
+        };
+        (!described.is_allowed_by(&policy_in_effect(&served))).then_some("origin-not-allowed")
+    }
+
     /// Signs with `key`. A device that wants the user's PIN asks for it through `pins`.
     #[expect(clippy::too_many_arguments, reason = "one signature needs all of it")]
     fn finish(
@@ -1492,6 +1521,13 @@ impl Agent {
             }
             KeyAtHand::Device(device) => {
                 let signed = device.sign_asking(data, flags, cancelled, pins);
+                // Nor may a signature leave that a reload forbade while the device waited for
+                // a PIN or a touch.
+                let refused_since = match pins.refusal.get() {
+                    Some(PinRefusal::Reloaded(reason)) => Some(*reason),
+                    _ if signed.is_ok() => self.refused_since_reload(pins.entry, pins.described),
+                    _ => None,
+                };
                 // A device can take its time: the client may have gone while it waited
                 // for a touch. Nobody is there to receive the signature, and the record
                 // must not say a key signed for a request that was withdrawn.
@@ -1499,6 +1535,8 @@ impl Agent {
                     Err((AuditOutcome::Denied, "cancelled", None))
                 } else if let Some(PinRefusal::Paused(retry)) = pins.refusal.get() {
                     return Err(self.refuse_paused(event, *retry));
+                } else if let Some(reason) = refused_since {
+                    Err((AuditOutcome::Refused, reason, None))
                 } else {
                     signed.map_err(|error: DeviceError| {
                         let detail = Some(error.to_string());
@@ -2006,7 +2044,7 @@ impl Agent {
     }
 
     /// Stores what an approval allows beyond this one signature, under the `policy` it was
-    /// judged by.
+    /// judged by. Returns whether the key itself is now kept unlocked.
     #[expect(clippy::too_many_arguments, reason = "one approval needs all of it")]
     fn apply(
         &self,
@@ -2018,7 +2056,7 @@ impl Agent {
         approved: &Approved<'_>,
         policy: &KeyPolicy,
         now: Instant,
-    ) {
+    ) -> bool {
         // Sealed before the state is locked, so the backend call does not hold up other
         // requests. A key that does not seal is not retained, and the next signature asks
         // again. A device key has nothing to keep.
@@ -2041,11 +2079,18 @@ impl Agent {
             );
         let unix_now = self.clock.unix_now();
         let mut state = self.state();
+        // The key set may have been replaced since `policy` was read. Nothing is kept for a key
+        // that is gone or now has another policy.
+        let Some(slot) = state.slots.iter_mut().find(|slot| {
+            Arc::ptr_eq(&slot.entry, entry)
+                || (slot.entry.public.blob == entry.public.blob
+                    && slot.entry.kind == entry.kind
+                    && slot.entry.policy == *policy)
+        }) else {
+            return false;
+        };
         let mut retained = false;
-        if let Some(sealed) = sealed
-            // The key set may have been replaced while the dialog was open.
-            && let Some(slot) = state.slot_mut(entry)
-        {
+        if let Some(sealed) = sealed {
             slot.retained = Some(sealed);
             self.retention_changed.notify_all();
             retained = true;
@@ -2077,6 +2122,7 @@ impl Agent {
         if retained {
             self.keys_changed();
         }
+        retained
     }
 }
 

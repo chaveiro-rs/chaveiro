@@ -34,17 +34,20 @@ pub(super) struct PinDialog<'a> {
     pub(super) requester: &'a Requester,
     /// True when the caller already holds the dialog turn, so the asker must not wait for it.
     pub(super) holds_turn: bool,
-    /// Set when the user refused the PIN. The device only learns that it gets none.
+    /// Set when the PIN was refused. The device only learns that it gets none.
     pub(super) refusal: OnceLock<PinRefusal>,
 }
 
-/// How the user refused the PIN of a signature.
+/// Why the PIN of a signature was not given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PinRefusal {
     /// In the dialog.
     Denied,
     /// A moment before, to the same process, so no dialog opened.
     Paused(PausedRetry),
+    /// Not the user: a reload took the key or the origin away while the question waited in
+    /// line, so no dialog opened. The reason as the audit log names it.
+    Reloaded(&'static str),
 }
 
 impl PinDialog<'_> {
@@ -94,6 +97,10 @@ impl PinAsker for PinDialog<'_> {
             .then(|| self.agent.prompt_turn.lock().unwrap_or_else(PoisonError::into_inner));
         if cancelled() {
             return PinAsked::Cancelled;
+        }
+        if let Some(reason) = self.agent.refused_since_reload(self.entry, self.described) {
+            self.refusal.get_or_init(|| PinRefusal::Reloaded(reason));
+            return PinAsked::Declined;
         }
         let about = DialogAbout::signature(self.entry);
         let process = self.requester.lineage.as_ref().map(|lineage| &lineage.process);
