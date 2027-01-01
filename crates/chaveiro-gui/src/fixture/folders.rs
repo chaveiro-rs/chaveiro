@@ -577,21 +577,7 @@ impl FixtureDaemon {
         };
         self.ask_in_dialog(operation, &purpose, &planned.path, withdrawal)?;
         if self.scenario.write_conflicts.contains(&planned.path) {
-            self.record_audit(AuditEvent {
-                subject: Some(planned.path.clone()),
-                purpose: Some(purpose.clone()),
-                reason: Some("conflict".to_owned()),
-                approval: Some("confirm".to_owned()),
-                ..AuditEvent::new(AuditAction::Write, AuditOutcome::Failed)
-            });
-            return Err(failed(
-                "conflict",
-                format!(
-                    "({operation}): expected the database as this device last read it | \
-                     received: a newer one; nothing was written; `chaveiro vault sync` brings \
-                     the newer one, then run the command again"
-                ),
-            ));
+            return Err(self.database_conflict(operation, planned.path, None, &purpose));
         }
         let now_at = if account {
             self.state().change_account_folders(&planned, wanted)
@@ -622,21 +608,10 @@ mod tests {
 
     use chaveiro_proto::{Request, VaultFolder, VaultItemType};
 
-    use super::super::{Scenario, bare_item};
+    use super::super::bare_item;
     use super::*;
     use crate::daemon::Daemon;
-
-    /// The `keepass` scenario with dialogs that answer at once.
-    fn keepass_daemon(adjust: impl FnOnce(&mut Scenario)) -> FixtureDaemon {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
-        FixtureDaemon::with_scenario(&directory, |scenario| {
-            scenario.dialog_ms = 0;
-            adjust(scenario);
-        })
-        .unwrap_or_else(|message| {
-            panic!("(fixture keepass): expected it to open | received: {message}")
-        })
-    }
+    use crate::test_support::{keepass_daemon, refused_with};
 
     fn listed(daemon: &FixtureDaemon) -> Vec<(String, u32, bool)> {
         match daemon.call(&Request::VaultFolders { prompt: false }) {
@@ -654,14 +629,6 @@ mod tests {
             other => {
                 panic!("({}): expected a written folder | received: {other:?}", request.name())
             }
-        }
-    }
-
-    /// The reason of the refusal `request` gets.
-    fn refused_with(daemon: &FixtureDaemon, request: &Request) -> String {
-        match daemon.call(request) {
-            Err(DaemonError::Refused(error)) => error.reason.unwrap_or_default(),
-            other => panic!("({}): expected a refusal | received: {other:?}", request.name()),
         }
     }
 

@@ -12,6 +12,7 @@ use crate::custom_fields::CustomEdit;
 use crate::daemon::Daemon;
 use crate::fixture::{FixtureDaemon, Scenario, bare_item};
 use crate::login_editor::LoginEdit;
+use crate::test_support::keepass_daemon;
 use crate::view::{ActivityScreen, WritesView};
 use crate::worker::ItemWrite;
 use crate::worker::poll_once;
@@ -87,16 +88,6 @@ fn unlocked_model() -> (AppModel, SharedFakeClipboard, Instant) {
         now,
     );
     (model, clipboard, now)
-}
-
-/// The `keepass` fixture, its dialogs answering at once, changed by `adjust`.
-fn keepass_daemon(adjust: impl FnOnce(&mut Scenario)) -> FixtureDaemon {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
-    FixtureDaemon::with_scenario(&directory, |scenario| {
-        scenario.dialog_ms = 0;
-        adjust(scenario);
-    })
-    .unwrap_or_else(|message| panic!("(fixture keepass): expected it to open | {message}"))
 }
 
 /// Answers the reads among `effects` from `daemon`, and those the answers ask for in turn.
