@@ -12,7 +12,7 @@
 //! - Linux: logind on the system bus (`PrepareForSleep`, `PrepareForShutdown`,
 //!   `SessionRemoved`, and the caller's session `Lock`, `Unlock` and `LockedHint`), and the
 //!   freedesktop and GNOME screen savers on the session bus. The crate speaks just enough
-//!   D-Bus for this itself. It holds a logind `delay` inhibitor so that a suspend or a
+//!   D-Bus for this itself, and connects again when a bus hangs up. It holds a logind `delay` inhibitor so that a suspend or a
 //!   shutdown waits for the callback ([`SessionMonitor::suspend_wait`]).
 //! - macOS: IOKit system power messages for sleep and wake, and the console user in the
 //!   SystemConfiguration dynamic store for fast user switching, and loginwindow's
@@ -110,7 +110,8 @@ pub enum SuspendWait {
     /// for that up to its `InhibitDelayMaxSec`, 5 seconds by default.
     Inhibitor,
     /// Linux: no inhibitor is held, so the system may sleep before the callback has run.
-    /// The text says why: no system bus, no logind, or logind refused.
+    /// The text says why: no system bus, a connection to it that dropped (no logind event
+    /// arrives until it is back), no logind, or logind refused.
     Racing(String),
 }
 
@@ -150,10 +151,10 @@ impl fmt::Debug for SuspendWaitReader {
 
 /// Delivers [`SessionEvent`]s to a callback on a background thread until dropped.
 ///
-/// The callback runs one call at a time, in the order the OS reported the events. When two
-/// sources report the same transition (logind's `Lock` signal and its `LockedHint`, say), it
-/// sees the event once: a lock or power event that repeats the current state is dropped, and
-/// so is an [`SessionEvent::Ending`] right after another.
+/// The callback runs one call at a time, in the order the OS reported the events. Every
+/// [`SessionEvent::Locked`], [`SessionEvent::Suspending`] and [`SessionEvent::Ending`] reaches
+/// it, so one lock that two sources report (logind's `Lock` signal and its `LockedHint`, say)
+/// may arrive twice. An unlock or resume that repeats the current state is dropped.
 ///
 /// Dropping the monitor stops the thread and waits for it, including for a callback that is
 /// running at the time. A callback may drop the monitor too; the thread then exits after
@@ -175,7 +176,7 @@ impl SessionMonitor {
     /// - Windows: the hidden window or one of its notification registrations failed.
     /// - Linux: neither the system bus nor the session bus could be reached; the error lists
     ///   every address tried. One missing bus (a headless box has no session bus) is not an
-    ///   error.
+    ///   error; the monitor goes on trying to connect to it.
     /// - macOS: the power, dynamic store or notify(3) registration failed.
     /// - Elsewhere: [`io::ErrorKind::Unsupported`].
     pub fn start(on_event: impl Fn(SessionEvent) + Send + 'static) -> io::Result<SessionMonitor> {
@@ -183,8 +184,8 @@ impl SessionMonitor {
         sys::Monitor::start(delivery).map(|running| SessionMonitor { running })
     }
 
-    /// Whether a suspend waits for the callback now. On Linux it changes as logind comes
-    /// and goes, and between a suspend and the resume after it.
+    /// Whether a suspend waits for the callback now. On Linux it changes as the system bus
+    /// and logind come and go, and between a suspend and the resume after it.
     #[must_use]
     pub fn suspend_wait(&self) -> SuspendWait {
         self.running.suspend_wait_reader().get()

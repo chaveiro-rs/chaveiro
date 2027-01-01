@@ -4846,6 +4846,10 @@ msgid "the system bus could not be reached"
 msgstr ""
 
 #: shared/window-and-cli/explanation.rs
+msgid "the system bus connection dropped, and events are missed until it is back"
+msgstr ""
+
+#: shared/window-and-cli/explanation.rs
 msgid "logind is not running"
 msgstr ""
 
