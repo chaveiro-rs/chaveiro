@@ -1492,6 +1492,84 @@ fn corrupt_or_foreign_caches_read_as_logged_out() {
     assert!(reason.starts_with("(cache index): expected the index JSON"), "{reason}");
 }
 
+/// Swaps the cached file `name` for a directory, which no read opens, and gives back what
+/// undoes it.
+fn make_unreadable(harness: &Harness, name: &str) -> impl FnOnce() + use<> {
+    let path = harness.dir.0.join(name);
+    let aside = harness.dir.0.join("aside");
+    fs::rename(&path, &aside).unwrap();
+    fs::create_dir(&path).unwrap();
+    move || {
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&aside, &path).unwrap();
+    }
+}
+
+/// Regression: one failed read of the cache at an unlock logged the account out.
+#[test]
+fn a_cache_that_fails_to_read_once_leaves_the_account_locked() {
+    let harness = Harness::new("unreadable-once");
+    let mut account = harness.logged_in();
+    account.lock();
+    for name in ["index.json".to_owned(), cached_index(&harness).sync_file] {
+        let restore = make_unreadable(&harness, &name);
+
+        let error = account.unlock(PASSWORD).unwrap_err();
+
+        assert!(
+            matches!(&error, AccountError::Cache { detail } if detail.contains("a readable file")),
+            "(unlock, {name} unreadable): expected a cache error | received: {error}"
+        );
+        assert_eq!(account.status(), locked(false), "({name} unreadable): expected still locked");
+        restore();
+        account.unlock(PASSWORD).unwrap();
+        account.lock();
+    }
+}
+
+/// An account whose cache does not read does not open, instead of opening as logged out.
+#[test]
+fn a_cache_that_fails_to_read_at_open_is_an_error_and_not_a_logout() {
+    let harness = Harness::new("unreadable-at-open");
+    drop(harness.logged_in());
+    for name in ["index.json", "device-id"] {
+        let restore = make_unreadable(&harness, name);
+        let error = Account::open(
+            Arc::clone(&harness.server),
+            ServerUrl::parse(BASE).unwrap(),
+            &harness.dir.0,
+            &harness.store,
+            &harness.clock,
+            HashRng::new(7),
+        )
+        .map(|account| account.status())
+        .unwrap_err();
+        assert!(
+            matches!(error, AccountError::Cache { .. }),
+            "(open, {name} unreadable): expected a cache error | received: {error}"
+        );
+        restore();
+        assert_eq!(harness.open().status(), locked(false), "({name} readable again)");
+    }
+}
+
+/// Regression: an old cache file that could not be deleted failed a login whose result was
+/// already on disk, and its session was never stored.
+#[test]
+fn a_leftover_cache_file_that_stays_does_not_fail_a_login_or_a_sync() {
+    let harness = Harness::new("leftover-stays");
+    // A directory is not deleted as a file is, like a file another program holds.
+    fs::create_dir_all(harness.dir.0.join(".held.tmp")).unwrap();
+
+    let mut account = harness.logged_in();
+
+    assert_eq!(stored_access_token(&harness).as_deref(), Some("access-1"));
+    harness.server.expect(Method::Get, SYNC, 200, &harness.remote().sync());
+    account.sync().unwrap();
+    assert_eq!(account.status(), unlocked(false));
+    assert!(account.logout().is_err(), "(logout): expected the file left behind reported");
+}
+
 #[test]
 fn logout_deletes_cache_and_tokens_but_keeps_the_device() {
     let harness = Harness::new("logout");
