@@ -653,13 +653,12 @@ mod tests {
         fn start(daemon: &Daemon, sandbox: &Sandbox) -> Self {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
-            let endpoint = if cfg!(windows) {
-                Endpoint::NamedPipe(format!("chaveiro-agent-counted-{}", std::process::id()))
-            } else {
-                let Endpoint::UnixSocket(agent) = &sandbox.options.paths.agent else {
-                    panic!("(agent endpoint): expected a Unix socket off Windows");
-                };
-                Endpoint::UnixSocket(agent.with_file_name("counted.sock"))
+            // Beside the agent's own, which is the sandbox's alone.
+            let endpoint = match &sandbox.options.paths.agent {
+                Endpoint::NamedPipe(agent) => Endpoint::NamedPipe(format!("{agent}-counted")),
+                Endpoint::UnixSocket(agent) => {
+                    Endpoint::UnixSocket(agent.with_file_name("counted.sock"))
+                }
             };
             let listener = Listener::bind(&endpoint).unwrap();
             let open = Arc::new(AtomicUsize::new(0));
