@@ -169,6 +169,9 @@ fn words(why: &Explanation) -> Option<String> {
                 then = then.as_deref().unwrap_or(none)
             )
         }
+        E::SettingReadAtStart => {
+            tr!("changed; the daemon keeps the value it started with until it is restarted").into()
+        }
         E::Unknown => return None,
     })
 }
@@ -240,6 +243,7 @@ mod tests {
             E::WritableProgram { program: v() },
             E::PrompterChanged { now: v(), then: v() },
             E::VaultSourceChanged { now: None, then: Some(v()) },
+            E::SettingReadAtStart,
         ]
     }
 

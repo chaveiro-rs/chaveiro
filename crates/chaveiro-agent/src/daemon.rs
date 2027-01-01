@@ -250,6 +250,9 @@ pub(crate) struct OpenVault {
     /// Where it reads from, as the configuration said at start: what the baseline of the
     /// configuration has to name before its dialogs stop warning about it.
     pub(crate) configured_source: VaultSource,
+    /// The key file its KeePass database opens with: the configured one, until a change of
+    /// the master key picks another or none.
+    pub(crate) key_file_in_use: Mutex<Option<PathBuf>>,
     /// What kind of source it comes from.
     pub(crate) kind: chaveiro_proto::VaultKind,
     pub(crate) service: Arc<VaultService>,
@@ -1343,7 +1346,7 @@ impl DaemonState {
 
     /// What `config` asks for that a running daemon cannot change: the prompter program
     /// and the vault are chosen at start.
-    fn fixed_at_start_problems(&self, config: &Config) -> Vec<KeyProblem> {
+    pub(crate) fn fixed_at_start_problems(&self, config: &Config) -> Vec<KeyProblem> {
         let mut problems = Vec::new();
         let prompter = prompter_program(config, &self.options.home);
         if prompter != self.prompter {
@@ -1390,7 +1393,55 @@ impl DaemonState {
             };
             problems.push(waits_for_restart(setting, why));
         }
+        for vault in self.vaults() {
+            let Some(configured) = config.vault(&vault.name) else { continue };
+            problems.extend(
+                changed_keepass_settings(vault, &configured.source, &self.options.home)
+                    .into_iter()
+                    .map(|setting| {
+                        let setting = format!("{}.{setting}", configured.table);
+                        waits_for_restart(setting, Explanation::SettingReadAtStart)
+                    }),
+            );
+        }
         problems
+    }
+}
+
+/// The settings besides the path that `now` changes of the database `vault` was opened
+/// with: they are read at start, as the path is. None when the file names another source,
+/// which is a change of its own. A key file the file names after the master key changed to
+/// it is in use already.
+fn changed_keepass_settings(
+    vault: &OpenVault,
+    now: &VaultSource,
+    home: &Path,
+) -> Vec<&'static str> {
+    let VaultSource::KeePass { path, key_file, accept_weak_kdf, backups } =
+        &vault.configured_source
+    else {
+        return Vec::new();
+    };
+    let in_use = vault.key_file_in_use.lock().unwrap_or_else(PoisonError::into_inner);
+    match now {
+        VaultSource::KeePass {
+            path: path_now,
+            key_file: key_file_now,
+            accept_weak_kdf: accept_weak_kdf_now,
+            backups: backups_now,
+        } if path == path_now => [
+            (
+                key_file != key_file_now
+                    && *in_use != key_file_now.as_deref().map(|file| expand_home(file, home)),
+                "key_file",
+            ),
+            (accept_weak_kdf != accept_weak_kdf_now, "accept_weak_kdf"),
+            (backups != backups_now, "backups"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, setting)| changed.then_some(setting))
+        .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -1700,6 +1751,12 @@ fn open_vault(
                     named_table: configured.table != "vault",
                     source,
                     configured_source: configured.source.clone(),
+                    key_file_in_use: Mutex::new(match &configured.source {
+                        VaultSource::KeePass { key_file, .. } => {
+                            key_file.as_deref().map(|file| expand_home(file, &options.home))
+                        }
+                        VaultSource::Bitwarden { .. } => None,
+                    }),
                     kind,
                     service,
                     quick_unlock,
@@ -2643,8 +2700,8 @@ fn follow_changes(changes: &mpsc::Receiver<VaultChange>, follower: &mut impl Cha
     }
 }
 
-/// Records a sync or a write of the vault at `index` that its server's certificate, or
-/// another network rule, refused, as it is refused.
+/// Records the first sync or write of the vault at `index` refused because the user has
+/// not approved the vault's source, as it is refused.
 fn record_network_refusals(state: &Arc<DaemonState>, index: usize) {
     let Some(vault) = state.vaults().get(index) else { return };
     let auditor = Arc::downgrade(state);
