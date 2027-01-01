@@ -503,6 +503,10 @@ What the entries are to the agent:
   good?" then, and `restore` cannot bring the entry back. A new entry goes in the group
   its folder names, made when missing, and in the root group without one; a new SSH key
   always goes in the root group.
+- An entry is named by its UUID. One that several entries have, or several without one, names
+  none of them: each is listed by name, and nothing in it is read, filled, signed with,
+  exported or changed. Duplicate it in a KeePass program, which gives the copy a UUID of its
+  own, and delete the original there. A single entry without a UUID is read and not changed.
 - An entry with a `chaveiro.type` string of `card` or `identity` is a card or an
   identity, its fields in strings named as
   [the command line lists them](command-line.md#a-keepass-database). An entry that is

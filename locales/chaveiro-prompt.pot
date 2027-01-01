@@ -1022,6 +1022,10 @@ msgid "items of an organization"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
+msgid "items with the id of another item"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
 msgid "something a newer agent names"
 msgstr ""
 

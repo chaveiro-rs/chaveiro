@@ -532,6 +532,88 @@ fn the_keys_keeagent_marks_are_served_and_one_with_a_passphrase_opens_with_the_e
     assert!(account.ssh_private_key(&login).is_err(), "(a login): expected no private key");
 }
 
+/// Regression: entries with one id, which an empty or copied UUID gives them, were all listed
+/// under it, and asking for any gave the first one's secret, key and files.
+#[test]
+fn entries_that_share_an_id_are_listed_as_unreadable_and_the_id_names_none() {
+    for uuid in [7, 0] {
+        let scratch = Scratch::new(&format!("same-id-{uuid}"));
+        let mut writer = Kdbx4Writer::new();
+        let key = ssh_fixture("id_ed25519_plain");
+        let entries = vec![
+            ssh_entry(&mut writer, uuid, "first", "first's password", &key, Vec::new()),
+            TestEntry::login(uuid, "second", "ana", "second's password"),
+            TestEntry::login(9, "other", "ana", "other's password"),
+        ];
+        scratch.hold_bytes(&written_database(&writer, entries));
+        let mut account = scratch.account_accepting_weak_kdf();
+        account.unlock(WRITTEN_PASSWORD).unwrap();
+
+        let shared_id = format!("{uuid:02x}").repeat(16);
+        let items = account.items().unwrap();
+        let ids: Vec<&str> = ["first", "second"].map(|name| &*item_named(&items, name).id).into();
+        assert_eq!(ids, [format!("{shared_id}-0"), format!("{shared_id}-1")], "(listed ids)");
+        for id in [&*shared_id, ids[0], ids[1]] {
+            let entries = &account.unlocked.as_ref().unwrap().entries;
+            for (what, result) in [
+                ("secret", account.reveal(id, SecretField::Password, 0).map(drop)),
+                ("key", account.ssh_private_key(id).map(drop)),
+                ("file", entries.attachment(id, "id_key").map(drop)),
+            ] {
+                let error = result.expect_err("expected a refusal").to_string();
+                assert!(error.contains(SHARED), "({id}, {what}): expected why | received: {error}");
+            }
+        }
+        for name in ["first", "second"] {
+            let item = item_named(&items, name);
+            for reason in
+                [&item.unreadable, &item.edit_refusal, &item.trash_refusal, &item.restore_refusal]
+            {
+                let why = reason.as_deref().unwrap_or_default();
+                assert!(why.contains(SHARED), "({name}): expected the reason | received: {why:?}");
+            }
+            assert!(
+                item.stored_secrets.is_empty()
+                    && item.uris.is_empty()
+                    && item.username.is_none()
+                    && item.subtitle.is_none(),
+                "({name}): expected only the name shown | received: {item:?}"
+            );
+        }
+        let keys = account.ssh_keys();
+        assert_eq!(keys.len(), 1, "(keys): expected the first's listed with its problem");
+        assert_eq!((&*keys[0].id, &keys[0].public_key), (ids[0], &None), "(the first's key)");
+        assert!(account.ssh_key_problems()[ids[0]].contains(SHARED));
+        let other = item_named(&items, "other");
+        assert_eq!(other.edit_refusal, None, "(other)");
+        assert_eq!(
+            revealed(&account, other, SecretField::Password).as_deref(),
+            Some("other's password")
+        );
+    }
+}
+
+/// What the refusal of an entry whose id others have starts with.
+const SHARED: &str = "expected an id (UUID) no other entry has";
+
+#[test]
+fn a_single_entry_without_an_id_is_read_and_not_changed() {
+    let scratch = Scratch::new("one-without-id");
+    let entries = vec![TestEntry::login(0, "only", "ana", "only's password")];
+    scratch.hold_bytes(&written_database(&Kdbx4Writer::new(), entries));
+    let mut account = scratch.account_accepting_weak_kdf();
+    account.unlock(WRITTEN_PASSWORD).unwrap();
+    let items = account.items().unwrap();
+    let only = item_named(&items, "only");
+    assert_eq!(revealed(&account, only, SecretField::Password).as_deref(), Some("only's password"));
+    for refusal in [&only.edit_refusal, &only.trash_refusal, &only.restore_refusal] {
+        assert!(
+            refusal.as_deref().is_some_and(|reason| reason.contains("received: one without")),
+            "(only): expected every change refused | received: {refusal:?}"
+        );
+    }
+}
+
 #[test]
 fn the_policy_of_one_key_is_the_one_the_list_gives_it() {
     let scratch = Scratch::new("policy-by-id");

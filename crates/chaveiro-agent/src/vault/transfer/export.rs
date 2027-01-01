@@ -178,12 +178,15 @@ fn contents(vault: &OpenVault, format: VaultExportFormat) -> Result<Contents, St
     let mut contents = Contents::default();
     let mut personal = Vec::with_capacity(listed.len());
     for item in &listed {
-        if item.organization_id.is_some() {
-            let names = contents.left_out.entry(TransferLoss::OrganizationItem).or_default();
-            names.push(item.name.clone());
+        let what = if item.organization_id.is_some() {
+            TransferLoss::OrganizationItem
+        } else if item.unreadable.is_some() {
+            TransferLoss::SharedId
         } else {
             personal.push(item);
-        }
+            continue;
+        };
+        contents.left_out.entry(what).or_default().push(item.name.clone());
     }
     let ids: Vec<&str> = personal.iter().map(|item| item.id.as_str()).collect();
     let extras = vault.service.extras_of(&ids).map_err(|error| error.to_string())?;

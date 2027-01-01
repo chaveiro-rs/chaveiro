@@ -22,6 +22,7 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, SHORT_ITEM_ID_LENGTH, SecretText, VaultCredential,
     VaultCredentialQuery, VaultFieldKind, VaultFieldSummary, VaultFieldValue, VaultItemType,
+    VaultKind,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_vault::model::{FieldKind, ItemType, SecretField};
@@ -198,8 +199,20 @@ fn starts_the_id(asked: &str, id: &str) -> bool {
     id.get(..asked.len()).is_some_and(|start| start.eq_ignore_ascii_case(asked))
 }
 
-/// The item `asked` names: its id, the start of its id, or its name in any case.
+/// The item `asked` names: its id, the start of its id, or its name in any case. One that
+/// nothing can be read from is refused with the reason, before any dialog asks about it.
 pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, Refusal> {
+    let item = named_item(items, asked)?;
+    match &item.unreadable {
+        Some(reason) => Err(Refusal::new(
+            "unreadable-item",
+            format!("(vault item {:?}): {reason}", shown_name(item)),
+        )),
+        None => Ok(item),
+    }
+}
+
+fn named_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, Refusal> {
     if let Some(item) = items.iter().find(|item| item.id.eq_ignore_ascii_case(asked)) {
         return Ok(item);
     }
@@ -211,6 +224,9 @@ pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a V
     }
     match candidates.as_slice() {
         [item] => Ok(item),
+        // Several entries have the id asked for, which starts the one each is listed under.
+        // None can be chosen: the caller gives the reason.
+        [item, ..] if candidates.iter().all(|item| item.unreadable.is_some()) => Ok(item),
         [] => Err(Refusal::new(
             "unknown-item",
             format!(
@@ -605,7 +621,7 @@ fn release(
         return Err(refuse(asked_item, None, PRIVATE_KEY_FIELD, refusal));
     }
 
-    if matches!(asked, Asked::Previous { .. }) && vault.kind == chaveiro_proto::VaultKind::Keepass {
+    if matches!(asked, Asked::Previous { .. }) && vault.kind == VaultKind::Keepass {
         let refusal = Refusal::new(
             "unsupported-source",
             "(vault history show): expected a vault on a server | received: a KeePass \
@@ -977,7 +993,7 @@ fn list_from(
         items.retain(|item| matches_search(item, &words));
     }
     items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
-    Ok(items.into_iter().map(listed).collect())
+    Ok(items.into_iter().map(|item| listed(item, vault.kind)).collect())
 }
 
 /// The words of a search, lowercase.
@@ -1035,10 +1051,10 @@ fn filled_fields(item: &VaultItem) -> Vec<String> {
 }
 
 /// An item as the control channel lists it.
-fn listed(item: VaultItem) -> chaveiro_proto::VaultItem {
+fn listed(item: VaultItem, kind: VaultKind) -> chaveiro_proto::VaultItem {
     let filled_fields = Some(filled_fields(&item));
     // The same checks a write makes before its dialog, so the listing and the refusal agree.
-    let (edit_refusal, trash_refusal) = super::write::listed_refusals(&item);
+    let (edit_refusal, trash_refusal) = super::write::listed_refusals(&item, kind);
     let custom_fields = Some(
         item.custom_fields
             .iter()
@@ -1142,6 +1158,20 @@ mod tests {
             "(vault item): expected the id or the name of an item | received: \"0b9c1a6\"; \
              `chaveiro vault list` shows them"
         );
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_read_is_refused_with_its_reason_by_id_and_by_name() {
+        let reason = "expected an id of its own | received: another's";
+        let items = ["shared-id-0", "shared-id-1"]
+            .map(|id| VaultItem { unreadable: Some(reason.into()), ..login_item(id, "GitHub") });
+        for asked in ["shared-id-1", "shared-id", "GitHub"] {
+            assert_eq!(
+                message(find_item(&items, asked).unwrap_err()),
+                ("unreadable-item", format!("(vault item \"GitHub\"): {reason}")),
+                "(asked {asked:?})"
+            );
+        }
     }
 
     #[test]
@@ -1342,7 +1372,7 @@ mod tests {
         github.favorite = true;
         github.folder = Some("Work".into());
         github.stored_secrets = vec![SecretField::Password];
-        let listed = listed(github);
+        let listed = listed(github, VaultKind::Bitwarden);
         assert_eq!(
             listed,
             chaveiro_proto::VaultItem {
@@ -1422,7 +1452,7 @@ mod tests {
         login.stored_secrets = vec![SecretField::CustomField(1)];
         let summary = |name: &str, kind| VaultFieldSummary { name: name.into(), kind };
         assert_eq!(
-            listed(login).custom_fields,
+            listed(login, VaultKind::Bitwarden).custom_fields,
             Some(vec![
                 summary("team", VaultFieldKind::Text),
                 summary("PIN", VaultFieldKind::Hidden),

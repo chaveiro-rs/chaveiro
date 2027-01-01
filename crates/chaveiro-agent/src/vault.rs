@@ -192,6 +192,10 @@ pub struct VaultItem {
     /// The organization hides the password, the hidden fields and the password history
     /// from this member: they are not released.
     pub password_hidden: bool,
+    /// Why nothing of the item but what the list shows can be read or changed, in
+    /// `expected | received` words: another entry of the database has its id. `None` for
+    /// every other item.
+    pub unreadable: Option<String>,
     /// The files attached to the item, without their content.
     pub attachments: Vec<chaveiro_proto::VaultAttachment>,
 }
@@ -4732,6 +4736,7 @@ pub(crate) mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                unreadable: None,
                 attachments: Vec::new(),
             }
         }
@@ -4805,6 +4810,7 @@ pub(crate) mod tests {
             identity: None,
             reprompt: false,
             password_hidden: false,
+            unreadable: None,
             attachments: Vec::new(),
         }
     }
@@ -5155,6 +5161,7 @@ pub(crate) mod tests {
                 identity: None,
                 reprompt: false,
                 password_hidden: false,
+                unreadable: None,
                 attachments: Vec::new(),
             },
             secrets,

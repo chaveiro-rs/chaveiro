@@ -1138,6 +1138,8 @@ pub enum TransferLoss {
     LooserPolicy,
     /// An item of an organization, which an export leaves out.
     OrganizationItem,
+    /// A KeePass entry with the id of another one, which is not read.
+    SharedId,
     /// A kind from a newer daemon.
     #[serde(other)]
     Other,
