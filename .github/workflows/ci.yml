@@ -141,7 +141,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: .github/scripts/apt-install.sh libfontconfig1-dev openssh-client openssh-server dbus gnome-keyring swtpm xvfb
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest
       # The runner's Linux kernel has AF_ALG: the memory sealer's tests must find it there,
@@ -289,7 +289,7 @@ jobs:
         with:
           # Each group builds other crates; one cache would be overwritten by the other.
           key: ${{ matrix.group.id }}
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest
       - run: cargo nextest run ${{ matrix.group.packages }} --locked --profile ci --release
