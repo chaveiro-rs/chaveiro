@@ -2775,7 +2775,7 @@ msgid "Did not {doing}: {why}."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "{message}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `chaveiro vault login --accept-kdf-change`."
+msgid "{message}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`."
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs

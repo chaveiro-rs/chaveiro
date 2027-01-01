@@ -292,16 +292,21 @@ pub(crate) fn sync(state: &DaemonState, caller: &Caller<'_>) -> Result<VaultStat
                 ErrorCode::VaultLocked,
                 format!(
                     "(vault {}): expected an unlocked vault to sync | received: locked; \
-                     `chaveiro vault unlock` first",
-                    vault.source
+                     {} first",
+                    vault.source,
+                    vault.command("unlock")
                 ),
             ));
         }
         VaultState::Unlocked { .. } => {}
     }
     vault.service.sync().map_err(|error| {
-        let message =
-            sync_failure_message(&vault.source, &error, vault.service.keyring_problem().as_deref());
+        let message = sync_failure_message(
+            &vault.source,
+            &error,
+            vault.service.keyring_problem().as_deref(),
+            &vault.command("login"),
+        );
         ControlError::new(ErrorCode::Failed, message)
     })?;
     // The answer shows the keys the sync brought.
@@ -310,17 +315,23 @@ pub(crate) fn sync(state: &DaemonState, caller: &Caller<'_>) -> Result<VaultStat
 }
 
 /// What `vault-sync` answers when `error` ended it. `keyring_problem` is
-/// [`VaultService::keyring_problem`](crate::vault::VaultService::keyring_problem).
-fn sync_failure_message(source: &str, error: &SyncError, keyring_problem: Option<&str>) -> String {
+/// [`VaultService::keyring_problem`](crate::vault::VaultService::keyring_problem), and
+/// `login_command` the command that logs the vault in.
+fn sync_failure_message(
+    source: &str,
+    error: &SyncError,
+    keyring_problem: Option<&str>,
+    login_command: &str,
+) -> String {
     match (error, keyring_problem) {
         // The server asked for nothing: the keyring that may hold the session was not in use.
         (SyncError::LoginRequired(reason), Some(problem)) => format!(
             "(vault sync): expected a stored session | received: {reason}; {}",
-            keyring_advice(problem)
+            keyring_advice(problem, login_command)
         ),
         (SyncError::LoginRequired(reason), None) => format!(
             "(vault sync): expected a session the server accepts | received: {reason}; \
-             `chaveiro vault login` starts a new one"
+             {login_command} starts a new one"
         ),
         (other, _) => {
             format!("(vault sync): expected the vault from {source} | received: {other}")
@@ -331,11 +342,11 @@ fn sync_failure_message(source: &str, error: &SyncError, keyring_problem: Option
 /// What to do when the session may be in a keyring the agent could not use, for the end of
 /// a message: why the agent kept to files, and the two ways out. `problem` is the reason of
 /// [`VaultService::keyring_problem`](crate::vault::VaultService::keyring_problem).
-pub(super) fn keyring_advice(problem: &str) -> String {
+pub(super) fn keyring_advice(problem: &str, login_command: &str) -> String {
     format!(
         "the keyring that may hold it was not in use when the agent started ({problem}); \
          unlock the keyring and restart the agent (`chaveiro stop`, then `chaveiro-agent`), \
-         or `chaveiro vault login` starts a new session"
+         or {login_command} starts a new session"
     )
 }
 
@@ -1386,15 +1397,24 @@ mod tests {
         let problem =
             "(secret service collection \"Login\"): expected it unlocked | received: locked";
 
-        let server_wants_it = sync_failure_message("https://vault.example.com", &ended, None);
+        let server_wants_it = sync_failure_message(
+            "https://vault.example.com",
+            &ended,
+            None,
+            "`chaveiro vault login`",
+        );
         assert_eq!(
             server_wants_it,
             "(vault sync): expected a session the server accepts | received: no stored \
              session; `chaveiro vault login` starts a new one"
         );
 
-        let keyring_message =
-            sync_failure_message("https://vault.example.com", &ended, Some(problem));
+        let keyring_message = sync_failure_message(
+            "https://vault.example.com",
+            &ended,
+            Some(problem),
+            "`chaveiro vault login`",
+        );
         for wanted in [
             "(vault sync): expected a stored session | received: no stored session;",
             problem,
@@ -1415,7 +1435,12 @@ mod tests {
         let offline =
             SyncError::Unavailable("(server): expected an answer | received: none".into());
         assert_eq!(
-            sync_failure_message("https://vault.example.com", &offline, Some(problem)),
+            sync_failure_message(
+                "https://vault.example.com",
+                &offline,
+                Some(problem),
+                "`chaveiro vault login`"
+            ),
             "(vault sync): expected the vault from https://vault.example.com | received: \
              (server): expected an answer | received: none"
         );

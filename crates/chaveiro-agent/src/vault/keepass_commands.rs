@@ -277,7 +277,9 @@ pub(crate) fn change_key(
         Ok(changed) => changed,
         Err(KeyChangeError { error, nothing_written }) => {
             let (reason, mut failure) =
-                write_failure(OPERATION, &vault.source, vault.kind, None, &error);
+                write_failure(OPERATION, &vault.source, vault.kind, None, &error, &|next| {
+                    vault.command(next)
+                });
             if key_file_created && let Some(file) = key_file {
                 if nothing_written {
                     // Made for a key the database proved not to take.

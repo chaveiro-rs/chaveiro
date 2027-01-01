@@ -456,7 +456,7 @@ fn a_change_is_refused_without_the_current_password_or_with_nothing_to_open_by()
                     key_file: KeyFileChange::Keep,
                 }
             ),
-            Err(WriteError::NotUnlocked(_))
+            Err(WriteError::NotUnlocked(..))
         ),
         "(locked vault): expected NotUnlocked"
     );

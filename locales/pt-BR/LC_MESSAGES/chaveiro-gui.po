@@ -2107,8 +2107,8 @@ msgstr "Não foi possível {doing}: o agente não está em execução."
 msgid "Did not {doing}: {why}."
 msgstr "Não foi possível {doing}: {why}."
 
-msgid "{message}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `chaveiro vault login --accept-kdf-change`."
-msgstr "{message}\nNada foi enviado ao servidor. Se sua conta usa essas configurações porque você as definiu no cofre web, execute `chaveiro vault login --accept-kdf-change`."
+msgid "{message}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`."
+msgstr "{message}\nNada foi enviado ao servidor. Se sua conta usa essas configurações porque você as definiu no cofre web, execute `{command}`."
 
 msgid "Could not {doing}: the agent is older than this window. Restart it: `chaveiro stop`, then start `chaveiro-agent`."
 msgstr "Não foi possível {doing}: o agente é mais antigo que esta janela. Reinicie-o: `chaveiro stop` e, depois, inicie `chaveiro-agent`."

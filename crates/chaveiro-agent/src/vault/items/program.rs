@@ -139,7 +139,7 @@ pub(crate) fn run(
     // "no such item" asks the user for nothing.
     let mut wanted = Vec::with_capacity(fields.len());
     for asked in fields {
-        let item = find_item(&items, &asked.item)
+        let item = find_item(&items, &asked.item, &|next| vault.command(next))
             .map_err(|refusal| refuse(&asked.item, None, &asked.field, refusal))?;
         let name = shown_name(item);
         let field = find_field(item, &asked.field)

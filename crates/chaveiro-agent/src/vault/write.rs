@@ -61,11 +61,11 @@ use super::commands::{
 };
 use super::items::{Refusal, find_item, may_be_named, shown_name};
 use super::{
-    CheckedWriteError, ChosenFolder, DatabaseOnly, Deletion, EditableItem, PlannedWrite, VaultItem,
-    VaultSshKey, VaultState, WriteError, Written,
+    CheckedWriteError, ChosenFolder, ClosedVault, DatabaseOnly, Deletion, EditableItem,
+    PlannedWrite, VaultItem, VaultSshKey, VaultState, WriteError, Written,
 };
 use crate::control::Caller;
-use crate::daemon::{DaemonState, OpenVault};
+use crate::daemon::{DaemonState, OpenVault, VaultCommand};
 
 /// A new item a client asked for.
 #[derive(Clone, Copy)]
@@ -1870,6 +1870,7 @@ impl WriteRecords<'_> {
                     vault.kind,
                     keyring_problem.as_deref(),
                     &error,
+                    &|command| vault.command(command),
                 );
                 self.failed(target, approval, reason, failure)
             }
@@ -1940,7 +1941,8 @@ fn carry_out(
                 .service
                 .items_matching(trashed, &may_be_named(item))
                 .map_err(|error| refuse(&asked, Refusal::new("unavailable", error.to_string())))?;
-            let found = find_item(&items, item).map_err(|refusal| refuse(&asked, refusal))?;
+            let found = find_item(&items, item, &|next| vault.command(next))
+                .map_err(|refusal| refuse(&asked, refusal))?;
             let target = Target {
                 name: shown_name(found).to_owned(),
                 id: Some(found.id.clone()),
@@ -2148,8 +2150,9 @@ pub(super) fn check_server_delete(vault: &OpenVault, operation: &str) -> Result<
         "not-a-server-account",
         format!(
             "({operation}): expected a Bitwarden account | received: vault {:?}, a KeePass \
-             database; `chaveiro vault trash empty` empties its recycle bin",
-            vault.source
+             database; {} empties its recycle bin",
+            vault.source,
+            vault.command("trash empty")
         ),
     ))
 }
@@ -2214,8 +2217,9 @@ pub(super) fn check_unlocked(vault: &OpenVault) -> Result<(), Refusal> {
                 ErrorCode::VaultLocked,
                 format!(
                     "(vault {}): expected an unlocked vault to write to it | received: locked; \
-                     `chaveiro vault unlock` first",
-                    vault.source
+                     {} first",
+                    vault.source,
+                    vault.command("unlock")
                 ),
             ),
         }),
@@ -2271,7 +2275,10 @@ impl<'a> SeenDeletion<'a> {
             )
         })?;
         let digest = vault.service.deletion_digest(deletion, &key).map_err(|error| {
-            let (reason, error) = write_failure(operation, &vault.source, vault.kind, None, &error);
+            let (reason, error) =
+                write_failure(operation, &vault.source, vault.kind, None, &error, &|next| {
+                    vault.command(next)
+                });
             Refusal { reason, error }
         })?;
         Ok(Self { deletion, key, digest })
@@ -2749,6 +2756,7 @@ pub(super) fn write_failure(
     kind: VaultKind,
     keyring_problem: Option<&str>,
     error: &WriteError,
+    command: VaultCommand<'_>,
 ) -> (&'static str, ControlError) {
     let failed = |message: String| ControlError::new(ErrorCode::Failed, message);
     // The server asked for nothing: the keyring that may hold the session was not in use.
@@ -2758,7 +2766,7 @@ pub(super) fn write_failure(
             failed(format!(
                 "({operation}): expected a stored session | received: {reason}; {}, then run \
                  the command again",
-                keyring_advice(problem)
+                keyring_advice(problem, &command("login"))
             )),
         );
     }
@@ -2774,25 +2782,41 @@ pub(super) fn write_failure(
         WriteError::Conflict(reason) => (
             "conflict",
             failed(format!(
-                "({operation}): {reason}; `chaveiro vault sync` brings the newer item, then \
-                 run the command again"
+                "({operation}): {reason}; {} brings the newer item, then run the command \
+                 again",
+                command("sync")
             )),
         ),
         WriteError::ItemMissing(reason) => (
             "item-missing",
             failed(format!(
-                "({operation}): {reason}; `chaveiro vault {}` shows what is left",
-                if is_file { "list" } else { "sync" }
+                "({operation}): {reason}; {} shows what is left",
+                command(if is_file { "list" } else { "sync" })
             )),
         ),
         // Locked or logged out while the user was being asked; nothing was sent.
-        WriteError::NotUnlocked(reason) => (
+        WriteError::NotUnlocked(ClosedVault::LoggedOut, reason) => {
+            // A database file has no login: it is the file that cannot be read.
+            let next = if is_file { "make the file readable".to_owned() } else { command("login") };
+            (
+                "logged-out",
+                ControlError::new(
+                    ErrorCode::VaultLoggedOut,
+                    format!(
+                        "({operation}): {reason}; nothing was written; {next} first, then run \
+                         the command again"
+                    ),
+                ),
+            )
+        }
+        WriteError::NotUnlocked(ClosedVault::Locked, reason) => (
             "vault-locked",
             ControlError::new(
                 ErrorCode::VaultLocked,
                 format!(
-                    "({operation}): {reason}; nothing was written, run the command again once \
-                     the vault is open"
+                    "({operation}): {reason}; nothing was written; {} first, then run the command \
+                     again",
+                    command("unlock")
                 ),
             ),
         ),
@@ -2804,22 +2828,24 @@ pub(super) fn write_failure(
             "login-required",
             failed(format!(
                 "({operation}): expected a session {server} accepts | received: {reason}; \
-                 `chaveiro vault login` starts a new one, then run the command again"
+                 {} starts a new one, then run the command again",
+                command("login")
             )),
         ),
         WriteError::OutcomeUnknown(reason) => (
             "outcome-unknown",
             failed(format!(
-                "({operation}): {reason}; run `chaveiro vault sync` and look before trying \
-                 again, so that nothing is saved twice"
+                "({operation}): {reason}; run {} and look before trying again, so that nothing is \
+                 saved twice",
+                command("sync")
             )),
         ),
         WriteError::Unavailable(reason) => (
             "unavailable",
             failed(format!(
                 "({operation}): {reason}; if the write may have gone through, \
-                 `chaveiro vault {}` and look before trying again",
-                if is_file { "list" } else { "sync" }
+                 {} and look before trying again",
+                command(if is_file { "list" } else { "sync" })
             )),
         ),
     }
@@ -3106,6 +3132,7 @@ mod tests {
     use chaveiro_vault::model::UriMatch;
 
     use super::*;
+    use crate::daemon::vault_command;
 
     /// A name the dialog shows, with the part it must carry. The table is written apart from
     /// the code under test: a part that is wrong there fails the comparison it is used in.
@@ -3705,9 +3732,14 @@ mod tests {
                 "vault sync` and look before trying again",
             ),
             (
-                WriteError::NotUnlocked("locked; `chaveiro vault unlock` first".into()),
+                WriteError::NotUnlocked(ClosedVault::Locked, "received: locked".into()),
                 "vault-locked",
-                "`chaveiro vault unlock` first; nothing was written",
+                "received: locked; nothing was written; `chaveiro vault unlock` first",
+            ),
+            (
+                WriteError::NotUnlocked(ClosedVault::LoggedOut, "received: logged out".into()),
+                "logged-out",
+                "received: logged out; nothing was written; `chaveiro vault login` first",
             ),
         ];
         for (error, reason, advice) in cases {
@@ -3717,10 +3749,14 @@ mod tests {
                 VaultKind::Bitwarden,
                 None,
                 &error,
+                &|command| vault_command(None, command),
             );
             assert_eq!(got, reason);
-            let code =
-                if reason == "vault-locked" { ErrorCode::VaultLocked } else { ErrorCode::Failed };
+            let code = match reason {
+                "vault-locked" => ErrorCode::VaultLocked,
+                "logged-out" => ErrorCode::VaultLoggedOut,
+                _ => ErrorCode::Failed,
+            };
             assert_eq!(failure.code, code, "({reason}): expected {code:?}");
             assert!(
                 failure.message.starts_with("(vault edit)") && failure.message.contains(advice),
@@ -3742,6 +3778,7 @@ mod tests {
             VaultKind::Bitwarden,
             Some(problem),
             &WriteError::LoginRequired("no stored session".into()),
+            &|command| vault_command(None, command),
         );
         assert_eq!(reason, "keyring-unavailable");
         for wanted in [
@@ -3768,6 +3805,7 @@ mod tests {
             VaultKind::Bitwarden,
             Some(problem),
             &WriteError::Conflict("(item x): newer".into()),
+            &|command| vault_command(None, command),
         );
         assert_eq!(reason, "conflict");
     }
@@ -3780,11 +3818,48 @@ mod tests {
             WriteError::ItemMissing("(vault write): gone".into()),
             WriteError::Unavailable("timeout".into()),
         ] {
-            let (_, failure) =
-                write_failure("vault edit", "~/work.kdbx", VaultKind::Keepass, None, &error);
+            let (_, failure) = write_failure(
+                "vault edit",
+                "~/work.kdbx",
+                VaultKind::Keepass,
+                None,
+                &error,
+                &|command| vault_command(None, command),
+            );
             assert!(
                 !failure.message.contains("vault sync"),
                 "(advice for a database file): expected no `vault sync` | received: {}",
+                failure.message
+            );
+        }
+    }
+
+    /// Without the name a copied command acts on the default vault.
+    #[test]
+    fn the_advice_of_a_write_failure_names_a_vault_the_configuration_names() {
+        use VaultKind::{Bitwarden, Keepass};
+        let login = || WriteError::LoginRequired("ended".into());
+        let not_unlocked = |closed| WriteError::NotUnlocked(closed, "closed".into());
+        for (kind, keyring, error, command) in [
+            (Bitwarden, None, WriteError::Conflict("newer".into()), "sync"),
+            (Bitwarden, None, WriteError::ItemMissing("gone".into()), "sync"),
+            (Keepass, None, WriteError::ItemMissing("gone".into()), "list"),
+            (Bitwarden, None, login(), "login"),
+            (Bitwarden, Some("locked"), login(), "login"),
+            (Bitwarden, None, WriteError::OutcomeUnknown("unknown".into()), "sync"),
+            (Bitwarden, None, WriteError::Unavailable("timeout".into()), "sync"),
+            (Keepass, None, WriteError::Unavailable("timeout".into()), "list"),
+            (Keepass, None, not_unlocked(ClosedVault::Locked), "unlock"),
+            (Bitwarden, None, not_unlocked(ClosedVault::LoggedOut), "login"),
+        ] {
+            let (reason, failure) =
+                write_failure("vault edit", "source", kind, keyring, &error, &|next| {
+                    vault_command(Some("work"), next)
+                });
+            let expected = format!("`chaveiro vault {command} --vault work`");
+            assert!(
+                failure.message.contains(&expected),
+                "({reason}): expected {expected} | received: {}",
                 failure.message
             );
         }

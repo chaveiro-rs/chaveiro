@@ -22,6 +22,7 @@ use chaveiro_platform::system_log::{Severity, SystemLog, SystemLogEntry};
 use serde::Serialize;
 
 use crate::audit_chain::{ChainChecker, GENESIS, line_hash};
+use crate::daemon::vault_command;
 use crate::diagnostics;
 
 /// How much audit history is kept.
@@ -510,8 +511,9 @@ fn headless_signature_hint(event: &AuditEvent) -> Option<String> {
             "signature with key {key:?} refused: no dialog can open. A key file: `chaveiro ssh \
              unlock {key}` asks for its passphrase in a terminal, and with gate = \"none\" the \
              key then signs without asking until its retention ends. A key of the vault: \
-             `chaveiro vault unlock` asks for the master password in a terminal, and the key \
-             signs without asking when its item says `chaveiro.gate` = `none`"
+             {} asks for the master password in a terminal, and the key signs without asking \
+             when its item says `chaveiro.gate` = `none`",
+            vault_command(event.vault.as_deref(), "unlock")
         )
     })
 }
@@ -594,6 +596,11 @@ mod tests {
                 && hint.contains("`chaveiro.gate` = `none`"),
             "(hint): expected the way for a vault key | received: {hint}"
         );
+
+        let of_a_named_vault =
+            AuditEvent { vault: Some("home".to_owned()), ..refused("no-prompter") };
+        let hint = headless_signature_hint(&of_a_named_vault).unwrap();
+        assert!(hint.contains("`chaveiro vault unlock --vault home`"), "received: {hint}");
 
         for other in [
             refused("origin-not-allowed"),
