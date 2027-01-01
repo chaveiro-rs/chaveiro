@@ -59,14 +59,26 @@ msgstr "Não há nada a desfazer.\n"
 msgid "The browsers are as they were before.\n"
 msgstr "Os navegadores estão como eram antes.\n"
 
+msgid "Social security number for {item}: "
+msgstr "Número de seguro social de {item}: "
+
+msgid "Passport number for {item}: "
+msgstr "Número do passaporte de {item}: "
+
+msgid "License number for {item}: "
+msgstr "Número da habilitação de {item}: "
+
+msgid "Commands:"
+msgstr "Comandos:"
+
+msgid "Options:"
+msgstr "Opções:"
+
 msgid "chaveiro: talk to the chaveiro agent"
 msgstr "chaveiro: converse com o agente chaveiro"
 
 msgid "Usage: chaveiro <command> [options]"
 msgstr "Uso: chaveiro <command> [options]"
-
-msgid "Commands:"
-msgstr "Comandos:"
 
 msgid "Whether the vault unlocks with {mechanism}, and why not"
 msgstr "Se o cofre desbloqueia com o {mechanism} e, se não, por quê"
@@ -299,9 +311,6 @@ msgstr "O agente pergunta no próprio diálogo. Sem sessão gráfica, ele pergun
 msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, folder rename, move, remove and restore, trash\nempty, ssh new and ssh import write to the file. The agent reads it again by itself when it\nchanges, and a save that meets another program's save keeps both or says why it\ncannot."
 msgstr "Um banco de dados KeePass não tem conta em que entrar, então vault login e logout não\nse aplicam. vault add, edit, rm, restore, folder rename, move, remove e restore, trash\nempty, ssh new e ssh import gravam no arquivo. O agente lê o arquivo de novo sozinho quando ele\nmuda, e uma gravação que encontra a de outro programa mantém as duas ou diz por que\nnão pode."
 
-msgid "Options:"
-msgstr "Opções:"
-
 msgid "Print machine-readable JSON, with one of these commands:\n{commands}"
 msgstr "Imprimir JSON para programas, com um destes comandos:\n{commands}"
 
@@ -499,15 +508,6 @@ msgstr "Imprime na página de código ANSI do Windows, a que o log do\ninstalado
 
 msgid "Print the version"
 msgstr "Imprime a versão"
-
-msgid "Social security number for {item}: "
-msgstr "Número de seguro social de {item}: "
-
-msgid "Passport number for {item}: "
-msgstr "Número do passaporte de {item}: "
-
-msgid "License number for {item}: "
-msgstr "Número da habilitação de {item}: "
 
 msgid "Copied the {field} of {item}."
 msgstr "Copiado: {field} de {item}."
