@@ -235,8 +235,8 @@ pub struct NewKeyJob {
 pub enum NewKeySource {
     /// The agent generates an Ed25519 key once the user approved.
     Generate,
-    /// A private key file this process reads and decrypts on the job's thread; only the
-    /// decrypted key is sent. The passphrase never leaves this process.
+    /// A private key file this process reads on the job's thread and sends as read, with its
+    /// passphrase, for the agent to decrypt.
     Import {
         /// The file's path.
         path: String,
@@ -515,13 +515,13 @@ impl ItemWrite {
 }
 
 impl Job {
-    /// The request that carries the job out. An import reads and decrypts its key file
-    /// here, so call it on a worker thread.
+    /// The request that carries the job out. An import reads its key file here, so call it
+    /// on a worker thread.
     ///
     /// # Errors
     ///
-    /// [`DaemonError::Failed`] for a key file that cannot be read or decrypted; the
-    /// message names the file, never its content or the passphrase.
+    /// [`DaemonError::Failed`] for a key file that cannot be read; the message names the
+    /// file, never its content.
     pub fn request(&self) -> Result<Request, DaemonError> {
         if let Self::CreateSshKey { key, .. } = self {
             return new_key_request(key);

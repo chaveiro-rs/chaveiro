@@ -15,6 +15,7 @@ use chaveiro_proto::{
 use crate::daemon::DaemonError;
 pub use crate::duration::human_duration;
 use crate::fields::fields_of;
+use crate::policy_terms::{origin_rule_words, relock_event_words};
 use crate::view::Tone;
 
 /// How fresh the copy of the vault is: "synced just now", "synced 5m ago".
@@ -113,21 +114,23 @@ fn standing_policy_words(key: &SshKey) -> String {
     if key.policy.relock_on.is_empty() {
         words
     } else {
+        let events = key.policy.relock_on.iter().map(|event| relock_event_words(event));
         tr!(
             "{policy} · locks on {events}",
             policy = words,
-            events = key.policy.relock_on.join(", ")
+            events = events.collect::<Vec<_>>().join(", ")
         )
     }
 }
 
-/// Where requests for a key may come from: "local, forwarded:*.example.com".
+/// Where requests for a key may come from: "this computer, forwarded from *.example.com".
 #[must_use]
 pub fn origins_words(key: &SshKey) -> String {
     if key.policy.origins.is_empty() {
         tr!("nowhere").to_owned()
     } else {
-        key.policy.origins.join(", ")
+        let origins = key.policy.origins.iter().map(|rule| origin_rule_words(rule));
+        origins.collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -1593,9 +1596,9 @@ mod tests {
         assert_eq!(key_origin_words(&key), "ED25519 · key file");
         assert_eq!(
             policy_words(&key, &[]),
-            "One click per use · kept unlocked 8h · locks on screen-lock"
+            "One click per use · kept unlocked 8h · locks on screen lock"
         );
-        assert_eq!(origins_words(&key), "local, forwarded:*.example.com");
+        assert_eq!(origins_words(&key), "this computer, forwarded from *.example.com");
         let vault_key = SshKey {
             source: SshKeySource::Vault,
             policy: SshKeyPolicy {
@@ -2380,7 +2383,16 @@ mod tests {
             );
             assert_eq!(
                 policy_words(&key, &[]),
-                "Um clique por uso · mantida desbloqueada por 8h · bloqueia em screen-lock"
+                "Um clique por uso · mantida desbloqueada por 8h · bloqueia em caso de bloqueio de \
+                 tela"
+            );
+            let mut anywhere = sample_key();
+            let rules = ["local", "wsl", "container", "unknown", "forwarded:*.example.com"];
+            anywhere.policy.origins = rules.map(str::to_owned).to_vec();
+            assert_eq!(
+                origins_words(&anywhere),
+                "este computador, WSL, contêineres, clientes que não informam, encaminhado de \
+                 *.example.com"
             );
             assert_eq!(
                 certificate_words(

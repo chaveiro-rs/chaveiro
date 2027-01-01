@@ -43,7 +43,7 @@ msgstr ""
 msgid "unlocks the vault"
 msgstr ""
 
-#: crates/chaveiro-prompt/src/banner.rs crates/chaveiro-prompt/src/view.rs
+#: crates/chaveiro-prompt/src/banner.rs shared/dialog-and-window/policy_terms.rs
 msgid "forwarded from {host}"
 msgstr ""
 
@@ -1838,18 +1838,6 @@ msgid "Login password unlock"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "screen lock"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "suspend"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "logout"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "no approval"
 msgstr ""
 
@@ -1913,18 +1901,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "the bundled dialog"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "this computer"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "containers"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "clients that do not say"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -2345,4 +2321,28 @@ msgstr ""
 
 #: shared/dialog-and-cli/rejection.rs
 msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "screen lock"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "suspend"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "logout"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "this computer"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "containers"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "clients that do not say"
 msgstr ""

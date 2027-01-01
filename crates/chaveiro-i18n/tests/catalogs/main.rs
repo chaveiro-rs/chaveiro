@@ -46,6 +46,7 @@ const DOMAINS: [Domain; 3] = [
             "crates/chaveiro-prompt/src",
             "crates/chaveiro-prompt/ui",
             "shared/dialog-and-cli",
+            "shared/dialog-and-window",
             "ui",
         ],
     },
@@ -54,6 +55,7 @@ const DOMAINS: [Domain; 3] = [
         roots: &[
             "crates/chaveiro-gui/src",
             "crates/chaveiro-gui/ui",
+            "shared/dialog-and-window",
             "shared/window-and-cli",
             "ui",
         ],
