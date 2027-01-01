@@ -10,6 +10,7 @@ use chaveiro_platform::ipc::{Listener, Stream, is_this_user};
 use chaveiro_ssh::agent::{Agent, Requester};
 use chaveiro_ssh::origin::Transport;
 use chaveiro_ssh_parse::read_frame;
+use zeroize::Zeroizing;
 
 use crate::acceptor::accept_each;
 use crate::diagnostics;
@@ -44,7 +45,8 @@ pub(crate) fn serve_connection(
     wsl_listeners: &WslListeners,
     ended: &dyn Fn() -> bool,
 ) {
-    let mut body = Vec::new();
+    // A client that leaves in the middle of a request may have sent part of a private key.
+    let mut body = Zeroizing::new(Vec::new());
     let mut reply = Vec::new();
     // Whether `body` already holds the first request, read while looking for a hello.
     let (requester, mut first_request_read) = match transport {
@@ -172,6 +174,7 @@ mod tests {
     use super::*;
     use crate::daemon::tests::Sandbox;
     use crate::daemon::{Daemon, Replacements};
+    use crate::test_support::freed_memory::unwiped_copies_freed;
     use crate::test_support::wait_until;
 
     const PASSPHRASE: &str = "correct horse battery staple";
@@ -289,6 +292,45 @@ mod tests {
     fn last_audit_record(sandbox: &Sandbox) -> String {
         let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap();
         audit.lines().last().unwrap_or_default().to_owned()
+    }
+
+    /// Regression: the buffer of a request was wiped only once the whole request had come, so
+    /// an `ssh-add` that died while it sent a key left what it had sent in freed memory.
+    #[test]
+    fn no_request_leaves_its_bytes_in_freed_memory() {
+        const KEY: &[u8] = b"private half sent by ssh-add";
+        let sandbox = Sandbox::new("request-wipe", WSL_KEY_CONFIG);
+        let (daemon, _) = daemon_with_wsl_endpoint(&sandbox, &RecordingApprover::default());
+        let (agent, listeners) = (daemon.agent(), &daemon.state().wsl_listeners);
+        // SSH_AGENTC_ADD_IDENTITY, and a type this agent does not know.
+        for (case, kind, announced) in
+            [("whole", 17, KEY.len() + 1), ("unknown", 200, KEY.len() + 1), ("cut-off", 17, 4096)]
+        {
+            let endpoint = match &sandbox.options.paths.agent {
+                Endpoint::UnixSocket(agent) => Endpoint::UnixSocket(agent.with_file_name(case)),
+                Endpoint::NamedPipe(agent) => Endpoint::NamedPipe(format!("{agent}-{case}")),
+            };
+            let listener = Listener::bind(&endpoint).unwrap();
+            // Connected before it can hang up: a pipe closed before `accept` is never accepted.
+            let mut stream = Stream::connect(&endpoint).unwrap();
+            let accepted = listener.accept().unwrap();
+            let client = thread::spawn(move || {
+                let mut sent = u32::try_from(announced).unwrap().to_be_bytes().to_vec();
+                sent.push(kind);
+                sent.extend_from_slice(KEY);
+                stream.write_all(&sent).unwrap();
+                if announced == KEY.len() + 1 {
+                    assert_eq!(read_reply(&mut stream), [5], "(reply): expected FAILURE 5");
+                }
+            });
+
+            let found = unwiped_copies_freed(KEY, || {
+                serve_connection(accepted, Transport::Local, agent, listeners, &|| false);
+            });
+
+            client.join().unwrap();
+            assert_eq!(found, 0, "({case}): expected no unwiped copy | received: {found}");
+        }
     }
 
     #[test]
