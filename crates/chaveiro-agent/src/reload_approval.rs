@@ -5,7 +5,8 @@
 //! The file is read and compared with what is in force before anything is applied. Each
 //! key the new file would serve is matched by fingerprint, so a renamed key is the same
 //! key, and its policy is compared with [`policy_changes`]; a key file that was not served
-//! is compared with the defaults ([`new_key_changes`]), and the settings outside the keys
+//! is compared with what the baseline approved for it, or with the defaults
+//! ([`new_key_changes`]) when it knows nothing of it, and the settings outside the keys
 //! with [`setting_changes`]. A removed key loosens nothing. A vault key that was not served
 //! is not compared: its policy is bounded by the item, which the file cannot loosen.
 //!
@@ -44,7 +45,8 @@ use crate::vault::commands::{judge_master_password, not_answered, record_questio
 struct LoosenedKey {
     /// The entry as the new configuration would serve it.
     entry: KeyEntry,
-    /// True when it is not served now: its changes count from the defaults.
+    /// True when it is not served now and the baseline does not know it: its changes count
+    /// from the defaults.
     added: bool,
     /// True when the key is served now and a passphrase protects it there. Only such a
     /// key's passphrase proves anything: the new configuration is the very thing in
@@ -84,7 +86,11 @@ impl Loosening {
                     // A vault key's policy is at most what its item carries, which only the
                     // vault can change.
                     None if entry.kind == prompt::KeySource::Vault => return None,
-                    None => (true, new_key_changes(&policy)),
+                    // A key file that was away: what was approved for it still counts.
+                    None => match state.baseline.approved_policy(&entry.public.fingerprint) {
+                        Some(approved) => (false, policy_changes(&approved, &policy)),
+                        None => (true, new_key_changes(&policy)),
+                    },
                 };
                 changes.iter().any(|change| change.loosens).then_some(LoosenedKey {
                     entry,

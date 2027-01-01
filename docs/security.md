@@ -2436,8 +2436,12 @@ What a start does:
   missing when the file was compared and is back now, stays as strict as the baseline has it
   until a reload asks about it. A reload and a settings change approve the keys they compared
   and no other: a key file put back, or swapped, between the comparison and the load is held
-  the same way, and without a baseline gets the default policy. An edit never approves a prompter either: its dialog shows
-  one key's change, so the prompter stays the one you last approved in a reload.
+  the same way, and without a baseline gets the default policy. A baseline written while a
+  key file is missing keeps the stricter of what was approved for that key and what its entry
+  says now, as long as the entry is in the file. Of a baseline that nothing has verified, the
+  key's record counts only where it is stricter than the default policy. An edit never approves
+  a prompter either: its dialog shows one key's change, so the prompter stays the one you last
+  approved in a reload.
 - If the HMAC fails, the baseline is treated as unverifiable: `chaveiro status` lists a
   `configuration` problem, the audit log gets a `policy` entry with the reason
   `baseline-mac`, and the stricter set stays until you reload what you approve.

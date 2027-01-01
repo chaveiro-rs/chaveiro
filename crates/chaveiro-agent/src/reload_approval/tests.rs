@@ -351,3 +351,32 @@ fn a_key_file_put_back_while_the_dialog_is_open_is_not_served_as_the_file_says()
         assert_eq!(gate_of(&daemon, "back"), "none", "({label}, after the second dialog)");
     }
 }
+
+/// A reload while a key file is away writes a baseline without that key being there to look
+/// at. What was approved for it stays, so the file that loosens it meanwhile is asked about.
+#[test]
+fn a_reload_while_a_key_file_is_away_does_not_forget_what_was_approved_for_it() {
+    const STRICT: &str = "gate = \"passphrase\"\nretain = \"never\"\nmax_retain = \"never\"\n";
+    let config = |other: &str| {
+        format!(
+            "{HEADER}{}\n[keys.other]\npath = \"~/id_ecdsa_p256\"\n{other}",
+            work_key("work", "confirm")
+        )
+    };
+    let sandbox = Sandbox::new("reload-away", &config(STRICT));
+    let key_file = copy_key_fixture("id_ecdsa_p256", &sandbox.options.home);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
+    let daemon = start(&sandbox, &dialog, None);
+    assert_eq!(gate_of(&daemon, "other"), "passphrase", "(setup)");
+
+    fs::remove_file(&key_file).unwrap();
+    let without = reload(&daemon);
+    assert!(matches!(without, Response::Reloaded { keys: 1, .. }), "received: {without:?}");
+    copy_key_fixture("id_ecdsa_p256", &sandbox.options.home);
+    sandbox.write_config(&config("gate = \"confirm\"\n"));
+    let loosened = reload(&daemon);
+
+    assert_eq!(refusal(loosened).reason.as_deref(), Some("user-denied"));
+    let (keys, _, _) = reload_action(&dialog.shown()[0]);
+    assert_eq!(keys, [("other".to_owned(), false)], "(dialog): expected the key that was away");
+}
