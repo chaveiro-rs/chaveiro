@@ -2,20 +2,24 @@
 
 import { expect, test } from "bun:test";
 
-import { HostSession } from "../../src/background/host-session.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { HostSession, LONGEST_MESSAGE } from "../../src/background/host-session.js";
 import { FakePort } from "./fake-port.ts";
 
 const PROOF = { public_key: "key", signature: "signature" };
 const PAGE = "https://example.com/";
 
-function opened() {
+/** `prove` signs a challenge. */
+function opened(prove = async () => PROOF) {
   const port = new FakePort();
   const signed: string[] = [];
   const session = new HostSession(
     port,
     async (challenge) => {
       signed.push(challenge);
-      return PROOF;
+      return prove();
     },
     (closed) => closed.reason,
   );
@@ -91,6 +95,55 @@ test("tells a missing host from one that fails and an agent that went away", asy
   port.ends("Native host has exited.");
   expect(await asked).toBe("agent-disconnected");
   expect(await failure(session.logins(PAGE))).toBe("agent-disconnected");
+});
+
+test("a proof that failed is made again for the next request of the same port", async () => {
+  let failures = 1;
+  const { port, session, signed } = opened(async () => {
+    if (failures-- > 0) throw new Error("the key store is busy");
+    return PROOF;
+  });
+  const first = failure(session.logins(PAGE));
+  await greet(port);
+  expect(await first).toBeUndefined();
+
+  const second = session.logins(PAGE);
+  await port.sentUpTo(3);
+  port.says({ id: 3, response: "hello", protocol: 1, version: "0.1.0" });
+  await port.sentUpTo(4);
+  port.says({ id: 4, response: "challenge", challenge: "more bytes" });
+  expect(await port.sentUpTo(5)).toMatchObject({ request: "logins", proof: PROOF });
+  port.says({ id: 5, response: "logins", logins: [] });
+  expect(await second).toEqual([]);
+  expect(signed).toEqual(["bytes", "more bytes"]);
+});
+
+test("an address too long for the host is not sent, and the port stays good", async () => {
+  const { port, session } = opened();
+  const first = session.logins(PAGE);
+  await greet(port);
+  await port.sentUpTo(3);
+  port.says({ id: 3, response: "logins", logins: [] });
+  await first;
+
+  const long = PAGE + "a".repeat(LONGEST_MESSAGE);
+  expect(await failure(session.logins(long))).toBe("address-too-long");
+  expect(await failure(session.fill(long, "a"))).toBe("address-too-long");
+  expect(port.sent).toHaveLength(3);
+  expect(session.isOver).toBe(false);
+
+  // The longest message that fits is sent.
+  const rest = JSON.stringify({ id: 6, request: "logins", proof: PROOF, page: PAGE }).length;
+  void failure(session.logins(PAGE + "a".repeat(LONGEST_MESSAGE - rest)));
+  expect(JSON.stringify(await port.sentUpTo(4))).toHaveLength(LONGEST_MESSAGE);
+});
+
+test("the longest message is the one the host takes", () => {
+  const frame = join(import.meta.dir, "../../../crates/chaveiro-browser-host/src/frame.rs");
+  const [, kibibytes] = /MAX_INCOMING_LENGTH: usize = (\d+) \* 1024;/.exec(
+    readFileSync(frame, "utf8"),
+  )!;
+  expect(LONGEST_MESSAGE).toBe(Number(kibibytes) * 1024);
 });
 
 test("closing fails the request in progress and ends the port", async () => {
