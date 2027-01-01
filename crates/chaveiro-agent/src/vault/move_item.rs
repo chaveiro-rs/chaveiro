@@ -64,8 +64,8 @@ use super::write::{
     person_name, refusal_of, write_failure, write_question,
 };
 use super::{
-    CheckedTrashError, CheckedWriteError, EditableItem, PlannedWrite, VaultItem, VaultSshKey,
-    VaultWrite, WriteError, Written, selects,
+    CheckedTrashError, CheckedWriteError, EditableItem, OldValuesKept, PlannedWrite, VaultItem,
+    VaultSshKey, VaultWrite, WriteError, Written, selects,
 };
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
@@ -1055,12 +1055,28 @@ fn prepare_merge(
     let context = format!("{OPERATION} {:?} into {:?}", shown_name(found), shown_name(into));
     let (before, revision) = read_target(route, into, &context)?;
     check_same_ssh_key(source, &found.id, target, &into.id, &read.read, &context)?;
-    let merged = merge::merge(&read.read, &before, picks, &source.name, &context)?;
-    let merge::Merged { item: merged, earlier_password, changed, discarded, replaced } = merged;
-    // A vault that keeps the old values of an edit (a KeePass entry's history) loses none;
-    // one that does not, loses the secret the pick overwrites, which the dialog must say.
-    let kept = target.service.edit_keeps_old_values(&into.id);
-    let replaced = if kept { Vec::new() } else { replaced };
+    let mut merged = merge::merge(&read.read, &before, picks, &source.name, &context)?;
+    // The moved password that loses goes to the target's history. Where that would not keep
+    // it, it goes in a hidden field, as with a pick of `both`: no secret is dropped.
+    let kept = |earlier: Option<&str>| target.service.old_values_kept(&into.id, earlier);
+    let earlier = merged.earlier_password.as_deref().map(String::as_str);
+    if earlier.is_some() && kept(earlier) == OldValuesKept::Nothing {
+        let mut picks = picks.to_vec();
+        for pick in picks.iter_mut().filter(|pick| pick.field == "password") {
+            pick.keep = chaveiro_proto::VaultMergeKeep::Both;
+        }
+        merged = merge::merge(&read.read, &before, &picks, &source.name, &context)?;
+    }
+    let merge::Merged { item: merged, earlier_password, mut changed, discarded, mut replaced } =
+        merged;
+    // The secrets a pick overwrites and the history does not keep are lost, which the dialog
+    // must say.
+    use prompt::ItemPart;
+    match kept(None) {
+        OldValuesKept::Every => replaced.clear(),
+        OldValuesKept::Passwords => replaced.retain(|named| named.part != ItemPart::Password),
+        OldValuesKept::Nothing => changed.retain(|named| named.part != ItemPart::PasswordHistory),
+    }
     let merge = Merge { before, merged, earlier_password, revision };
     check_target_holds(route, merge.write(&into.id), |error| {
         Refusal::new(

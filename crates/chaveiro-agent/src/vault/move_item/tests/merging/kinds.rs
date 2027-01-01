@@ -863,6 +863,83 @@ fn a_keepass_database_with_no_room_for_history_has_the_dialog_name_the_secret_a_
     }
 }
 
+/// Regression: a login's password that lost the merge was counted on to be in the entry's
+/// history, where a limit drops it at once, and the dialog said nothing.
+#[test]
+fn a_login_merge_loses_no_password_to_the_history_limits_without_the_dialog_naming_it() {
+    const MOVED: &str = "the-moved-password";
+    const HELD: &str = "the-held-password";
+    // Room for the entry as it was (47 bytes), and not for a second version of it.
+    let one_fits = "<HistoryMaxSize>60</HistoryMaxSize>";
+    // For each limit: how many versions a pick of `target` and one of `source` leave.
+    for (label, limit, (target_versions, source_versions)) in [
+        ("no-items", "<HistoryMaxItems>0</HistoryMaxItems>", (0, 0)),
+        ("one-item", "<HistoryMaxItems>1</HistoryMaxItems>", (1, 1)),
+        ("two-items", "<HistoryMaxItems>2</HistoryMaxItems>", (2, 1)),
+        ("no-size", "<HistoryMaxSize>8</HistoryMaxSize>", (0, 0)),
+        ("one-size", one_fits, (1, 1)),
+    ] {
+        for keep in [VaultMergeKeep::Target, VaultMergeKeep::Source] {
+            let databases = two_databases_with_meta(
+                &format!("merge-keepass-login-{label}-{keep:?}"),
+                limit,
+                |_| {
+                    let mut moved = TestEntry::login(7, "GitHub", "ana", MOVED);
+                    // Comes over under either pick, so the merge changes the entry too.
+                    moved.fields.push(TestField {
+                        key: "team".into(),
+                        value: "ops".into(),
+                        protected: false,
+                    });
+                    vec![moved]
+                },
+                |_| vec![TestEntry::login(9, "GitHub", "ana", HELD)],
+                "",
+                &[DialogAnswer::Approve],
+            );
+            let picks = vec![pick("password", keep)];
+            assert!(
+                moved(databases.moving.merge_item("personal", "GitHub", "work", "GitHub", picks))
+                    .merged
+            );
+            let replaced = replaced_in_dialog(&databases.moving);
+            let audit = databases.moving.audit();
+            drop(databases.moving);
+            let (account, id, item) = cold_item(&databases.work, "GitHub");
+            let EditableItem::Login(login) = item else { panic!("(work.kdbx): expected a login") };
+            let versions = VaultDatabaseWriting::history(&account, &id).unwrap().len();
+            let set_aside = login.fields.iter().any(|field| {
+                field.is_named("password (from personal)")
+                    && matches!(&field.value, CustomValue::Hidden(Some(text)) if **text == MOVED)
+            });
+            let password = login.password.as_deref().map(String::as_str);
+            let place = format!("{limit} {keep:?}");
+            if keep == VaultMergeKeep::Target {
+                assert_eq!(password, Some(HELD), "({place})");
+                assert_eq!(versions, target_versions, "({place}): versions in the history");
+                assert_eq!(
+                    set_aside,
+                    versions < 2,
+                    "({place}): expected the moved password in a hidden field when the history \
+                     has no room for it"
+                );
+                assert_eq!(replaced, Vec::<String>::new(), "({place}): named as replaced");
+            } else {
+                assert_eq!(password, Some(MOVED), "({place})");
+                assert_eq!(versions, source_versions, "({place}): versions in the history");
+                let lost: &[&str] = if versions == 0 { &["password"] } else { &[] };
+                assert_eq!(replaced, lost, "({place}): named as replaced");
+                assert_eq!(
+                    audit.contains("password history"),
+                    versions > 0,
+                    "({place} audit): expected the history named only when it is kept: {audit}"
+                );
+            }
+            assert!(!audit.contains(MOVED) && !audit.contains(HELD), "({place}): {audit}");
+        }
+    }
+}
+
 // ----- SSH key items -----
 
 /// The settings KeeAgent keeps with an entry whose key is its attachment `id_key`, as a key

@@ -301,6 +301,18 @@ impl EditableItem {
     }
 }
 
+/// What an item's history keeps of the values an edit overwrites:
+/// [`VaultWriting::old_values_kept`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldValuesKept {
+    /// Every one: a KeePass database whose history limits have room for the entry.
+    Every,
+    /// A login's password, and no other value.
+    Passwords,
+    /// None: a KeePass database whose history limits drop the old version at once.
+    Nothing,
+}
+
 /// What an item holds beyond the content [`EditableItem`] carries, counted, never read:
 /// [`VaultWriting::item_extras`]. Each source fills what it has; the rest stays zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1847,13 +1859,12 @@ pub trait VaultWriting {
         false
     }
 
-    /// Whether an edit of item `id` leaves the value it overwrites in the item's history, so
-    /// that a merge which replaces a card number, a TOTP secret or the like does not lose
-    /// the old one: a KeePass database whose history limits leave room for the entry.
-    /// `false` is the default, for a vault that keeps only a login's password history; the
-    /// dialog then says that the old value is replaced and not kept.
-    fn edit_keeps_old_values(&self, _id: &str) -> bool {
-        false
+    /// Which of the values an edit of item `id` overwrites stay in the item's history, so
+    /// that the dialog of a merge can name the ones that are lost. With `earlier_password`,
+    /// the password [`VaultWrite::UpdateLoginWithEarlierPassword`] hands over has to stay
+    /// there too. The default is for a vault that keeps a login's password history alone.
+    fn old_values_kept(&self, _id: &str, _earlier_password: Option<&str>) -> OldValuesKept {
+        OldValuesKept::Passwords
     }
 
     /// The folder a write's `folder` names (see [`chaveiro_proto::FOLDER_FIELD`]), not
@@ -3639,10 +3650,11 @@ impl VaultService {
             .deletion_digest(deletion, key)
     }
 
-    /// Whether an edit of item `id` leaves the old value in the item's history, as
-    /// [`VaultWriting::edit_keeps_old_values`]. `false` for a vault that is not written.
-    pub fn edit_keeps_old_values(&self, id: &str) -> bool {
-        writing(self.account().as_mut()).is_ok_and(|writer| writer.edit_keeps_old_values(id))
+    /// What the history of item `id` keeps of an edit, as [`VaultWriting::old_values_kept`];
+    /// nothing for a vault that is not written.
+    pub fn old_values_kept(&self, id: &str, earlier_password: Option<&str>) -> OldValuesKept {
+        writing(self.account().as_mut())
+            .map_or(OldValuesKept::Nothing, |writer| writer.old_values_kept(id, earlier_password))
     }
 
     /// The folders of the unlocked vault, as [`VaultWriting::folders`].

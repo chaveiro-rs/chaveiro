@@ -65,7 +65,7 @@ use super::{
 use crate::vault::transfer::{ImportedItem, ItemContent};
 use crate::vault::{
     BinFolder, ChosenFolder, DatabaseSettings, Deletion, EditableItem, FolderListing, FolderWrite,
-    HistoryVersion, HistoryWrite, ItemExtras, SentWrite, SettingsWrite, SyncError,
+    HistoryVersion, HistoryWrite, ItemExtras, OldValuesKept, SentWrite, SettingsWrite, SyncError,
     VaultDatabaseWriting, VaultError, VaultWrite, VaultWriting, WriteDone, WriteError, WriteSend,
 };
 
@@ -248,15 +248,15 @@ impl VaultWriting for KeePassAccount {
             .is_some_and(|editable| editable.remove_deletes_for_good)
     }
 
-    fn edit_keeps_old_values(&self, id: &str) -> bool {
-        let Some(unlocked) = &self.unlocked else { return false };
+    fn old_values_kept(&self, id: &str, earlier_password: Option<&str>) -> OldValuesKept {
         // A file or an id that does not open refuses the write, whatever this says.
-        unlocked
-            .for_write()
-            .and_then(|read| read.open())
-            .ok()
+        let kept = self
+            .unlocked
+            .as_ref()
+            .and_then(|unlocked| unlocked.for_write().and_then(|read| read.open()).ok())
             .zip(uuid_of_id(id).ok())
-            .is_some_and(|(editor, uuid)| editor.edit_keeps_old_values(uuid))
+            .is_some_and(|(editor, uuid)| editor.edit_keeps_old_values(uuid, earlier_password));
+        if kept { OldValuesKept::Every } else { OldValuesKept::Nothing }
     }
 
     /// A folder is a group path. Groups the path does not have yet are made by the write,

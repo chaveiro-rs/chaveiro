@@ -955,7 +955,7 @@ fn an_edit_keeps_the_old_values_when_the_entry_fits_in_the_history_limits() {
             "<HistoryMaxItems>{items}</HistoryMaxItems><HistoryMaxSize>{bytes}</HistoryMaxSize>"
         );
         let mut editor = Fixture::with(rich_writer(), &meta).editor();
-        let said = editor.edit_keeps_old_values(uuid(MAIL));
+        let said = editor.edit_keeps_old_values(uuid(MAIL), None);
         editor.apply(&password_edit("fresh"), &context()).unwrap();
         let kept = editor.history_of(uuid(MAIL)).last().is_some_and(|(title, _)| title == "Mail");
         assert_eq!(
@@ -964,7 +964,52 @@ fn an_edit_keeps_the_old_values_when_the_entry_fits_in_the_history_limits() {
             "(HistoryMaxItems {items}, HistoryMaxSize {bytes}, entry of {size} bytes)"
         );
     }
-    assert!(!fixture().editor().edit_keeps_old_values(uuid(0x55)), "(entry that is not there)");
+    let missing = fixture().editor().edit_keeps_old_values(uuid(0x55), None);
+    assert!(!missing, "(entry that is not there)");
+}
+
+/// The same with an earlier password: it goes before the old state, so a limit drops it
+/// first.
+#[test]
+fn an_edit_keeps_an_earlier_password_when_the_limits_have_room_for_it_and_the_old_state() {
+    const EARLIER: &str = "merged-away";
+    let size = {
+        let editor = fixture().editor();
+        let old = editor.entry_size(editor.entry(uuid(MAIL)).unwrap());
+        2 * old - "mail-pw".len() + EARLIER.len()
+    };
+    for (items, bytes, expected) in [
+        (10, size.to_string(), true),
+        (10, (size - 1).to_string(), false),
+        (2, "-1".to_owned(), true),
+        (1, "-1".to_owned(), false),
+        (0, "-1".to_owned(), false),
+    ] {
+        let meta = format!(
+            "<HistoryMaxItems>{items}</HistoryMaxItems><HistoryMaxSize>{bytes}</HistoryMaxSize>"
+        );
+        let mut editor = Fixture::with(rich_writer(), &meta).editor();
+        let said = editor.edit_keeps_old_values(uuid(MAIL), Some(EARLIER));
+        let change = Change::Edit {
+            uuid: uuid(MAIL),
+            edit: EntryEdit {
+                set_fields: vec![NewField::new("Extra", "e")],
+                earlier_passwords: vec![NewField::new("Password", EARLIER)],
+                ..EntryEdit::default()
+            },
+        };
+        editor.apply(&change, &context()).unwrap();
+        let held: Vec<String> = history_items(&editor, MAIL)
+            .iter()
+            .filter_map(|item| element_string(item, "Password"))
+            .collect();
+        let kept = held.ends_with(&[EARLIER.to_owned(), "mail-pw".to_owned()]);
+        assert_eq!(
+            (said, kept),
+            (expected, expected),
+            "(HistoryMaxItems {items}, HistoryMaxSize {bytes}, both versions {size} bytes)"
+        );
+    }
 }
 
 #[test]
