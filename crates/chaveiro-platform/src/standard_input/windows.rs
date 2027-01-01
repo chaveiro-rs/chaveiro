@@ -21,6 +21,8 @@ use windows_sys::Win32::System::Console::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::win32::whole_console_units;
+
 /// UTF-16 units asked of the console at a time.
 const READ_UNITS: usize = 256;
 
@@ -205,19 +207,11 @@ fn decode_console_units(
     units_received: &mut usize,
     pending: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let carried = high_surrogate.take();
-    let mut position = *units_received + 1 - usize::from(carried.is_some());
+    let mut position = *units_received + 1 - usize::from(high_surrogate.is_some());
     *units_received += units.len();
-    let mut all = Zeroizing::new(Vec::with_capacity(units.len() + 1));
-    all.extend(carried);
-    all.extend_from_slice(units);
-    if let Some(&last) = all.last()
-        && (0xD800..0xDC00).contains(&last)
-    {
-        *high_surrogate = all.pop();
-    }
+    let whole = whole_console_units(high_surrogate, units);
     let mut encoded = Zeroizing::new([0_u8; 4]);
-    for character in char::decode_utf16(all.iter().copied()) {
+    for character in char::decode_utf16(whole.iter().copied()) {
         let character = character.map_err(|_| not_text(position))?;
         pending.extend_from_slice(character.encode_utf8(encoded.as_mut_slice()).as_bytes());
         position += character.len_utf16();

@@ -21,6 +21,7 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 use zeroize::Zeroizing;
 
 use super::{ReadCanceller, TerminalDevice, read_cancelled};
+use crate::win32::whole_console_units;
 
 /// UTF-16 units read from the console at a time.
 const READ_UNITS: usize = 256;
@@ -102,16 +103,9 @@ fn set_console_mode(handle: HANDLE, mode: CONSOLE_MODE) -> io::Result<()> {
 /// a character at the end waits in `high_surrogate` for the read that brings the second.
 /// A half without its other half becomes U+FFFD.
 fn decode_console_units(pending: &mut Vec<u8>, high_surrogate: &mut Option<u16>, units: &[u16]) {
-    let mut all = Zeroizing::new(Vec::with_capacity(units.len() + 1));
-    all.extend(high_surrogate.take());
-    all.extend_from_slice(units);
-    if let Some(&last) = all.last()
-        && (0xD800..0xDC00).contains(&last)
-    {
-        *high_surrogate = all.pop();
-    }
+    let whole = whole_console_units(high_surrogate, units);
     let mut encoded = Zeroizing::new([0_u8; 4]);
-    for character in char::decode_utf16(all.iter().copied()) {
+    for character in char::decode_utf16(whole.iter().copied()) {
         let character = character.unwrap_or(char::REPLACEMENT_CHARACTER);
         pending.extend_from_slice(character.encode_utf8(encoded.as_mut_slice()).as_bytes());
     }

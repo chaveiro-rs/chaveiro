@@ -51,23 +51,20 @@ pub use self::registry::RegistryEnvironment;
 
 #[cfg(windows)]
 mod registry {
-    // The registry and the broadcast are C interfaces.
+    // The broadcast is a C interface.
     #![allow(unsafe_code)]
 
     use std::io;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
-        RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-        RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
-    };
+    use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
     };
 
     use super::{EnvironmentValue, UserEnvironment};
+    use crate::registry;
+    use crate::win32::wide;
 
     /// How long each window gets to take the broadcast.
     const BROADCAST_TIMEOUT_MILLISECONDS: u32 = 5000;
@@ -87,109 +84,26 @@ mod registry {
             Self { subkey: "Environment".to_owned(), broadcasts: true }
         }
 
-        /// The values under `subkey`, announced to nobody: for tests.
-        #[must_use]
-        pub fn under(subkey: &str) -> Self {
+        /// The values under `subkey`, announced to nobody.
+        #[cfg(test)]
+        fn under(subkey: &str) -> Self {
             Self { subkey: subkey.to_owned(), broadcasts: false }
         }
     }
 
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn check(call: &str, code: u32) -> io::Result<()> {
-        if code == ERROR_SUCCESS {
-            return Ok(());
-        }
-        let error = io::Error::from_raw_os_error(code.cast_signed());
-        Err(io::Error::new(error.kind(), format!("({call}): expected success | received: {error}")))
-    }
-
     impl UserEnvironment for RegistryEnvironment {
         fn get(&self, name: &str) -> io::Result<Option<EnvironmentValue>> {
-            let (subkey, name) = (wide(&self.subkey), wide(name));
-            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
-            let mut length = 0_u32;
-            loop {
-                let mut data = vec![0_u16; (length as usize).div_ceil(2)];
-                let buffer =
-                    if data.is_empty() { ptr::null_mut() } else { data.as_mut_ptr().cast() };
-                let mut kind = 0_u32;
-                let had = length;
-                // SAFETY: both strings are NUL-terminated and `buffer` is null or `length`
-                // writable bytes, or more.
-                let code = unsafe {
-                    RegGetValueW(
-                        HKEY_CURRENT_USER,
-                        subkey.as_ptr(),
-                        name.as_ptr(),
-                        flags,
-                        &raw mut kind,
-                        buffer,
-                        &raw mut length,
-                    )
-                };
-                if code == ERROR_FILE_NOT_FOUND {
-                    return Ok(None);
-                }
-                // Longer than the last look: ask again with room for it.
-                if code == windows_sys::Win32::Foundation::ERROR_MORE_DATA
-                    || (code == ERROR_SUCCESS && had == 0 && length > 0)
-                {
-                    continue;
-                }
-                check("RegGetValueW", code)?;
-                let text: Vec<u16> = data.into_iter().take_while(|&unit| unit != 0).collect();
-                return Ok(Some(EnvironmentValue {
-                    text: String::from_utf16_lossy(&text),
-                    expands: kind == REG_EXPAND_SZ,
-                }));
-            }
+            let value = registry::read_text(&self.subkey, name, registry::AS_STORED)?;
+            Ok(value.map(|(text, kind)| EnvironmentValue { text, expands: kind == REG_EXPAND_SZ }))
         }
 
         fn set(&self, name: &str, value: &EnvironmentValue) -> io::Result<()> {
-            let (subkey, name) = (wide(&self.subkey), wide(name));
-            let mut key: HKEY = ptr::null_mut();
-            // SAFETY: `subkey` is NUL-terminated and `key` is a writable handle slot; the
-            // other pointers may be null.
-            let code = unsafe {
-                RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    subkey.as_ptr(),
-                    0,
-                    ptr::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_SET_VALUE,
-                    ptr::null(),
-                    &raw mut key,
-                    ptr::null_mut(),
-                )
-            };
-            check("RegCreateKeyExW", code)?;
-            let data = wide(&value.text);
             let kind = if value.expands { REG_EXPAND_SZ } else { REG_SZ };
-            // An environment variable is at most 32,767 characters.
-            let length = u32::try_from(data.len() * 2).unwrap_or(u32::MAX);
-            // SAFETY: the key is open for setting values, `name` is NUL-terminated and
-            // `data` is `length` readable bytes.
-            let code = unsafe {
-                RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr().cast(), length)
-            };
-            // SAFETY: the handle came from a successful create and is closed once.
-            unsafe { RegCloseKey(key) };
-            check("RegSetValueExW", code)
+            registry::write_text(&self.subkey, name, &value.text, kind)
         }
 
         fn remove(&self, name: &str) -> io::Result<()> {
-            let (subkey, name) = (wide(&self.subkey), wide(name));
-            // SAFETY: both strings are NUL-terminated.
-            let code =
-                unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, subkey.as_ptr(), name.as_ptr()) };
-            if code == ERROR_FILE_NOT_FOUND {
-                return Ok(());
-            }
-            check("RegDeleteKeyValueW", code)
+            registry::remove_value(&self.subkey, name).map(drop)
         }
 
         fn announce(&self) {
@@ -215,30 +129,12 @@ mod registry {
 
     #[cfg(test)]
     mod tests {
-        use windows_sys::Win32::System::Registry::RegDeleteTreeW;
-
         use super::*;
-
-        /// A key under `HKEY_CURRENT_USER\Software\chaveiro-test`, deleted when dropped.
-        struct ThrowawayKey(String);
-
-        impl ThrowawayKey {
-            fn new() -> Self {
-                Self(format!(r"Software\chaveiro-test\environment-{}", std::process::id()))
-            }
-        }
-
-        impl Drop for ThrowawayKey {
-            fn drop(&mut self) {
-                let subkey = wide(&self.0);
-                // SAFETY: `subkey` is NUL-terminated.
-                unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, subkey.as_ptr()) };
-            }
-        }
+        use crate::registry::tests::ThrowawayKey;
 
         #[test]
         fn a_value_is_set_read_back_with_its_kind_and_removed() {
-            let key = ThrowawayKey::new();
+            let key = ThrowawayKey::new("environment");
             let environment = RegistryEnvironment::under(&key.0);
             assert_eq!(environment.get("CHAVEIRO_TEST").unwrap(), None);
 

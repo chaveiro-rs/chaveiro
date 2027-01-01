@@ -18,10 +18,12 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PSECURITY_DESCRIPTOR, PSID, SetKernelObjectSecurity, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    PSECURITY_DESCRIPTOR, PSID, SetKernelObjectSecurity, TOKEN_ACCESS_MASK, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use zeroize::Zeroizing;
 
 /// `text` as a NUL-terminated UTF-16 string. A path keeps units that are not valid text,
 /// which a file name may hold. The vector has its room from the start, because one that
@@ -139,6 +141,33 @@ macro_rules! export {
 }
 pub(crate) use export;
 
+/// The token of this process, open for `access`.
+pub(crate) fn own_process_token(access: TOKEN_ACCESS_MASK) -> io::Result<OwnedHandle> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: GetCurrentProcess has no preconditions and returns a pseudo handle.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: the pseudo handle is always valid and `token` is a writable handle slot.
+    if unsafe { OpenProcessToken(process, access, &raw mut token) } == 0 {
+        return Err(last_error("OpenProcessToken"));
+    }
+    // SAFETY: the call succeeded, so `token` is an open handle this code owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// Text from a console read, `units`, after the first half of a character that the read
+/// before left in `high_surrogate`. A first half at the end goes there in turn, for the read
+/// that brings the second. What is returned is wiped on drop.
+pub(crate) fn whole_console_units(
+    high_surrogate: &mut Option<u16>,
+    units: &[u16],
+) -> Zeroizing<Vec<u16>> {
+    let mut whole = Zeroizing::new(Vec::with_capacity(units.len() + 1));
+    whole.extend(high_surrogate.take());
+    whole.extend_from_slice(units);
+    *high_surrogate = whole.pop_if(|last| (0xD800..0xDC00).contains(last));
+    whole
+}
+
 /// The user this process runs as: the `TOKEN_USER` structure with the SID it points into.
 pub(crate) struct CurrentUser {
     // u64 elements give the alignment `TOKEN_USER` needs. 128 bytes hold the structure
@@ -152,16 +181,7 @@ pub(crate) struct CurrentUser {
 
 impl CurrentUser {
     pub(crate) fn query() -> io::Result<Self> {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: the pseudo handle of the current process is always valid.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: `token` is a writable handle slot.
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
-            return Err(last_error("OpenProcessToken"));
-        }
-        // SAFETY: `OpenProcessToken` succeeded, so `token` is an open handle this code owns.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-
+        let token = own_process_token(TOKEN_QUERY)?;
         let mut user = Self { buffer: Box::new([0; 16]) };
         let mut written = 0_u32;
         // SAFETY: the buffer is writable for the length passed and aligned for TOKEN_USER.
@@ -338,6 +358,23 @@ mod tests {
             format!("(CloseHandle): expected success | received: {plain}")
         );
         assert_eq!(error.kind(), plain.kind());
+    }
+
+    #[test]
+    fn the_own_token_opens_for_what_is_asked() {
+        let token = own_process_token(TOKEN_QUERY);
+        assert!(token.is_ok(), "(TOKEN_QUERY): expected the token | received: {token:?}");
+    }
+
+    #[test]
+    fn half_a_character_waits_for_the_next_console_read() {
+        // U+1F511, a key, is two UTF-16 units.
+        let mut half = None;
+        assert_eq!(*whole_console_units(&mut half, &[0x6B, 0xD83D]), [0x6B]);
+        assert_eq!(half, Some(0xD83D), "(first half): expected it carried over");
+        assert_eq!(*whole_console_units(&mut half, &[0xDD11, 0x0A]), [0xD83D, 0xDD11, 0x0A]);
+        assert_eq!(half, None, "(second half): expected nothing left");
+        assert!(whole_console_units(&mut half, &[]).is_empty());
     }
 
     #[test]

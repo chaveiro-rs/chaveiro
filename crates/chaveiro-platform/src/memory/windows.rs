@@ -29,8 +29,8 @@ use windows_sys::Win32::System::Memory::{VirtualLock, VirtualUnlock};
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessIdOfThread, GetProcessWorkingSetSize,
-    OpenProcessToken, OpenThread, PROCESS_ALL_ACCESS, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SetProcessWorkingSetSize, THREAD_ALL_ACCESS,
+    OpenThread, PROCESS_ALL_ACCESS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, SetProcessWorkingSetSize, THREAD_ALL_ACCESS,
     THREAD_QUERY_LIMITED_INFORMATION,
 };
 
@@ -38,7 +38,7 @@ use super::{Hardening, HardeningScope, MeasureOutcome};
 use crate::mitigation::Policies;
 use crate::process::windows::{CreatedProcess, create_process};
 use crate::process::{ChildProcess, ChildRequest};
-use crate::win32::{CurrentUser, SecurityDescriptor, last_error};
+use crate::win32::{CurrentUser, SecurityDescriptor, last_error, own_process_token};
 
 /// Used if `GetSystemInfo` reports no page size, which it never does.
 const FALLBACK_PAGE_SIZE: usize = 4096;
@@ -268,13 +268,7 @@ impl Drop for SpawnWindow {
 /// The token's default list as the system returns it: a TOKEN_DEFAULT_DACL followed by
 /// the list it points to.
 fn query_default_dacl() -> io::Result<Vec<u64>> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: the process pseudo handle is valid and `token` is a writable slot.
-    if unsafe { OpenProcessToken(current_process(), TOKEN_QUERY, &raw mut token) } == 0 {
-        return Err(last_error("OpenProcessToken(TOKEN_QUERY)"));
-    }
-    // SAFETY: the call succeeded, so `token` is an open handle this code owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let token = own_process_token(TOKEN_QUERY)?;
     let mut needed = 0_u32;
     // SAFETY: a null buffer of length zero asks only for the size.
     unsafe {
@@ -541,13 +535,7 @@ fn thread_ids(process_id: u32) -> io::Result<Vec<u32>> {
 
 /// Makes `dacl` the token's default list; the system copies it.
 fn set_default_dacl(dacl: *mut ACL) -> io::Result<()> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: the process pseudo handle is valid and `token` is a writable slot.
-    if unsafe { OpenProcessToken(current_process(), TOKEN_ADJUST_DEFAULT, &raw mut token) } == 0 {
-        return Err(last_error("OpenProcessToken(TOKEN_ADJUST_DEFAULT)"));
-    }
-    // SAFETY: the call succeeded, so `token` is an open handle this code owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let token = own_process_token(TOKEN_ADJUST_DEFAULT)?;
     let default_dacl = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
     // SAFETY: `default_dacl` and the list it points to outlive the call; the system copies
     // the list into the token.

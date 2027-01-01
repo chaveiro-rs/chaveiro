@@ -6,7 +6,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::{fs, io, ptr};
@@ -19,7 +18,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::backup_beside;
-use crate::win32::{CurrentUser, SecurityDescriptor, last_error};
+use crate::win32::{CurrentUser, SecurityDescriptor, last_error, wide};
 
 /// Moves `from` to `to`, keeping the identity of a file already at `to`.
 ///
@@ -43,10 +42,10 @@ pub(crate) fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
         // Written through, like the other moves: the rename is on disk when it returns.
         return move_replacing(from, to);
     }
-    let replaced = wide_path(to);
-    let replacement = wide_path(from);
+    let replaced = wide(to);
+    let replacement = wide(from);
     let backup_path = backup_beside(from);
-    let backup = wide_path(&backup_path);
+    let backup = wide(&backup_path);
     // SAFETY: the paths are NUL-terminated and outlive the call; the two reserved pointers
     // must be null.
     let replaced_it = unsafe {
@@ -77,8 +76,8 @@ pub(crate) fn flush_replacement(path: &Path) -> io::Result<()> {
 
 /// Moves `from` to `to`, replacing what is there, and returns once the move is on disk.
 pub(crate) fn move_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    let source = wide_path(from);
-    let destination = wide_path(to);
+    let source = wide(from);
+    let destination = wide(to);
     // SAFETY: both paths are NUL-terminated and outlive the call.
     let moved = unsafe {
         MoveFileExW(
@@ -93,17 +92,12 @@ pub(crate) fn move_replacing(from: &Path, to: &Path) -> io::Result<()> {
 /// Moves `from` to `to` unless something is at `to`, and returns once the move is on
 /// disk. Without `MOVEFILE_REPLACE_EXISTING` the system refuses a name that is taken.
 pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let source = wide_path(from);
-    let destination = wide_path(to);
+    let source = wide(from);
+    let destination = wide(to);
     // SAFETY: both paths are NUL-terminated and outlive the call.
     let moved =
         unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_WRITE_THROUGH) };
     if moved == 0 { Err(last_error("MoveFileExW")) } else { Ok(()) }
-}
-
-/// `path` as the NUL-terminated UTF-16 the system takes.
-fn wide_path(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
 /// Creates `path`, which must not exist, for writing, with full access for the current user
@@ -119,7 +113,7 @@ pub(super) fn create_private(path: &Path) -> io::Result<File> {
         lpSecurityDescriptor: security.as_raw(),
         bInheritHandle: 0,
     };
-    let name = wide_path(path);
+    let name = wide(path);
     // SAFETY: the name is NUL-terminated, and it and the attributes outlive the call.
     let handle = unsafe {
         CreateFileW(
@@ -191,7 +185,7 @@ mod tests {
 
     /// [`access_list_of`], or the system's error code.
     fn try_access_list_of(path: &Path) -> Result<String, u32> {
-        let name = wide_path(path);
+        let name = wide(path);
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the path is NUL-terminated; the unused outputs are null.
         let status = unsafe {

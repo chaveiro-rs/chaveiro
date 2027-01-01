@@ -103,6 +103,8 @@ pub mod panic_report;
 pub mod paths;
 pub mod process;
 pub mod process_tracing;
+#[cfg(windows)]
+mod registry;
 pub mod restart;
 pub mod safe_replace;
 #[cfg(any(test, feature = "test-support"))]

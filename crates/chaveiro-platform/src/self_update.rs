@@ -159,26 +159,17 @@ pub fn is_elevated() -> bool {
 #[cfg(windows)]
 mod windows {
     use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::ptr;
+    use std::os::windows::io::AsRawHandle;
 
-    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    use crate::win32::own_process_token;
 
     /// `TokenIsElevated` of this process's token.
     pub(super) fn token_is_elevated() -> io::Result<bool> {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: GetCurrentProcess has no preconditions and returns a pseudo handle.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: the process pseudo handle is valid and `token` is a writable slot.
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the call succeeded, so `token` is an open handle this code owns.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let token = own_process_token(TOKEN_QUERY)?;
         let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
         let mut returned = 0_u32;
         // SAFETY: `elevation` is writable for the size passed.

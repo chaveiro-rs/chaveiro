@@ -97,9 +97,8 @@ mod imp {
         FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
         FILE_READ_DATA, FILE_WRITE_DATA,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    use crate::win32::{last_error, wide};
+    use crate::win32::{last_error, own_process_token, wide};
 
     #[derive(Clone, Copy)]
     pub(super) enum Access {
@@ -199,17 +198,7 @@ mod imp {
     /// A copy of this process's token that the access check accepts: it wants an
     /// impersonation token, and the process has a primary one.
     fn impersonation_token() -> io::Result<OwnedHandle> {
-        let mut primary: HANDLE = ptr::null_mut();
-        // SAFETY: the pseudo handle of the current process is always valid.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: `primary` is a writable handle slot.
-        let opened =
-            unsafe { OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &raw mut primary) };
-        if opened == 0 {
-            return Err(last_error("OpenProcessToken"));
-        }
-        // SAFETY: `OpenProcessToken` succeeded, so `primary` is an open handle this code owns.
-        let primary = unsafe { OwnedHandle::from_raw_handle(primary) };
+        let primary = own_process_token(TOKEN_DUPLICATE | TOKEN_QUERY)?;
         let mut copy: HANDLE = ptr::null_mut();
         // SAFETY: `primary` is an open token, and `copy` is a writable handle slot.
         if unsafe { DuplicateToken(primary.as_raw_handle(), SecurityImpersonation, &raw mut copy) }
