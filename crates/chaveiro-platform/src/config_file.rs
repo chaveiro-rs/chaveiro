@@ -25,7 +25,7 @@ pub struct ConfigFile {
     /// The user id the file must belong to: this process's effective user.
     #[cfg(unix)]
     owner: u32,
-    /// Puts the temporary file in place; tests swap in a failing one.
+    /// Replaces the file when it exists; tests swap in a failing one.
     rename: fn(&Path, &Path) -> io::Result<()>,
 }
 
@@ -41,8 +41,8 @@ impl ConfigFile {
         }
     }
 
-    /// The same file, put in place by `rename`: a test of a caller makes the write fail
-    /// with it, as a full disk or a file locked by another program would.
+    /// The same file, replaced by `rename` when it exists: a test of a caller makes the
+    /// write fail with it, as a full disk or a file locked by another program would.
     #[must_use]
     pub fn with_rename(self, rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
         Self { rename, ..self }

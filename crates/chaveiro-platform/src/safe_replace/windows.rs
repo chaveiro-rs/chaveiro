@@ -4,16 +4,18 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::os::windows::io::FromRawHandle;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::{fs, io, ptr};
 
-use windows_sys::Win32::Foundation::GENERIC_WRITE;
+use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW, WRITE_DAC,
+    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW,
 };
 
 use super::backup_beside;
@@ -104,22 +106,69 @@ fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Asks for the right to change the new file's access list along with writing it.
-pub(super) fn open_to_restrict(options: &mut OpenOptions) {
-    options.access_mode(GENERIC_WRITE | WRITE_DAC);
+/// Creates `path`, which must not exist, for writing, with full access for the current user
+/// and nobody else. The access list comes with the creation: set afterwards, it would leave a
+/// moment in which another account lets itself in by the list of the folder, and keeps the
+/// handle.
+pub(super) fn create_private(path: &Path) -> io::Result<File> {
+    let path = &verbatim(path)?;
+    let sid = CurrentUser::query()?.sid_string()?;
+    let security = SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{sid})"))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: security.as_raw(),
+        bInheritHandle: 0,
+    };
+    let name = wide_path(path);
+    // SAFETY: the name is NUL-terminated, and it and the attributes outlive the call.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            &raw const attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(last_error("CreateFileW"));
+    }
+    // SAFETY: the call succeeded, so `handle` is an open handle this code owns.
+    Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// Replaces the inherited access list of `file` with full access for the current user and
-/// nobody else.
-pub(super) fn restrict_to_user(file: &File) -> io::Result<()> {
-    let sid = CurrentUser::query()?.sid_string()?;
-    SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{sid})"))?
-        .apply("the new file", file.as_raw_handle())
+/// `path` made absolute and in the form the system takes at any length (`\\?\C:\...`,
+/// `\\?\UNC\server\share\...`), as the standard library does for a long path. Without it,
+/// `CreateFileW` refuses a path of 260 characters. A device, or a path already in that form,
+/// stays as it is.
+fn verbatim(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut parts = absolute.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(absolute);
+    };
+    let mut verbatim = OsString::from(r"\\?\");
+    match prefix.kind() {
+        Prefix::Disk(_) => verbatim.push(prefix.as_os_str()),
+        Prefix::UNC(server, share) => {
+            for part in [OsStr::new(r"UNC\"), server, OsStr::new(r"\"), share] {
+                verbatim.push(part);
+            }
+        }
+        _ => return Ok(absolute),
+    }
+    verbatim.push(parts.as_path());
+    Ok(verbatim.into())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
 
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
@@ -135,6 +184,13 @@ mod tests {
 
     /// The access list of the file at `path`, as SDDL.
     fn access_list_of(path: &Path) -> String {
+        try_access_list_of(path).unwrap_or_else(|status| {
+            panic!("(GetNamedSecurityInfoW): expected ERROR_SUCCESS | received: {status}")
+        })
+    }
+
+    /// [`access_list_of`], or the system's error code.
+    fn try_access_list_of(path: &Path) -> Result<String, u32> {
         let name = wide_path(path);
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the path is NUL-terminated; the unused outputs are null.
@@ -150,12 +206,11 @@ mod tests {
                 &raw mut descriptor,
             )
         };
-        assert_eq!(
-            status, 0,
-            "(GetNamedSecurityInfoW): expected ERROR_SUCCESS | received: {status}"
-        );
+        if status != 0 {
+            return Err(status);
+        }
         let _free_descriptor = LocalAllocation(descriptor);
-        sddl_of(descriptor)
+        Ok(sddl_of(descriptor))
     }
 
     /// The access list of `descriptor`, as SDDL.
@@ -334,6 +389,92 @@ mod tests {
 
         assert!(error.to_string().contains("ReplaceFileW"), "received: {error}");
         assert_eq!(fs::read_to_string(&to).unwrap(), "# old\n");
+    }
+
+    /// Regression: a private file was created with the access list of its folder and
+    /// restricted afterwards, so another account could open it in between.
+    #[test]
+    fn a_private_file_never_has_the_access_list_of_its_folder() {
+        let scratch = ScratchDirectory::new("replace-private-race");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let file = |index: usize| scratch.path().join(format!("export-{index}"));
+        let current = AtomicUsize::new(0);
+        let seen = thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut seen = BTreeSet::new();
+                loop {
+                    let index = current.load(Ordering::Acquire);
+                    if index == usize::MAX {
+                        return seen;
+                    }
+                    // Not there yet is the only other answer.
+                    seen.extend(try_access_list_of(&file(index)));
+                }
+            });
+            for index in 0..300 {
+                current.store(index, Ordering::Release);
+                drop(create_private(&file(index)).unwrap());
+            }
+            current.store(usize::MAX, Ordering::Release);
+            watcher.join().unwrap()
+        });
+        let private = access_list_of(&file(0));
+        assert!(
+            seen.iter().all(|list| *list == private),
+            "(access lists while the files were created): expected only {private} | received: {seen:?}"
+        );
+    }
+
+    /// Regression: `CreateFileW` got the path as it was and refused one over 260 characters,
+    /// which the standard library opens.
+    #[test]
+    fn a_private_file_is_made_at_a_path_over_260_characters() {
+        let scratch = ScratchDirectory::new("replace-private-long");
+        let folder = scratch.path().join("d".repeat(150)).join("e".repeat(150));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("export.json");
+
+        let created = create_private(&path).map(drop);
+
+        assert!(
+            created.is_ok(),
+            "(private file at a path of {} characters): expected it made | received: {created:?}",
+            path.as_os_str().len()
+        );
+        assert!(path.is_file(), "(private file): expected it at {path:?}");
+    }
+
+    #[test]
+    fn a_path_is_made_verbatim_whatever_its_form() {
+        for (path, expected) in [
+            (r"C:\a/b\..\c.json", r"\\?\C:\a\c.json"),
+            (r"\\server\share\a\b.json", r"\\?\UNC\server\share\a\b.json"),
+            (r"\\?\C:\a\b.json", r"\\?\C:\a\b.json"),
+            ("NUL", r"\\.\NUL"),
+        ] {
+            let received = verbatim(Path::new(path)).unwrap();
+            assert_eq!(received, Path::new(expected), "(verbatim form of {path})");
+        }
+        let relative = verbatim(Path::new("export.json")).unwrap();
+        let expected = verbatim(&std::env::current_dir().unwrap().join("export.json")).unwrap();
+        assert_eq!(relative, expected, "(verbatim form of a relative path)");
+    }
+
+    #[test]
+    fn a_private_file_is_never_made_over_one_that_is_there() {
+        let scratch = ScratchDirectory::new("replace-private-taken");
+        fs::create_dir_all(scratch.path()).unwrap();
+        let path = scratch.path().join("export.json");
+        fs::write(&path, b"theirs").unwrap();
+
+        let error = create_private(&path).unwrap_err();
+
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::AlreadyExists,
+            "(private file over another): expected already-exists | received: {error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"theirs");
     }
 
     #[test]
