@@ -18,6 +18,14 @@ threads-required = "num-test-threads"
 filter = 'test(the_official_client_and_chaveiro_read_each_others_items)'
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+# Every login and unlock against Vaultwarden derives a key at 600,000 iterations, in the
+# server and in the unoptimized client. The tests of organizations log in several accounts,
+# and the one of two-step codes waits for the next 30 s code: both near the default 60 s
+# with four tests at a time.
+[[profile.default.overrides]]
+filter = 'binary(vaultwarden)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # The secret search against Vaultwarden derives the master key at each of its login,
 # unlocks and wrong tries, at 600,000 iterations of PBKDF2, and runs some twenty commands:
 # about 40 s on its own. Both runs give each command 60 s before they fail it themselves;

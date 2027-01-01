@@ -17,10 +17,13 @@ so the server can be empty and shared.
 
 ```sh
 docker compose -f crates/chaveiro-vault/tests/vaultwarden/compose.yaml up -d --wait
-export CHAVEIRO_TEST_VAULTWARDEN_URL=http://127.0.0.1:8224
-cargo nextest run -p chaveiro-vault -p chaveiro-agent --test vaultwarden
-cargo nextest run -p chaveiro --test secret_search
+export CHAVEIRO_TEST_VAULTWARDEN_URL=http://localhost:8224
+cargo nextest run -p chaveiro-vault -p chaveiro-agent -p chaveiro --test vaultwarden --test secret_search
 ```
+
+The URL is the `DOMAIN` of `compose.yaml`: the server makes the addresses of attachments
+from it, and the client refuses one on another host. CI runs the same commands in the
+`vaultwarden` job.
 
 The daemon test keeps the tokens it stores in a `chaveiro-test-<label>` namespace of its
 own, and deletes them when it ends. A run killed before that leaves entries under the
@@ -47,7 +50,7 @@ The CLI refuses plain-HTTP servers, so `bw.sh` also keeps a Caddy container
 run; remove it with `docker rm -f chaveiro-bw-tls-8225`.
 
 ```sh
-export CHAVEIRO_TEST_VAULTWARDEN_URL=http://127.0.0.1:8224
+export CHAVEIRO_TEST_VAULTWARDEN_URL=http://localhost:8224
 export CHAVEIRO_TEST_BW="$PWD/crates/chaveiro-vault/tests/vaultwarden/bw.sh"
 cargo nextest run -p chaveiro-vault --test vaultwarden
 ```
