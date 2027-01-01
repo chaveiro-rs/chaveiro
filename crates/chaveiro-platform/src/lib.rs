@@ -76,6 +76,8 @@
 pub mod agent_process;
 pub mod autostart;
 pub mod capture;
+#[cfg(windows)]
+mod com;
 pub mod config_file;
 pub mod console;
 #[cfg(target_os = "macos")]
