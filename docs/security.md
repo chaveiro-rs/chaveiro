@@ -2431,9 +2431,11 @@ What a start does:
   reload dialog opens with the proofs a reload takes: approved, the file is loaded and
   becomes the baseline; refused, the stricter set stays in force and `chaveiro status` says
   the file was not loaded. A policy edit from the window is refused meanwhile, because it
-  would write and load the file as it stands. An edit never approves a prompter either: its
-  dialog shows one key's change, so the prompter stays the one you last approved in a
-  reload.
+  would write and load the file as it stands. An edit of one key's entry, or its removal,
+  approves that entry alone. Any other key the file loosens, such as one whose key file was
+  missing when the file was compared and is back now, stays as strict as the baseline has it
+  until a reload asks about it. An edit never approves a prompter either: its dialog shows
+  one key's change, so the prompter stays the one you last approved in a reload.
 - If the HMAC fails, the baseline is treated as unverifiable: `chaveiro status` lists a
   `configuration` problem, the audit log gets a `policy` entry with the reason
   `baseline-mac`, and the stricter set stays until you reload what you approve.

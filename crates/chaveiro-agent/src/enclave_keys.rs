@@ -122,7 +122,7 @@ fn make(
     let written = add_enclave_entry(text, name, &created.blob, &line).map_err(rewrite_refused)?;
     // The key made is not stored anywhere else, so it is lost with a refusal.
     loaded.replace(&written, "the configuration written")?;
-    load_written(state, &loaded.path, &written)?;
+    load_written(state, &loaded.path, &written, Some(&created.public.fingerprint))?;
     served_after(state, &created.public.fingerprint, "it was made")
 }
 
@@ -167,7 +167,7 @@ fn remove(
     attempt.purpose = Some(format!("removed the entry of the Secure Enclave key {name}"));
 
     loaded.replace(&without, "the entry removed")?;
-    load_written(state, &loaded.path, &without)?;
+    load_written(state, &loaded.path, &without, None)?;
     Ok(public.fingerprint)
 }
 
