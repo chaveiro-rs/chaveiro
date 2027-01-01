@@ -276,6 +276,43 @@ pub fn changes_line(changes: &[PolicyChange]) -> String {
     changes.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
 }
 
+/// Each setting whose value the others do not allow, with the message that says so. The
+/// configuration file and a client's edit are held to these rules alike.
+///
+/// A signing session under `gate = "none"` is not among them: it has no effect there, and
+/// refusing it would keep a file from loading when its gate is turned off.
+pub(crate) fn settings_at_odds(
+    gate: Gate,
+    retain: Retention,
+    max_retain: Retention,
+    sign_session: Duration,
+) -> Vec<(PolicySetting, String)> {
+    let mut found = Vec::new();
+    if retain > max_retain {
+        let message =
+            format!("expected at most max_retain ({max_retain}) | received: \"{retain}\"");
+        found.push((Setting::Retain, message));
+    }
+    if gate.retypes_secret() {
+        let mut refuse = |setting, expected, received: String| {
+            let message = format!(
+                "expected {expected} with gate = \"{gate}\" (the key is asked for on every use) | \
+                 received: \"{received}\""
+            );
+            found.push((setting, message));
+        };
+        for (setting, value) in [(Setting::Retain, retain), (Setting::MaxRetain, max_retain)] {
+            if value != Retention::Never {
+                refuse(setting, "never", value.to_string());
+            }
+        }
+        if !sign_session.is_zero() {
+            refuse(Setting::SignSession, "off", format_sign_session(sign_session));
+        }
+    }
+    found
+}
+
 /// A policy as a client sends it: every setting, each value in configuration syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyText<'a> {
@@ -353,36 +390,9 @@ impl PolicyText<'_> {
             let mut at = |setting: PolicySetting, message: String| {
                 problems.push(ConfigError { location: format!("keys.{key}.{setting}"), message });
             };
-            if retain > max_retain {
-                at(
-                    Setting::Retain,
-                    format!("expected at most max_retain ({max_retain}) | received: \"{retain}\""),
-                );
-            }
-            if gate.retypes_secret() && sign_session.is_some_and(|session| !session.is_zero()) {
-                at(
-                    Setting::SignSession,
-                    format!(
-                        "expected off with gate = \"{gate}\" (the key is asked for on every \
-                         use) | received: \"{}\"",
-                        self.sign_session
-                    ),
-                );
-            }
-            if gate.retypes_secret() {
-                for (setting, value) in
-                    [(Setting::Retain, retain), (Setting::MaxRetain, max_retain)]
-                {
-                    if value != Retention::Never {
-                        at(
-                            setting,
-                            format!(
-                                "expected never with gate = \"{gate}\" (the key is asked for on \
-                                 every use) | received: \"{value}\""
-                            ),
-                        );
-                    }
-                }
+            let sign_session = sign_session.unwrap_or_default();
+            for (setting, message) in settings_at_odds(gate, retain, max_retain, sign_session) {
+                at(setting, message);
             }
         }
         match (gate, retain, max_retain) {
@@ -406,6 +416,24 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn settings_the_gate_does_not_allow_are_each_named_and_a_session_without_a_gate_is_not() {
+        let hour = Duration::from_secs(3600);
+        let at_odds = |gate, retain, max_retain| {
+            let found = settings_at_odds(gate, retain, max_retain, hour);
+            found.into_iter().map(|(setting, _)| setting).collect::<Vec<_>>()
+        };
+        let (never, kept) = (Retention::Never, Retention::For(hour));
+        assert_eq!(at_odds(Gate::Confirm, kept, kept), []);
+        assert_eq!(at_odds(Gate::None, never, kept), [], "(no gate): expected no objection");
+        assert_eq!(at_odds(Gate::Confirm, Retention::Session, kept), [PolicySetting::Retain]);
+        assert_eq!(at_odds(Gate::Master, never, never), [PolicySetting::SignSession]);
+        assert_eq!(
+            at_odds(Gate::Passphrase, kept, kept),
+            [PolicySetting::Retain, PolicySetting::MaxRetain, PolicySetting::SignSession]
+        );
+    }
 
     fn confirm_policy() -> KeyPolicy {
         KeyPolicy {

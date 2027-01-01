@@ -86,6 +86,7 @@ pub fn execute(yes: bool, json: bool, paths: &Paths) -> Result<String, String> {
     let agent = RealAgent {
         control: paths.control.clone(),
         agent_program: crate::autostart::agent_path_beside(&executable),
+        agent_log: paths.state_dir.join("agent.log"),
     };
     run(
         json,
@@ -244,6 +245,8 @@ fn ask_at(device: &mut impl TerminalDevice, question: &Question) -> Result<bool,
 struct RealAgent {
     control: Endpoint,
     agent_program: PathBuf,
+    /// Where a started agent says why it stopped.
+    agent_log: PathBuf,
 }
 
 /// What asking the control endpoint for its status came to.
@@ -319,6 +322,17 @@ fn start_refusal(elevated: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// What a started agent that stays silent is reported as. The likeliest reason is a
+/// configuration the new version refuses, which only the agent can say.
+fn no_answer_after_start(control: &Endpoint, agent_log: &Path) -> String {
+    format!(
+        "(agent {control}): expected it to answer within {} ms | received: no answer; {} says \
+         why, and `chaveiro-agent --check` lists what is wrong with the configuration",
+        START_WAIT.as_millis(),
+        agent_log.display()
+    )
+}
+
 impl RealAgent {
     /// The agent's answer to `status`, given up on after `wait`.
     fn ask(&self, wait: Duration) -> StatusAnswer {
@@ -383,11 +397,7 @@ impl AgentControl for RealAgent {
         if self.answers_within(START_WAIT) {
             Ok(())
         } else {
-            Err(format!(
-                "(agent {}): expected it to answer within {} ms | received: no answer",
-                self.control,
-                START_WAIT.as_millis()
-            ))
+            Err(no_answer_after_start(&self.control, &self.agent_log))
         }
     }
 }
@@ -904,6 +914,15 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_silent_after_the_update_is_reported_with_where_it_says_why() {
+        let control = Endpoint::NamedPipe("chaveiro-control".to_owned());
+        let said = no_answer_after_start(&control, Path::new("/state/agent.log"));
+        for part in ["received: no answer", "/state/agent.log", "`chaveiro-agent --check`"] {
+            assert!(said.contains(part), "(silent agent): expected {part:?} | received: {said}");
+        }
+    }
+
+    #[test]
     fn only_windows_installs_an_msi() {
         let installer = PlatformInstaller::default();
         assert_eq!(installer.supports(AssetKind::Msi).is_ok(), cfg!(windows));
@@ -944,8 +963,11 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn waiting_for_a_hung_agent_ends_at_the_limit() {
         let hung = HungAgent::listening();
-        let agent =
-            RealAgent { control: hung.control.clone(), agent_program: PathBuf::from("unused") };
+        let agent = RealAgent {
+            control: hung.control.clone(),
+            agent_program: PathBuf::from("unused"),
+            agent_log: PathBuf::from("unused"),
+        };
         let limit = Duration::from_millis(200);
         let started = Instant::now();
         assert!(!agent.answers_within(limit), "(hung agent): expected no answer");

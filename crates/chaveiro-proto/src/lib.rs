@@ -3763,11 +3763,6 @@ pub struct VaultSshKeyPolicy {
 }
 
 impl VaultSshKeyPolicy {
-    /// Every setting, by the name [`VaultSshKeyPolicy::settings`] gives it, in the order
-    /// the configuration lists them.
-    pub const SETTINGS: [&str; 8] =
-        ["gate", "retain", "max_retain", "relock_on", "origins", "prompt", "burst", "sign_session"];
-
     /// Whether no setting is given.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -3813,7 +3808,7 @@ pub struct VaultSshKeyChanges {
     #[serde(default, skip_serializing_if = "VaultSshKeyPolicy::is_empty")]
     pub policy: VaultSshKeyPolicy,
     /// The policy settings to take out of the item, by the names of
-    /// [`VaultSshKeyPolicy::SETTINGS`]: the key then takes the vault default for each.
+    /// [`PolicySetting`](chaveiro_core::policy_change::PolicySetting): the key then takes the vault default for each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reset_policy: Vec<String>,
 }
@@ -6429,6 +6424,7 @@ mod tests {
              \"\"}}\n"
         );
         // The names a reset takes are the ones a policy writes.
+        use chaveiro_core::policy_change::PolicySetting;
         let every = VaultSshKeyPolicy {
             gate: Some("none".into()),
             retain: Some("8h".into()),
@@ -6440,7 +6436,7 @@ mod tests {
             sign_session: Some("1h".to_owned()),
         };
         let written: Vec<&str> = every.settings().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(written, VaultSshKeyPolicy::SETTINGS);
+        assert_eq!(written, PolicySetting::ALL.map(PolicySetting::as_str));
         assert!(capabilities().iter().any(|name| name == "vault-edit-ssh-key"));
         assert_eq!(
             Request::VaultEditSshKey { item: "k".into(), changes: notes }.answer_wait(),
