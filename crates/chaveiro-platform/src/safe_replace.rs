@@ -173,8 +173,6 @@ fn flush_replacement(_: &Path) -> io::Result<()> {
 pub struct SystemSteps {
     /// Puts the temporary file in place; the configuration's tests swap in a failing one.
     rename: fn(&Path, &Path) -> io::Result<()>,
-    /// Puts a new file in place where nothing may be replaced.
-    rename_new: fn(&Path, &Path) -> io::Result<()>,
     /// Windows: the new file admits the user alone, instead of inheriting its folder's
     /// access list. Unix creates it with mode 0600 either way.
     #[cfg_attr(not(windows), expect(dead_code, reason = "Unix needs no access list"))]
@@ -185,7 +183,7 @@ impl SystemSteps {
     /// The real operations.
     #[must_use]
     pub const fn new() -> Self {
-        Self { rename: rename_into_place, rename_new: move_no_replace, private: false }
+        Self { rename: rename_into_place, private: false }
     }
 
     /// The real operations, for a new file that only the current user may open, wherever
@@ -195,10 +193,10 @@ impl SystemSteps {
         Self { private: true, ..Self::new() }
     }
 
-    /// The real operations, but for the rename.
+    /// The real operations, but for the rename over an existing file.
     #[must_use]
     pub(crate) const fn with_rename(rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
-        Self { rename, rename_new: rename, private: false }
+        Self { rename, ..Self::new() }
     }
 }
 
@@ -223,15 +221,10 @@ impl ReplaceSteps for SystemSteps {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         #[cfg(windows)]
-        if self.private {
-            windows::open_to_restrict(&mut options);
-        }
+        let mut file =
+            if self.private { windows::create_private(path)? } else { options.open(path)? };
+        #[cfg(not(windows))]
         let mut file = options.open(path)?;
-        // Before anything is written, so the contents are never readable by others.
-        #[cfg(windows)]
-        if self.private {
-            windows::restrict_to_user(&file)?;
-        }
         if let Some(permissions) = permissions {
             file.set_permissions(permissions)?;
         }
@@ -244,7 +237,7 @@ impl ReplaceSteps for SystemSteps {
     }
 
     fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
-        (self.rename_new)(from, to)
+        move_no_replace(from, to)
     }
 
     fn sync_directory(&self, directory: &Path) -> io::Result<()> {
@@ -677,22 +670,33 @@ mod tests {
         fs::create_dir_all(scratch.path()).unwrap();
         let target = scratch.path().join("new.kdbx");
 
-        let error = replace_file(&target, b"ours", &SystemSteps::new(), &mut |_| {
-            fs::write(&target, b"theirs, made meanwhile")
-        })
-        .unwrap_err();
+        // Regression: the second, which the configuration file uses, replaced it.
+        for (steps, name) in [
+            (SystemSteps::new(), "new"),
+            (SystemSteps::with_rename(rename_into_place), "with_rename"),
+        ] {
+            let _ = fs::remove_file(&target);
+            let replaced = replace_file(&target, b"ours", &steps, &mut |_| {
+                fs::write(&target, b"theirs, made meanwhile")
+            });
 
-        assert_eq!(
-            error.kind(),
-            io::ErrorKind::AlreadyExists,
-            "(new file over one made meanwhile): expected already-exists | received: {error}"
-        );
-        assert_eq!(
-            fs::read(&target).unwrap(),
-            b"theirs, made meanwhile",
-            "(file made meanwhile): expected it untouched"
-        );
-        assert_eq!(names_in(scratch.path()), ["new.kdbx"], "(temporary file): expected it gone");
+            assert_eq!(
+                replaced.as_ref().err().map(io::Error::kind),
+                Some(io::ErrorKind::AlreadyExists),
+                "({name}: new file over one made meanwhile): expected already-exists | \
+                 received: {replaced:?}"
+            );
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                b"theirs, made meanwhile",
+                "({name}: file made meanwhile): expected it untouched"
+            );
+            assert_eq!(
+                names_in(scratch.path()),
+                ["new.kdbx"],
+                "({name}: temporary file): expected it gone"
+            );
+        }
     }
 
     #[test]

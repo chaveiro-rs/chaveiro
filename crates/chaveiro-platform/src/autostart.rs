@@ -22,6 +22,8 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::safe_replace::{SystemSteps, replace_file};
+
 mod launch_agent;
 #[cfg(windows)]
 mod run_key;
@@ -277,20 +279,29 @@ fn invalid_input(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Writes `text` to `file`, a file in `directory`, with mode 0644 through a temporary file
-/// beside it, so a service manager never reads half of it. The directory is made if it is
-/// missing.
+/// Writes `text` to `file`, a file in `directory`, with mode 0644 by [`replace_file`], so a
+/// service manager never reads half of it, not even after a crash. The directory is made if
+/// it is missing.
 fn write_through_temporary(directory: &Path, file: &Path, text: &str) -> io::Result<()> {
     std::fs::create_dir_all(directory)?;
-    let file_name = file.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = directory.join(format!(".{file_name}.tmp"));
-    std::fs::write(&temporary, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o644))?;
+    // `replace_file` never puts a new file over something, which a link that points nowhere
+    // is, so enabling would fail until the user removed it by hand. Such a link is not a
+    // registration anybody can lose, and the name is this program's own, so the link goes. A
+    // rename that replaces would repair it too, but would also replace a file that appeared
+    // meanwhile.
+    if file.is_symlink() && !file.exists() {
+        std::fs::remove_file(file)?;
     }
-    std::fs::rename(&temporary, file)
+    replace_file(file, text.as_bytes(), &SystemSteps::new(), &mut |temporary| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(temporary, std::fs::Permissions::from_mode(0o644))?;
+        }
+        #[cfg(not(unix))]
+        let _ = temporary;
+        Ok(())
+    })
 }
 
 #[cfg(any(not(any(target_os = "linux", target_os = "macos", windows)), test))]
@@ -357,6 +368,52 @@ mod tests {
                 "(missing program of {state:?}): expected {expected:?}"
             );
         }
+    }
+
+    /// Regression: a registration file that could not be put in place left its temporary file
+    /// behind.
+    #[test]
+    fn a_registration_file_is_replaced_whole_and_a_failure_leaves_nothing() {
+        let scratch = crate::scratch_directory::ScratchDirectory::new("autostart-write");
+        let directory = scratch.path().join("units");
+        let file = directory.join("agent.service");
+        let names = || {
+            let entries = std::fs::read_dir(&directory).unwrap();
+            entries.map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>()
+        };
+        for text in ["first", "second"] {
+            write_through_temporary(&directory, &file, text).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "({text}): the file");
+            assert_eq!(names(), ["agent.service"], "({text}): expected the file alone");
+        }
+
+        std::fs::remove_file(&file).unwrap();
+        // No file takes the place of a directory that holds something.
+        std::fs::create_dir_all(file.join("drop-in")).unwrap();
+        let written = write_through_temporary(&directory, &file, "third");
+        assert!(written.is_err(), "(over a directory): expected an error | received: {written:?}");
+        assert_eq!(names(), ["agent.service"], "(after the failure): expected no temporary file");
+    }
+
+    /// Regression: a registration file that was a link to nothing made every later enable
+    /// fail.
+    #[cfg(unix)]
+    #[test]
+    fn a_registration_file_that_is_a_link_to_nothing_is_replaced() {
+        let scratch = crate::scratch_directory::ScratchDirectory::created("autostart-link");
+        let file = scratch.path().join("agent.service");
+        let gone = scratch.path().join("gone.service");
+        std::os::unix::fs::symlink(&gone, &file).unwrap();
+
+        let written = write_through_temporary(scratch.path(), &file, "unit");
+
+        assert!(
+            written.is_ok(),
+            "(over a dangling link): expected it written | received: {written:?}"
+        );
+        assert!(!file.is_symlink(), "(agent.service): expected a file | received: a link");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "unit");
+        assert!(!gone.exists(), "(what the link named): expected nothing made there");
     }
 
     #[test]

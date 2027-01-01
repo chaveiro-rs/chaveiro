@@ -2814,7 +2814,7 @@ What it does not cover:
   the new database is typed in the dialog, not given to the client. The agent reads and
   writes: no value crosses the control channel, and its copies are wiped. The file is made
   readable to your user alone (mode 0600, and on Windows an access list of its own rather
-  than the folder's) before a byte is written to it, and it never replaces a file. Encrypted
+  than the folder's) from the moment it exists, and it never replaces a file. Encrypted
   is the default; `--unencrypted` is the only way to a file in plain text. Organization
   items are left out, as the official clients leave them out of a personal export, which
   includes the passwords a collection marks as hidden. Items with the master password
