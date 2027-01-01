@@ -129,6 +129,42 @@ fn a_copied_secret_is_cleared_on_time_before_the_new_process_is_asked_for() {
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(cleared): expected the ask");
 }
 
+/// Closed without a tray, the process stays for the clipboard alone: no typed secret, no
+/// shortcut, and no new window in its place.
+#[test]
+fn a_closed_window_keeps_only_the_clipboard_and_asks_for_the_shortcut_once_shown() {
+    let (mut model, clipboard, daemon, now) = the_daemons_window(true);
+    let poll = || poll_with_shortcut(&daemon, Some("Ctrl+Alt+K"));
+    model.apply(poll(), now);
+    select_named(&mut model, "fastmail");
+    fetch_field(
+        &mut model,
+        "password",
+        FieldPurpose::Copy,
+        "quiet-lake",
+        None,
+        Duration::ZERO,
+        now,
+    );
+    model.open_new_login();
+    model.edit_login(LoginEdit::Secret(crate::login_editor::SecretSlot::Password, "typed".into()));
+    assert!(model.view(now).vault.editor.is_some(), "(new login): expected its form open");
+
+    assert_eq!(shortcuts_asked(&model.close_window()), [None], "(closed): expected it let go");
+    assert!(model.closed() && model.view(now).vault.editor.is_none(), "(closed): form wiped");
+    let asked = shortcuts_asked(&model.apply(poll(), now));
+    assert!(asked.is_empty(), "(a poll while closed): expected no ask | received: {asked:?}");
+    assert!(clipboard.text().is_some(), "(closed): expected the copy kept until its time");
+    model.tick(now + Duration::from_secs(30));
+    assert_eq!(clipboard.text(), None, "(30 s, clipboard_clear): expected it cleared");
+    assert_eq!(model.replacement_if_due(), [], "(cleared): expected no window in its place");
+
+    assert!(model.show_again(), "(shown again): expected it told from the tray");
+    assert!(!model.closed() && !model.show_again(), "(shown): expected it no longer closed");
+    let asked = shortcuts_asked(&model.apply(poll(), now));
+    assert_eq!(asked, [Some("Ctrl+Alt+K".to_owned())], "(shown again): expected it asked for");
+}
+
 #[test]
 fn a_secret_typed_or_generated_in_a_form_counts_and_a_name_does_not() {
     let daemon = fixture("vault");
@@ -169,7 +205,7 @@ fn an_agent_older_than_the_request_is_not_asked_and_one_that_refuses_it_is_not_a
         "(control request): expected a known request | received: \"replace-window\"",
     )));
     assert_eq!(answer_replacement(&mut model, unknown, now), [], "(unknown): expected it kept");
-    model.show_from_tray();
+    model.show_again();
     model.hide_to_tray();
     assert_eq!(model.replacement_if_due(), [], "(next hide, unknown before): expected no ask");
 }
@@ -188,7 +224,7 @@ fn a_replacement_that_failed_is_asked_again_at_the_next_hide_only() {
     assert_eq!(answer_replacement(&mut model, failed, now), [], "(failed): expected it kept");
     assert_eq!(model.replacement_if_due(), [], "(same hide): expected no second ask");
 
-    model.show_from_tray();
+    model.show_again();
     model.hide_to_tray();
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(next hide)");
 }
@@ -265,7 +301,7 @@ fn a_lost_answer_keeps_a_window_that_is_still_the_window() {
 
     assert_eq!(standing(&mut model, true, now), [], "(still the window): expected it kept");
     assert_eq!(model.replacement_if_due(), [], "(same hide): expected no second ask");
-    model.show_from_tray();
+    model.show_again();
     model.hide_to_tray();
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(next hide)");
 }
@@ -314,7 +350,7 @@ fn a_form_left_open_by_a_denied_save_is_not_dropped_by_a_new_process() {
 
     assert_eq!(model.replacement_if_due(), [], "(form open): expected no new process");
 
-    model.show_from_tray();
+    model.show_again();
     model.close_form();
     model.hide_to_tray();
     assert_eq!(model.replacement_if_due(), [Effect::ReplaceProcess], "(form closed, next hide)");

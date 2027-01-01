@@ -1579,7 +1579,7 @@ fn hiding_in_the_tray_wipes_revealed_values_as_a_lock_does_and_keeps_the_clipboa
     assert_eq!(clipboard.text(), None, "(hidden, time up): expected the clipboard cleared");
     assert_eq!(model.next_deadline(now + Duration::from_secs(60)), None, "(hidden, nothing left)");
 
-    model.show_from_tray();
+    model.show_again();
     assert!(!model.hidden());
     assert_eq!(model.focus_changed(true, Instant::now()), [Effect::PollNow]);
     assert_eq!(model.poll_cadence(), Some(POLL_WATCHING_FOCUSED));
@@ -2942,7 +2942,7 @@ fn a_vault_that_locks_or_a_window_that_hides_closes_an_idle_form() {
     model.open_new_login();
     model.hide_to_tray();
     assert_eq!(model.view(now).vault.editor, None, "(tray): expected the form gone");
-    model.show_from_tray();
+    model.show_again();
     model.open_new_login();
     daemon.call(&Request::VaultLock).unwrap();
     model.apply(poll_once(&daemon), now);
@@ -3805,7 +3805,7 @@ fn a_hidden_window_asks_again_for_a_taken_shortcut_a_few_times_on_the_clock() {
     assert_eq!(model.next_deadline(now), None, "(retries spent): expected no more on the clock");
 
     // Still reported, and still asked for when the agent's status is read.
-    model.show_from_tray();
+    model.show_again();
     model.select_section(Section::Settings);
     finish_settings_job(&mut model, &daemon, Job::FetchSettings, now);
     let rows = format!("{:?}", model.view(now).settings.rows);
