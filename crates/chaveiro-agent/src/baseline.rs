@@ -158,12 +158,6 @@ impl MacKey {
         Self { id: self.id.clone(), account: self.account.clone(), bytes: self.bytes.clone() }
     }
 
-    /// Whether `current`, the key its source gives now, has taken this one's place: the
-    /// same id with other bytes, as after a master key change.
-    pub(crate) fn is_replaced_by(&self, current: &Self) -> bool {
-        self.id == current.id && self.bytes != current.bytes
-    }
-
     /// The key of the key file with `fingerprint`, from its decrypted private key.
     pub(crate) fn of_key_file(fingerprint: &str, private_key: &[u8]) -> Option<Self> {
         let mut bytes = Zeroizing::new([0u8; 32]);
@@ -172,7 +166,8 @@ impl MacKey {
         Some(Self { id: format!("key-file:{fingerprint}"), account: None, bytes })
     }
 
-    fn is_vault(&self) -> bool {
+    /// Whether a vault derived this key, and not a key file.
+    pub(crate) fn is_vault(&self) -> bool {
         self.id.starts_with("vault:")
     }
 }
