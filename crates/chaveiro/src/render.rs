@@ -4,6 +4,11 @@
 //!
 //! Everything here is a pure function from data to a `String`, so the layout is tested
 //! without a daemon or a terminal.
+//!
+//! Names of items, folders, vaults, programs and the like were chosen by whoever can write
+//! them, and so were a server's words: each goes through [`without_disguises`] on its way
+//! into a sentence or a table, so that none can move the cursor, add a line or reorder the
+//! text. `--json` carries them as they are.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -12,6 +17,7 @@ use std::time::UNIX_EPOCH;
 use crate::explanation::worded;
 use crate::offers::VaultOffers;
 use crate::ssh_setup::{OpenSsh, shell_word};
+use chaveiro_core::display_text::{lines_without_disguises, without_disguises};
 use chaveiro_core::quick_unlock::Mechanism;
 use chaveiro_core::version_skew::Release;
 use chaveiro_i18n::{tr, trn};
@@ -82,7 +88,7 @@ fn write_rows(out: &mut String, style: Style, rows: &[(&str, String)]) {
 
 /// The start of an item's id, which names it on the command line too.
 fn short_item_id(id: &str) -> String {
-    id.chars().take(SHORT_ITEM_ID_LENGTH).collect()
+    without_disguises(id).chars().take(SHORT_ITEM_ID_LENGTH).collect()
 }
 
 /// The first row of a [`table`]: its column titles, dimmed.
@@ -92,8 +98,12 @@ fn header_row(titles: &[&str]) -> Vec<(String, Option<Tone>)> {
 
 /// Lays `rows` out in columns, each as wide as its widest cell, two spaces apart. A cell
 /// is its text and the tone to paint it with; the padding is computed on the plain text,
-/// so colors do not shift the columns.
+/// so colors do not shift the columns. Cells hold names, so each is cleaned here.
 fn table(style: Style, rows: &[Vec<(String, Option<Tone>)>]) -> String {
+    let rows: Vec<Vec<(String, Option<Tone>)>> = rows
+        .iter()
+        .map(|row| row.iter().map(|(text, tone)| (without_disguises(text), *tone)).collect())
+        .collect();
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> = (0..columns)
         .map(|column| {
@@ -161,7 +171,9 @@ fn problems_section(style: Style, problems: &[Problem]) -> String {
     let mut out = format!("\n{}\n", style.paint(Tone::Warning, tr!("problems")));
     for problem in problems {
         let message = worded(problem.explanation.as_ref(), &problem.message);
-        let _ = writeln!(out, "  {}  {message}", style.paint(Tone::Strong, &problem.subject));
+        let message = lines_without_disguises(&message);
+        let subject = without_disguises(&problem.subject);
+        let _ = writeln!(out, "  {}  {message}", style.paint(Tone::Strong, &subject));
     }
     out
 }
@@ -296,25 +308,15 @@ fn sessions_section(style: Style, sessions: &[SignSessionStatus]) -> String {
     for session in sessions {
         out.push_str(&tr!(
             "  {key}: \"{namespace}\" files for {program} (pid {pid}, {origin}), {time} left\n",
-            key = session.key,
-            namespace = printable(&session.namespace),
-            program = printable(&session.program),
+            key = without_disguises(&session.key),
+            namespace = without_disguises(&session.namespace),
+            program = without_disguises(&session.program),
             pid = session.pid,
-            origin = session.origin,
+            origin = without_disguises(&session.origin),
             time = human_duration(session.remaining_seconds),
         ));
     }
     out
-}
-
-/// `text`, which another program chose, without what would move the terminal's cursor or
-/// reorder the line.
-fn printable(text: &str) -> String {
-    let steers = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
-    text.chars().filter(|c| !steers(*c)).collect()
 }
 
 /// What the `listener` row says of a WSL listener whose version is not the agent's, or
@@ -325,7 +327,8 @@ fn wsl_listener_words(agent_version: &str, listener: &WslListener) -> Option<Str
         .distribution
         .as_deref()
         .map_or_else(|| "WSL".to_owned(), |name| format!("WSL \u{b7} {name}"));
-    let version = listener.version.as_deref().unwrap_or_default();
+    let place = without_disguises(&place);
+    let version = &without_disguises(listener.version.as_deref().unwrap_or_default());
     match listener.compatibility {
         WslCompatibility::Compatible => Some(tr!(
             "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one",
@@ -380,7 +383,7 @@ fn vault_state_and_source(style: Style, vault: &VaultStatus) -> String {
         }
         (None, None) => vault.server.clone(),
     };
-    format!("{} · {whose}", style.paint(tone, state))
+    format!("{} · {}", style.paint(tone, state), without_disguises(&whose))
 }
 
 /// One vault's row of `chaveiro status`: its name, state and source, then how it locks
@@ -398,7 +401,7 @@ fn vault_row_words(style: Style, row: &VaultRow) -> String {
     };
     let mut words = format!(
         "{} · {} · {timer} · {events}",
-        style.paint(Tone::Strong, &row.name),
+        style.paint(Tone::Strong, &without_disguises(&row.name)),
         vault_state_and_source(style, &row.status)
     );
     match row.quick_unlock {
@@ -470,7 +473,7 @@ pub fn vault_status(style: Style, vault: &VaultStatus) -> String {
     if offers.login()
         && let Some(account) = &vault.account
     {
-        rows.push((tr!("row label" => "account"), account.clone()));
+        rows.push((tr!("row label" => "account"), without_disguises(account)));
     }
     if offers.login()
         && let Some(method) = vault.login_method
@@ -478,8 +481,9 @@ pub fn vault_status(style: Style, vault: &VaultStatus) -> String {
         rows.push((tr!("row label" => "login"), login_method_words(method).to_owned()));
     }
     if let Some(reason) = &vault.reason {
-        rows.push((tr!("row label" => "why"), reason.clone()));
+        rows.push((tr!("row label" => "why"), without_disguises(reason)));
     }
+    let sync_problem = vault.sync_problem.as_deref().map(without_disguises);
     rows.push((tr!("row label" => "ssh keys"), ssh_keys_served(vault.ssh_keys)));
     if offers.sync() {
         if let Some(seconds) = vault.synced_seconds_ago {
@@ -498,7 +502,7 @@ pub fn vault_status(style: Style, vault: &VaultStatus) -> String {
                 tr!("the server wants a new login before it syncs again")
             };
             rows.push((tr!("row label" => "sync"), style.paint(Tone::Warning, words)));
-        } else if let Some(problem) = &vault.sync_problem {
+        } else if let Some(problem) = &sync_problem {
             // The copy on the device stays usable, so this is a warning and not an error.
             rows.push((
                 tr!("row label" => "sync"),
@@ -514,7 +518,7 @@ pub fn vault_status(style: Style, vault: &VaultStatus) -> String {
                 tr!("{age} ago", age = human_duration(seconds)),
             ));
         }
-        if let Some(problem) = &vault.sync_problem {
+        if let Some(problem) = &sync_problem {
             // What was read before stays usable, so this is a warning and not an error.
             rows.push((
                 tr!("row label" => "reload"),
@@ -526,12 +530,18 @@ pub fn vault_status(style: Style, vault: &VaultStatus) -> String {
         // The warning is the agent's own sentence, in English.
         rows.push((
             tr!("row label" => "warning"),
-            style.paint(Tone::Warning, &warning.to_string()),
+            style.paint(Tone::Warning, &without_disguises(&warning.to_string())),
         ));
     }
-    let mut out = format!("{} {}\n", style.paint(Tone::Strong, tr!("vault")), vault.server);
+    let server = without_disguises(&vault.server);
+    let mut out = format!("{} {server}\n", style.paint(Tone::Strong, tr!("vault")));
     write_rows(&mut out, style, &rows);
     out
+}
+
+/// The account of `vault`, or its server or file when it has none to name.
+fn account_name(vault: &VaultStatus) -> String {
+    without_disguises(vault.account.as_deref().unwrap_or(&vault.server))
 }
 
 /// `chaveiro vault unlock`. `now` says whether this command unlocked it.
@@ -540,7 +550,7 @@ pub fn vault_unlocked(vault: &VaultStatus, now: bool) -> String {
     if !now {
         return tr!("The vault is already unlocked.\n").to_owned();
     }
-    let account = vault.account.as_deref().unwrap_or(&vault.server);
+    let account = account_name(vault);
     tr!(
         "Vault unlocked: {account}, {keys} at hand.\n",
         account = account,
@@ -551,7 +561,7 @@ pub fn vault_unlocked(vault: &VaultStatus, now: bool) -> String {
 /// `chaveiro vault login`. `now` says whether this command logged in.
 #[must_use]
 pub fn vault_logged_in(vault: &VaultStatus, now: bool) -> String {
-    let account = vault.account.as_deref().unwrap_or(&vault.server);
+    let account = account_name(vault);
     match (now, vault.state) {
         (true, _) => tr!(
             "Logged in as {account}: the vault is unlocked, {keys} at hand.\n",
@@ -578,7 +588,7 @@ pub fn quick_unlock_status(style: Style, held: &VaultQuickUnlock) -> String {
     };
     let mut rows = vec![(tr!("row label" => "state"), style.paint(tone, state))];
     if let Some(reason) = &held.unusable {
-        rows.push((tr!("row label" => "why"), reason.clone()));
+        rows.push((tr!("row label" => "why"), without_disguises(reason)));
     }
     if let Some(seconds) = held.expires_in_seconds {
         rows.push((
@@ -599,7 +609,10 @@ pub fn quick_unlock_status(style: Style, held: &VaultQuickUnlock) -> String {
         rows.push((tr!("row label" => "login password"), login_password_line(held)));
     }
     match &held.unavailable {
-        Some(reason) => rows.push((tr!("row label" => "here"), style.paint(Tone::Warning, reason))),
+        Some(reason) => rows.push((
+            tr!("row label" => "here"),
+            style.paint(Tone::Warning, &without_disguises(reason)),
+        )),
         None => rows.push((
             tr!("row label" => "here"),
             tr!("{mechanism} is ready", mechanism = Mechanism::of_this_system().name()),
@@ -762,7 +775,8 @@ pub fn keepass_settings(settings: &KeepassSettings) -> String {
     let mut text = String::new();
     for (label, value) in rows {
         let padding = " ".repeat(width - label.chars().count());
-        let _ = writeln!(text, "{label}:{padding} {value}");
+        // The names and the description are what the file holds.
+        let _ = writeln!(text, "{label}:{padding} {}", without_disguises(&value));
     }
     text
 }
@@ -798,7 +812,7 @@ fn push_sync_problem(text: &mut String, problem: Option<&str>) {
         text.push_str(&tr!(
             "The server has it, but this device does not show it yet: {problem}. \
              `chaveiro vault sync` brings it.\n",
-            problem = problem
+            problem = without_disguises(problem)
         ));
     }
 }
@@ -898,8 +912,8 @@ pub fn vault_sources_approved(approved: &VaultSourceApproved) -> String {
     for source in &approved.approved {
         text.push_str(&tr!(
             "Approved the vault {vault}, which reads {source}.\n",
-            vault = source.vault,
-            source = source.source
+            vault = without_disguises(&source.vault),
+            source = without_disguises(&source.source)
         ));
     }
     if approved.recorded {
@@ -932,7 +946,7 @@ pub enum Written {
 #[must_use]
 pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -> String {
     let short_id = short_item_id(&answer.item_id);
-    let item = &answer.item;
+    let item = &without_disguises(&answer.item);
     let mut text = match written {
         Written::Created(kind) => tr!(
             "Saved the new {kind} {item} ({short_id}).",
@@ -1046,10 +1060,10 @@ fn command_word(text: &str) -> String {
 /// `chaveiro vault folder create`, `rename`, `move`, `remove` and `restore`.
 #[must_use]
 pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -> String {
-    let folder = &answer.folder;
+    let folder = &without_disguises(&answer.folder);
     // The agent always says where the folder is now unless it deleted it; the old path is
     // the fallback for an answer that does not.
-    let now_at = answer.now_at.as_deref().unwrap_or(folder);
+    let now_at = &without_disguises(answer.now_at.as_deref().unwrap_or(folder));
     let count = u64::from(answer.items);
     let mut text = match change {
         FolderChange::Created => tr!("Made the folder {folder}.", folder = folder),
@@ -1114,7 +1128,8 @@ pub enum HistoryChange {
 #[must_use]
 pub fn vault_history(style: Style, history: &VaultHistory, offsets: &dyn UtcOffsets) -> String {
     if history.versions.is_empty() {
-        return tr!("{item} has no earlier versions.\n", item = history.item);
+        let item = without_disguises(&history.item);
+        return tr!("{item} has no earlier versions.\n", item = item);
     }
     let header = [
         tr!("column title" => "VERSION"),
@@ -1156,12 +1171,13 @@ fn seconds_words(seconds: u64, offsets: &dyn UtcOffsets) -> String {
 /// `chaveiro vault history restore` and `remove`: what the write did to the versions.
 #[must_use]
 pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten) -> String {
+    let item = without_disguises(&answer.item);
     let mut text = match (change, answer.number) {
         (HistoryChange::Restored, number) => tr!(
             "Restored version {number} of {item}. The item as it was is now version {versions}, \
              so restoring that one undoes this.",
             number = number.unwrap_or_default(),
-            item = answer.item,
+            item = item,
             versions = answer.versions
         ),
         (HistoryChange::Removed, Some(number)) => trn!(
@@ -1169,7 +1185,7 @@ pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten
             "Deleted version {number} of {item} for good; {versions} earlier versions remain.",
             u64::from(answer.versions),
             number = number,
-            item = answer.item,
+            item = item,
             versions = answer.versions
         ),
         (HistoryChange::Removed, None) => trn!(
@@ -1177,7 +1193,7 @@ pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten
             "Deleted the {count} earlier versions of {item} for good.",
             u64::from(answer.removed),
             count = answer.removed,
-            item = answer.item
+            item = item
         ),
     };
     text.push('\n');
@@ -1224,32 +1240,29 @@ pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
 #[must_use]
 pub fn vault_moved(answer: &VaultMoved) -> String {
     let (to_id, from_id) = (short_item_id(&answer.to_id), short_item_id(&answer.from_id));
+    let (to, from) = (without_disguises(&answer.to), without_disguises(&answer.from));
+    let item = without_disguises(&answer.item);
     let mut text = if answer.merged {
         tr!(
             "Merged {item} into the item {to_id} of the vault {to}.",
-            item = answer.item,
-            to = answer.to,
+            item = item,
+            to = to,
             to_id = to_id
         )
     } else {
-        tr!(
-            "Moved {item} to the vault {to} ({to_id}).",
-            item = answer.item,
-            to = answer.to,
-            to_id = to_id
-        )
+        tr!("Moved {item} to the vault {to} ({to_id}).", item = item, to = to, to_id = to_id)
     };
     text.push(' ');
     text.push_str(&if answer.deleted_for_good {
         tr!(
             "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin.",
-            from = answer.from,
+            from = from,
             from_id = from_id
         )
     } else {
         tr!(
             "The original is in the trash of {from} ({from_id}).",
-            from = answer.from,
+            from = from,
             from_id = from_id
         )
     });
@@ -1269,7 +1282,7 @@ pub fn vault_import(report: &VaultImportReport) -> String {
     let mut text = if report.imported {
         vault_imported(report)
     } else {
-        tr!("Vault {vault}: an import would add:\n", vault = report.vault)
+        tr!("Vault {vault}: an import would add:\n", vault = without_disguises(&report.vault))
     };
     for line in transfer_count_lines(counts) {
         let _ = writeln!(text, "  {line}");
@@ -1317,8 +1330,8 @@ pub fn vault_exported(report: &VaultExportReport, unencrypted: bool) -> String {
         "Wrote {count} items of the vault {vault} to {file}.\n",
         u64::from(items),
         count = items,
-        vault = report.vault,
-        file = report.file
+        vault = without_disguises(&report.vault),
+        file = without_disguises(&report.file)
     );
     for line in transfer_count_lines(&report.counts) {
         let _ = writeln!(text, "  {line}");
@@ -1354,7 +1367,7 @@ pub fn vault_imported(report: &VaultImportReport) -> String {
         "Imported {count} items into the vault {vault}.\n",
         u64::from(items),
         count = items,
-        vault = report.vault
+        vault = without_disguises(&report.vault)
     );
     push_sync_problem(&mut text, report.sync_problem.as_deref());
     text
@@ -1362,7 +1375,7 @@ pub fn vault_imported(report: &VaultImportReport) -> String {
 
 /// A list of names, with how many more there are than it shows.
 fn listed(names: &[String], count: u32) -> String {
-    let mut text = names.join(", ");
+    let mut text = without_disguises(&names.join(", "));
     let more = u64::from(count).saturating_sub(names.len() as u64);
     if more > 0 {
         text.push_str(&tr!(", and {more} more", more = more));
@@ -1419,7 +1432,7 @@ pub fn ssh_key_created(answer: &VaultSshKeyCreated) -> String {
     let mut text = tr!(
         "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n",
         algorithm = algorithm,
-        item = item,
+        item = without_disguises(item),
         short_id = short_id,
         fingerprint = fingerprint
     );
@@ -1429,16 +1442,18 @@ pub fn ssh_key_created(answer: &VaultSshKeyCreated) -> String {
         (Some(problem), false) => text.push_str(&tr!(
             "The server has it, but this device does not show it yet: {problem}. \
              `chaveiro vault sync` brings it, and the agent serves it then. Its public key:\n",
-            problem = problem
+            problem = without_disguises(problem)
         )),
         (None, false) => {
             // The agent's own reason, or this program's pointer to where it is told.
             let why =
                 answer.not_served.as_deref().unwrap_or_else(|| tr!("`chaveiro status` says why"));
+            let why = without_disguises(why);
             text.push_str(&tr!("The agent does not serve it: {why}. Its public key:\n", why = why));
         }
     }
-    text.push_str(&answer.public_key);
+    // The comment at its end is the item's name.
+    text.push_str(&without_disguises(&answer.public_key));
     text.push('\n');
     text
 }
@@ -1564,7 +1579,7 @@ pub fn browser_profiles(
 pub fn browser_revoked(profile: &BrowserProfile) -> String {
     tr!(
         "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n",
-        name = profile.name
+        name = without_disguises(&profile.name)
     )
 }
 
@@ -1930,7 +1945,7 @@ pub fn no_keys_served(why: &NoKeys) -> String {
 /// `chaveiro ssh keys --public`: one `authorized_keys` line per key.
 #[must_use]
 pub fn public_keys(keys: &[SshKey]) -> String {
-    keys.iter().map(|key| format!("{}\n", key.public_key)).collect()
+    keys.iter().map(|key| without_disguises(&key.public_key) + "\n").collect()
 }
 
 const fn outcome_word(outcome: AuditOutcome) -> (&'static str, Tone) {
@@ -2048,9 +2063,11 @@ pub fn audit_json_lines(records: &[AuditRecord]) -> String {
 const SHOWN_HASH_DIGITS: usize = 16;
 
 fn shown_hash(hash: &str) -> String {
+    // Whoever edited the log wrote what stands where the hash should.
+    let hash = without_disguises(hash);
     match hash.get(..SHOWN_HASH_DIGITS) {
         Some(start) if hash.len() > SHOWN_HASH_DIGITS => format!("{start}..."),
-        _ => hash.to_owned(),
+        _ => hash,
     }
 }
 
@@ -2122,6 +2139,7 @@ pub fn locked(key: Option<&str>, locked: u32) -> String {
 /// `chaveiro ssh unlock`.
 #[must_use]
 pub fn ssh_unlocked(key: &str, already: bool, remaining_seconds: Option<u64>) -> String {
+    let key = without_disguises(key);
     match (already, remaining_seconds) {
         (true, Some(seconds)) => tr!(
             "{key} was already unlocked, for {time} more.\n",
@@ -2385,7 +2403,7 @@ pub fn wsl_steps(style: Style, distributions: &[String]) -> String {
             Tone::Strong,
             &tr!(
                 "To sign from WSL ({names}), install the listener there:",
-                names = distributions.join(", ")
+                names = without_disguises(&distributions.join(", "))
             )
         ),
         allow_wsl_words()
@@ -2402,7 +2420,7 @@ pub fn wsl_refusals_section(keys: &[String]) -> String {
         "\n{}\n{}\n",
         tr!(
             "Requests from WSL were refused in the last day by keys that do not allow it: {keys}.",
-            keys = keys.join(", ")
+            keys = without_disguises(&keys.join(", "))
         ),
         allow_wsl_words()
     )
@@ -2556,6 +2574,147 @@ mod tests {
             problems: Vec::new(),
             capabilities: None,
             sign_sessions: Vec::new(),
+        }
+    }
+
+    /// What each renderer says of an answer whose every name is `name`.
+    fn rendered_with_the_name(name: &str) -> Vec<(&'static str, String)> {
+        use serde_json::json;
+        fn answer<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+            serde_json::from_value(value).unwrap()
+        }
+        let item: VaultItem = answer(json!({
+            "id": name, "name": name, "type": "login", "subtitle": name, "favorite": false,
+        }));
+        let folder: VaultFolder = answer(json!({"id": "1", "path": name, "items": 1}));
+        let written: VaultWritten =
+            answer(json!({"item": name, "item_id": name, "sync_problem": name}));
+        let folder_written: VaultFolderWritten =
+            answer(json!({"folder": name, "now_at": name, "items": 1}));
+        let history: VaultHistory = answer(json!({
+            "id": "1", "item": name,
+            "versions": [{"number": 1, "differs": [{"field": "custom", "name": name}]}],
+        }));
+        let no_history = VaultHistory { versions: Vec::new(), ..history.clone() };
+        let history_written: VaultHistoryWritten =
+            answer(json!({"item": name, "number": 1, "removed": 1, "versions": 1}));
+        let moved: VaultMoved = answer(json!({
+            "item": name, "from": name, "from_id": name, "to": name, "to_id": name,
+        }));
+        let import = VaultImportReport {
+            counts: TransferCounts { logins: 1, duplicates: 1, ..TransferCounts::default() },
+            ..answer(json!({
+                "vault": name, "folders": [name], "duplicates": [name],
+                "left_out": [{"what": "passkeys", "count": 1, "names": [name]}],
+            }))
+        };
+        let imported = VaultImportReport { imported: true, ..import.clone() };
+        let export = VaultExportReport {
+            vault: name.into(),
+            file: name.into(),
+            counts: import.counts,
+            left_out: import.left_out.clone(),
+        };
+        let created: VaultSshKeyCreated = answer(json!({
+            "item": name, "item_id": name, "public_key": format!("ssh-ed25519 AAAA {name}"),
+            "fingerprint": "SHA256:abc", "algorithm": "ssh-ed25519", "served": false,
+            "not_served": name,
+        }));
+        let profile = BrowserProfile { name: name.into(), fingerprint: "a".into(), paired_at: 0 };
+        let settings = KeepassSettings {
+            name: name.into(),
+            description: name.into(),
+            recycle_bin_group: Some(name.into()),
+            ..sample_keepass_settings()
+        };
+        let record: AuditRecord = answer(json!({
+            "time": "2026-12-07T09:12:00.000Z", "action": "sign", "outcome": "allowed",
+            "subject": name, "purpose": name, "program": name, "host": name, "origin": name,
+            "process": {"pid": 7, "name": name},
+        }));
+        let vault = VaultStatus {
+            server: name.into(),
+            account: Some(name.into()),
+            reason: Some(name.into()),
+            sync_problem: Some(name.into()),
+            ..sample_vault(VaultState::Unlocked)
+        };
+        let status_with_names = DaemonStatus {
+            vault: Some(vault.clone()),
+            problems: vec![answer(json!({"subject": name, "message": "m"}))],
+            sign_sessions: vec![SignSessionStatus {
+                key: name.into(),
+                origin: name.into(),
+                namespace: name.into(),
+                program: name.into(),
+                pid: 7,
+                remaining_seconds: 60,
+            }],
+            ..sample_status()
+        };
+        let sources: VaultSourceApproved = answer(json!({
+            "approved": [{"vault": name, "source": name}], "recorded": true,
+        }));
+        let served = key(name, "ssh-ed25519", SshKeyState::Locked, &[name]);
+        let quick_unlock: VaultQuickUnlock = answer(json!({
+            "enabled": true, "unusable": name, "unavailable": name, "max_age_seconds": 60,
+            "warning": [],
+        }));
+        let chain_break: AuditChainBreak = answer(json!({
+            "file": "audit.jsonl", "problem": "mismatch", "expected": "a", "found": name,
+        }));
+        let style = Style::PLAIN;
+        let mut rendered = vec![
+            ("vault quick-unlock status", quick_unlock_status(style, &quick_unlock)),
+            ("log, chain broken", audit_chain_report(style, &[chain_break])),
+            ("status", status(style, &status_with_names)),
+            ("vault status", vault_status(style, &vault)),
+            ("vault unlock", vault_unlocked(&vault, true)),
+            ("vault login", vault_logged_in(&vault, true)),
+            ("vault approve", vault_sources_approved(&sources)),
+            ("vault list", vault_items(style, std::slice::from_ref(&item), None)),
+            ("vault folder list", vault_folders(style, &[folder], false)),
+            ("vault history", vault_history(style, &history, &UnknownOffsets)),
+            ("vault history, none", vault_history(style, &no_history, &UnknownOffsets)),
+            ("vault move", vault_moved(&moved)),
+            ("vault import --dry-run", vault_import(&import)),
+            ("vault import", vault_import(&imported)),
+            ("vault export", vault_exported(&export, false)),
+            ("ssh new", ssh_key_created(&created)),
+            ("ssh keys", keys_table(style, std::slice::from_ref(&served))),
+            ("ssh keys --public", public_keys(&[served])),
+            ("ssh unlock", ssh_unlocked(name, false, None)),
+            (
+                "browser list",
+                browser_profiles(style, std::slice::from_ref(&profile), true, &UnknownOffsets),
+            ),
+            ("browser revoke", browser_revoked(&profile)),
+            ("vault keepass settings", keepass_settings(&settings)),
+            ("log", audit_table(style, &[record], &UnknownOffsets)),
+            ("status, refused from WSL", wsl_refusals_section(&[name.to_owned()])),
+        ];
+        for change in [Written::Created("login"), Written::Edited, Written::Trashed] {
+            rendered.push(("a vault write", vault_written(change, &written, true)));
+        }
+        for change in [FolderChange::Created, FolderChange::Moved, FolderChange::Removed] {
+            rendered.push(("a folder write", vault_folder_written(change, &folder_written)));
+        }
+        for change in [HistoryChange::Restored, HistoryChange::Removed] {
+            rendered.push(("a history write", vault_history_written(change, &history_written)));
+        }
+        rendered
+    }
+
+    /// Whoever shares an item names it: with an escape sequence, a line break or a direction
+    /// mark in the name, the line around it read as something else.
+    #[test]
+    fn a_name_cannot_steer_the_terminal_in_any_answer() {
+        let hostile = "\u{1b}[2K\rMail\u{202e}\n\u{9b}1A";
+        for ((what, hostile), (_, plain)) in
+            rendered_with_the_name(hostile).into_iter().zip(rendered_with_the_name("[2KMail1A"))
+        {
+            assert!(plain.contains("[2KMail"), "({what}): expected the name | received: {plain}");
+            assert_eq!(hostile, plain, "({what}): expected the name without what steers");
         }
     }
 

@@ -428,6 +428,28 @@ fn the_signing_key_is_the_one_named_or_the_only_one() {
 }
 
 #[test]
+fn a_key_name_cannot_steer_the_terminal_and_is_still_found_as_it_is() {
+    let hostile = "work\u{1b}[2J\u{202E}\nDone.";
+    let keys = [served(hostile), served("home")];
+    let why = signing_key(Some(&keys), None).unwrap().unwrap_err();
+    let refused = signing_key(Some(&keys), Some("nobody")).unwrap_err();
+    assert_eq!(signing_key(Some(&keys), Some(hostile)).unwrap().unwrap().name, hostile);
+
+    let home = Home::new("ssh-setup-hostile-name");
+    let comment = format!("ssh-ed25519 AAAA {}", hostile.replace('\n', ""));
+    let preview = describe(&plan_apply(&wanted(Some(&comment)), &home.targets(None)).unwrap());
+
+    for (place, text) in
+        [("note", signing_left_alone(&why)), ("refusal", refused), ("preview", preview)]
+    {
+        assert!(
+            text.contains("work[2JDone.") && !text.contains(['\u{1b}', '\u{202E}']),
+            "({place}): expected the name without its controls | received: {text:?}"
+        );
+    }
+}
+
+#[test]
 fn identity_agents_outside_the_block_are_found_with_their_section() {
     let text = format!(
         "{}\n\nidentityagent=/run/a.sock\n# IdentityAgent /commented\nHost web\n    \

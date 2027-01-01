@@ -1,10 +1,12 @@
-//! Text that comes from another program and ends up in a dialog line.
+//! Text that comes from another program, or from a vault other people write to, and ends up in
+//! a line of a dialog or a terminal.
 //!
 //! A requester names its own folder, its own program and its own distribution. Those names
 //! may hold characters that change how the line around them is laid out or read: a line
 //! break adds lines to the value column, a right-to-left override reorders what follows, a
-//! zero-width character makes two names look alike. [`without_disguises`] removes them. It
-//! is a filter for display and decides nothing.
+//! zero-width character makes two names look alike, and in a terminal an escape sequence
+//! paints over what is already there. [`without_disguises`] removes them. It is a filter for
+//! display and decides nothing.
 
 /// True for a character that has no place in a name shown on one line: a control character,
 /// a line or paragraph separator, or an invisible formatting character.
@@ -53,6 +55,15 @@ pub fn is_hidden_in_display(character: char) -> bool {
 #[must_use]
 pub fn without_disguises(text: &str) -> String {
     text.chars().filter(|&character| !is_hidden_in_display(character)).collect()
+}
+
+/// As [`without_disguises`], with the line breaks left in: for a message that may have
+/// several lines, such as an error.
+#[must_use]
+pub fn lines_without_disguises(text: &str) -> String {
+    text.chars()
+        .filter(|&character| character == '\n' || !is_hidden_in_display(character))
+        .collect()
 }
 
 #[cfg(test)]
@@ -117,5 +128,6 @@ mod tests {
         assert_eq!(without_disguises("a\u{2028}b\u{2029}c\u{61C}d"), "abcd");
         assert_eq!(without_disguises("日本語/プロジェクト"), "日本語/プロジェクト");
         assert_eq!(without_disguises("\n\u{202E}\u{2028}"), "");
+        assert_eq!(lines_without_disguises("a\u{1b}[2K\r\nb\u{2028}\u{202E}c"), "a[2K\nbc");
     }
 }

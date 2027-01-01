@@ -452,6 +452,12 @@ than it may seem:
   `gui-only` vault key can be used after `chaveiro vault unlock` in a terminal.
 - `chaveiro` reads the answer from the terminal device with echo off, never from standard
   input, and turns echo back on whatever happens, Ctrl+C included.
+- Whoever shares an item with you names it. The question, and what `chaveiro` prints without
+  `--json`, shows the names of items, folders, vaults and programs and the words of a server
+  through the filter that [folder names](#the-folder-in-a-signature-dialog) go through, so
+  none can move the cursor, start a line of its own or reverse the text around it. A field
+  from `chaveiro vault get` and everything in `--json` are printed as they are, because
+  another program may read them.
 - The answer goes to the agent as one line on the control channel, which only your account
   can open. Both ends hold it in buffers that are wiped, `Debug` output shows it as
   redacted, and it is never logged. What is left is described under

@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chaveiro_clipboard::{CLEAR_AFTER, ClearOutcome, ClipboardWatch, SecretClipboard};
+use chaveiro_core::display_text::without_disguises;
 use chaveiro_i18n::tr;
 
 use crate::run::{FieldToCopy, is_plain_field};
@@ -157,6 +158,7 @@ pub fn copy_field(
     let secret = !is_plain_field(label);
     let keep = keep_for(fetched.keep_for_seconds);
     let copied = guard.put(fetched.field.value(), secret, label, keep, time.now());
+    let (label, item) = (&without_disguises(label), &without_disguises(item));
     let waited = copied.and_then(|()| {
         // Whole sentences, with the field as the vault names it: a translation orders the
         // field and the item as its grammar needs.
