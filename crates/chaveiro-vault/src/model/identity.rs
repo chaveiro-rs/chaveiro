@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use super::login::{CustomField, encrypt_common};
 use crate::crypto::CryptoError;
-use crate::crypto::cipher::encrypt_field;
+use crate::crypto::cipher::encrypt_optional;
 use crate::crypto::keys::SymmetricKey;
 
 /// The content of an identity item to create, or to replace an existing one's with.
@@ -152,11 +152,7 @@ pub(crate) fn encrypt_identity(
     let mut body = encrypt_common(&item.name, notes, &item.fields, key, rng)?;
     let mut identity = Map::new();
     for (name, value) in item.wire_fields() {
-        let value = match value {
-            Some(text) => Value::String(encrypt_field(key, text, rng)?),
-            None => Value::Null,
-        };
-        identity.insert(name.into(), value);
+        identity.insert(name.into(), encrypt_optional(key, value, rng)?);
     }
     body.insert("identity".into(), Value::Object(identity));
     Ok(body)

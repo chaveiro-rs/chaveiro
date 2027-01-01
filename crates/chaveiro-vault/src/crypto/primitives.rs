@@ -13,6 +13,7 @@ use aes::cipher::{
 };
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::AeadInOut;
+use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
@@ -107,6 +108,14 @@ fn new_hmac(key: &[u8]) -> HmacSha256 {
     // total without a panic path.
     <HmacSha256 as KeyInit>::new_from_slice(key)
         .unwrap_or_else(|_| <HmacSha256 as KeyInit>::new(&Default::default()))
+}
+
+/// HKDF-SHA256 of `secret` without a salt, with `label` as its context, to a 32-byte key.
+/// `None` is for an output past the HKDF limit, which 32 bytes is far below.
+pub(crate) fn hkdf_sha256(secret: &[u8], label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(None, secret).expand(label, key.as_mut_slice()).ok()?;
+    Some(key)
 }
 
 /// AES-256-GCM, returning `ciphertext || tag`.
@@ -325,6 +334,18 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// RFC 5869 appendix A.3: no salt and no context. Its first 32 bytes, which do not
+    /// depend on the length asked for.
+    #[test]
+    fn hkdf_sha256_matches_rfc_5869_without_a_salt() {
+        assert_eq!(
+            hkdf_sha256(&[0x0b; 22], b"").unwrap().as_slice(),
+            hex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d")
+        );
+        let (one, other) = (hkdf_sha256(b"secret", b"one"), hkdf_sha256(b"secret", b"other"));
+        assert_ne!(one, other, "(label): expected a key of its own for each label");
     }
 
     /// C2SP XAES-256-GCM known answer, as quoted in the format notes.

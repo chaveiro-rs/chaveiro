@@ -58,10 +58,7 @@ pub use quick_unlock::{
     QuickUnlockWriteError, SealedQuickUnlockKey, source_binding, source_credential_id,
     source_sealed_key, source_secret,
 };
-pub use token_store::{
-    Clock, FailingTokenStore, ManualClock, MemoryTokenStore, SystemClock, TokenStore,
-    TokenStoreError,
-};
+pub use token_store::{Clock, MemoryTokenStore, SystemClock, TokenStore, TokenStoreError};
 pub use write::{
     FetchedWrite, FolderChange, ImportCipher, ItemContent, MAX_DELETED_AT_ONCE, MAX_IMPORT_BODY,
     PASSWORD_HISTORY_LIMIT, PastPassword, VaultWrite, WriteOutcome, WriteTicket, check_editable,
@@ -72,11 +69,11 @@ use crate::api::{
     ApiClient, ApiError, ApiKey, Device, DeviceType, HttpTransport, SecondFactor, ServerUrl,
     SsoAttempt, Tokens,
 };
-use crate::crypto::CryptoError;
 use crate::crypto::kdf::{Kdf, KdfComparison, KdfShortfall, MasterKey};
 use crate::crypto::keys::SymmetricKey;
 use crate::crypto::signing::SecurityState;
 use crate::crypto::unlock::{UnlockedAccount, decrypt_user_key, unlock_with_user_key};
+use crate::crypto::{CryptoError, hkdf_sha256};
 use crate::model::wire::{KdfRecord, SyncResponse};
 use crate::model::{Vault, VaultError, parse_sync};
 
@@ -605,11 +602,13 @@ impl DerivedKeyTicket {
     /// key.
     pub fn derive(self, password: &str, label: &[u8]) -> Result<Zeroizing<[u8; 32]>, AccountError> {
         let user_key = user_key_from(&self.index, password)?;
-        derive_from_user_key(&user_key, label).ok_or(AccountError::Crypto(CryptoError::Malformed {
-            what: "derived key",
-            expected: "32 bytes of key material",
-            received: "none".to_owned(),
-        }))
+        hkdf_sha256(user_key.material(), label).ok_or(AccountError::Crypto(
+            CryptoError::Malformed {
+                what: "derived key",
+                expected: "32 bytes of key material",
+                received: "none".to_owned(),
+            },
+        ))
     }
 }
 
@@ -681,16 +680,6 @@ pub struct Account<T, S, C, R> {
 /// What deletes a quick unlock credential of the system, given its id: see
 /// [`Account::on_quick_unlock_dropped`]. A failure is its own to report.
 pub type QuickUnlockForget = Arc<dyn Fn(&str) + Send + Sync>;
-
-/// HKDF-SHA256 of `user_key`, with `label` as its context: see [`Account::derived_key`].
-fn derive_from_user_key(user_key: &SymmetricKey, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
-    let mut key = Zeroizing::new([0u8; 32]);
-    // A 32-byte output is far below the HKDF limit, so this cannot fail.
-    hkdf::Hkdf::<sha2::Sha256>::new(None, user_key.material())
-        .expand(label, key.as_mut_slice())
-        .ok()?;
-    Some(key)
-}
 
 /// A generation no other account state in this process had.
 fn next_generation() -> u64 {
@@ -845,7 +834,7 @@ where
     pub fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
         // Opened for this derivation only.
         let user_key = self.vault()?.keys().user_key().ok()?;
-        derive_from_user_key(&user_key, label)
+        hkdf_sha256(user_key.material(), label)
     }
 
     /// The key [`Account::derived_key`] gives for `label`, worked out from `password` and

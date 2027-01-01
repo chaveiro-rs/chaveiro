@@ -377,24 +377,6 @@ fn decode_base32(text: &[u8]) -> Result<Zeroizing<Vec<u8>>, TotpError> {
 mod tests {
     use super::*;
 
-    fn base32(bytes: &[u8]) -> String {
-        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        let mut out = String::new();
-        let (mut buffer, mut bits) = (0u32, 0u32);
-        for byte in bytes {
-            buffer = (buffer << 8) | u32::from(*byte);
-            bits += 8;
-            while bits >= 5 {
-                bits -= 5;
-                out.push(char::from(ALPHABET[((buffer >> bits) & 31) as usize]));
-            }
-        }
-        if bits > 0 {
-            out.push(char::from(ALPHABET[((buffer << (5 - bits)) & 31) as usize]));
-        }
-        out
-    }
-
     /// RFC 6238 appendix B: 8 digits, 30-second steps, a seed per hash.
     #[test]
     fn rfc6238_appendix_b() {
@@ -417,7 +399,7 @@ mod tests {
         for (column, (name, seed)) in seeds.iter().enumerate() {
             let uri = format!(
                 "otpauth://totp/RFC:test?secret={}&algorithm={name}&digits=8",
-                base32(seed)
+                base32_encode(seed).as_str()
             );
             let totp = Totp::parse(&uri).unwrap();
             for (time, codes) in &table {
@@ -519,7 +501,7 @@ mod tests {
     #[test]
     fn the_secret_is_given_back_as_canonical_base32() {
         for seed in [b"12345678901234567890".as_slice(), b"He", b"a", &[0, 255, 7]] {
-            let canonical = base32(seed);
+            let canonical = base32_encode(seed).to_string();
             for loose in [canonical.clone(), canonical.to_lowercase(), format!("{canonical}===")] {
                 let totp = Totp::parse(&loose).unwrap();
                 assert_eq!(totp.secret_base32().as_str(), canonical, "from {loose:?}");

@@ -654,8 +654,9 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::*;
+    use crate::account::MemoryTokenStore;
     use crate::account::quick_unlock::{FakeQuickUnlockProvider, source_binding};
-    use crate::account::{FailingTokenStore, MemoryTokenStore};
+    use crate::account::token_store::FailingTokenStore;
     use crate::crypto::test_rng::HashRng;
 
     const FIRST_PASSWORD_AT: u64 = 1_000;

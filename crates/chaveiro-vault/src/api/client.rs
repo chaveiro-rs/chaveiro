@@ -155,17 +155,6 @@ impl fmt::Debug for Tokens {
     }
 }
 
-/// What `/api/config` says about the server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerConfig {
-    /// The client API version the server implements.
-    pub version: String,
-    /// The server's build, when it says.
-    pub git_hash: Option<String>,
-    /// The server's name, when it says (Vaultwarden says `Vaultwarden`).
-    pub server_name: Option<String>,
-}
-
 /// Which token grant a response answers; errors read differently for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Grant {
@@ -384,29 +373,6 @@ impl<T: HttpTransport> ApiClient<T> {
         Ok(std::mem::take(&mut response.body))
     }
 
-    /// `GET /api/accounts/revision-date`: when the vault last changed, in milliseconds
-    /// since the Unix epoch. Cheap to poll before deciding to sync.
-    ///
-    /// # Errors
-    /// [`ApiError::Unauthorized`] when the access token is refused; transport errors.
-    pub fn revision_date(&self, access_token: &str) -> Result<i64, ApiError> {
-        let response = self.exchange(
-            Method::Get,
-            "/api/accounts/revision-date",
-            Zeroizing::new(Vec::new()),
-            Some(access_token),
-        )?;
-        let response = self.ensure_success(response)?;
-        let text = std::str::from_utf8(&response.body).unwrap_or_default().trim();
-        text.parse::<i64>().map_err(|_| {
-            ApiError::incompatible(
-                "revision date",
-                "milliseconds since the epoch as a bare integer",
-                format!("{} bytes", response.body.len()),
-            )
-        })
-    }
-
     /// A write to an item: `POST /api/ciphers` (create), `PUT /api/ciphers/{id}` (update)
     /// or `PUT /api/ciphers/{id}/delete` (move to the trash); or to a folder: `POST
     /// /api/folders`, `PUT /api/folders/{id}` or `DELETE /api/folders/{id}`. `body` is the
@@ -498,25 +464,6 @@ impl<T: HttpTransport> ApiClient<T> {
             ));
         }
         Ok(std::mem::take(&mut response.body))
-    }
-
-    /// `GET /api/config`: the server's version and name. Needs no login; a quick way to
-    /// check that a URL points at a compatible server.
-    ///
-    /// # Errors
-    /// [`ApiError::Incompatible`] when the answer has no version; transport errors.
-    pub fn config(&self) -> Result<ServerConfig, ApiError> {
-        const WHAT: &str = "server configuration";
-        let response =
-            self.exchange(Method::Get, "/api/config", Zeroizing::new(Vec::new()), None)?;
-        let value = parse_json(WHAT, &self.ensure_success(response)?.body)?;
-        let version = text_at(&value, "/version")
-            .ok_or_else(|| ApiError::incompatible(WHAT, "a version", "none"))?;
-        Ok(ServerConfig {
-            version: sanitize_message(version),
-            git_hash: text_at(&value, "/gitHash").map(sanitize_message),
-            server_name: text_at(&value, "/server/name").map(sanitize_message),
-        })
     }
 
     pub(super) fn token(&self, fields: &[(&str, &str)], grant: Grant) -> Result<Tokens, ApiError> {

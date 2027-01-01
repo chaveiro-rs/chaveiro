@@ -107,8 +107,8 @@ fn open(sealed: &[u8], key: &SymmetricKey) -> Result<Zeroizing<Vec<u8>>, Account
             sealed.first().map_or_else(|| "none".to_owned(), ToString::to_string)
         ),
     })?;
-    let opened = encrypted.decrypt(key).map_err(AccountError::Crypto)?;
-    Ok(Zeroizing::new(opened.bytes.expose().to_vec()))
+    let (_, content) = encrypted.decrypt_raw(key).map_err(AccountError::Crypto)?;
+    Ok(content)
 }
 
 impl<T, S, C, R> Account<T, S, C, R>

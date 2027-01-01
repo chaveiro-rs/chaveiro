@@ -60,7 +60,7 @@ use zeroize::Zeroizing;
 use super::cache::CacheIndex;
 use crate::crypto::encoding::{b64_decode, b64_encode};
 use crate::crypto::keys::SymmetricKey;
-use crate::crypto::{CryptoError, EncString};
+use crate::crypto::{CryptoError, EncString, hkdf_sha256};
 use rand_core::CryptoRng;
 
 mod entries;
@@ -540,11 +540,8 @@ const SOURCE_KEY_LABEL: &[u8] = b"chaveiro quick-unlock source key v1";
 
 /// The MAC key that goes with a source's 32-byte secret: HKDF-SHA256 of it.
 fn source_mac_key(secret: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let mut mac_key = Zeroizing::new([0u8; 32]);
-    // 32 bytes is within what HKDF-SHA256 expands to, so this cannot fail; a failure
-    // would leave zeros, which `source_secret` then refuses.
-    let _ = Hkdf::<Sha256>::new(None, secret).expand(SOURCE_KEY_LABEL, mac_key.as_mut_slice());
-    mac_key
+    // This cannot fail; a failure would give zeros, which `source_secret` then refuses.
+    hkdf_sha256(secret, SOURCE_KEY_LABEL).unwrap_or_default()
 }
 
 /// The key the entries seal for a source whose own secret is 32 bytes, such as the digest
