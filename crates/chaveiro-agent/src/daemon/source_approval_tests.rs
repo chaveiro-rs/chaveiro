@@ -1097,6 +1097,7 @@ fn approving_a_warning_approves_its_source_and_not_one_shown_alike() {
         vault: Some("default".to_owned()),
         unapproved_source: Some(default_notice),
         pin_tries_left: None,
+        pin_device_may_lack_key: false,
         timeout_ms: 1000,
         sign_session: None,
     };

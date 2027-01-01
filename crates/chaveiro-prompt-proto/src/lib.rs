@@ -148,6 +148,14 @@ pub struct PromptRequest {
     /// before it fails to read a request that carries it, which counts as a denial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_tries_left: Option<u8>,
+    /// For an [`Ask::Pin`] request, true when the device the PIN goes to does not say whether
+    /// it holds the key, as with a credential made to stay hidden until the user is verified.
+    /// The prompter says so, since a PIN typed for another device costs it a try. Left out of
+    /// the message when false.
+    ///
+    /// Added in version 1 of the contract as [`PromptRequest::pin_tries_left`] was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_device_may_lack_key: bool,
     /// Milliseconds the user has, counted from when the prompter receives the request. A
     /// relative value keeps the two processes independent of wall-clock adjustments.
     pub timeout_ms: u64,
@@ -2102,6 +2110,7 @@ mod tests {
             vault: None,
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: 90_000,
             sign_session: None,
         }

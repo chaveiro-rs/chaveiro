@@ -2834,6 +2834,7 @@ fn a_prompter_that_reads_no_optional_part_gets_the_request_without_any() {
             vault: None,
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: 90_000,
             sign_session: None
         }]
@@ -5105,7 +5106,8 @@ impl SigningSource for ScriptedDevice {
             ));
         }
         self.pin_questions.fetch_add(1, Ordering::SeqCst);
-        let asked = pins.ask(&PinQuestion { retries: Some(8) }, cancelled, &mut |typed| {
+        let question = PinQuestion { retries: Some(8), may_lack_key: true };
+        let asked = pins.ask(&question, cancelled, &mut |typed| {
             if typed == pin.as_bytes() {
                 PinCheck::Accepted
             } else {
@@ -5589,9 +5591,9 @@ fn the_pin_dialog_carries_the_tries_the_key_has_left() {
 
     let requests = harness.approver.requests();
     assert_eq!(
-        requests[0].pin_tries_left,
-        Some(8),
-        "(request): expected the tries the device reported, in the PIN request"
+        (requests[0].pin_tries_left, requests[0].pin_device_may_lack_key),
+        (Some(8), true),
+        "(request): expected the tries the device reported and the doubt about it, in the PIN request"
     );
 }
 

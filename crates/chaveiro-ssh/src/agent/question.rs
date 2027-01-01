@@ -224,6 +224,7 @@ impl Agent {
             vault: question.vault,
             unapproved_source: question.unapproved_source,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: u64::try_from(self.settings().prompt_timeout.as_millis())
                 .unwrap_or(u64::MAX),
             sign_session: None,
