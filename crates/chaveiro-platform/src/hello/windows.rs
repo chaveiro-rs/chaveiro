@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{HelloAvailability, HelloCancel, HelloError};
+use crate::com::hold_multithreaded_apartment;
 use crate::win32::{export, load_system_library, wide};
 
 pub(super) fn in_remote_session() -> bool {
@@ -45,7 +46,10 @@ pub(super) fn availability() -> HelloAvailability {
     if in_remote_session() {
         return HelloAvailability::Unavailable { reason: super::REMOTE_SESSION.to_owned() };
     }
-    match KeyCredentialManager::IsSupportedAsync().and_then(|operation| operation.join()) {
+    let supported = hold_multithreaded_apartment()
+        .and_then(|()| KeyCredentialManager::IsSupportedAsync())
+        .and_then(|operation| operation.join());
+    match supported {
         Ok(true) => HelloAvailability::Available,
         Ok(false) => HelloAvailability::Unavailable {
             reason: "Windows Hello is not set up for this account".to_owned(),
@@ -57,6 +61,7 @@ pub(super) fn availability() -> HelloAvailability {
 }
 
 pub(super) fn create(name: &str, cancel: &HelloCancel) -> Result<KeyCredential, HelloError> {
+    hold_multithreaded_apartment().map_err(|error| failed("CoIncrementMTAUsage", &error))?;
     let operation = KeyCredentialManager::RequestCreateAsync(
         &HSTRING::from(name),
         // Any credential that already has this name is deleted and a new key pair made, so
@@ -69,6 +74,7 @@ pub(super) fn create(name: &str, cancel: &HelloCancel) -> Result<KeyCredential, 
 }
 
 pub(super) fn open(name: &str) -> Result<KeyCredential, HelloError> {
+    hold_multithreaded_apartment().map_err(|error| failed("CoIncrementMTAUsage", &error))?;
     let result = KeyCredentialManager::OpenAsync(&HSTRING::from(name))
         .and_then(|operation| operation.join())
         .map_err(|error| failed("OpenAsync", &error))?;
@@ -76,6 +82,7 @@ pub(super) fn open(name: &str) -> Result<KeyCredential, HelloError> {
 }
 
 pub(super) fn forget(name: &str) -> Result<(), HelloError> {
+    hold_multithreaded_apartment().map_err(|error| failed("CoIncrementMTAUsage", &error))?;
     let deleted = KeyCredentialManager::DeleteAsync(&HSTRING::from(name))
         .and_then(|operation| operation.join());
     let Err(error) = deleted else {
@@ -95,6 +102,7 @@ pub(super) fn sign(
     window: Option<u64>,
     cancel: &HelloCancel,
 ) -> Result<SecretBytes, HelloError> {
+    // `credential` came from `create` or `open`, which hold the apartment.
     let data = buffer_of(challenge).map_err(|error| failed("DataWriter", &error))?;
     // The window-aware call exists from Windows 11 24H2 on. Before it, or when the window has
     // no `WindowId`, the plain one.
@@ -458,9 +466,47 @@ mod owner_probe;
 
 #[cfg(test)]
 mod tests {
+    use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 
     use super::*;
+
+    /// The library that implements `KeyCredentialManager`.
+    const CREDENTIAL_LIBRARY: &str = "CryptoWinRT.dll";
+
+    fn credential_library_is_loaded() -> bool {
+        let name = wide(CREDENTIAL_LIBRARY);
+        // SAFETY: `name` ends in a NUL and outlives the call, which takes no reference.
+        !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
+    }
+
+    /// A thread that is in COM only for a while, as the one that reads the BitLocker state
+    /// is, asks first, and the next question comes when no thread is in COM any more.
+    /// Without the apartment held the library is unloaded in between, within milliseconds,
+    /// and the second question crashes the process.
+    #[test]
+    fn the_library_stays_when_the_thread_that_asked_first_leaves_com() {
+        let (first, was_loaded) = std::thread::spawn(|| {
+            // SAFETY: the thread is new and joins the multithreaded apartment once.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().unwrap();
+            let answer = (availability(), credential_library_is_loaded());
+            // SAFETY: matches the call above; `availability` keeps no COM object.
+            unsafe { CoUninitialize() };
+            answer
+        })
+        .join()
+        .unwrap();
+        // A remote session and a Windows without the class load nothing.
+        if was_loaded {
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                credential_library_is_loaded(),
+                "({CREDENTIAL_LIBRARY}): expected it loaded for the process | received: unloaded"
+            );
+        }
+        assert_eq!(availability(), first, "(second answer): expected the one of the first");
+    }
 
     #[test]
     fn statuses_map_to_what_the_user_did() {
