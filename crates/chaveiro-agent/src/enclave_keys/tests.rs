@@ -5,30 +5,19 @@ use std::sync::Arc;
 use chaveiro_platform::enclave_key::{EnclaveAccess, EnclaveKeys};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, SshEnclaveAccess, SshKeySource};
-use chaveiro_ssh::agent::Requester;
 use chaveiro_ssh::enclave::testing::FakeEnclaveKeys;
 
-use crate::control::respond;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, client_caller, config_text, expect_error, policy_audit_lines,
+    DialogAnswer, ScriptedDialog, ask, config_text, expect_error, policy_audit_lines, start_with,
 };
 
 const PLAIN_CONFIG: &str = "# my agent\n[agent]\nprompter = \"{prompter}\"\n";
 
 fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, enclave: &Arc<FakeEnclaveKeys>) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        enclave: Some(Arc::clone(enclave) as Arc<dyn EnclaveKeys>),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn ask(daemon: &Daemon, request: &Request) -> Response {
-    let requester = Requester::default();
-    respond(daemon.state(), request, &client_caller(&requester))
+    let enclave = Some(Arc::clone(enclave) as Arc<dyn EnclaveKeys>);
+    start_with(sandbox, dialog, Replacements { enclave, ..Replacements::default() })
 }
 
 fn create_request(name: &str, access: SshEnclaveAccess) -> Request {

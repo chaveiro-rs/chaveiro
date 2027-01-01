@@ -2,36 +2,23 @@
 
 use std::fs;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chaveiro_core::policy::Gate;
 use chaveiro_platform::safe_replace::SystemSteps;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{NewVaultSource, Request, Response};
-use chaveiro_ssh::agent::Requester;
 
-use crate::control::{Caller, respond};
+use crate::daemon::Daemon;
 use crate::daemon::tests::Sandbox;
-use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, client_caller, config_text, expect_error, policy_audit_lines,
+    DialogAnswer, ScriptedDialog, ask_from_the_window, config_text, expect_error,
+    policy_audit_lines, start, start_with_account, stop, wait_until,
 };
 use crate::vault::keepass::{NewDatabaseFile, create_database};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
 const PASSWORD: &str = "a new password";
-
-fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
-    let replacements =
-        Replacements { approver: Some(Box::new(dialog.clone())), ..Replacements::default() };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn call(daemon: &Daemon, request: &Request) -> Response {
-    let requester = Requester::default();
-    let caller = Caller { window: true, ..client_caller(&requester) };
-    respond(daemon.state(), request, &caller)
-}
 
 /// A database in the sandbox's home, which the configuration names `~/vault.kdbx`.
 fn database(sandbox: &Sandbox) {
@@ -47,7 +34,7 @@ fn set_up_keepass(path: &str) -> Request {
 }
 
 fn vaults_of(daemon: &Daemon) -> usize {
-    match call(daemon, &Request::Status) {
+    match ask_from_the_window(daemon, &Request::Status) {
         Response::Status(status) => status.vaults.len(),
         other => panic!("(status): expected it | received: {other:?}"),
     }
@@ -61,7 +48,7 @@ fn an_approved_first_vault_is_written_and_unlocks_without_a_restart() {
         ScriptedDialog::answering(&[DialogAnswer::Approve, DialogAnswer::Secret(PASSWORD)]);
     let daemon = start(&sandbox, &dialog);
 
-    let answer = call(&daemon, &set_up_keepass("~/vault.kdbx"));
+    let answer = ask_from_the_window(&daemon, &set_up_keepass("~/vault.kdbx"));
 
     assert!(matches!(answer, Response::VaultSetUp { .. }), "(setup): received: {answer:?}");
     assert_eq!(
@@ -83,7 +70,7 @@ fn an_approved_first_vault_is_written_and_unlocks_without_a_restart() {
         records.iter().any(|record| record.contains("vault none")),
         "(audit): expected the setup recorded | received: {records:?}"
     );
-    let unlocked = call(&daemon, &Request::VaultUnlock);
+    let unlocked = ask_from_the_window(&daemon, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(unlock): received: {unlocked:?}");
     assert!(
         daemon.state().vaults()[0].service.state().is_unlocked(),
@@ -98,7 +85,7 @@ fn a_first_vault_is_taken_when_there_was_no_configuration_file() {
     database(&sandbox);
     let daemon = start(&sandbox, &ScriptedDialog::answering(&[DialogAnswer::Approve]));
 
-    let answer = call(&daemon, &set_up_keepass("~/vault.kdbx"));
+    let answer = ask_from_the_window(&daemon, &set_up_keepass("~/vault.kdbx"));
 
     assert!(matches!(answer, Response::VaultSetUp { .. }), "(setup): received: {answer:?}");
     assert!(config_text(&sandbox).starts_with("[vault]\n"), "(file made)");
@@ -110,7 +97,7 @@ fn a_denied_setup_writes_nothing_and_takes_no_vault() {
     database(&sandbox);
     let daemon = start(&sandbox, &ScriptedDialog::answering(&[DialogAnswer::Deny]));
 
-    let answer = call(&daemon, &set_up_keepass("~/vault.kdbx"));
+    let answer = ask_from_the_window(&daemon, &set_up_keepass("~/vault.kdbx"));
 
     let Response::Error(error) = &answer else {
         panic!("(denied setup): expected an error | received: {answer:?}");
@@ -127,7 +114,7 @@ fn a_missing_database_and_a_bad_server_are_refused_before_any_dialog() {
     let daemon = start(&sandbox, &dialog);
 
     expect_error(
-        &call(&daemon, &set_up_keepass("~/none.kdbx")),
+        &ask_from_the_window(&daemon, &set_up_keepass("~/none.kdbx")),
         chaveiro_proto::ErrorCode::Failed,
         "no-such-file",
     );
@@ -135,7 +122,7 @@ fn a_missing_database_and_a_bad_server_are_refused_before_any_dialog() {
         source: NewVaultSource::Bitwarden { server: "not an address".to_owned(), email: None },
     };
     expect_error(
-        &call(&daemon, &server),
+        &ask_from_the_window(&daemon, &server),
         chaveiro_proto::ErrorCode::InvalidConfiguration,
         "invalid-setting",
     );
@@ -147,41 +134,26 @@ fn a_missing_database_and_a_bad_server_are_refused_before_any_dialog() {
 fn a_second_vault_is_refused() {
     let sandbox = Sandbox::new("setup-second", "");
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: Some(Box::new(FakeVaultAccount::locked())),
-        ..Replacements::default()
-    };
-    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let daemon = start_with_account(&sandbox, &dialog, FakeVaultAccount::locked());
     let account = Request::VaultSetup {
         source: NewVaultSource::Bitwarden {
             server: "https://vault.example.com".to_owned(),
             email: Some(" ana@example.com ".to_owned()),
         },
     };
-    let answer = call(&daemon, &account);
+    let answer = ask_from_the_window(&daemon, &account);
     assert!(matches!(answer, Response::VaultSetUp { .. }), "(setup): received: {answer:?}");
     assert!(config_text(&sandbox).contains("email = \"ana@example.com\""), "(trimmed email)");
 
-    expect_error(&call(&daemon, &account), chaveiro_proto::ErrorCode::NotAllowed, "vault-exists");
+    expect_error(
+        &ask_from_the_window(&daemon, &account),
+        chaveiro_proto::ErrorCode::NotAllowed,
+        "vault-exists",
+    );
     assert_eq!(dialog.shown().len(), 1, "(second setup): expected no second dialog");
 }
 
 const WORK: &str = "https://work.example.com";
-
-fn start_with_account(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: Some(Box::new(FakeVaultAccount::locked())),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn stop(daemon: Daemon) {
-    daemon.stopper().stop(crate::daemon::StopReason::Requested);
-    let _ = daemon.wait();
-}
 
 /// A sandbox after a session that unlocked the vault at [`WORK`], whose `cli_gate` was
 /// `master`, and so sealed a baseline with its key; then `file` was written over its
@@ -190,22 +162,14 @@ fn after_a_session_with_a_vault(label: &str, file: &str) -> Sandbox {
     let sandbox =
         Sandbox::new(label, &format!("[vault]\nserver = \"{WORK}\"\ncli_gate = \"master\"\n"));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
-    let first = start_with_account(&sandbox, &dialog);
-    let unlocked = call(&first, &Request::VaultUnlock);
+    let first = start_with_account(&sandbox, &dialog, FakeVaultAccount::locked());
+    let unlocked = ask_from_the_window(&first, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(first unlock): received: {unlocked:?}");
     let baseline = sandbox.options.paths.config_baseline();
-    wait_for("(baseline): written", || baseline.exists());
+    wait_until("the baseline", || baseline.exists());
     stop(first);
     sandbox.write_config(file);
     sandbox
-}
-
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(Instant::now() < deadline, "{what}: expected within 20 s");
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// What the status and the served settings say of the configuration.
@@ -219,7 +183,7 @@ struct Held {
 }
 
 fn held(daemon: &Daemon, dialog: &ScriptedDialog) -> Held {
-    let Response::Status(status) = call(daemon, &Request::Status) else {
+    let Response::Status(status) = ask_from_the_window(daemon, &Request::Status) else {
         panic!("(status): expected it");
     };
     let configuration = status.configuration.expect("(status): expected the configuration");
@@ -252,17 +216,17 @@ fn after_the_first_unlock(label: &str, server: &str, hot: bool, dialogs: usize) 
         answers.insert(0, DialogAnswer::Approve);
     }
     let dialog = ScriptedDialog::answering(&answers);
-    let daemon = start_with_account(&sandbox, &dialog);
+    let daemon = start_with_account(&sandbox, &dialog, FakeVaultAccount::locked());
     if hot {
         let source = NewVaultSource::Bitwarden { server: server.to_owned(), email: None };
-        let answer = call(&daemon, &Request::VaultSetup { source });
+        let answer = ask_from_the_window(&daemon, &Request::VaultSetup { source });
         assert!(matches!(answer, Response::VaultSetUp { .. }), "(setup): received: {answer:?}");
     }
-    let unlocked = call(&daemon, &Request::VaultUnlock);
+    let unlocked = ask_from_the_window(&daemon, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(unlock): received: {unlocked:?}");
     // The baseline is checked, and the file asked about, on a thread of their own.
     let asked = dialogs + usize::from(hot) + 1;
-    wait_for("(dialogs after the unlock)", || dialog.shown().len() >= asked);
+    wait_until("the dialogs after the unlock", || dialog.shown().len() >= asked);
     thread::sleep(Duration::from_millis(500));
     let state = held(&daemon, &dialog);
     stop(daemon);

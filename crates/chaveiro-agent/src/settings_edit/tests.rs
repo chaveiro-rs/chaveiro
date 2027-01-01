@@ -5,14 +5,15 @@ use std::fs;
 use chaveiro_core::config::UpdateChannel;
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ConfigSettings, ControlError, Request, Response, SettingEdit, SettingValue};
+use chaveiro_proto::{ConfigSettings, Request, Response, SettingEdit, SettingValue};
 use chaveiro_ssh::agent::Requester;
 
 use crate::control::{Caller, respond};
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
-    DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, config_text, policy_audit_lines,
+    DialogAnswer, PASSPHRASE, ScriptedDialog, ask_from_the_window, client_caller, config_text,
+    policy_audit_lines, refusal, start_with, start_with_account, stop,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -26,18 +27,7 @@ fn config_with(vault_settings: &str) -> String {
 fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
     let account =
         FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: Some(Box::new(account)),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn call(daemon: &Daemon, request: &Request) -> Response {
-    let requester = Requester::default();
-    let caller = Caller { window: true, ..client_caller(&requester) };
-    respond(daemon.state(), request, &caller)
+    start_with_account(sandbox, dialog, account)
 }
 
 fn text(setting: &str, value: &str) -> SettingEdit {
@@ -45,7 +35,7 @@ fn text(setting: &str, value: &str) -> SettingEdit {
 }
 
 fn set(daemon: &Daemon, edits: Vec<SettingEdit>) -> Response {
-    call(daemon, &Request::SettingsSet { settings: edits })
+    ask_from_the_window(daemon, &Request::SettingsSet { settings: edits })
 }
 
 fn applied(response: Response) -> (ConfigSettings, Vec<String>) {
@@ -55,19 +45,12 @@ fn applied(response: Response) -> (ConfigSettings, Vec<String>) {
     }
 }
 
-fn refusal(response: Response) -> ControlError {
-    match response {
-        Response::Error(error) => error,
-        other => panic!("(settings-set): expected a refusal | received: {other:?}"),
-    }
-}
-
 #[test]
 fn the_settings_are_those_in_force() {
     let sandbox = Sandbox::new("settings-read", &config_with("cli_gate = \"master\"\n"));
     let daemon = start(&sandbox, &ScriptedDialog::default());
 
-    let Response::Settings(settings) = call(&daemon, &Request::Settings) else {
+    let Response::Settings(settings) = ask_from_the_window(&daemon, &Request::Settings) else {
         panic!("(settings): expected the settings")
     };
 
@@ -208,11 +191,6 @@ fn an_invalid_value_is_refused_with_the_configuration_s_message() {
     assert!(error.message.contains("prompt_timeout"), "received: {}", error.message);
 }
 
-fn stop(daemon: Daemon) {
-    daemon.stopper().stop(crate::daemon::StopReason::Requested);
-    drop(daemon.wait());
-}
-
 fn only_record(sandbox: &Sandbox) -> String {
     let records = policy_audit_lines(sandbox);
     assert_eq!(records.len(), 1, "(audit): expected one policy record | received: {records:?}");
@@ -321,12 +299,8 @@ fn start_with_accounts(sandbox: &Sandbox, dialog: &ScriptedDialog, names: &[&str
             FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
         accounts.insert((*name).to_owned(), Box::new(account));
     }
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        named_vault_accounts: accounts,
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
+    start_with(sandbox, dialog, replacements)
 }
 
 /// A sandbox of `config` after a first session that unlocked `unlock` (the default vault
@@ -443,7 +417,8 @@ fn sealed_by_a_key_file(label: &str) -> Sandbox {
     let sandbox = Sandbox::new(label, &config);
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE)]);
     let first = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
-    let unlocked = call(&first, &Request::SshUnlock { key: "work".into(), keep_for: None });
+    let unlocked =
+        ask_from_the_window(&first, &Request::SshUnlock { key: "work".into(), keep_for: None });
     assert!(
         matches!(unlocked, Response::SshUnlocked { .. }),
         "(first session): expected the key unlocked | received: {unlocked:?}"
@@ -543,12 +518,7 @@ fn a_save_that_would_trust_a_source_with_a_click_is_refused_before_any_dialog() 
     let sandbox = after_a_first_session("settings-untrusted-click", &config_with(""), &[], None);
     // Restarted logged out: no master password to prove with, and no key file.
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: Some(Box::new(FakeVaultAccount::logged_out())),
-        ..Replacements::default()
-    };
-    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let daemon = start_with_account(&sandbox, &dialog, FakeVaultAccount::logged_out());
     let before = config_text(&sandbox);
 
     let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
@@ -603,13 +573,12 @@ impl TouchIdMac {
             ),
         );
         let replacements = Replacements {
-            approver: Some(Box::new(dialog.clone())),
             vault_account: Some(Box::new(account)),
             quick_unlock_system: Some(std::sync::Arc::clone(&system)
                 as std::sync::Arc<dyn crate::vault::QuickUnlockSystem>),
             ..Replacements::default()
         };
-        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let daemon = start_with(&sandbox, &dialog, replacements);
         Self { sandbox, dialog, provider, system, daemon }
     }
 
@@ -624,7 +593,7 @@ impl TouchIdMac {
     }
 
     fn quick_unlock(&self) -> chaveiro_proto::VaultQuickUnlock {
-        match call(&self.daemon, &Request::VaultQuickUnlockStatus) {
+        match ask_from_the_window(&self.daemon, &Request::VaultQuickUnlockStatus) {
             Response::VaultQuickUnlock(held) => held,
             other => {
                 panic!("(quick unlock status): expected vault-quick-unlock | received: {other:?}")
@@ -651,7 +620,7 @@ fn the_login_password_setting_round_trips_through_the_file_and_the_settings() {
         None,
         &[DialogAnswer::Secret(MASTER_PASSWORD)],
     );
-    let Response::Settings(before) = call(&mac.daemon, &Request::Settings) else {
+    let Response::Settings(before) = ask_from_the_window(&mac.daemon, &Request::Settings) else {
         panic!("(settings): expected the settings")
     };
     assert!(
@@ -825,7 +794,7 @@ fn turning_the_login_password_off_by_hand_and_reloading_turns_quick_unlock_off()
     let edited = config_text(&mac.sandbox).replace(LOGIN_PASSWORD_ON, "");
     fs::write(&mac.sandbox.options.config_file, edited).unwrap();
 
-    let reloaded = call(&mac.daemon, &Request::Reload);
+    let reloaded = ask_from_the_window(&mac.daemon, &Request::Reload);
 
     assert!(
         matches!(reloaded, Response::Reloaded { .. }),
@@ -846,7 +815,7 @@ fn a_reload_keeps_a_key_that_refuses_the_login_password() {
         &[],
     );
 
-    let reloaded = call(&mac.daemon, &Request::Reload);
+    let reloaded = ask_from_the_window(&mac.daemon, &Request::Reload);
 
     assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received {reloaded:?}");
     assert!(mac.quick_unlock().enabled, "(status): expected quick unlock still on");
@@ -864,7 +833,7 @@ fn a_reload_turns_off_a_key_that_takes_the_login_password_the_file_does_not_allo
         &[],
     );
 
-    let reloaded = call(&mac.daemon, &Request::Reload);
+    let reloaded = ask_from_the_window(&mac.daemon, &Request::Reload);
 
     assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received {reloaded:?}");
     assert!(!mac.quick_unlock().enabled, "(status): expected quick unlock off");
@@ -884,7 +853,7 @@ fn a_touch_id_unlock_tells_the_key_whether_the_login_password_is_allowed() {
             &[],
         );
 
-        let unlocked = call(&mac.daemon, &Request::VaultUnlock);
+        let unlocked = ask_from_the_window(&mac.daemon, &Request::VaultUnlock);
 
         assert!(
             matches!(unlocked, Response::Vault(_)),
@@ -922,12 +891,11 @@ fn the_login_password_is_refused_off_a_mac_with_the_reason_and_writes_nothing() 
     let system =
         std::sync::Arc::new(crate::vault::quick_unlock::fake::FakeQuickUnlockSystem::default());
     let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
         vault_account: Some(Box::new(FakeVaultAccount::locked())),
         quick_unlock_system: Some(system as std::sync::Arc<dyn crate::vault::QuickUnlockSystem>),
         ..Replacements::default()
     };
-    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let daemon = start_with(&sandbox, &dialog, replacements);
     let before = config_text(&sandbox);
 
     let error = refusal(set(
@@ -995,7 +963,7 @@ fn a_shortcut_is_set_without_a_dialog_and_reported_to_the_window() {
 
     let (settings, _) = applied(set(&daemon, vec![text("window.shortcut", "ctrl+alt+k")]));
     assert_eq!(settings.window.shortcut.as_deref(), Some("Ctrl+Alt+K"));
-    let Response::Status(status) = call(&daemon, &Request::Status) else {
+    let Response::Status(status) = ask_from_the_window(&daemon, &Request::Status) else {
         panic!("(status): expected it");
     };
     assert_eq!(status.window_shortcut.as_deref(), Some("Ctrl+Alt+K"));
@@ -1040,7 +1008,7 @@ fn turning_auto_type_on_asks_first_and_a_denial_writes_nothing() {
             assert_eq!(refused.code, chaveiro_proto::ErrorCode::NotApproved, "({name})");
             assert_eq!(config_text(&sandbox), original, "({name}): expected nothing written");
         }
-        let Response::Status(status) = call(&daemon, &Request::Status) else {
+        let Response::Status(status) = ask_from_the_window(&daemon, &Request::Status) else {
             panic!("({name}): expected the status");
         };
         assert_eq!(status.window_auto_type, expected, "({name}): the status");

@@ -783,7 +783,6 @@ fn mac_of(key: &MacKey, mac_key_id: &str, approved: &Approved) -> Result<HmacSha
     Ok(mac)
 }
 
-/// The text of the file for `approved` signed with `key`.
 /// A baseline of `config` sealed with made-up bytes under the key id `key_id`: what a
 /// program that cannot know the user's keys writes to forge one.
 #[cfg(test)]
@@ -792,6 +791,7 @@ pub(crate) fn forged_baseline(config: &Config, key_id: &str) -> String {
     seal(&key, &Approved::of(config, &[])).expect("(forged baseline): expected it sealed")
 }
 
+/// The text of the file for `approved` signed with `key`.
 fn seal(key: &MacKey, approved: &Approved) -> Result<String, String> {
     let mac = mac_of(key, &key.id, approved)?.finalize().into_bytes();
     serde_json::to_string_pretty(&StoredFile {

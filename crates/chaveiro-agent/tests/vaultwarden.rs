@@ -219,6 +219,18 @@ fn ssh_key_item(name: &str, fixture_name: &str, fields: &[Value]) -> Value {
     })
 }
 
+/// A sandbox with the account of `seeded` at `url` configured, its daemon, for which the
+/// account's master password is typed when asked, and a control connection to it.
+fn start_for(url: &str, seeded: &seed::Seeded) -> (Sandbox, Daemon, Client<Stream>) {
+    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
+    let sandbox = Sandbox::new(&config);
+    let user = TypesTheMasterPassword(seeded.password.clone());
+    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let control = sandbox.control();
+    (sandbox, daemon, control)
+}
+
 fn vault_of(response: Result<Response, CallError>) -> VaultStatus {
     match response {
         Ok(Response::Vault(vault)) => vault,
@@ -256,12 +268,7 @@ fn a_login_serves_the_vault_keys_and_a_sync_brings_the_ones_added_since() {
     let free = [seed::text("chaveiro.gate", "none")];
     seeded.create_item(5, &ssh_key_item("deploy", "id_ed25519_plain", &free));
 
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
 
     // A device that never saw the account serves nothing and cannot unlock.
     let before = vault_of(control.call(&Request::VaultStatus));
@@ -340,12 +347,7 @@ fn the_items_of_the_vault_are_listed_and_read_one_field_at_a_time() {
     let login_id = seeded.create_item(1, &login);
     seeded.create_item(5, &ssh_key_item("deploy", "id_ed25519_plain", &[]));
 
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
 
     let Response::VaultItems { items } =
@@ -411,12 +413,7 @@ fn the_items_of_the_vault_are_listed_and_read_one_field_at_a_time() {
 fn a_login_created_over_the_control_channel_reads_back_and_goes_to_the_trash() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let mut written = |request: &Request| match control.call(request) {
         Ok(Response::VaultWritten(written)) => written,
@@ -482,12 +479,7 @@ fn a_login_created_over_the_control_channel_reads_back_and_goes_to_the_trash() {
 fn folders_of_an_account_are_made_renamed_and_deleted_keeping_their_items() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let mut folder = |request: &Request| match control.call(request) {
         Ok(Response::VaultFolderWritten(written)) => {
@@ -534,12 +526,7 @@ fn folders_of_an_account_are_made_renamed_and_deleted_keeping_their_items() {
 fn a_search_finds_words_in_the_notes_and_text_fields_the_server_holds() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let field = |name: &str, value: &str, hidden| VaultCustomField {
         name: name.into(),
@@ -572,12 +559,7 @@ fn a_search_finds_words_in_the_notes_and_text_fields_the_server_holds() {
 fn an_ssh_key_made_over_the_control_channel_is_served_with_its_policy_and_trashed() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let new_key = |name: &str, material: SshKeyMaterial| Request::VaultCreateSshKey {
         key: VaultNewSshKey {
@@ -646,12 +628,7 @@ fn notes_cards_and_identities_are_written_and_a_restored_key_is_served_again() {
     let seeded = seed::register(&url);
     let free = [seed::text("chaveiro.gate", "none")];
     let key_id = seeded.create_item(5, &ssh_key_item("deploy", "id_ed25519_plain", &free));
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let mut written = |request: &Request| match control.call(request) {
         Ok(Response::VaultWritten(written)) => written,
@@ -1036,12 +1013,7 @@ fn a_wrong_master_password_logs_nobody_in() {
 fn an_imported_file_is_stored_by_the_server_and_not_stored_again() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let file = sandbox.options.paths.audit_log().with_file_name("import.csv");
     fs::write(
@@ -1099,12 +1071,7 @@ fn an_imported_file_is_stored_by_the_server_and_not_stored_again() {
 fn an_imported_password_history_is_stored_by_the_server_and_read_back() {
     let Some(url) = seed::server_url() else { return };
     let seeded = seed::register(&url);
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", seeded.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(seeded.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (sandbox, _daemon, mut control) = start_for(&url, &seeded);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let file = sandbox.options.paths.audit_log().with_file_name("history.json");
     let history = json!([
@@ -1288,13 +1255,7 @@ fn organization_items_are_edited_and_trashed_as_far_as_the_member_may() {
     ] {
         let member = seed::register(&url);
         organization.add_member(&owner, &member, read_only, hide);
-        let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", member.email);
-        let sandbox = Sandbox::new(&config);
-        let user = TypesTheMasterPassword(member.password.clone());
-        let replacements =
-            Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-        let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-        let mut control = sandbox.control();
+        let (_sandbox, _daemon, mut control) = start_for(&url, &member);
         vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
 
         for (name, item) in [("Plain", &plain), ("Keyed", &keyed)] {
@@ -1356,12 +1317,7 @@ fn organization_items_are_edited_and_trashed_as_far_as_the_member_may() {
         Some(&owner.access_token),
         &Value::Null,
     );
-    let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", reader.email);
-    let sandbox = Sandbox::new(&config);
-    let user = TypesTheMasterPassword(reader.password.clone());
-    let replacements = Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-    let _daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-    let mut control = sandbox.control();
+    let (_sandbox, _daemon, mut control) = start_for(&url, &reader);
     vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
     let answer = control.call(&Request::VaultRestore { item: plain.clone() });
     assert!(
@@ -1385,13 +1341,7 @@ fn organization_items_are_created_by_those_who_may_and_read_by_the_others() {
     organization.add_member(&owner, &reader, true, false);
 
     let start = |member: &seed::Seeded| {
-        let config = format!("[vault]\nserver = \"{url}\"\nemail = \"{}\"\n", member.email);
-        let sandbox = Sandbox::new(&config);
-        let user = TypesTheMasterPassword(member.password.clone());
-        let replacements =
-            Replacements { approver: Some(Box::new(user)), ..Replacements::default() };
-        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-        let mut control = sandbox.control();
+        let (sandbox, daemon, mut control) = start_for(&url, member);
         vault_of(control.call(&Request::VaultLogin { email: None, accept_kdf_change: false }));
         (sandbox, daemon, control)
     };

@@ -42,6 +42,7 @@ use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditRecord};
 use chaveiro_core::engine::Prompter;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Endpoint, Paths};
+use chaveiro_platform::scratch_directory::ScratchDirectory;
 #[cfg(target_os = "linux")]
 use chaveiro_platform::tpm::swtpm::Swtpm;
 #[cfg(target_os = "linux")]
@@ -1353,25 +1354,6 @@ fn a_certificate_stops_working_when_it_expires_while_the_agent_runs() {
 
 // --- The helpers' own tests, which need no OpenSSH ----------------------------------------
 
-/// A directory of its own under the temp dir for a helper test, removed on drop.
-struct ScratchDirectory(PathBuf);
-
-impl ScratchDirectory {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir()
-            .join(format!("chaveiro-sshd-helper-{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for ScratchDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn the_logins_run_only_when_the_variable_is_set_to_something_other_than_zero() {
     for (value, expected) in
@@ -1399,9 +1381,9 @@ fn programs_are_searched_on_the_path_then_in_the_sbin_directories() {
 
 #[test]
 fn a_program_is_found_only_as_an_executable_file() {
-    let scratch = ScratchDirectory::new("find");
-    let empty = scratch.0.join("empty");
-    let tools = scratch.0.join("tools");
+    let scratch = ScratchDirectory::created("find");
+    let empty = scratch.path().join("empty");
+    let tools = scratch.path().join("tools");
     fs::create_dir_all(&empty).unwrap();
     fs::create_dir_all(tools.join("a-directory")).unwrap();
     for (name, mode) in [("fake-sshd", 0o755), ("not-executable", 0o644)] {
@@ -1418,10 +1400,10 @@ fn a_program_is_found_only_as_an_executable_file() {
 
 #[test]
 fn a_command_run_with_a_deadline_reports_its_output_and_status() {
-    let scratch = ScratchDirectory::new("run");
+    let scratch = ScratchDirectory::created("run");
     let finished = run_with_deadline(
         Command::new("sh").args(["-c", "echo out; echo err >&2; exit 3"]),
-        &scratch.0,
+        scratch.path(),
         "three",
         COMMAND_DEADLINE,
     );
@@ -1438,11 +1420,11 @@ fn a_command_run_with_a_deadline_reports_its_output_and_status() {
 
 #[test]
 fn a_command_past_its_deadline_is_killed() {
-    let scratch = ScratchDirectory::new("deadline");
+    let scratch = ScratchDirectory::created("deadline");
     let started = Instant::now();
     let finished = run_with_deadline(
         Command::new("sleep").arg("30"),
-        &scratch.0,
+        scratch.path(),
         "sleep",
         Duration::from_millis(200),
     );
@@ -1460,8 +1442,8 @@ fn a_command_past_its_deadline_is_killed() {
 
 #[test]
 fn the_current_user_is_the_one_id_names() {
-    let scratch = ScratchDirectory::new("user");
-    let user = current_user(&scratch.0);
+    let scratch = ScratchDirectory::created("user");
+    let user = current_user(scratch.path());
     assert!(
         !user.contains(char::is_whitespace),
         "(id -un): expected one name | received: {user:?}"

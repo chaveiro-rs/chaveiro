@@ -13,8 +13,6 @@
 //! request that fails after the key is made leaves nothing behind to clean up, and removing
 //! the entry is what removes the key.
 
-use std::sync::PoisonError;
-
 use chaveiro_core::audit::AuditOutcome;
 use chaveiro_core::config::KeySource;
 use chaveiro_core::config_edit::{add_enclave_entry, remove_entry};
@@ -30,7 +28,7 @@ use crate::policy_edit::{
     LoadedFile, Refused, listed_public_key, load_written, no_device_key, rewrite_refused,
     served_after,
 };
-use crate::tpm_keys::{Attempt, ask_in_dialog, not_approved, record};
+use crate::tpm_keys::{Attempt, ask_in_dialog, not_approved, recorded};
 
 /// The type a dialog shows for the key about to be made.
 const NEW_KEY_ALGORITHM: &str = "ECDSA P-256";
@@ -42,27 +40,25 @@ pub(crate) fn create(
     name: &str,
     access: SshEnclaveAccess,
 ) -> Response {
-    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut attempt = Attempt::default();
-    let result = make(state, caller, name, access, &mut attempt);
-    record(state, caller, name, &attempt, result.as_ref().err());
-    match result {
-        Ok(key) => Response::SshEnclaveCreated { key: Box::new(key), access },
-        Err(refused) => Response::Error(refused.error),
-    }
+    recorded(
+        state,
+        caller,
+        name,
+        |attempt| make(state, caller, name, access, attempt),
+        |key| Response::SshEnclaveCreated { key: Box::new(key), access },
+    )
 }
 
 /// Answers `ssh-tpm-delete` for a Secure Enclave entry: removes the entry, and with it the
 /// only wrapped copy of the key.
 pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Response {
-    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut attempt = Attempt::default();
-    let result = remove(state, caller, name, &mut attempt);
-    record(state, caller, name, &attempt, result.as_ref().err());
-    match result {
-        Ok(fingerprint) => Response::SshEnclaveDeleted { name: name.to_owned(), fingerprint },
-        Err(refused) => Response::Error(refused.error),
-    }
+    recorded(
+        state,
+        caller,
+        name,
+        |attempt| remove(state, caller, name, attempt),
+        |fingerprint| Response::SshEnclaveDeleted { name: name.to_owned(), fingerprint },
+    )
 }
 
 /// What each signature asks, as the platform's enclave takes it.

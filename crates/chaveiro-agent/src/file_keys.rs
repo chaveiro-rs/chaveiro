@@ -7,8 +7,6 @@
 //! about in the daemon's dialog, and a refusal writes nothing. An edit of a file that the
 //! user has not approved, or that changed since it was loaded, is refused.
 
-use std::sync::PoisonError;
-
 use chaveiro_core::config::Config;
 use chaveiro_core::config_edit::{NewFileEntry, add_file_entry, remove_entry};
 use chaveiro_core::engine::Prompter;
@@ -21,7 +19,7 @@ use crate::control::Caller;
 use crate::daemon::DaemonState;
 use crate::policy_edit::{LoadedFile, Refused, load_written, rewrite_refused, served_after};
 use crate::reload_approval::{LooseningVerdict, PrompterCounts, approve_loosening};
-use crate::tpm_keys::{Attempt, record};
+use crate::tpm_keys::{Attempt, recorded};
 use crate::vault::commands::{audit_outcome_of, not_answered};
 
 /// What the audit record of an approval dialog opened by `ssh-add` starts with.
@@ -34,33 +32,31 @@ pub(crate) fn add(
     name: &str,
     entry: &NewFileEntry<'_>,
 ) -> Response {
-    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut attempt = Attempt::default();
-    let result = write_entry(state, caller, name, entry, &mut attempt);
-    record(state, caller, name, &attempt, result.as_ref().err());
-    match result {
-        Ok(key) => Response::SshKeyAdded {
+    recorded(
+        state,
+        caller,
+        name,
+        |attempt| write_entry(state, caller, name, entry, attempt),
+        |key| Response::SshKeyAdded {
             key: Box::new(key),
             config_file: state.options.config_file.display().to_string(),
         },
-        Err(refused) => Response::Error(refused.error),
-    }
+    )
 }
 
 /// Answers `ssh-tpm-delete` for the entry `name` of the key file `path`: removes the entry
 /// and leaves the file. As a reload that removes a key, it asks nothing.
 pub(crate) fn remove(state: &DaemonState, caller: &Caller<'_>, name: &str, path: &str) -> Response {
-    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let attempt = Attempt {
-        purpose: Some(format!("removed the entry of the key file {path}")),
-        ..Attempt::default()
-    };
-    let result = drop_entry(state, name);
-    record(state, caller, name, &attempt, result.as_ref().err());
-    match result {
-        Ok(()) => Response::SshEntryRemoved { name: name.to_owned(), path: path.to_owned() },
-        Err(refused) => Response::Error(refused.error),
-    }
+    recorded(
+        state,
+        caller,
+        name,
+        |attempt| {
+            attempt.purpose = Some(format!("removed the entry of the key file {path}"));
+            drop_entry(state, name)
+        },
+        |()| Response::SshEntryRemoved { name: name.to_owned(), path: path.to_owned() },
+    )
 }
 
 /// The configuration file as the agent loaded it, for an edit that `redo` words.

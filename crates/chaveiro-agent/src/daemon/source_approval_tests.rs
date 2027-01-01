@@ -18,7 +18,9 @@ use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 
 use super::tests::{KEEPASS_VAULT_SECTION, Sandbox};
 use super::*;
-use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
+use crate::test_support::{
+    DialogAnswer, ScriptedDialog, client_caller, start_with, start_with_account, stop, wait_until,
+};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 use crate::vault::{KeyFileChange, MasterKeyChange};
 
@@ -39,19 +41,9 @@ fn account() -> FakeVaultAccount {
     FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default())
 }
 
-/// A daemon whose only vault is the fake `account`, asking through `dialog`.
-fn start_one_with(sandbox: &Sandbox, dialog: &ScriptedDialog, account: FakeVaultAccount) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: Some(Box::new(account)),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
 /// A daemon whose only vault is a locked fake account, asking through `dialog`.
 fn start_one(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
-    start_one_with(sandbox, dialog, account())
+    start_with_account(sandbox, dialog, account())
 }
 
 /// A daemon of [`two_vaults`], each a fake account, asking through `dialog`.
@@ -59,12 +51,8 @@ fn start_two(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
     let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
     accounts.insert("default".into(), Box::new(account()));
     accounts.insert("work".into(), Box::new(FakeVaultAccount::locked()));
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        named_vault_accounts: accounts,
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
+    start_with(sandbox, dialog, replacements)
 }
 
 fn call(daemon: &Daemon, vault: Option<&str>, request: &Request) -> Response {
@@ -79,11 +67,6 @@ fn unlock(daemon: &Daemon, vault: Option<&str>) {
         matches!(unlocked, Response::Vault(_)),
         "(vault unlock {vault:?}): expected the vault unlocked | received: {unlocked:?}"
     );
-}
-
-fn stop(daemon: Daemon) {
-    daemon.stopper().stop(StopReason::Requested);
-    drop(daemon.wait());
 }
 
 /// The records whose reason is an unapproved source: first unlocks, refused API key
@@ -103,17 +86,6 @@ fn unapproved_unlock_records(sandbox: &Sandbox) -> Vec<String> {
         .into_iter()
         .filter(|line| line.contains(r#""action":"unlock""#))
         .collect()
-}
-
-/// Waits for what another thread of the daemon does after an unlock.
-fn wait_until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..2000 {
-        if done() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("(waiting for {what}): expected it within 20 s | received: not yet");
 }
 
 /// A vault whose notice still differs from what the baseline says of its source now.
@@ -203,7 +175,7 @@ fn a_changed_server_names_both_in_the_login_dialog_and_the_approved_login_is_rec
     // A device that has to log in again: the login is the dialog the attack aims at.
     let logged_out =
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
-    let second = start_one_with(&sandbox, &dialog, logged_out);
+    let second = start_with_account(&sandbox, &dialog, logged_out);
     let expected = UnapprovedVaultSource {
         source: "vault.attacker.example (ana@example.com)".into(),
         approved: Some("vault.example.com (ana@example.com)".into()),
@@ -286,7 +258,7 @@ fn the_baseline_key_names_the_account_that_logged_in_and_not_the_one_the_file_na
     let sandbox = Sandbox::new("source-key-account", &server_vault("https://vault.example.com"));
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let mallory = FakeVaultAccount::logged_out().with_email("mallory@example.com");
-    let daemon = start_one_with(&sandbox, &dialog, mallory);
+    let daemon = start_with_account(&sandbox, &dialog, mallory);
     let logged_in = call(
         &daemon,
         None,
@@ -593,7 +565,7 @@ fn an_api_key_login_to_an_unapproved_source_sends_nothing() {
     let account =
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let server = account.server();
-    let daemon = start_one_with(&sandbox, &dialog, account);
+    let daemon = start_with_account(&sandbox, &dialog, account);
     let request = Request::VaultLoginApiKey {
         client_id: SecretText::new(crate::vault::tests::FAKE_API_CLIENT_ID.into()),
         client_secret: SecretText::new(crate::vault::tests::FAKE_API_CLIENT_SECRET.into()),
@@ -1243,7 +1215,7 @@ fn a_login_warns_while_the_baseline_is_not_checked() {
         ScriptedDialog::answering(&[DialogAnswer::Secret("not the password"), DialogAnswer::Deny]);
     let logged_out =
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
-    let daemon = start_one_with(&sandbox, &dialog, logged_out);
+    let daemon = start_with_account(&sandbox, &dialog, logged_out);
     let vault = daemon.state().vault_for(None).unwrap();
     assert!(vault.service.unapproved_source_for_unlock().is_none(), "(a local unlock)");
     let logged_in =
@@ -1314,7 +1286,7 @@ fn nothing_goes_to_the_server_of_an_unchecked_source() {
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let unlocked_from_cache = account();
     let server = unlocked_from_cache.server();
-    let daemon = start_one_with(&sandbox, &dialog, unlocked_from_cache);
+    let daemon = start_with_account(&sandbox, &dialog, unlocked_from_cache);
     unlock(&daemon, None);
     assert_eq!(dialog.shown()[0].unapproved_source, None, "(the exception): expected no warning");
     let synced = call(&daemon, None, &Request::VaultSync);
@@ -1355,7 +1327,7 @@ fn a_sync_held_back_before_the_check_runs_once_the_baseline_verifies() {
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let unlocked = account();
     let server = unlocked.server();
-    let daemon = start_one_with(&sandbox, &dialog, unlocked);
+    let daemon = start_with_account(&sandbox, &dialog, unlocked);
     unlock(&daemon, None);
     wait_for_the_verified_baseline_in_every_vault(&daemon);
     wait_until("a sync after the check", || server.syncs_started() >= 1);
@@ -1394,7 +1366,7 @@ fn a_login_before_the_check_says_the_configuration_is_not_checked_yet() {
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Deny]);
     let logged_out =
         FakeVaultAccount::logged_out().with_key("item-1", "deploy", KeyPolicy::vault_default());
-    let daemon = start_one_with(&sandbox, &dialog, logged_out);
+    let daemon = start_with_account(&sandbox, &dialog, logged_out);
     let expected = UnapprovedVaultSource {
         source: "vault.example.com (ana@example.com)".into(),
         approved: None,

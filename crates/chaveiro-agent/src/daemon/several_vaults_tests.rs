@@ -13,7 +13,7 @@ use chaveiro_ssh::agent::Requester;
 
 use super::tests::{Sandbox, config_with_key, listed_keys, sign_a_file_with};
 use super::*;
-use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
+use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller, start_with, wait_until};
 use crate::vault::VaultSshKey;
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
 
@@ -51,12 +51,8 @@ fn start_two(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
     let mut accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::new();
     accounts.insert("home".into(), Box::new(account_with("deploy", "id_ed25519_plain")));
     accounts.insert("work".into(), Box::new(account_with("build", "id_ed25519_plain_second")));
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        named_vault_accounts: accounts,
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
+    start_with(sandbox, dialog, replacements)
 }
 
 /// Answers `request` for the vault called `vault`, or the default one.
@@ -76,17 +72,6 @@ fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
-}
-
-/// Waits for `holds`: the key list follows each vault on a thread of its own.
-fn eventually(what: &str, holds: impl Fn() -> bool) {
-    for _ in 0..300 {
-        if holds() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("({what}): expected it within 3 s | received: not yet");
 }
 
 #[test]
@@ -215,7 +200,7 @@ fn the_event_of_a_vault_change_names_the_vault() {
         vault: Some("work".to_owned()),
     };
     let heard = std::cell::RefCell::new(Vec::new());
-    eventually("the unlock event of work", || {
+    wait_until("the unlock event of work", || {
         heard.borrow_mut().extend(subscription.queued());
         heard.borrow().contains(&expected)
     });
@@ -243,7 +228,7 @@ fn a_session_event_locks_only_the_vaults_whose_table_names_it() {
     work.service.prove_password(MASTER_PASSWORD).unwrap();
     // Until the list is rebuilt from the open vaults, the keys have the cautious policy
     // of a locked one, which locks on every event.
-    eventually("the key list rebuilt after the unlocks", || {
+    wait_until("the key list rebuilt after the unlocks", || {
         daemon.agent().statuses().iter().all(|key| key.policy.relock_on.is_empty())
     });
 
@@ -268,7 +253,7 @@ fn a_vault_s_timer_follows_its_own_table() {
     let (home, work) = (named(&daemon, "home"), named(&daemon, "work"));
     home.service.prove_password(MASTER_PASSWORD).unwrap();
     work.service.prove_password(MASTER_PASSWORD).unwrap();
-    eventually("home locked when its time is up", || !home.service.state().is_unlocked());
+    wait_until("home locked when its time is up", || !home.service.state().is_unlocked());
     assert!(work.service.state().is_unlocked(), "(work, lock_after never): expected open");
 }
 
