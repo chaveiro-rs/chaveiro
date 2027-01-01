@@ -50,6 +50,11 @@ pub fn is_this_user(peer_user_id: Option<u32>) -> bool {
     }
 }
 
+/// How long a listener pauses after it could not accept a client, as with no file descriptor
+/// or handle left. The client still waits, so the next attempt would fail at once, and a loop
+/// of them would keep a processor busy for as long as the shortage lasts.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(200);
+
 /// Accepts connections on an [`Endpoint`].
 #[derive(Debug)]
 pub struct Listener {
@@ -67,7 +72,9 @@ impl Listener {
         sys::Listener::bind(endpoint).map(|inner| Self { inner })
     }
 
-    /// Waits for the next client.
+    /// Waits for the next client. After an error that is neither
+    /// [`io::ErrorKind::BrokenPipe`] nor [`io::ErrorKind::Interrupted`] the listener pauses, so
+    /// a caller may go on to the next client at once.
     pub fn accept(&self) -> io::Result<Stream> {
         self.inner.accept().map(|inner| Stream { inner })
     }

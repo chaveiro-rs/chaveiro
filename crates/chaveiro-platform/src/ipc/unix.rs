@@ -128,6 +128,9 @@ impl Listener {
         if self.closed.load(Ordering::SeqCst) {
             return Err(closed());
         }
+        if accepted.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::Interrupted) {
+            std::thread::sleep(super::ACCEPT_ERROR_PAUSE);
+        }
         accepted.map(|(stream, _address)| Stream::new(stream))
     }
 
@@ -654,6 +657,31 @@ mod tests {
         let path = path_of(&endpoint);
         assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777, 0o700);
+        remove(&endpoint);
+    }
+
+    /// Regression: an `accept` that kept failing, as with no descriptor left, returned at
+    /// once every time, and the accept loops of the agent and the WSL listener span.
+    #[test]
+    fn a_failed_accept_pauses_before_it_returns() {
+        let endpoint = unique_endpoint("accept-error");
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        // A socket that does not listen: `accept` on it fails at once.
+        let (not_listening, _peer) = UnixStream::pair().unwrap();
+        listener.listener = UnixListener::from(OwnedFd::from(not_listening));
+        let started = std::time::Instant::now();
+        let error = listener.accept().unwrap_err();
+        let waited = started.elapsed();
+        assert_ne!(error.kind(), io::ErrorKind::BrokenPipe, "(accept): received: {error}");
+        assert!(
+            waited >= crate::ipc::ACCEPT_ERROR_PAUSE,
+            "(accept after {error}): expected a pause of {:?} | received: {waited:?}",
+            crate::ipc::ACCEPT_ERROR_PAUSE
+        );
+
+        listener.closed.store(true, Ordering::SeqCst);
+        let error = listener.accept().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "(closed): received: {error}");
         remove(&endpoint);
     }
 
