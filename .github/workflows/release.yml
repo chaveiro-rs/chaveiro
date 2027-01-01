@@ -44,6 +44,7 @@ on:
       - .github/scripts/macos-*.sh
       - .github/scripts/update_manifest.py
       - .github/scripts/linux-package-*.sh
+      - .github/scripts/write-install-receipt.sh
       - packaging/macos/**
       - packaging/windows/**
       - packaging/linux/**

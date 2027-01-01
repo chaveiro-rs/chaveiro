@@ -221,11 +221,6 @@ def channel_candidates(releases: list[dict]) -> dict[str, list[str]]:
     return {channel: [tag for _, tag in sorted(entries, reverse=True)] for channel, entries in found.items()}
 
 
-def latest_tags(releases: list[dict]) -> dict[str, str | None]:
-    """The highest published release of each channel, whether or not it is signed."""
-    return {channel: (tags[0] if tags else None) for channel, tags in channel_candidates(releases).items()}
-
-
 # ---------------------------------------------------------------- generating
 
 
