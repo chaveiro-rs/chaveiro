@@ -1300,6 +1300,131 @@ fn a_choice_of_the_settings_page_keeps_the_keyboard() {
     );
 }
 
+/// What was typed for a website or a field of an item leaves its input with Remove: a key
+/// typed next is the whole value, not added to text the form no longer holds.
+#[test]
+fn an_input_emptied_by_remove_shows_nothing_of_what_was_typed() {
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    let actions = window.window.global::<Actions>();
+    let app = window.window.global::<App>();
+
+    // Types a letter into the input that gives it to `value`, in a form opened anew for each
+    // stop tried: on a checkbox or a button, a letter goes to the search of the vault.
+    let type_a_letter = |open: &dyn Fn(), input: &str, value: &dyn Fn() -> SharedString| {
+        for stops in 0..40 {
+            actions.invoke_form_cancel();
+            actions.invoke_search(SharedString::new());
+            // Drawn closed first: the search takes the keyboard as a form closes.
+            display.render(1000, HEIGHT).or_panic();
+            slint::platform::update_timers_and_animations();
+            open();
+            display.render(1000, HEIGHT).or_panic();
+            for _ in 0..stops {
+                window.press(slint::platform::Key::Tab);
+            }
+            window.type_text("a");
+            if value() == "a" {
+                return;
+            }
+        }
+        panic!("(Tab): expected {input} within 40 stops | received: none of them");
+    };
+    let type_the_next = |input: &str, value: &dyn Fn() -> SharedString| {
+        display.render(1000, HEIGHT).or_panic();
+        // A row takes its new value as it is drawn, and the input follows in the next turn.
+        slint::platform::update_timers_and_animations();
+        window.type_text("b");
+        assert_eq!(value(), "b", "({input}, typed after Remove)");
+    };
+
+    // The last website's input stays, emptied.
+    let website = || app.get_form_uris().row_data(0).unwrap_or_default();
+    type_a_letter(&|| actions.invoke_new_login(), "the website", &website);
+    actions.invoke_form_remove("uri".into(), 0);
+    type_the_next("the website", &website);
+
+    // A field of one line, and one of several.
+    for (kind, item, key, multiline) in [
+        (ui::Kind::Identity, "Ana Souza", "ssn", false),
+        (ui::Kind::Note, "Wi-Fi at home", "notes", true),
+    ] {
+        let edit = || {
+            actions.invoke_select_row(row_named(&app, kind, item));
+            actions.invoke_edit_item();
+        };
+        let field = || app.get_item_fields().iter().find(|field| field.key == key);
+        let value = || field().map(|field| field.value).unwrap_or_default();
+        type_a_letter(&edit, key, &value);
+        let offered = field().map(|field| (field.multiline, field.can_clear));
+        assert_eq!(offered, Some((multiline, true)), "({key}): several lines, Remove offered");
+        actions.invoke_item_clear(key.into());
+        type_the_next(key, &value);
+    }
+}
+
+/// The Activity search is built anew with its section: it comes back holding what still
+/// filters the list, so Escape clears it.
+#[test]
+fn the_activity_search_holds_what_filters_the_list_after_a_section_switch() {
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    let actions = window.window.global::<Actions>();
+    let app = window.window.global::<App>();
+    let show = |section: ui::Section| {
+        actions.invoke_show_section(section);
+        window.pump(Duration::from_millis(100));
+        display.render(1000, HEIGHT).or_panic();
+    };
+    show(ui::Section::Activity);
+    window.settle("records", |app| app.get_activity_total() > 0).or_panic();
+    display.render(1000, HEIGHT).or_panic();
+    window.type_text("nothing holds this");
+    assert_eq!(app.get_activity_visible(), 0, "(search): expected no record listed");
+
+    show(ui::Section::Keys);
+    show(ui::Section::Activity);
+    window.press(Key::Escape);
+
+    let listed = (app.get_activity_visible(), app.get_activity_total());
+    assert_eq!(listed.0, listed.1, "(Escape after a section switch): expected every record");
+}
+
+/// The email typed for one vault goes with its field: Log in, over a field that came back
+/// empty, sends no email.
+#[test]
+fn an_email_field_that_comes_back_empty_sends_no_earlier_email() {
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    let app = window.window.global::<App>();
+    let sent = Rc::new(RefCell::new(None));
+    let noted = Rc::clone(&sent);
+    window.window.global::<Actions>().on_login(move |email| {
+        noted.replace(Some(email.to_string()));
+    });
+    app.set_screen(ui::Screen::LoggedOut);
+    app.set_busy(false);
+    let log_in = |field_shown: bool| {
+        app.set_ask_email(field_shown);
+        display.render(1000, HEIGHT).or_panic();
+    };
+    log_in(true);
+    window.type_text("old@example.com");
+    window.press(Key::Return);
+    assert_eq!(sent.take().as_deref(), Some("old@example.com"), "(Enter): email sent");
+
+    log_in(false);
+    log_in(true);
+    window.press(Key::Tab);
+    window.press(Key::Return);
+
+    assert_eq!(*sent.borrow(), Some(String::new()), "(Log in, empty field): email sent");
+}
+
 /// A divider under the keyboard: Right and Left move it by a step, within its bounds, and
 /// Enter gives the column its own width back.
 #[test]

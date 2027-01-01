@@ -1719,6 +1719,8 @@ export component VaultPane inherits Rectangle {
             accessible-label: @tr("Account email");
             enabled: !App.busy;
             init => {
+                // The field starts empty: what an earlier one held is not this email.
+                root.typed-email = "";
                 self.focus();
             }
             edited(text) => {
