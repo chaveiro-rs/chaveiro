@@ -1,17 +1,17 @@
 # chaveiro
 
 An SSH agent that asks before it signs, and a desktop client for servers that speak the
-Bitwarden client API. Written in Rust for Linux and Windows; macOS is built and tested in
-CI but not packaged yet.
+Bitwarden client API. Written in Rust for Linux and Windows, with experimental builds for
+macOS.
 
 > chaveiro is an independent project. It is not affiliated with, endorsed by, or sponsored
 > by Bitwarden, Inc. "Bitwarden" is a trademark of Bitwarden, Inc.
 
 **Status:** early development. The SSH agent works end to end with key files, the SSH keys
 of a server vault and those of a KeePass database; the password manager window reads both
-kinds of vault and edits logins, notes, cards and identities on a server one, and logins,
-notes and SSH keys in a KeePass database. Do not trust it with keys you cannot replace, or
-with the only copy of a database.
+kinds of vault and edits their logins, notes, cards and identities, and the name, notes,
+folder and policy of the SSH keys in a KeePass database. Do not trust it with keys you
+cannot replace, or with the only copy of a database.
 
 ## Why
 
@@ -112,8 +112,8 @@ chaveiro run --env GH_TOKEN=GitHub/password -- gh pr list
 `chaveiro git-credential` gives Git a token from the vault the same way, as its
 [credential helper](docs/command-line.md#giving-git-a-token).
 
-or in a window, with search as you type, new and edited logins, and the SSH keys beside
-them:
+The window shows the same items, with search as you type, and the SSH keys beside them. It
+also creates and edits items:
 
 ```sh
 chaveiro-gui
@@ -140,10 +140,12 @@ The pictures show the sample data in `crates/chaveiro-gui/fixtures` and
 - [The password manager window](docs/window.md): what it shows, its keys, what it does with
   the clipboard.
 - [WSL](docs/wsl.md): using the Windows agent from `ssh` inside WSL 2, set up with
-  `chaveiro-wsl install`.
+  `chaveiro wsl install`.
 - [Security](docs/security.md): what chaveiro protects against at two levels, malware
   running as you and root or an administrator, how the agent protects itself on each
   system, and what is out of scope.
+- [Signing the macOS release](docs/macos-signing.md): for the maintainer; the Developer ID,
+  the notarization and the secrets they need.
 - [Signing a release](docs/release-signing.md): for the maintainer; the signed update
   manifest, the update feed and the keys.
 - [Publishing to Homebrew, the AUR and winget](docs/packaging.md): for the maintainer; the
@@ -160,14 +162,14 @@ The pictures show the sample data in `crates/chaveiro-gui/fixtures` and
 | Lock on screen lock, suspend, logout | logind | yes |
 | Start at login | systemd | yes |
 | SSH keys of a vault: login, offline unlock, sync, idle lock | yes | yes |
-| A KeePass database as the vault (KDBX 4 and 3.1, read and written): SSH keys of KeePassXC and KeeAgent entries, items, TOTP; add, edit, trash and restore logins and notes, create and import SSH keys | yes | yes |
+| A KeePass database as the vault (KDBX 4 and 3.1, read and written): SSH keys of KeePassXC and KeeAgent entries, items, TOTP; add, edit, trash and restore logins, notes, cards and identities, create and import SSH keys | yes | yes |
 | Import a Bitwarden JSON export or a CSV file, approved once | yes | yes |
 | Export to a password-protected Bitwarden JSON file or a new KeePass database | yes | yes |
 | SSH user certificates: next to a key file or in a vault field, checked for validity, renewed without a reload | yes | yes |
 | Items of a vault on the command line: list, one field at a time | yes | yes |
 | WSL relay: `ssh` inside WSL 2 through the Windows agent | n/a | yes |
 | Browser extension for Chrome, Edge and Firefox (tested in Chromium and Firefox): fills the user name and password of a login. Not in the stores yet, [loaded from its source](extension/README.md) | yes | yes |
-| Password manager window: vault items, new and edited items, SSH keys, clipboard clearing | X11, XWayland | yes |
+| Password manager window: vault items, new and edited items, SSH keys, clipboard clearing | X11, Wayland (the clipboard through XWayland) | yes |
 
 **macOS** is experimental: it builds and passes the test suite in CI, and the release workflow
 builds archives and a disk image for Apple silicon and Intel with the programs in an app bundle,
@@ -244,8 +246,11 @@ leftover and safe to delete.
 | `chaveiro-i18n` | The language catalogs: choosing the language, looking up text, and the test that keeps `locales/` current. |
 | `chaveiro-ssh` | The agent logic: keys, signing, origin classification, `known_hosts`. |
 | `chaveiro-vault` | The vault client: API, cryptography, item model, account state. |
+| `chaveiro-kdbx` | Reading and editing KeePass databases. No I/O. |
+| `chaveiro-update` | Finding, verifying and installing a newer release. |
 | `chaveiro-platform` | Paths, local IPC, memory pinning, process hardening, credentials. |
 | `chaveiro-clipboard` | Copying a secret with the sensitive-content hints, and clearing it. |
+| `chaveiro-autotype` | Typing a login into another program's window. |
 | `chaveiro-proto` | The control channel between the daemon and its clients. |
 | `chaveiro-test-alloc` | Tests only: the allocator of the tests that look for secrets left in freed memory. |
 | `chaveiro-ssh-parse`, `chaveiro-peercred`, `chaveiro-session`, `chaveiro-prompt-proto`, `chaveiro-passgen`, `chaveiro-totp` | Reusable libraries: the ssh-agent wire format, the identity of a socket peer, session lock events, the prompter contract, the password generator, TOTP codes. |
