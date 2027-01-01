@@ -19,15 +19,19 @@
 //! Everything is unpacked first into a directory beside the install, so that the renames
 //! stay on one file system. Where the system can swap two paths in one step
 //! ([`chaveiro_platform::self_update::exchange`]: Linux and macOS on most file systems) each
-//! program is swapped with its new file, so that no program is ever missing; elsewhere the old
-//! file is renamed aside and the new one renamed into place. The directory is removed at the
+//! program is swapped with its new file, so that no program is ever missing. Elsewhere the old
+//! file gets a second name and the new one is renamed over it, and only where the file system
+//! has no hard links either is the old one renamed aside first. The directory is removed at the
 //! end. If a step fails, the ones done are undone in reverse order, so a failed update leaves
 //! the old install; if an undo fails as well, the directory is kept with the old files in it,
 //! and the error says so.
 //!
+//! `chaveiro` itself goes last: a run that was killed then leaves the old command, for which the
+//! same download is still an update, so running it again finishes the job.
+//!
 //! A run that was killed leaves its directory behind (`.chaveiro-update-*`). The next one
-//! sweeps those first, and puts back a program that the install is missing from the old files
-//! one of them holds.
+//! first puts back a program that the install is missing from the old files one of them
+//! holds, and removes them once its own files are in place.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -122,10 +126,12 @@ type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 /// Two paths swapped in one step, or [`io::ErrorKind::Unsupported`].
 type Exchange<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 
-/// The two ways the replacement moves files, which a test replaces with ones that fail.
+/// The ways the replacement moves files, which a test replaces with ones that fail.
 struct Moves<'a> {
     rename: Rename<'a>,
     exchange: Exchange<'a>,
+    /// A second name for a file, which not every file system has.
+    hard_link: Rename<'a>,
 }
 
 /// The name of the archive in messages: its bytes come from memory, so there is no path.
@@ -151,7 +157,11 @@ pub fn replace_from_archive(
         root,
         placement,
         limits,
-        &Moves { rename: &|from, to| fs::rename(from, to), exchange: &exchange },
+        &Moves {
+            rename: &|from, to| fs::rename(from, to),
+            exchange: &exchange,
+            hard_link: &|from, to| fs::hard_link(from, to),
+        },
     )
 }
 
@@ -176,7 +186,8 @@ fn replace_with(
             (parent.to_path_buf(), name)
         }
     };
-    sweep_leftovers(&parent);
+    let leftovers = leftovers_in(&parent);
+    restore_missing_programs(&leftovers, &parent, moves.rename);
     let work = make_work_directory(&parent)?;
     let result =
         unpack(archive, root, placement, limits, &work).map_err(Failed::clean).and_then(|names| {
@@ -187,6 +198,10 @@ fn replace_with(
             // The new files that were moved out of the work directory are in place, and the
             // old ones it holds are the install's copy, kept only until now.
             let _ = fs::remove_dir_all(&work);
+            remove_leftovers(&leftovers, &parent);
+            // The caller deletes the download next: the renames must outlast a power cut first.
+            #[cfg(unix)]
+            let _ = fs::File::open(&parent).and_then(|directory| directory.sync_all());
             Ok(Replaced { names })
         }
         Err(failed) => {
@@ -217,34 +232,45 @@ impl Failed {
 /// The name every work directory starts with.
 const WORK_PREFIX: &str = ".chaveiro-update-";
 
-/// Removes the work directories that an earlier, killed run left in `parent`, first putting
-/// back every program the install is missing from the old files such a directory kept in
-/// `previous/` (a kill between the two renames of a swap leaves exactly that). A directory
-/// is only looked at when it is one; a link by that name is left alone.
-///
-/// Best effort: whatever cannot be read or moved stays where it is, and the replacement goes
-/// on, because it makes a work directory of its own.
-fn sweep_leftovers(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_text) = name.to_str() else { continue };
-        if !name_text.starts_with(WORK_PREFIX) {
-            continue;
+/// The work directories that an earlier run left in `parent`: one that was killed, or one
+/// that could not put every old file back. A link by such a name is not one of them.
+fn leftovers_in(parent: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(parent) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| name.starts_with(WORK_PREFIX))
+        })
+        .map(|entry| entry.path())
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()))
+        .collect()
+}
+
+/// The old files in `previous/` of `leftover` that the install in `parent` is missing, each
+/// with its place there. A kill between the two renames of a swap leaves exactly that.
+fn missing_programs(leftover: &Path, parent: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(kept) = fs::read_dir(leftover.join("previous")) else { return Vec::new() };
+    kept.flatten()
+        .map(|old| (old.path(), parent.join(old.file_name())))
+        .filter(|(_, installed)| fs::symlink_metadata(installed).is_err())
+        .collect()
+}
+
+/// Puts back every program that the install is missing and one of `leftovers` kept. Best
+/// effort: one that cannot be moved stays where it is, and the replacement goes on.
+fn restore_missing_programs(leftovers: &[PathBuf], parent: &Path, rename: Rename<'_>) {
+    for (old, installed) in leftovers.iter().flat_map(|path| missing_programs(path, parent)) {
+        let _ = rename(&old, &installed);
+    }
+}
+
+/// Removes `leftovers`, once a whole install is in place and the old files in them are of no
+/// use. One that still holds a program the install is missing is the only copy, and stays.
+fn remove_leftovers(leftovers: &[PathBuf], parent: &Path) {
+    for leftover in leftovers {
+        if missing_programs(leftover, parent).is_empty() {
+            let _ = fs::remove_dir_all(leftover);
         }
-        let leftover = entry.path();
-        if !fs::symlink_metadata(&leftover).is_ok_and(|metadata| metadata.is_dir()) {
-            continue;
-        }
-        if let Ok(kept) = fs::read_dir(leftover.join("previous")) {
-            for old in kept.flatten() {
-                let installed = parent.join(old.file_name());
-                if fs::symlink_metadata(&installed).is_err() {
-                    let _ = fs::rename(old.path(), &installed);
-                }
-            }
-        }
-        let _ = fs::remove_dir_all(&leftover);
     }
 }
 
@@ -300,8 +326,8 @@ fn components_under_root(path: &Path, root: &str) -> Result<Vec<String>, String>
     Ok(parts)
 }
 
-/// Unpacks the wanted entries into `work`; returns the names to put in place: the files of
-/// a programs archive, or `Chaveiro.app`.
+/// Unpacks the wanted entries into `work`; returns the names to put in place, in that order:
+/// the files of a programs archive with `chaveiro` last, or `Chaveiro.app`.
 fn unpack(
     archive: &[u8],
     root: &str,
@@ -396,7 +422,9 @@ fn unpack(
             "expected the archive to hold {required} | received: no such file"
         )));
     }
-    Ok(names.into_iter().collect())
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_key(|name| name == "chaveiro");
+    Ok(names)
 }
 
 /// Writes exactly `size` bytes of `source` to a new file at `target`, executable when the
@@ -496,7 +524,12 @@ fn swap_in(
                 }
             }
         }
-        if had_old && let Err(error) = (moves.rename)(&installed, &kept) {
+        // A second name keeps the old file and leaves it installed until the rename below
+        // replaces it. Where there are none, or for a bundle, the old one is moved first.
+        if had_old
+            && (moves.hard_link)(&installed, &kept).is_err()
+            && let Err(error) = (moves.rename)(&installed, &kept)
+        {
             failure = Some(ReplaceError::io(&installed, "move the old file aside", &error));
             break;
         }
@@ -692,7 +725,7 @@ mod tests {
         let replaced = replace(&install).unwrap();
         assert_eq!(
             replaced.names,
-            ["LICENSE", "chaveiro", "chaveiro-agent", "chaveiro-gui", "install-receipt.json"]
+            ["LICENSE", "chaveiro-agent", "chaveiro-gui", "install-receipt.json", "chaveiro"]
         );
         let bin = &install.directory;
         assert_eq!(text(&bin.join("chaveiro")), "new cli");
@@ -845,10 +878,11 @@ mod tests {
     /// The moves of a system that cannot swap two paths: renames only, which is what the
     /// tests of the rename order and of the undo need on every system.
     fn renaming_only<'a>(rename: Rename<'a>) -> Moves<'a> {
-        fn unsupported(_: &Path, _: &Path) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::Unsupported))
-        }
-        Moves { rename, exchange: &unsupported }
+        Moves { rename, exchange: &unsupported, hard_link: &unsupported }
+    }
+
+    fn unsupported(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
     /// The work directory a failed run left in the install directory.
@@ -928,9 +962,9 @@ mod tests {
 
     #[test]
     fn a_failed_undo_keeps_the_old_files_and_says_where_they_are() {
-        // Calls: 1 old cli aside, 2 new cli in, 3 old agent aside, 4 new agent in (fails).
-        // The undo is call 5, the old agent back, 6 the new cli out, 7 the old cli back, which
-        // fails: the old cli is then only in the work directory.
+        // Calls: 1 old agent aside, 2 new agent in, 3 old cli aside, 4 new cli in (fails).
+        // The undo is call 5, the old cli back, 6 the new agent out, 7 the old agent back,
+        // which fails: the old agent is then only in the work directory.
         let install = install_with(
             "replace-undo-fails",
             &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent")],
@@ -959,15 +993,16 @@ mod tests {
                 && message.contains("injected failure 7"),
             "(error): expected both the failure and the failed undo | received: {message}"
         );
-        // The message names the directory that holds the old cli, and it does.
+        // The message names the directory that holds the old agent, and it does.
         let work = kept_work_directory(&install);
         assert!(
             message.contains(&work.display().to_string()),
             "(error): expected it to name {} | received: {message}",
             work.display()
         );
-        assert_eq!(text(&work.join("previous").join("chaveiro")), "old cli", "(kept old cli)");
-        assert_eq!(text(&install.directory.join("chaveiro-agent")), "old agent");
+        let kept = work.join("previous").join("chaveiro-agent");
+        assert_eq!(text(&kept), "old agent", "(kept old agent)");
+        assert_eq!(text(&install.directory.join("chaveiro")), "old cli");
     }
 
     /// Every program is swapped with its new file in one step, so none is ever missing: no
@@ -1001,6 +1036,7 @@ mod tests {
                     exchanges.fetch_add(1, Ordering::SeqCst);
                     exchange(first, second)
                 },
+                hard_link: &unsupported,
             },
         )
         .unwrap();
@@ -1050,6 +1086,7 @@ mod tests {
                     }
                     exchange(first, second)
                 },
+                hard_link: &unsupported,
             },
         )
         .unwrap_err();
@@ -1085,19 +1122,20 @@ mod tests {
                     2 => Err(io::Error::other("injected swap back failure")),
                     _ => exchange(first, second),
                 },
+                hard_link: &unsupported,
             },
         )
         .unwrap_err();
         assert!(error.leaves_old_files_elsewhere(), "{error}");
         let work = kept_work_directory(&install);
         assert!(error.to_string().contains(&work.display().to_string()), "{error}");
-        // chaveiro was swapped and not swapped back: the old cli is in the work directory.
+        // The agent was swapped and not swapped back: the old one is in the work directory.
         assert_eq!(
-            text(&work.join("chaveiro")),
-            "old cli",
-            "(old cli, kept in the work directory)"
+            text(&work.join("chaveiro-agent")),
+            "old agent",
+            "(old agent, kept in the work directory)"
         );
-        assert_eq!(text(&install.directory.join("chaveiro")), "new cli");
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "new agent");
     }
 
     #[test]
@@ -1115,7 +1153,9 @@ mod tests {
         // Something else that merely starts alike is not ours.
         let other = bin.join(".chaveiro-updated-notes");
         fs::create_dir(&other).unwrap();
-        sweep_leftovers(bin);
+        let leftovers = leftovers_in(bin);
+        restore_missing_programs(&leftovers, bin, &|from, to| fs::rename(from, to));
+        remove_leftovers(&leftovers, bin);
         assert_eq!(text(&bin.join("chaveiro")), "the old cli", "(missing program): restored");
         assert_eq!(
             text(&bin.join("chaveiro-agent")),
@@ -1152,15 +1192,90 @@ mod tests {
         fs::write(elsewhere.join("previous").join("chaveiro"), "not ours").unwrap();
         let link = install.directory.join(format!("{WORK_PREFIX}9-0"));
         std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-        sweep_leftovers(&install.directory);
-        assert!(
-            elsewhere.join("previous").join("chaveiro").exists(),
-            "(directory behind a link): expected it untouched"
+        let leftovers = leftovers_in(&install.directory);
+        assert!(leftovers.is_empty(), "(leftovers): expected none | received: {leftovers:?}");
+    }
+
+    /// A killed run is a rename that never returns: everything done before it stays done.
+    #[test]
+    fn a_run_killed_before_its_last_step_can_be_run_again() {
+        let install = install_with(
+            "replace-killed",
+            &[("chaveiro", "old cli"), ("chaveiro-agent", "old agent"), (RECEIPT_FILE, "old")],
+            &[
+                file(&format!("{ROOT}/chaveiro"), b"new cli"),
+                file(&format!("{ROOT}/chaveiro-agent"), b"new agent"),
+                file(&format!("{ROOT}/{RECEIPT_FILE}"), b"new"),
+            ],
         );
-        assert!(
-            !install.directory.join("chaveiro").exists(),
-            "(program): nothing restored from it"
+        let cli = install.directory.join("chaveiro");
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            replace_with(
+                &install.archive,
+                ROOT,
+                &programs(&install),
+                Limits::default(),
+                &Moves {
+                    rename: &|from, to| {
+                        assert_ne!(to, cli, "killed here");
+                        fs::rename(from, to)
+                    },
+                    exchange: &unsupported,
+                    hard_link: &|from, to| fs::hard_link(from, to),
+                },
+            )
+        }));
+        assert!(killed.is_err(), "(run): expected it killed | received: {killed:?}");
+        // The old command is what makes the download still an update.
+        assert_eq!(text(&cli), "old cli", "(chaveiro after the kill)");
+        assert_eq!(text(&install.directory.join("chaveiro-agent")), "new agent");
+        assert_eq!(text(&install.directory.join(RECEIPT_FILE)), "new");
+
+        replace(&install).unwrap();
+        assert_eq!(text(&cli), "new cli");
+        assert_eq!(names_in(&install.directory), ["chaveiro", "chaveiro-agent", RECEIPT_FILE]);
+    }
+
+    #[test]
+    fn the_only_copy_of_a_program_is_not_deleted_with_a_leftover() {
+        let install = install_with(
+            "replace-only-copy",
+            &[("chaveiro", "old cli")],
+            &[file(&format!("{ROOT}/chaveiro"), b"new cli")],
         );
+        let kept = install.directory.join(format!("{WORK_PREFIX}7-0")).join("previous");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("chaveiro-agent"), "old agent").unwrap();
+        replace_with(
+            &install.archive,
+            ROOT,
+            &programs(&install),
+            Limits::default(),
+            &Moves {
+                rename: &|from, to| {
+                    if from.starts_with(&kept) {
+                        return Err(io::Error::other("held by another program"));
+                    }
+                    fs::rename(from, to)
+                },
+                exchange: &unsupported,
+                hard_link: &unsupported,
+            },
+        )
+        .unwrap();
+        assert_eq!(text(&install.directory.join("chaveiro")), "new cli");
+        assert_eq!(text(&kept.join("chaveiro-agent")), "old agent", "(the only copy)");
+    }
+
+    #[test]
+    fn a_failed_run_leaves_the_old_files_an_earlier_one_kept() {
+        let install = install_with("replace-keeps-leftover", &[("chaveiro", "new cli")], &[]);
+        // What a run whose undo failed told the person to move back by hand.
+        let old = install.directory.join(format!("{WORK_PREFIX}7-0")).join("chaveiro");
+        fs::create_dir(old.parent().unwrap()).unwrap();
+        fs::write(&old, "old cli").unwrap();
+        replace(&install).unwrap_err();
+        assert_eq!(text(&old), "old cli", "(old file after a failed run): expected it kept");
     }
 
     #[test]
