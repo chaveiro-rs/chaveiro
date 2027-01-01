@@ -7,18 +7,16 @@
 use std::collections::HashMap;
 
 use super::{
-    Applied, Context, Difference, EditError, Editor, EntryContent, GroupEdit, GroupSummary,
-    HistoryDifferences, NewGroup, element_uuid, gone_entry, insert_before_subgroups, modified_at,
-    not_found_entry, parse_uuid_text, times_element, touch_location, touch_modified, uuid_text,
+    Applied, Context, Difference, EditError, Editor, EntryContent, FOLDER_ICON, GroupEdit,
+    GroupSummary, HistoryDifferences, NewGroup, element_uuid, gone_entry, group_element,
+    insert_before_subgroups, modified_at, not_found_entry, parse_uuid_text, touch_location,
+    touch_modified, uuid_text,
 };
 use crate::limits::ParseLimits;
 use crate::model::Uuid;
 use crate::tree::{Element, Node};
 
 mod digest;
-
-/// KeePass's standard folder icon.
-const FOLDER_ICON: u32 = 48;
 
 /// What restoring a history item keeps of the entry as it is: everything else comes from
 /// the item, so everything else decides whether a restore changes anything.
@@ -109,12 +107,12 @@ impl Editor {
     }
 
     /// The parent of the group or entry at `path`.
-    fn parent_uuid(&self, path: &[usize]) -> Option<Uuid> {
+    pub(super) fn parent_uuid(&self, path: &[usize]) -> Option<Uuid> {
         let parent = path.split_last()?.1;
         self.element_at(parent).and_then(element_uuid)
     }
 
-    fn is_in_bin(&self, path: &[usize]) -> bool {
+    pub(super) fn is_in_bin(&self, path: &[usize]) -> bool {
         self.recycle_bin().is_some_and(|bin| self.path_is_in_bin(path, bin))
     }
 
@@ -160,7 +158,7 @@ impl Editor {
     }
 
     /// Takes the node at `path` out of its parent.
-    fn detach(&mut self, path: &[usize]) -> Option<Element> {
+    pub(super) fn detach(&mut self, path: &[usize]) -> Option<Element> {
         let (&index, parent) = path.split_last()?;
         let parent = self.element_at_mut(parent)?;
         match parent.children.remove(index) {
@@ -171,7 +169,7 @@ impl Editor {
 
     /// Puts `element` (an entry or a group) into group `target`: an entry before the
     /// subgroups, as KeePass orders them, a group last.
-    fn attach(&mut self, target: Uuid, element: Element) -> Result<(), EditError> {
+    pub(super) fn attach(&mut self, target: Uuid, element: Element) -> Result<(), EditError> {
         let path = self.group_path(target).ok_or_else(|| not_found_group(target))?;
         let group = self.element_at_mut(&path).ok_or_else(|| not_found_group(target))?;
         if element.name == "Entry" {
@@ -413,17 +411,9 @@ impl Editor {
             })?,
         };
         let target = self.destination(parent, "new group")?;
-        let mut group = Element::new("Group");
-        group.push(Element::leaf("UUID", &uuid_text(new.uuid)));
-        group.push(Element::leaf("Name", &new.name));
-        group.push(Element::leaf("Notes", &new.notes));
-        group.push(Element::leaf("IconID", &new.icon.unwrap_or(FOLDER_ICON).to_string()));
-        group.push(times_element(&self.stamp(context.now)));
-        group.push(Element::leaf("IsExpanded", "True"));
-        group.push(Element::leaf("DefaultAutoTypeSequence", ""));
-        group.push(Element::leaf("EnableAutoType", "null"));
-        group.push(Element::leaf("EnableSearching", "null"));
-        group.push(Element::leaf("LastTopVisibleEntry", &uuid_text(Uuid::default())));
+        let icon = new.icon.unwrap_or(FOLDER_ICON);
+        let now = self.stamp(context.now);
+        let group = group_element(new.uuid, &new.name, &new.notes, icon, "null", &now);
         Self::check_fits_under(&target, &group, &format!("group {}", new.uuid))?;
         self.attach(parent, group)?;
         Ok(Applied::Changed)

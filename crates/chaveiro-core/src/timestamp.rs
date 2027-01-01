@@ -101,7 +101,10 @@ fn wall_clock(seconds: u64) -> String {
     )
 }
 
-fn days_in_month(year: u64, month: u64) -> u64 {
+/// How many days `month` (1 to 12, which the caller has checked) has in `year` of the
+/// Gregorian calendar.
+#[must_use]
+pub fn days_in_month(year: u64, month: u64) -> u64 {
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     match month {
         2 if leap => 29,

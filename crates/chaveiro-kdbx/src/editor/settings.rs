@@ -6,7 +6,7 @@
 use super::groups::not_found_group;
 use super::{
     Applied, Context, DEFAULT_HISTORY_MAX_ITEMS, DEFAULT_HISTORY_MAX_SIZE, EditError, Editor,
-    parse_uuid_text, times_element, uuid_text,
+    FOLDER_ICON, group_element, parse_uuid_text, uuid_text,
 };
 use crate::crypto::InnerStreamKind;
 use crate::error::KdbxError;
@@ -211,19 +211,15 @@ impl Editor {
         }
         meta.push(Element::new("CustomData"));
 
-        let mut group = Element::new("Group");
-        group.push(Element::leaf("UUID", &root_uuid));
-        group.push(Element::leaf("Name", &new.root_group_name));
-        group.push(Element::leaf("Notes", ""));
-        group.push(Element::leaf("IconID", "48"));
-        group.push(times_element(&stamp));
-        group.push(Element::leaf("IsExpanded", "True"));
-        group.push(Element::leaf("DefaultAutoTypeSequence", ""));
-        group.push(Element::leaf("EnableAutoType", "null"));
-        group.push(Element::leaf("EnableSearching", "null"));
-        group.push(Element::leaf("LastTopVisibleEntry", &nil));
         let mut root = Element::new("Root");
-        root.push(group);
+        root.push(group_element(
+            new.root_group,
+            &new.root_group_name,
+            "",
+            FOLDER_ICON,
+            "null",
+            &stamp,
+        ));
         root.push(Element::new("DeletedObjects"));
         editor.root.push(meta);
         editor.root.push(root);
