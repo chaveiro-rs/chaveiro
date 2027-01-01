@@ -2875,7 +2875,9 @@ What it does not cover:
   goes where the pick says. With `source` the target's old password goes to its
   history (a KeePass history entry, a Bitwarden password-history item); its other old
   values are overwritten, as an edit does, and a KeePass entry's history keeps them. With
-  `target` the moved item's password goes to that history, its TOTP secret, hidden
+  `target` the moved item's password goes to that history, or, where a KeePass database's
+  history limits would drop it or the entry as it was, in a hidden field as the other
+  secrets do; its TOTP secret, hidden
   fields, card number, card security code and social security, passport and licence
   numbers are kept in the target as hidden fields named `<field> (from <vault>)`, and, when
   a card's number or code is kept so, its expiry and cardholder beside them as shown
@@ -2887,7 +2889,8 @@ What it does not cover:
   value. A KeePass entry's history keeps the old one, within the database's history
   limits; where nothing does (a Bitwarden item, a KeePass database that keeps no history
   items, or an entry larger on its own than the `HistoryMaxSize`) the dialog names each
-  such field as "Replaced", with the old value not kept anywhere, and the audit record
+  such field, and for KeePass the password too, as "Replaced", with the old value not
+  kept anywhere, and the audit record
   writes `<name> replaced, old value not kept`, so that the user approves the loss by name
   and never sees a value. With `both`
   every value of the moved item stays, the secrets in hidden fields. Two SSH key items

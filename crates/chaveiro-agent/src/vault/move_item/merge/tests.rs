@@ -142,8 +142,11 @@ fn every_name_a_merge_gives_a_change_carries_the_part_it_stands_for() {
     );
     assert_eq!(
         merged.replaced,
-        [Named::new("field \u{201c}pin\u{201d}", ItemPart::Field { name: "pin".into() })],
-        "(merge replaced): expected the hidden field the pick overwrites, named as the dialog does"
+        [
+            Named::new("password", ItemPart::Password),
+            Named::new("field \u{201c}pin\u{201d}", ItemPart::Field { name: "pin".into() }),
+        ],
+        "(merge replaced): expected the secrets the picks overwrite, named as the dialog does"
     );
 }
 

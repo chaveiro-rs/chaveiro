@@ -554,10 +554,9 @@ pub(super) struct Merged {
     /// is in the target's history, and a secret is set aside in a field, so neither is here.
     pub(super) discarded: Vec<Named>,
     /// The secrets of the target that a pick of the source overwrites, by name, worded as
-    /// `discarded` is. Nothing here keeps the old value: a vault that keeps the old values of
-    /// an edit (a KeePass entry's history) makes the caller drop these, and one that does not
-    /// has the dialog say the value is replaced and not kept. A password is not here: it goes
-    /// to the target's password history.
+    /// `discarded` is. Whether the target's history keeps the old values is not known here:
+    /// the caller drops the ones it does, and the dialog says of the rest that the value is
+    /// replaced and not kept.
     pub(super) replaced: Vec<Named>,
 }
 
@@ -910,6 +909,7 @@ pub(super) fn merge(
             // A secret of the target that this overwrites has no copy but the vault's own.
             if row.in_target {
                 let secret_words = match &row.key {
+                    FieldKey::Password => Some(Named::new("password", ItemPart::Password)),
                     FieldKey::Totp => Some(Named::new("TOTP code", ItemPart::Totp)),
                     FieldKey::Fixed(fixed) if fixed.secret() => Some(fixed.named()),
                     FieldKey::Custom(name)
