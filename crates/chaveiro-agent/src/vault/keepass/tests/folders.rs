@@ -993,6 +993,14 @@ fn a_folder_without_an_id_of_its_own_is_listed_and_refused_before_the_dialog() {
         matches!(&refused, Err(WriteError::Refused(reason)) if reason.contains("of its own")),
         "(removal by id): expected a refusal | received: {refused:?}"
     );
+    let write = crate::vault::FolderWrite::Remove { id: &"ab".repeat(16) };
+    match VaultWriting::start_folder_write(&mut account, write).map(|_| ()) {
+        // Which vault to list is for the caller to say: the caller adds the command.
+        Err(WriteError::ItemMissing(reason)) => {
+            assert!(!reason.contains("`chaveiro"), "(missing folder): received: {reason}");
+        }
+        other => panic!("(missing folder): expected it missing | received: {other:?}"),
+    }
 
     // It goes with the folder above it, and the dialog counts what it holds.
     let above = Request::VaultFolderRemove { folder: "Home".into() };

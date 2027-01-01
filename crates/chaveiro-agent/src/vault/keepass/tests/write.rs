@@ -1916,7 +1916,7 @@ fn a_write_that_comes_back_after_a_lock_is_reported_superseded_and_stays_in_the_
     // Writes need an unlocked vault.
     assert!(matches!(
         account.start_write(VaultWrite::CreateLogin(&a_login("x"))),
-        Err(WriteError::NotUnlocked(_))
+        Err(WriteError::NotUnlocked(..))
     ));
     assert!(account.editable_item("x").is_err());
 }

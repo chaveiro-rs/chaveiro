@@ -33,7 +33,7 @@ use super::{
     Deletion, FOLDER_CHANGES, FolderListing, FolderWrite, PlannedWrite, VaultSshKey, selects,
 };
 use crate::control::{Caller, count};
-use crate::daemon::{DaemonState, OpenVault};
+use crate::daemon::{DaemonState, OpenVault, VaultCommand};
 
 /// What a request asks to do to a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +131,7 @@ pub(crate) fn create(
             .map_err(|refusal| refuse(&asked, refusal))?;
     }
     let parent = parent
-        .map(|parent| find_parent(&listings, parent, OPERATION))
+        .map(|parent| find_parent(&listings, parent, OPERATION, &|next| vault.command(next)))
         .transpose()
         .map_err(|refusal| refuse(&asked, refusal))?;
     let path = parent
@@ -263,7 +263,9 @@ fn carry_out(
     let listings = vault.service.folders().map_err(|error| {
         refuse(&asked, Refusal::new("unavailable", format!("({}): {error}", wanted.operation())))
     })?;
-    let found = find_folder(&listings, wanted).map_err(|refusal| refuse(&asked, refusal))?.clone();
+    let found = find_folder(&listings, wanted, &|next| vault.command(next))
+        .map_err(|refusal| refuse(&asked, refusal))?
+        .clone();
     let target = Target {
         name: found.path.join("/"),
         id: Some(found.id.clone()),
@@ -273,7 +275,7 @@ fn carry_out(
     // `None` for the top level, else the folder a move goes into.
     let parent = match wanted {
         Wanted::Move { parent: Some(asked_parent), .. } => Some(
-            find_parent(&listings, asked_parent, wanted.operation())
+            find_parent(&listings, asked_parent, wanted.operation(), &|next| vault.command(next))
                 .map_err(|refusal| refuse(&target, refusal))?
                 .clone(),
         ),
@@ -389,6 +391,7 @@ fn carry_out(
 fn find_folder<'a>(
     listings: &'a [FolderListing],
     wanted: &Wanted<'_>,
+    command: VaultCommand<'_>,
 ) -> Result<&'a FolderListing, Refusal> {
     let in_bin = matches!(wanted, Wanted::Restore { .. });
     let operation = wanted.operation();
@@ -399,7 +402,8 @@ fn find_folder<'a>(
             "folder-not-found",
             format!(
                 "({operation} {asked:?}): expected a folder of the database | received: none; \
-                 `chaveiro vault folder list` shows them"
+                 {} shows them",
+                command("folder list")
             ),
         )),
         [] if in_bin => Err(Refusal::new(
@@ -413,7 +417,8 @@ fn find_folder<'a>(
             "folder-trashed",
             format!(
                 "({operation} {asked:?}): expected a folder outside the recycle bin | received: \
-                 one in it; `chaveiro vault folder restore` brings it back first"
+                 one in it; {} brings it back first",
+                command("folder restore")
             ),
         )),
         several => Err(ambiguous(operation, asked, several)),
@@ -425,6 +430,7 @@ fn find_parent<'a>(
     listings: &'a [FolderListing],
     asked: &str,
     operation: &str,
+    command: VaultCommand<'_>,
 ) -> Result<&'a FolderListing, Refusal> {
     match name_matches(listings, asked, false).as_slice() {
         [one] => changeable(operation, asked, one),
@@ -432,7 +438,8 @@ fn find_parent<'a>(
             "folder-not-found",
             format!(
                 "({operation} into {asked:?}): expected a folder of the database outside the \
-                 recycle bin | received: none; `chaveiro vault folder list` shows them"
+                 recycle bin | received: none; {} shows them",
+                command("folder list")
             ),
         )),
         several => Err(ambiguous(operation, asked, several)),
@@ -676,6 +683,15 @@ fn check_no_entry_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::vault_command;
+
+    /// [`super::find_folder`] in the vault of a `[vault]` table.
+    fn find_folder<'a>(
+        listings: &'a [FolderListing],
+        wanted: &Wanted<'_>,
+    ) -> Result<&'a FolderListing, Refusal> {
+        super::find_folder(listings, wanted, &|command| vault_command(None, command))
+    }
 
     fn folder(
         id: &str,

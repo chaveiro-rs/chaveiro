@@ -742,6 +742,7 @@ fn argon2_is_refused_for_a_kdbx_3_file_before_the_dialog() {
         &current,
         &KeepassSettingsChanges { kdf: Some("argon2id".into()), ..Default::default() },
         &[],
+        &|command| crate::daemon::vault_command(None, command),
     )
     .unwrap_err();
 

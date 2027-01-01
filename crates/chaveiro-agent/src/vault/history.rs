@@ -39,7 +39,7 @@ use super::write::{
 };
 use super::{HistoryVersion, HistoryWrite, ITEM_HISTORY, PlannedWrite};
 use crate::control::{Caller, count};
-use crate::daemon::DaemonState;
+use crate::daemon::{DaemonState, VaultCommand};
 
 /// What a request asks to do to the versions of an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,8 @@ pub(crate) fn list(
         .service
         .items_matching(false, &may_be_named(item))
         .map_err(|error| ControlError::new(ErrorCode::Failed, error.to_string()))?;
-    let found = find_item(&items, item).map_err(Refusal::into_error)?;
+    let found =
+        find_item(&items, item, &|next| vault.command(next)).map_err(Refusal::into_error)?;
     let failed = |error: String| ControlError::new(ErrorCode::Failed, error);
     let versions = if vault.kind == chaveiro_proto::VaultKind::Keepass {
         let versions =
@@ -183,7 +184,8 @@ fn carry_out(
         .service
         .items_matching(false, &may_be_named(wanted.item()))
         .map_err(|error| refuse(&asked, Refusal::new("unavailable", error.to_string())))?;
-    let found = find_item(&items, wanted.item()).map_err(|refusal| refuse(&asked, refusal))?;
+    let found = find_item(&items, wanted.item(), &|next| vault.command(next))
+        .map_err(|refusal| refuse(&asked, refusal))?;
     let target = Target {
         name: shown_name(found).to_owned(),
         id: Some(found.id.clone()),
@@ -193,7 +195,7 @@ fn carry_out(
     let versions = vault.service.history(&found.id).map_err(|error| {
         refuse(&target, Refusal::new("unavailable", format!("({}): {error}", wanted.operation())))
     })?;
-    let chosen = check_versions(wanted, &target.name, &versions)
+    let chosen = check_versions(wanted, &target.name, &versions, &|next| vault.command(next))
         .map_err(|refusal| refuse(&target, refusal))?;
 
     let saved_words = |version: &HistoryVersion| {
@@ -253,12 +255,12 @@ fn carry_out(
         }
         Err(format!(
             "({}): expected the {} version(s) of {:?} the dialog showed | received: it has {} \
-             now, or other ones; nothing was changed, list them again with \
-             `chaveiro vault history`",
+             now, or other ones; nothing was changed, list them again with {}",
             wanted.operation(),
             versions.len(),
             target.name,
-            now.len()
+            now.len(),
+            vault.command("history")
         ))
     };
     let written =
@@ -299,6 +301,7 @@ fn check_versions(
     wanted: &Wanted<'_>,
     item: &str,
     versions: &[HistoryVersion],
+    command: VaultCommand<'_>,
 ) -> Result<Option<usize>, Refusal> {
     let operation = wanted.operation();
     if versions.is_empty() {
@@ -319,8 +322,9 @@ fn check_versions(
             "unknown-version",
             format!(
                 "({operation}): expected a version from 1 to {} of {item:?} | received: {number}; \
-                 `chaveiro vault history` lists them",
-                versions.len()
+                 {} lists them",
+                versions.len(),
+                command("history")
             ),
         )
     };

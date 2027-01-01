@@ -108,6 +108,24 @@ fn one_vault_shows_no_vault_entries_and_names_no_vault() {
 }
 
 #[test]
+fn a_login_the_server_refuses_names_its_vault_in_the_command_to_run() {
+    let (mut model, now) = polled_model(&work_and_home());
+    assert_eq!(model.chosen_vault_name(), Some("work"));
+    let weaker = ControlError::new(ErrorCode::KdfChanged, "(server KDF): weaker");
+    let refused = Event::Finished {
+        vault: Some("work".into()),
+        job: Job::Login { email: None },
+        outcome: Err(DaemonError::Refused(weaker)),
+    };
+    model.apply(refused, now);
+    let notice = model.view(now).vault.notice.map(|(_, text)| text).unwrap_or_default();
+    assert!(
+        notice.contains("`chaveiro vault login --accept-kdf-change --vault work`"),
+        "(refused login of work): expected its name in the command | received: {notice:?}"
+    );
+}
+
+#[test]
 fn the_sidebar_lists_each_vault_with_its_state() {
     let daemon = work_and_home();
     let (model, now) = polled_model(&daemon);

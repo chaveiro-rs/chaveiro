@@ -36,7 +36,7 @@ use super::{
     BinFolder, DATABASE_SETTINGS, DatabaseSettings, FolderListing, PlannedWrite, SettingsWrite,
     WriteError,
 };
-use crate::daemon::{DaemonState, OpenVault};
+use crate::daemon::{DaemonState, OpenVault, VaultCommand};
 
 /// The command's words, for the messages that say what was asked.
 const OPERATION: &str = "vault keepass settings";
@@ -348,6 +348,7 @@ fn chosen_bin_group<'a>(
     current: Option<&BinFolder>,
     asked: &str,
     folders: &'a [FolderListing],
+    command: VaultCommand<'_>,
 ) -> Result<Option<&'a FolderListing>, Refusal> {
     if asked.trim_matches('/').trim().is_empty() {
         return Err(invalid(
@@ -365,7 +366,8 @@ fn chosen_bin_group<'a>(
             "folder-not-found",
             format!(
                 "({OPERATION} --recycle-bin-group {asked:?}): expected a folder of the database \
-                 | received: none; `chaveiro vault folder list` shows them"
+                 | received: none; {} shows them",
+                command("folder list")
             ),
         )),
         [] => Err(Refusal::new(
@@ -373,7 +375,8 @@ fn chosen_bin_group<'a>(
             format!(
                 "({OPERATION} --recycle-bin-group {asked:?}): expected a folder outside the \
                  current recycle bin | received: one inside it, which would leave the old bin \
-                 holding the new one; `chaveiro vault folder restore` brings it out first"
+                 holding the new one; {} brings it out first",
+                command("folder restore")
             ),
         )),
         several => Err(ambiguous(OPERATION, asked, several)),
@@ -428,6 +431,7 @@ pub(super) fn plan(
     current: &DatabaseSettings,
     asked: &KeepassSettingsChanges,
     folders: &[FolderListing],
+    command: VaultCommand<'_>,
 ) -> Result<Plan, Refusal> {
     let mut write = OwnedSettingsWrite::default();
     let mut lines = Vec::new();
@@ -485,7 +489,8 @@ pub(super) fn plan(
         line("recycle-bin", on_off(current.recycle_bin), on_off(on), false);
     }
     if let Some(group) = asked.recycle_bin_group.as_deref()
-        && let Some(folder) = chosen_bin_group(current.recycle_bin_group.as_ref(), group, folders)?
+        && let Some(folder) =
+            chosen_bin_group(current.recycle_bin_group.as_ref(), group, folders, command)?
     {
         write.recycle_bin_group = Some(folder.id.clone());
         let (from, to) = bin_group_words(current.recycle_bin_group.as_ref(), folder);
@@ -620,7 +625,8 @@ pub(crate) fn set(
     } else {
         Vec::new()
     };
-    let plan = plan(&shown, asked, &folders).map_err(|refusal| refuse(&target, refusal))?;
+    let plan = plan(&shown, asked, &folders, &|next| vault.command(next))
+        .map_err(|refusal| refuse(&target, refusal))?;
     // The audit record names the settings, never a value.
     target.purpose =
         WritePurpose::ChangeDatabaseSettings(Some(&plan.changed.join(", "))).to_string();
@@ -676,6 +682,7 @@ pub(crate) fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::vault_command;
 
     const ARGON2ID: KdfCost = KdfCost::Argon2 {
         variant: Argon2Variant::Id,
@@ -755,6 +762,15 @@ mod tests {
         assert!(kdf_loosens(aes(100_000), aes(99_999)), "(fewer rounds)");
         assert!(!kdf_loosens(aes(100_000), aes(100_001)), "(more rounds)");
         assert!(!kdf_loosens(aes(100_000), aes(100_000)), "(same rounds)");
+    }
+
+    /// [`super::plan`] in the vault of a `[vault]` table.
+    fn plan(
+        current: &DatabaseSettings,
+        asked: &KeepassSettingsChanges,
+        folders: &[FolderListing],
+    ) -> Result<Plan, Refusal> {
+        super::plan(current, asked, folders, &|command| vault_command(None, command))
     }
 
     fn current() -> DatabaseSettings {
