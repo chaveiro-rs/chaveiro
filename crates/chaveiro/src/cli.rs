@@ -18,6 +18,10 @@ use chaveiro_proto::{
 use lexopt::prelude::*;
 use zeroize::Zeroizing;
 
+use crate::command_table::{
+    Expected, command_words, commands_that, every_command, expected_after, one_of,
+};
+
 /// The column where the description of a command or an option starts in [`usage`].
 const USAGE_DESCRIPTION_COLUMN: usize = 22;
 
@@ -45,6 +49,24 @@ fn push_usage_entry(out: &mut String, name: &str, description: &str) {
         out.push_str(line);
         out.push('\n');
     }
+}
+
+/// `names` separated by commas, in lines no wider than a description of the usage text.
+fn wrapped_list(names: &[&str]) -> String {
+    const WIDTH: usize = 66;
+    let mut out = String::new();
+    let mut column = 0;
+    for (index, name) in names.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+            let fits = column + name.len() + 3 <= WIDTH;
+            out.push(if fits { ' ' } else { '\n' });
+            column = if fits { column + 2 } else { 0 };
+        }
+        out.push_str(name);
+        column += name.len();
+    }
+    out
 }
 
 /// The usage text, in the language of the process.
@@ -286,6 +308,27 @@ pub fn usage() -> String {
                  option below, change them: the agent asks first, and for the\n\
                  master password when the key derivation gets cheaper to guess"),
         ),
+        (
+            "  git-credential get|store|erase",
+            tr!("Git's credential helper: get hands Git the login that matches the\n\
+                 address; store and erase do nothing"),
+        ),
+        (
+            "  browser list",
+            tr!("The browser profiles paired with the vault, whose extension may\n\
+                 fill logins"),
+        ),
+        (
+            "  browser revoke <name>",
+            tr!("End the pairing of a browser profile, by the name you gave it"),
+        ),
+        ("  browser setup", tr!("Which of your browsers can start chaveiro for the extension")),
+        (
+            "  browser setup --apply",
+            tr!("Register chaveiro with them, for your user only, after showing\n\
+                 the changes and asking once; --yes does not ask"),
+        ),
+        ("  browser setup --undo", tr!("Take back what browser setup --apply did")),
         ("  gui", tr!("Open the agent's password manager window, or bring it forward")),
         ("  log", tr!("The latest entries of the audit log")),
         ("  reload", tr!("Read the configuration and the keys again")),
@@ -316,6 +359,7 @@ pub fn usage() -> String {
             tr!("Install the downloaded release: check it again, stop the agent,\n\
                  replace the programs, start the agent again, which comes up locked"),
         ),
+        ("  help", tr!("Print this help")),
     ];
     for (name, description) in commands {
         push_usage_entry(&mut out, name, description);
@@ -336,42 +380,18 @@ pub fn usage() -> String {
     out.push_str("\n\n");
     out.push_str(tr!("Options:"));
     out.push('\n');
+    let json = tr!(
+        "Print machine-readable JSON, with one of these commands:\n{commands}",
+        commands = wrapped_list(&commands_that(|row| row.takes_json))
+    );
     let options = [
         (
             "      --vault <name>",
-            tr!("The vault a vault command, ssh new or ssh import acts on, by its\n\
-                 name in the configuration; without it, the vault called default,\n\
-                 or the only one. vault lock without it locks every vault"),
+            tr!("The vault the command acts on, by its name in the configuration;\n\
+                 without it, the vault called default, or the only one. vault lock\n\
+                 without it locks every vault"),
         ),
-        (
-            "  browser list",
-            tr!("The browser profiles paired with the vault, whose extension may\n\
-                 fill logins"),
-        ),
-        (
-            "  browser revoke <name>",
-            tr!("End the pairing of a browser profile, by the name you gave it"),
-        ),
-        ("  browser setup", tr!("Which of your browsers can start chaveiro for the extension")),
-        (
-            "  browser setup --apply",
-            tr!("Register chaveiro with them, for your user only, after showing\n\
-                 the changes and asking once; --yes does not ask"),
-        ),
-        ("  browser setup --undo", tr!("Take back what browser setup --apply did")),
-        (
-            "  git-credential get|store|erase",
-            tr!("Git's credential helper: get hands Git the login that matches the\n\
-                 address; store and erase do nothing"),
-        ),
-        (
-            "      --json",
-            tr!("Print machine-readable JSON (status, ssh keys, ssh new, ssh import,\n\
-                 ssh add, ssh rm, vault, vault quick-unlock, vault list, vault get,\n\
-                 vault add, vault edit, vault rm, vault move, vault import,\n\
-                 vault export, vault restore, vault folder, vault trash empty,\n\
-                 vault history, vault keepass, browser, log)"),
-        ),
+        ("      --json", json.as_str()),
         (
             "      --yes",
             tr!("Turn quick unlock on without asking here (vault quick-unlock\n\
@@ -1568,22 +1588,6 @@ pub struct KeyFileToAdd {
     pub allow_unencrypted: bool,
 }
 
-/// Every command, for the error that answers an unknown one.
-const COMMANDS: &str = "status | ssh keys | ssh status | ssh lock [<key>] | ssh unlock <key> | \
-                        ssh new <name> | ssh import <file> | ssh add <file> | ssh rm <name> | ssh setup | \
-                        vault [status | unlock | lock | sync | list [<search>] | get <item> [<field>] | \
-                        add <name> | edit <item> | rm <item> | restore <item> | \
-                        folder [list | rename <folder> <name> | move <folder> | remove <folder> | \
-                        restore <folder>] | trash [empty | delete <item>] | \
-                        history [<item> | restore <item> <number> | remove <item> [<number>]] | \
-                        generate | \
-                        login [<email>] | logout | quick-unlock [status | enable | disable] | \
-                        keepass [create <file> | change-key | settings]] | \
-                        browser list | browser revoke <name> | browser setup | gui | log | reload | stop | \
-                        autostart [enable | disable] | \
-                        wsl install [<distribution>] | wsl status [<distribution>] | \
-                        wsl uninstall [<distribution>] | update check | update stage | update apply";
-
 /// `ssh setup` with `--apply`, `--undo` or neither.
 fn ssh_setup_command(
     apply: bool,
@@ -1637,94 +1641,6 @@ fn option_misplaced(option: &str, belongs_to: &str, words: &[String]) -> String 
     format!("({option}): expected it with {belongs_to} | received: it with {command}")
 }
 
-/// The words of `words` that name a command, joined, and how many words follow them.
-/// Errors name a command by these and count the rest, never quote them: the rest may be
-/// a secret given where an option's value was meant to go.
-fn command_words(words: &[String]) -> (String, usize) {
-    let subcommands: &[&str] = match words.first().map(String::as_str) {
-        Some("ssh") => &["keys", "status", "lock", "unlock", "new", "import", "add", "rm", "setup"],
-        Some("vault") => &[
-            "status",
-            "unlock",
-            "lock",
-            "sync",
-            "approve",
-            "list",
-            "get",
-            "add",
-            "edit",
-            "rm",
-            "restore",
-            "folder",
-            "trash",
-            "history",
-            "generate",
-            "login",
-            "logout",
-            "quick-unlock",
-            "keepass",
-        ],
-        Some("browser") => &["list", "revoke", "setup"],
-        Some("autostart") => &["enable", "disable"],
-        Some("wsl") => &["install", "status", "uninstall"],
-        Some("update") => &["check", "stage", "apply"],
-        Some("status" | "gui" | "log" | "reload" | "stop" | "help") => &[],
-        _ => return (String::new(), words.len()),
-    };
-    let named = match (words.get(1).map(String::as_str), words.get(2).map(String::as_str)) {
-        // The groups of three words.
-        (Some("keepass"), Some("create" | "change-key" | "settings"))
-        | (Some("folder"), Some("list" | "create" | "rename" | "move" | "remove" | "restore"))
-        | (Some("trash"), Some("empty" | "delete"))
-        | (Some("history"), Some("show" | "restore" | "remove"))
-            if words.first().is_some_and(|word| word == "vault") =>
-        {
-            3
-        }
-        (Some(word), _) if subcommands.contains(&word) => 2,
-        _ => 1,
-    };
-    (words.get(..named).unwrap_or_default().join(" "), words.len().saturating_sub(named))
-}
-
-/// What command `words` names expects after its name, for the error about the rest; `None`
-/// for nothing.
-fn arguments_expected(command: &str) -> Option<&'static str> {
-    match command {
-        "ssh lock" => Some("at most one key"),
-        "ssh unlock" => Some("one key"),
-        "ssh new" => Some("one name"),
-        "ssh import" => Some("one key file"),
-        "ssh add" => Some("one key file"),
-        "ssh rm" => Some("one key"),
-        "browser" => Some("list, revoke <name> or setup"),
-        "browser revoke" => Some("one paired browser"),
-        "vault list" => Some("at most one search"),
-        "vault get" => Some("one item and at most one field"),
-        "vault add" => Some("one name"),
-        "vault attachment" => Some("get <item> <name>"),
-        "vault edit" | "vault rm" | "vault restore" => Some("one item"),
-        "vault login" => Some("at most one email"),
-        "vault approve" => Some("at most one vault"),
-        "vault keepass" => Some("create <file>, change-key or settings"),
-        "vault folder" => Some(
-            "list, create <name>, rename <folder> <name>, move <folder>, remove <folder> or \
-                 restore <folder>",
-        ),
-        "vault folder create" => Some("one folder name"),
-        "vault trash" => Some("empty or delete <item>"),
-        "vault trash delete" => Some("one item"),
-        "vault history" => Some("one item"),
-        "vault history show" | "vault history restore" => Some("one item and a version number"),
-        "vault history remove" => Some("one item and at most one version number"),
-        "vault folder rename" => Some("one folder and its new name"),
-        "vault folder move" | "vault folder remove" | "vault folder restore" => Some("one folder"),
-        "vault keepass create" => Some("one database file"),
-        "vault keepass settings" => Some("no word, only options"),
-        _ => None,
-    }
-}
-
 /// The error for `words`, which name no command in the shape it takes. `bare_secret` is
 /// the last secret asked for by an option given without its value: a word left over was
 /// then most likely that value.
@@ -1732,7 +1648,8 @@ fn command_error(words: &[String], bare_secret: Option<&AskedSecret>) -> String 
     let (command, rest) = command_words(words);
     if command.is_empty() {
         return format!(
-            "(command): expected {COMMANDS} | received: an unknown command{}",
+            "(command): expected {} | received: an unknown command{}",
+            every_command(),
             match words.len() {
                 0 => String::new(),
                 1 => " of 1 word".to_owned(),
@@ -1740,19 +1657,20 @@ fn command_error(words: &[String], bare_secret: Option<&AskedSecret>) -> String 
             }
         );
     }
-    let expected = arguments_expected(&command);
-    // A group name alone, or followed by a word that is not one of its commands.
-    if expected.is_none() && rest > 0 && !command.contains(' ') {
-        return format!(
-            "({command}): expected {COMMANDS} | received: {rest} more {} no command",
-            if rest == 1 { "word that names" } else { "words that name" }
-        );
-    }
+    let expected = match expected_after(&command) {
+        Expected::Subcommand(names) if rest > 0 => {
+            return format!(
+                "({command}): expected {} | received: {rest} more {} no command",
+                one_of(&names),
+                if rest == 1 { "word that names" } else { "words that name" }
+            );
+        }
+        Expected::Subcommand(names) => one_of(&names),
+        Expected::Arguments(arguments) => arguments.to_owned(),
+        Expected::Nothing => "nothing after it".to_owned(),
+    };
     if rest == 0 {
-        return format!(
-            "({command}): expected {} | received: none",
-            expected.unwrap_or("a command after it")
-        );
+        return format!("({command}): expected {expected} | received: none");
     }
     let hint = match bare_secret {
         Some(secret) => format!(
@@ -1764,8 +1682,7 @@ fn command_error(words: &[String], bare_secret: Option<&AskedSecret>) -> String 
         None => "; options that carry a value take it as --option=value".to_owned(),
     };
     format!(
-        "({command}): expected {} | received: {rest} more argument{}{hint}",
-        expected.unwrap_or("nothing after it"),
+        "({command}): expected {expected} | received: {rest} more argument{}{hint}",
         if rest == 1 { "" } else { "s" },
     )
 }
@@ -2918,64 +2835,6 @@ pub struct Invocation {
     pub json: bool,
 }
 
-/// Whether `command` acts on one vault, so `--vault` may name it. A new database and a
-/// generated password are about no vault the agent opened; `ssh new` and `ssh import`
-/// write to one.
-#[must_use]
-pub const fn acts_on_a_vault(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::SshNew { .. }
-            | Command::SshImport { .. }
-            | Command::BrowserList
-            | Command::BrowserRevoke { .. }
-            | Command::VaultStatus
-            | Command::VaultUnlock
-            | Command::VaultLock
-            | Command::VaultLogin { .. }
-            | Command::VaultLoginApiKey { .. }
-            | Command::VaultLoginSso { .. }
-            | Command::VaultLogout
-            | Command::VaultSync
-            | Command::VaultApproveSource
-            | Command::VaultQuickUnlock(_)
-            | Command::VaultList { .. }
-            | Command::VaultGet { .. }
-            | Command::Run { .. }
-            | Command::GitCredential { .. }
-            | Command::VaultAttachmentGet { .. }
-            | Command::VaultAdd { .. }
-            | Command::VaultEdit { .. }
-            | Command::VaultAddItem { .. }
-            | Command::VaultEditItem { .. }
-            | Command::VaultRm { .. }
-            | Command::VaultMove { .. }
-            | Command::VaultImport { .. }
-            | Command::VaultExport { .. }
-            | Command::VaultRestore { .. }
-            | Command::VaultFolderList { .. }
-            | Command::VaultFolderCreate { .. }
-            | Command::VaultFolderRename { .. }
-            | Command::VaultFolderMove { .. }
-            | Command::VaultFolderRemove { .. }
-            | Command::VaultFolderRestore { .. }
-            | Command::VaultTrashEmpty
-            | Command::VaultTrashDelete { .. }
-            | Command::VaultHistory { .. }
-            | Command::VaultHistoryRestore { .. }
-            | Command::VaultHistoryRemove { .. }
-            | Command::VaultKeepassChangeKey { .. }
-            | Command::VaultKeepassSettings
-            | Command::VaultKeepassSettingsSet { .. }
-    )
-}
-
-/// The commands [`acts_on_a_vault`] lets `--vault` go with, for its error.
-const VAULT_COMMANDS: &str = "run, vault, vault status, unlock, lock, login, logout, sync, \
-     approve, quick-unlock, list, get, add, edit, rm, move, restore, folder, trash empty, trash delete, \
-     history, keepass change-key, keepass settings, browser list, browser revoke, ssh new \
-     or ssh import";
-
 /// Parses the arguments after the program name into the command alone; see
 /// [`parse_invocation`] for the vault it names.
 ///
@@ -3524,50 +3383,12 @@ pub fn parse_invocation(
         other => other,
     };
 
+    let row = command.row();
+    if json && !row.takes_json {
+        let belongs_to = one_of(&commands_that(|row| row.takes_json));
+        return Err(option_misplaced("--json", &belongs_to, &words));
+    }
     // An option that the command ignores is a mistake worth saying, not swallowing.
-    let takes_json = matches!(
-        command,
-        Command::Status
-            | Command::SshKeys { .. }
-            | Command::SshNew { .. }
-            | Command::SshImport { .. }
-            | Command::SshTpmNew { .. }
-            | Command::SshEnclaveNew { .. }
-            | Command::SshTpmRemove { .. }
-            | Command::SshAdd(_)
-            | Command::BrowserList
-            | Command::BrowserRevoke { .. }
-            | Command::VaultStatus
-            | Command::VaultQuickUnlock(QuickUnlockAction::Status)
-            | Command::VaultList { .. }
-            | Command::VaultGet { .. }
-            | Command::VaultAdd { .. }
-            | Command::VaultEdit { .. }
-            | Command::VaultAddItem { .. }
-            | Command::VaultEditItem { .. }
-            | Command::VaultRm { .. }
-            | Command::VaultMove { .. }
-            | Command::VaultImport { .. }
-            | Command::VaultExport { .. }
-            | Command::VaultRestore { .. }
-            | Command::VaultFolderList { .. }
-            | Command::VaultFolderCreate { .. }
-            | Command::VaultFolderRename { .. }
-            | Command::VaultFolderMove { .. }
-            | Command::VaultFolderRemove { .. }
-            | Command::VaultFolderRestore { .. }
-            | Command::VaultTrashEmpty
-            | Command::VaultTrashDelete { .. }
-            | Command::VaultHistory { .. }
-            | Command::VaultHistoryRestore { .. }
-            | Command::VaultHistoryRemove { .. }
-            | Command::VaultKeepassCreate { .. }
-            | Command::VaultKeepassChangeKey { .. }
-            | Command::VaultKeepassSettings
-            | Command::VaultKeepassSettingsSet { .. }
-            | Command::Log { .. }
-            | Command::Update { .. }
-    );
     let makes_a_key = matches!(
         command,
         Command::SshNew { .. } | Command::SshTpmNew { .. } | Command::SshEnclaveNew { .. }
@@ -3594,14 +3415,7 @@ pub fn parse_invocation(
     // reported. The arms above took what they use of `--into`, `--top-level`, `--to`,
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
-    let misplaced: [Option<(&str, &str)>; 38] = [
-        (json && !takes_json).then_some((
-            "--json",
-            "status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, \
-             vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, \
-             vault folder, vault trash empty, vault history, vault keepass, browser list, browser revoke, log, update check, \
-             update stage or update apply",
-        )),
+    let misplaced: [Option<(&str, &str)>; 36] = [
         move_into.is_some().then_some(("--into", "vault folder create or vault folder move")),
         top_level.then_some(("--top-level", "vault folder move")),
         transfer.given(),
@@ -3634,9 +3448,8 @@ pub fn parse_invocation(
             .then_some(("--pin", "ssh new --source tpm")),
         (trash && !matches!(command, Command::VaultList { .. } | Command::VaultFolderList { .. }))
             .then_some(("--trash", "vault list or vault folder list")),
-        (in_notes
-            && !matches!(command, Command::VaultList { search: Some(_), trash: false, .. }))
-        .then_some(("--in-notes", "vault list <search>, without --trash")),
+        (in_notes && !matches!(command, Command::VaultList { search: Some(_), trash: false, .. }))
+            .then_some(("--in-notes", "vault list <search>, without --trash")),
         (public && !matches!(command, Command::SshKeys { .. })).then_some(("--public", "ssh keys")),
         (lines.is_some() && !matches!(command, Command::Log { .. })).then_some(("--lines", "log")),
         (accept_kdf_change
@@ -3671,10 +3484,13 @@ pub fn parse_invocation(
         (show && !matches!(command, Command::VaultGet { .. })).then_some(("--show", "vault get")),
         (!env.is_empty()).then_some(("--env", "run")),
         (!env_files.is_empty()).then_some(("--env-file", "run")),
-        (vault.is_some() && !acts_on_a_vault(&command)).then_some(("--vault", VAULT_COMMANDS)),
     ];
     if let Some((option, belongs_to)) = misplaced.into_iter().flatten().next() {
         return Err(option_misplaced(option, belongs_to, &words));
+    }
+    if vault.is_some() && !row.takes_vault {
+        let belongs_to = one_of(&commands_that(|row| row.takes_vault));
+        return Err(option_misplaced("--vault", &belongs_to, &words));
     }
     Ok(Invocation { command, vault, json })
 }
@@ -3834,7 +3650,7 @@ mod tests {
         );
         let two = invocation("vault approve work home");
         assert!(
-            matches!(&two, Err(message) if message.contains("at most one vault")),
+            matches!(&two, Err(message) if message.contains("expected [<vault>] | received: 2")),
             "(two vaults): expected the usage error | received: {two:?}"
         );
     }
@@ -3880,6 +3696,7 @@ mod tests {
                 "({arguments:?}): expected the vault work | received: {parsed:?}"
             );
         }
+        let vault_commands = one_of(&commands_that(|row| row.takes_vault));
         for (arguments, command) in [
             ("status --vault work", "status"),
             ("ssh keys --vault work", "ssh keys"),
@@ -3891,7 +3708,7 @@ mod tests {
             assert_eq!(
                 invocation(arguments),
                 Err(format!(
-                    "(--vault): expected it with {VAULT_COMMANDS} | received: it with {command}"
+                    "(--vault): expected it with {vault_commands} | received: it with {command}"
                 )),
                 "({arguments:?})"
             );
@@ -4130,30 +3947,40 @@ mod tests {
     fn unknown_command_names_the_known_ones() {
         assert_eq!(
             parse_line("ssh unlock").unwrap_err(),
-            "(ssh unlock): expected one key | received: none"
+            "(ssh unlock): expected <key> | received: none"
         );
+        // A wrong `vault import` was said to name no command.
         assert_eq!(
-            parse_line("vault open").unwrap_err(),
-            format!("(vault): expected {COMMANDS} | received: 1 more word that names no command")
+            parse_line("vault import").unwrap_err(),
+            "(vault import): expected <file> | received: none"
         );
+        let error = parse_line("vault open").unwrap_err();
+        assert!(
+            error.starts_with("(vault): expected status, unlock, lock, ")
+                && error.contains(" import <file>, export <file>, ")
+                && error.ends_with(" | received: 1 more word that names no command"),
+            "received: {error}"
+        );
+        let commands = every_command();
+        assert!(commands.contains(" | git-credential get|store|erase | "), "{commands}");
         assert_eq!(
             parse_line("stauts now").unwrap_err(),
-            format!("(command): expected {COMMANDS} | received: an unknown command of 2 words")
+            format!("(command): expected {commands} | received: an unknown command of 2 words")
         );
         // One word is "1 word", not "1 words".
         assert_eq!(
             parse_line("stauts").unwrap_err(),
-            format!("(command): expected {COMMANDS} | received: an unknown command of 1 word")
+            format!("(command): expected {commands} | received: an unknown command of 1 word")
         );
         // An item is required, and one field at a time.
         assert_eq!(
             parse_line("vault get").unwrap_err(),
-            "(vault get): expected one item and at most one field | received: none"
+            "(vault get): expected <item> [<field>] | received: none"
         );
         assert_eq!(
             parse_line("vault get a b c").unwrap_err(),
-            "(vault get): expected one item and at most one field | received: 3 more arguments; \
-             options that carry a value take it as --option=value"
+            "(vault get): expected <item> [<field>] | received: 3 more arguments; options that \
+             carry a value take it as --option=value"
         );
         assert!(parse_line("autostart now").unwrap_err().starts_with("(autostart): expected"));
         assert!(parse_line("wsl").unwrap_err().starts_with("(wsl): expected"));
@@ -4206,7 +4033,7 @@ mod tests {
         );
         assert_eq!(
             parse_all(&["vault", "add", "Mail", SECRET]).unwrap_err(),
-            "(vault add): expected one name | received: 2 more arguments; options that carry a \
+            "(vault add): expected <name> | received: 2 more arguments; options that carry a \
              value take it as --option=value"
         );
         // After a bare --totp and another option, the hint points at --secrets-stdin.
@@ -4418,9 +4245,9 @@ mod tests {
                 "ssh new laptop --source enclave",
                 "(--source): expected vault | tpm | secure-enclave | received: \"enclave\"",
             ),
-            ("ssh rm", "(ssh rm): expected one key | received: none"),
+            ("ssh rm", "(ssh rm): expected <name> | received: none"),
             ("browser", "(browser): expected list, revoke <name> or setup | received: none"),
-            ("browser revoke", "(browser revoke): expected one paired browser | received: none"),
+            ("browser revoke", "(browser revoke): expected <name> | received: none"),
         ] {
             let error = parse_line(arguments).unwrap_err();
             assert!(
@@ -4460,14 +4287,14 @@ mod tests {
 
     #[test]
     fn option_on_a_command_that_ignores_it_is_refused() {
-        assert_eq!(
-            parse_line("stop --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, vault folder, vault trash empty, vault history, vault keepass, browser list, browser revoke, log, update check, update stage or update apply | received: it with stop"
-        );
-        assert_eq!(
-            parse_line("vault unlock --json").unwrap_err(),
-            "(--json): expected it with status, ssh keys, ssh new, ssh import, ssh add, ssh rm, vault, vault quick-unlock status, vault list, vault get, vault add, vault edit, vault rm, vault move, vault import, vault export, vault restore, vault folder, vault trash empty, vault history, vault keepass, browser list, browser revoke, log, update check, update stage or update apply | received: it with vault unlock"
-        );
+        for command in ["stop", "vault unlock"] {
+            assert_eq!(
+                parse_line(&format!("{command} --json")).unwrap_err(),
+                format!(
+                    "(--json): expected it with status, ssh keys, ssh status, ssh new, ssh import, ssh add, ssh rm, vault, vault status, vault list, vault get, vault add, vault edit, vault rm, vault import, vault export, vault move, vault restore, vault folder, vault trash, vault history, vault quick-unlock, vault keepass, browser list, browser revoke, log or update | received: it with {command}"
+                )
+            );
+        }
         assert_eq!(
             parse_line("status --public").unwrap_err(),
             "(--public): expected it with ssh keys | received: it with status"
@@ -4505,7 +4332,7 @@ mod tests {
         assert_eq!(
             parse_line("vault quick-unlock disable --yes").unwrap_err(),
             "(--yes): expected it with vault quick-unlock enable, update apply, or ssh setup or \
-             browser setup with --apply or --undo | received: it with vault quick-unlock"
+             browser setup with --apply or --undo | received: it with vault quick-unlock disable"
         );
         assert!(
             parse_line("vault quick-unlock enable --json").unwrap_err().starts_with("(--json)")
@@ -4513,84 +4340,28 @@ mod tests {
     }
 
     #[test]
-    fn usage_mentions_every_command_and_option() {
+    fn usage_mentions_every_option_and_form_of_a_command() {
+        // The commands themselves are checked against their table, in `command_table`.
         for word in [
-            "status",
-            "ssh keys",
-            "ssh status",
-            "ssh lock",
-            "ssh unlock <key>",
             "--for <time>",
-            "ssh setup",
-            "vault  ",
-            "vault status",
-            "vault unlock",
-            "vault lock",
-            "vault sync",
-            "vault approve [<vault>]",
-            "vault list [<search>]",
-            "vault get <item> [<field>]",
-            "vault login [<email>]",
             "vault login --api-key",
-            "vault logout",
-            "vault quick-unlock",
-            "vault quick-unlock enable",
-            "vault quick-unlock disable",
             "--yes",
-            "vault add <name>",
-            "vault edit <item>",
-            "vault rm <item>",
-            "vault move <item> --to <vault>",
-            "vault restore <item>",
-            "vault trash delete <item>",
-            "vault folder list",
-            "vault folder create <name>",
-            "vault folder rename <folder> <name>",
-            "vault folder move <folder>",
-            "vault folder remove <folder>",
-            "vault folder restore <folder>",
-            "vault trash empty",
-            "vault history <item>",
-            "vault history restore <item> <number>",
-            "vault history remove <item> [<number>]",
             "--into <folder|item>",
             "--keep <field=side>",
             "--top-level",
             "--trash",
             "--in-notes",
-            "vault generate",
-            "ssh new <name>",
-            "ssh import <file>",
             "ssh new <name> --source tpm",
             "ssh new <name> --source secure-enclave",
-            "ssh rm <name>",
-            "browser list",
-            "browser revoke <name>",
             "browser setup --apply",
             "browser setup --undo",
             "--source <source>",
             "--access <access>",
             "--accept-kdf-change",
             "--api-key",
-            "gui",
-            "log",
-            "reload",
-            "stop",
             "stop --force",
             "--force",
             "--ansi-code-page",
-            "autostart",
-            "autostart enable",
-            "autostart disable",
-            "wsl install [<distribution>]",
-            "wsl status [<distribution>]",
-            "wsl uninstall [<distribution>]",
-            "update check",
-            "update stage",
-            "update apply",
-            "vault keepass create <file>",
-            "vault keepass change-key",
-            "vault keepass settings",
             "--key-file <file>",
             "--no-key-file",
             "--keep-password",
@@ -4758,6 +4529,15 @@ mod tests {
         // No English description is left behind: each description line has a translation.
         assert!(!portuguese.contains("Print this help"), "{portuguese}");
         assert!(!portuguese.contains("How the agent is doing"), "{portuguese}");
+    }
+
+    #[test]
+    fn a_list_of_commands_wraps_at_the_width_of_a_description() {
+        let long = "x".repeat(60);
+        assert_eq!(
+            wrapped_list(&["log", "gui", &long, "stop"]),
+            format!("log, gui,\n{long},\nstop")
+        );
     }
 
     #[test]
@@ -5224,24 +5004,23 @@ mod tests {
                 .unwrap();
         assert_eq!(invocation.vault.as_deref(), Some("work"));
         for (words, error) in [
-            ("vault history", "(vault history): expected one item | received: none"),
+            ("vault history", "(vault history): expected <item> | received: none"),
             (
                 "vault history restore",
-                "(vault history restore): expected one item and a version number | received: none",
+                "(vault history restore): expected <item> <number> | received: none",
             ),
             (
                 "vault history restore GitHub",
-                "(vault history restore): expected one item and a version number | received: 1 \
-                 more argument; options that carry a value take it as --option=value",
+                "(vault history restore): expected <item> <number> | received: 1 more argument; \
+                 options that carry a value take it as --option=value",
             ),
             (
                 "vault history remove",
-                "(vault history remove): expected one item and at most one version number | \
-                 received: none",
+                "(vault history remove): expected <item> [<number>] | received: none",
             ),
             (
                 "vault history GitHub 2",
-                "(vault history): expected one item | received: 2 more arguments; options that \
+                "(vault history): expected <item> | received: 2 more arguments; options that \
                  carry a value take it as --option=value",
             ),
             (
@@ -5318,10 +5097,10 @@ mod tests {
             ),
             (
                 "vault folder rename Work",
-                "(vault folder rename): expected one folder and its new name | received: 1 more \
-                 argument; options that carry a value take it as --option=value",
+                "(vault folder rename): expected <folder> <name> | received: 1 more argument; \
+                 options that carry a value take it as --option=value",
             ),
-            ("vault folder remove", "(vault folder remove): expected one folder | received: none"),
+            ("vault folder remove", "(vault folder remove): expected <folder> | received: none"),
             (
                 "vault folder list Work",
                 "(vault folder list): expected nothing after it | received: 1 more argument; \
@@ -5335,8 +5114,7 @@ mod tests {
             (
                 "vault folder mkdir Work",
                 "(vault folder): expected list, create <name>, rename <folder> <name>, move <folder>, remove \
-                 <folder> or restore <folder> | received: 2 more arguments; options that carry \
-                 a value take it as --option=value",
+                 <folder> or restore <folder> | received: 2 more words that name no command",
             ),
             (
                 "vault rm GitHub --into Home",
@@ -5540,10 +5318,10 @@ mod tests {
                 "ssh import key --no-favorite",
                 "(--no-favorite): expected it with vault edit | received: it with ssh import",
             ),
-            ("ssh new", "(ssh new): expected one name | received: none"),
+            ("ssh new", "(ssh new): expected <name> | received: none"),
             (
                 "ssh import a b",
-                "(ssh import): expected one key file | received: 2 more arguments; options that \
+                "(ssh import): expected <file> | received: 2 more arguments; options that \
                  carry a value take it as --option=value",
             ),
             ("ssh new x --gate", "(--gate): expected a gate after it | received: nothing"),
@@ -5878,7 +5656,7 @@ mod tests {
             ),
             (
                 &["vault", "add", "--type", "card", "--number", "--favorite", "Visa", NUMBER],
-                "(vault add): expected one name | received: 2 more arguments; a card number is \
+                "(vault add): expected <name> | received: 2 more arguments; a card number is \
                  typed after --number alone, or read with --secrets-stdin with a line \
                  number=<value>",
             ),
@@ -5917,7 +5695,7 @@ mod tests {
                     "Ana",
                     "123-45-6789",
                 ],
-                "(vault add): expected one name | received: 2 more arguments; a social security \
+                "(vault add): expected <name> | received: 2 more arguments; a social security \
                  number is typed after --identity ssn alone, or read with --secrets-stdin with a \
                  line identity ssn=<value>",
             ),
@@ -6275,10 +6053,7 @@ mod tests {
                 "(--no-key-file): expected it with vault keepass change-key | received: it with \
                  vault keepass create",
             ),
-            (
-                "vault keepass create",
-                "(vault keepass create): expected one database file | received: none",
-            ),
+            ("vault keepass create", "(vault keepass create): expected <file> | received: none"),
             (
                 "vault keepass",
                 "(vault keepass): expected create <file>, change-key or settings | received: none",
@@ -6443,7 +6218,7 @@ mod tests {
         );
         assert_eq!(
             parse_line("vault folder create"),
-            Err("(vault folder create): expected one folder name | received: none".into())
+            Err("(vault folder create): expected <name> | received: none".into())
         );
     }
 
