@@ -14,21 +14,6 @@ use std::time::{Duration, Instant};
 use crate::burst::{Lineage, ProcessIdentity};
 use crate::policy::{KeyPolicy, Origin};
 
-/// Programs every other program of the user descends from. A session anchored on one would
-/// cover far more than the terminal the user approved.
-const SHARED_ANCESTORS: [&str; 10] = [
-    "explorer",
-    "systemd",
-    "init",
-    "launchd",
-    "services",
-    "svchost",
-    "winlogon",
-    "gnome-shell",
-    "plasmashell",
-    "cron",
-];
-
 /// The process a session is anchored on, and its name for the dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionAnchor {
@@ -38,9 +23,8 @@ pub struct SessionAnchor {
     pub program: String,
 }
 
-/// The process to anchor a session on for a request of `lineage`, whose ancestors are named
-/// `names`, nearest first: the nearest ancestor that is not `git` itself. For a commit typed
-/// in a terminal that is the shell.
+/// The process to anchor a session on for a request of `lineage`: the nearest ancestor that is
+/// not `git` itself. For a commit typed in a terminal that is the shell.
 ///
 /// Git Bash on Windows runs every command under a copy of the shell that waits for it (MSYS
 /// forks to start a program), so there the shell is the `bash.exe` above the first one.
@@ -49,23 +33,17 @@ pub struct SessionAnchor {
 /// cannot be told from a recycled process id, or when it is one that everything of the user's
 /// runs under.
 #[must_use]
-pub fn session_anchor(lineage: &Lineage, names: &[String]) -> Option<SessionAnchor> {
-    let plain = |name: &str| {
-        let name = name.to_ascii_lowercase();
-        name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name)
-    };
-    let mut chain =
-        lineage.ancestors.iter().zip(names).skip_while(|(_, name)| plain(name) == "git");
+pub fn session_anchor(lineage: &Lineage) -> Option<SessionAnchor> {
+    let mut chain = lineage.ancestors.iter().skip_while(|ancestor| ancestor.plain_name() == "git");
     let mut found = chain.next()?;
-    if ["bash.exe", "sh.exe"].iter().any(|shell| found.1.eq_ignore_ascii_case(shell))
-        && let Some(above) = chain.next().filter(|above| above.1.eq_ignore_ascii_case(found.1))
+    if ["bash.exe", "sh.exe"].iter().any(|shell| found.name.eq_ignore_ascii_case(shell))
+        && let Some(above) =
+            chain.next().filter(|above| above.name.eq_ignore_ascii_case(&found.name))
     {
         found = above;
     }
-    let (identity, name) = found;
-    let shared = identity.pid <= 1 || SHARED_ANCESTORS.contains(&plain(name).as_str());
-    (!shared && identity.start_time.is_some())
-        .then(|| SessionAnchor { identity: *identity, program: name.clone() })
+    (!found.is_shared() && found.identity.start_time.is_some())
+        .then(|| SessionAnchor { identity: found.identity, program: found.name.clone() })
 }
 
 /// What one session allows.
@@ -165,7 +143,7 @@ impl<K: PartialEq + Clone> SignSessions<K> {
                 && lineage
                     .ancestors
                     .iter()
-                    .any(|ancestor| ancestor.is_same_process(&session.anchor.identity))
+                    .any(|ancestor| ancestor.identity.is_same_process(&session.anchor.identity))
         })
     }
 
@@ -202,6 +180,7 @@ impl<K: PartialEq + Clone> SignSessions<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::burst::Ancestor;
 
     const UNIX: u64 = 1_000_000;
 
@@ -210,15 +189,22 @@ mod tests {
     }
 
     fn lineage(ancestors: &[u32]) -> Lineage {
+        named_lineage(&ancestors.iter().map(|&pid| (pid, "bash")).collect::<Vec<_>>())
+    }
+
+    fn named_lineage(ancestors: &[(u32, &str)]) -> Lineage {
         Lineage {
             process: process(900),
             process_group: None,
-            ancestors: ancestors.iter().copied().map(process).collect(),
+            ancestors: ancestors
+                .iter()
+                .map(|&(pid, name)| Ancestor {
+                    identity: process(pid),
+                    process_group: None,
+                    name: name.to_owned(),
+                })
+                .collect(),
         }
-    }
-
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
     }
 
     fn scope(namespace: &str) -> SessionScope<&'static str> {
@@ -231,7 +217,7 @@ mod tests {
 
     #[test]
     fn the_anchor_is_the_first_ancestor_that_is_not_git() {
-        let anchor = session_anchor(&lineage(&[5, 4, 3]), &names(&["git.exe", "Git", "bash"]));
+        let anchor = session_anchor(&named_lineage(&[(5, "git.exe"), (4, "Git"), (3, "bash")]));
         assert_eq!(
             anchor,
             Some(SessionAnchor { identity: process(3), program: "bash".to_owned() }),
@@ -243,31 +229,37 @@ mod tests {
     /// for each command.
     #[test]
     fn under_git_bash_the_anchor_is_the_shell_above_the_fork_of_one_command() {
-        let chain = names(&["git.exe", "bash.exe", "bash.exe", "bash.exe", "mintty.exe"]);
-        let anchor = session_anchor(&lineage(&[9, 8, 7, 6, 5]), &chain).map(|a| a.identity);
+        let chain = named_lineage(&[
+            (9, "git.exe"),
+            (8, "bash.exe"),
+            (7, "bash.exe"),
+            (6, "bash.exe"),
+            (5, "mintty.exe"),
+        ]);
+        let anchor = session_anchor(&chain).map(|a| a.identity);
         assert_eq!(anchor, Some(process(7)), "(Git Bash): expected the shell of the terminal");
         // On Unix a script's shell is itself the anchor.
-        let script = session_anchor(&lineage(&[9, 8]), &names(&["bash", "bash"]));
+        let script = session_anchor(&lineage(&[9, 8]));
         assert_eq!(script.map(|a| a.identity), Some(process(9)));
     }
 
     #[test]
     fn no_session_is_anchored_on_what_every_program_runs_under() {
-        for (ancestors, chain) in [
-            (vec![5_u32, 4], vec!["git", "explorer.exe"]),
-            (vec![5, 4], vec!["git", "systemd"]),
-            (vec![5, 1], vec!["git", "bash"]),
-            (vec![5], vec!["git"]),
+        for chain in [
+            vec![(5_u32, "git"), (4, "explorer.exe")],
+            vec![(5, "git"), (4, "systemd")],
+            vec![(5, "git"), (1, "bash")],
+            vec![(5, "git")],
         ] {
             assert_eq!(
-                session_anchor(&lineage(&ancestors), &names(&chain)),
+                session_anchor(&named_lineage(&chain)),
                 None,
                 "({chain:?}): expected no anchor"
             );
         }
         let mut unread = lineage(&[5]);
-        unread.ancestors[0].start_time = None;
-        assert_eq!(session_anchor(&unread, &names(&["bash"])), None, "(start time unread)");
+        unread.ancestors[0].identity.start_time = None;
+        assert_eq!(session_anchor(&unread), None, "(start time unread)");
     }
 
     #[test]

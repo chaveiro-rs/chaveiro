@@ -2,7 +2,7 @@
 
 //! Who is on the other end of a connection, for the dialog, the audit log and burst grants.
 
-use chaveiro_core::burst::{Lineage, ProcessIdentity};
+use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity};
 use chaveiro_core::wsl_hello::{Hello, HelloProcess};
 use chaveiro_peercred::{Isolation, Peer, ProcessInfo};
 use chaveiro_prompt_proto::Process;
@@ -79,7 +79,14 @@ pub fn describe(process: &ProcessInfo, ancestors: &[ProcessInfo]) -> Requester {
         lineage: Some(Lineage {
             process: identity(process),
             process_group: process.process_group_id,
-            ancestors: ancestors.iter().map(identity).collect(),
+            ancestors: ancestors
+                .iter()
+                .map(|ancestor| Ancestor {
+                    identity: identity(ancestor),
+                    process_group: ancestor.process_group_id,
+                    name: ancestor.name.clone(),
+                })
+                .collect(),
         }),
         is_ssh_client: is_ssh_client_name(&process.name),
         distribution: None,
@@ -127,7 +134,15 @@ pub fn requester_from_hello(hello: &Hello) -> Requester {
         lineage: Some(Lineage {
             process: identity(process),
             process_group: process.process_group,
-            ancestors: hello.ancestors.iter().map(identity).collect(),
+            ancestors: hello
+                .ancestors
+                .iter()
+                .map(|ancestor| Ancestor {
+                    identity: identity(ancestor),
+                    process_group: ancestor.process_group,
+                    name: ancestor.name.clone(),
+                })
+                .collect(),
         }),
         is_ssh_client: is_ssh_client_name(&process.name),
         distribution: hello.distribution.clone(),
@@ -182,8 +197,16 @@ mod tests {
         assert_eq!(
             lineage.ancestors,
             [
-                ProcessIdentity { pid: 29, start_time: Some(290) },
-                ProcessIdentity { pid: 28, start_time: Some(280) }
+                Ancestor {
+                    identity: ProcessIdentity { pid: 29, start_time: Some(290) },
+                    process_group: Some(7),
+                    name: "git".to_owned()
+                },
+                Ancestor {
+                    identity: ProcessIdentity { pid: 28, start_time: Some(280) },
+                    process_group: Some(7),
+                    name: "bash".to_owned()
+                }
             ]
         );
         assert!(requester.is_ssh_client);
@@ -253,7 +276,12 @@ mod tests {
         let lineage = requester.lineage.unwrap();
         assert_eq!(lineage.process, ProcessIdentity { pid: 30, start_time: Some(300) });
         assert_eq!(lineage.process_group, Some(7));
-        assert_eq!(lineage.ancestors.len(), 2);
+        let ancestors: Vec<(u32, &str)> = lineage
+            .ancestors
+            .iter()
+            .map(|ancestor| (ancestor.identity.pid, ancestor.name.as_str()))
+            .collect();
+        assert_eq!(ancestors, [(29, "git"), (28, "bash")]);
     }
 
     #[test]
