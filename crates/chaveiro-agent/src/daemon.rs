@@ -2876,13 +2876,25 @@ pub(crate) mod tests {
     /// A daemon environment in a temporary directory: its own endpoints, a copy of one
     /// encrypted key fixture and a configuration that names the scripted prompter.
     pub(crate) struct Sandbox {
+        name: String,
         directory: PathBuf,
         pub(crate) options: Options,
     }
 
+    /// The sandboxes of this process. Under `cargo test` every test of the crate runs in one,
+    /// and two with one name would share their directory and endpoints.
+    static SANDBOXES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
     impl Sandbox {
         pub(crate) fn new(label: &str, config: &str) -> Self {
             let unique = sandbox_name(label, std::process::id());
+            let is_free =
+                SANDBOXES.lock().unwrap_or_else(PoisonError::into_inner).insert(unique.clone());
+            assert!(
+                is_free,
+                "(sandbox label {label:?}): expected one that no other test uses | received: one \
+                 in use"
+            );
             // The daemon binds its sockets under this directory: a path macOS can hold.
             let directory = Paths::sandbox_base_directory().join(&unique);
             let _ = fs::remove_dir_all(&directory);
@@ -2898,7 +2910,7 @@ pub(crate) mod tests {
             fs::create_dir_all(config_file.parent().unwrap()).unwrap();
             fs::write(&config_file, config.replace("{prompter}", &text(&scripted_prompter())))
                 .unwrap();
-            Self { directory, options: Options { paths, config_file, home } }
+            Self { name: unique, directory, options: Options { paths, config_file, home } }
         }
 
         /// The sandbox's copy of the fixture key, readable by its owner only, which the
@@ -2947,6 +2959,7 @@ pub(crate) mod tests {
     impl Drop for Sandbox {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
+            SANDBOXES.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.name);
         }
     }
 
@@ -4400,6 +4413,13 @@ pub(crate) mod tests {
         let accepted = require_config_file(&existing);
         fs::remove_dir_all(&directory).unwrap();
         accepted.expect("(existing --config file): expected it to be accepted");
+    }
+
+    #[test]
+    #[should_panic(expected = "expected one that no other test uses")]
+    fn two_sandboxes_at_once_do_not_share_a_name() {
+        let _first = Sandbox::new("sandbox-twice", "");
+        let _second = Sandbox::new("sandbox-twice", "");
     }
 
     #[test]
