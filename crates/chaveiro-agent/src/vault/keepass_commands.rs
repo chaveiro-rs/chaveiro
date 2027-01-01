@@ -302,6 +302,11 @@ pub(crate) fn change_key(
         approval: Some("master-password".to_owned()),
         ..database_event(AuditOutcome::Allowed, &path, WritePurpose::ChangeMasterKey, caller)
     });
+    vault
+        .key_file_in_use
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone_from(&changed.key_file);
     if changed.locked {
         // The next unlock offers the new key, and the baseline is sealed with it then.
         state.rebuild_keys();
@@ -589,6 +594,40 @@ mod tests {
             matches!(&status, Response::Vault(vault) if vault.state == chaveiro_proto::VaultState::Unlocked),
             "(vault after the change): expected unlocked | received: {status:?}"
         );
+    }
+
+    /// The command says to write the new key file in the configuration: the reload after
+    /// that must not say the agent still uses the old one.
+    #[test]
+    fn a_key_file_written_after_a_key_change_to_it_waits_for_no_restart() {
+        let daemon = DatabaseDaemon::start(
+            "keepass-change-key-file",
+            &[DialogAnswer::Secret(OLD_PASSWORD)],
+            false,
+        );
+        let in_home = |name: &str| daemon.sandbox.options.home.join(name).display().to_string();
+        let key_file = in_home("new.keyx");
+        let waiting = |key_file: &str| -> Vec<String> {
+            // The [vault] table ends the file.
+            let mut text = fs::read_to_string(&daemon.sandbox.options.config_file).unwrap();
+            text.push_str(&format!("key_file = '{key_file}'\n"));
+            let problems = daemon.daemon.state().fixed_at_start_problems(&text.parse().unwrap());
+            problems.into_iter().map(|problem| problem.name).collect()
+        };
+        assert_eq!(waiting(&key_file), ["vault.key_file"], "(before the change)");
+
+        let answer = daemon.respond(&Request::VaultKeepassChangeKey {
+            key_file: Some(key_file.clone()),
+            remove_key_file: false,
+            keep_password: true,
+        });
+
+        assert!(
+            matches!(&answer, Response::KeepassKeyChanged(changed) if changed.key_file_changed),
+            "(change): expected another key file | received: {answer:?}"
+        );
+        assert_eq!(waiting(&key_file), Vec::<String>::new(), "(the key file in use)");
+        assert_eq!(waiting(&in_home("another.keyx")), ["vault.key_file"], "(another key file)");
     }
 
     #[test]

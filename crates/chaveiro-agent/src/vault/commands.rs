@@ -1371,6 +1371,7 @@ mod tests {
                 server: "https://vault.example.com".into(),
                 email: None,
             },
+            key_file_in_use: Mutex::new(None),
             kind: chaveiro_proto::VaultKind::Bitwarden,
             service,
             quick_unlock: Arc::new(FakeQuickUnlockSystem::default()),
