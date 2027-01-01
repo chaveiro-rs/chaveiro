@@ -38,7 +38,7 @@ class PackageManagersWorkflowTest(unittest.TestCase):
 
     def test_every_job_checks_one_system_with_its_own_tool(self):
         jobs = re.findall(r"(?m)^  ([a-z][a-z0-9-]*):\s*$", self.workflow.split("\njobs:\n", 1)[1])
-        self.assertEqual(jobs, ["render-tests", "homebrew", "aur", "winget"])
+        self.assertEqual(jobs, ["homebrew", "aur", "winget"])
         for tool in ("brew style", "brew audit --cask --strict", "archlinux:base-devel", "winget validate"):
             self.assertIn(tool, self.workflow)
 

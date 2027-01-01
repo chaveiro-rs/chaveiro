@@ -145,7 +145,7 @@ class ProductCodeTests(RenderTestCase):
 
     @unittest.skipUnless(shutil.which("wixl") and shutil.which("msiinfo"), "wixl and msiinfo (msitools) are not installed")
     def test_msiinfo_reads_the_product_code_of_a_real_msi(self):
-        # Needs msitools; the package-managers workflow installs it and sets the variable
+        # Needs msitools; the release-scripts job of ci.yml installs it and sets the variable
         # below, so a runner that lost the package fails there instead of skipping.
         source = self.scratch / "fixture.wxs"
         source.write_text(
@@ -174,7 +174,7 @@ class ProductCodeTests(RenderTestCase):
 
 
 class WixlRequiredTests(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("CHAVEIRO_REQUIRE_MSITOOLS") == "1", "set by the package-managers workflow")
+    @unittest.skipUnless(os.environ.get("CHAVEIRO_REQUIRE_MSITOOLS") == "1", "set by the release-scripts job of ci.yml")
     def test_the_runner_has_msitools(self):
         for program in ("wixl", "msiinfo"):
             self.assertIsNotNone(shutil.which(program), f"({program}): expected it on the PATH with CHAVEIRO_REQUIRE_MSITOOLS=1 | received: not found")

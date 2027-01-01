@@ -174,10 +174,12 @@ secret):
 
 | Job | Where | What |
 | --- | --- | --- |
-| `render-tests` | Ubuntu | the renderer's unit tests, including reading the ProductCode of an MSI built with `wixl` |
 | `homebrew` | Ubuntu, Homebrew | `ruby -c`, `brew style` and `brew audit --cask --strict` on the cask in a scratch tap |
 | `aur` | `archlinux:base-devel` | `makepkg --printsrcinfo` equal to the rendered `.SRCINFO`; `namcap` with no error on the PKGBUILD and the package; `makepkg` from the stand-in archive; the layout and modes; `pacman -U`, `chaveiro --version` and `pacman -R` |
 | `winget` | Windows | `winget validate` on the three manifests |
+
+The `release-scripts` job of `ci.yml` runs the renderer's unit tests on every pull request,
+including reading the ProductCode of an MSI built with `wixl`.
 
 No job takes a macOS runner. What they cannot check: that the real `.dmg` opens on a Mac
 and that winget-pkgs accepts the package. Those are the steps above.

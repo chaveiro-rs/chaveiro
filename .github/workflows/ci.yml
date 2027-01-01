@@ -47,6 +47,13 @@ jobs:
       # systems; this one names the failure early and needs no tool beyond cargo.
       # CHAVEIRO_UPDATE_CATALOGS=1 rewrites the templates.
       - run: cargo test -p chaveiro-i18n --test catalogs --locked
+      # The fuzz targets are a workspace of their own, which nothing above compiles. They have
+      # no lock file: starting from this one gives them the versions it holds, and only
+      # libfuzzer-sys and what it brings float.
+      - name: the fuzz targets compile
+        run: |
+          cp Cargo.lock crates/chaveiro-kdbx/fuzz/Cargo.lock
+          cargo check --manifest-path crates/chaveiro-kdbx/fuzz/Cargo.toml --target-dir target
 
   # The browser extension: its types, its background against fakes, and the whole of it in
   # Chromium and Firefox with the real host and an agent in a sandbox, whose dialogs a test
@@ -88,13 +95,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # For the test that reads the ProductCode of a real MSI.
+      - run: .github/scripts/apt-install.sh msitools wixl
       - run: git ls-files -z '*.sh' | xargs -0 shellcheck
       - run: .github/scripts/test-check-pr-title.sh
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
         env:
           PYTHONDONTWRITEBYTECODE: 1
-          # The tests that sign with a sandbox ssh-agent fail here instead of skipping.
+          # The tests that sign with a sandbox ssh-agent, and the one that needs msitools,
+          # fail here instead of skipping.
           CHAVEIRO_REQUIRE_SANDBOX_AGENT: 1
+          CHAVEIRO_REQUIRE_MSITOOLS: 1
 
   # The pull request that changes the workspace version prepares a release. It must also
   # regenerate CHANGELOG.md: the file is in release.yml's `paths`, so that is what makes
