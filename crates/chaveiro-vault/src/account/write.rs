@@ -62,11 +62,11 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use super::{
-    Account, AccountError, FetchedSync, HttpTransport, RENEW_MARGIN_SECONDS, Report, Session,
-    State, SyncFetchOutcome, SyncTicket, TokenStore, fetch_sync, renew_session,
+    Account, AccountError, CallFailure, FetchFailure, FetchedSync, HttpTransport, Report, State,
+    SyncTicket, TokenStore,
 };
 use crate::account::Clock;
-use crate::api::{ApiClient, ApiError, ApiKey, Method};
+use crate::api::{ApiError, Method};
 use crate::crypto::CryptoError;
 use crate::crypto::cipher::{decrypt_field, encrypt_field, item_key};
 use crate::crypto::keys::SymmetricKey;
@@ -368,109 +368,43 @@ impl<T: HttpTransport> WriteTicket<T> {
     /// the token store.
     #[must_use]
     pub fn send(self) -> FetchedWrite {
-        let Self { sync: SyncTicket { client, mut session, api_key, now, origin }, request } = self;
-        let mut renewed = false;
+        let Self { mut sync, request } = self;
         let created = request.created();
-        let mut unknown = false;
-        let sent = send_write(&client, &mut session, api_key.as_ref(), now, &mut renewed, request);
-        let (written, outcome) = match sent {
-            Ok(item_id) => {
-                let outcome =
-                    fetch_sync(&client, &mut session, api_key.as_ref(), now, &mut renewed);
-                (Ok(item_id), outcome)
-            }
+        let (written, unknown, outcome) = match send_write(&mut sync, request) {
+            Ok(item_id) => (Ok(item_id), false, sync.download_vault()),
             // The write may have landed: the sync that says so is fetched all the same.
-            Err(WriteFailure::Unknown(error)) => {
-                unknown = true;
-                let outcome =
-                    fetch_sync(&client, &mut session, api_key.as_ref(), now, &mut renewed);
-                (Err(error), outcome)
-            }
-            Err(failure) => {
-                let error = match &failure {
-                    WriteFailure::SessionEnded(reason) => {
-                        AccountError::LoginRequired { reason: (*reason).to_owned() }
+            Err(WriteFailure::Unknown(error)) => (Err(error), true, sync.download_vault()),
+            Err(WriteFailure::NotTaken(failure)) => {
+                let error = match failure.clone() {
+                    FetchFailure::SessionEnded(reason) => {
+                        AccountError::LoginRequired { reason: reason.to_owned() }
                     }
-                    WriteFailure::Failed(error) | WriteFailure::Unknown(error) => error.clone(),
+                    FetchFailure::Failed(error) => error,
                 };
-                (Err(error), failure.into_outcome())
+                (Err(error), false, Err(failure))
             }
         };
-        FetchedWrite {
-            written,
-            unknown,
-            created,
-            sync: FetchedSync { origin, renewed: renewed.then_some(session), outcome },
-        }
+        FetchedWrite { written, unknown, created, sync: sync.finished(outcome) }
     }
 }
 
 /// Why a write did not go through.
-pub(super) enum WriteFailure {
-    /// The server refused the session or its renewal.
-    SessionEnded(&'static str),
-    Failed(AccountError),
+enum WriteFailure {
+    /// The server did not take the write.
+    NotTaken(FetchFailure),
     /// The write went out and nothing says whether the server took it.
     Unknown(AccountError),
 }
 
-impl WriteFailure {
-    /// The same failure as a sync outcome, so [`Account::finish_sync`] handles the session.
-    pub(super) fn into_outcome(self) -> SyncFetchOutcome {
-        match self {
-            Self::SessionEnded(reason) => SyncFetchOutcome::SessionEnded { reason },
-            Self::Failed(error) | Self::Unknown(error) => SyncFetchOutcome::Failed(Box::new(error)),
-        }
-    }
-}
-
-impl From<SyncFetchOutcome> for WriteFailure {
-    fn from(outcome: SyncFetchOutcome) -> Self {
-        match outcome {
-            SyncFetchOutcome::SessionEnded { reason } => Self::SessionEnded(reason),
-            SyncFetchOutcome::Failed(error) => Self::Failed(*error),
-            // Renewing a session never fetches a vault.
-            SyncFetchOutcome::Fetched { .. } => Self::Failed(AccountError::Inconsistent {
-                what: "session renewal",
-                expected: "new tokens".into(),
-                received: "a vault".into(),
-            }),
-        }
-    }
-}
-
-/// The network part of a write. Sets `renewed` when `session` got a new access token.
+/// The network part of a write.
 fn send_write<T: HttpTransport>(
-    client: &ApiClient<T>,
-    session: &mut Session,
-    api_key: Option<&ApiKey>,
-    now: u64,
-    renewed: &mut bool,
+    ticket: &mut SyncTicket<T>,
     request: PreparedWrite,
 ) -> Result<String, WriteFailure> {
-    if session.expires_at <= now.saturating_add(RENEW_MARGIN_SECONDS) {
-        renew_session(client, session, api_key, now)?;
-        *renewed = true;
-    }
-    let send = |token: &str| {
+    let answer = ticket.call(|client, token| {
         client.write_cipher(token, request.method, &request.path, request.body.clone())
-    };
-    // A 401 means the server did not take the write, so sending it again is safe.
-    let answer = match send(session.access_token.as_str()) {
-        Err(ApiError::Unauthorized) => {
-            renew_session(client, session, api_key, now)?;
-            *renewed = true;
-            match send(session.access_token.as_str()) {
-                Err(ApiError::Unauthorized) => {
-                    return Err(WriteFailure::SessionEnded(
-                        "the server refused a fresh access token",
-                    ));
-                }
-                other => other,
-            }
-        }
-        other => other,
-    };
+    });
+    let not_taken = |error| Err(WriteFailure::NotTaken(FetchFailure::Failed(error)));
     match answer {
         // Updates and trash name their item, so any 2xx is done; only a create needs the
         // id from the answer.
@@ -481,18 +415,21 @@ fn send_write<T: HttpTransport>(
                 received: "none".into(),
             })
         }),
-        Err(ApiError::Rejected { status: 400, message }) if is_conflict(&message) => {
-            Err(WriteFailure::Failed(AccountError::WriteConflict {
-                id: request.item_id.unwrap_or_default(),
-            }))
+        Err(CallFailure::Request(ApiError::Rejected { status: 400, message }))
+            if is_conflict(&message) =>
+        {
+            not_taken(AccountError::WriteConflict { id: request.item_id.unwrap_or_default() })
         }
-        Err(ApiError::Rejected { status: 404, .. }) if request.item_id.is_some() => {
-            Err(WriteFailure::Failed(AccountError::WriteItemMissing {
-                id: request.item_id.unwrap_or_default(),
-            }))
+        Err(CallFailure::Request(ApiError::Rejected { status: 404, .. }))
+            if request.item_id.is_some() =>
+        {
+            not_taken(AccountError::WriteItemMissing { id: request.item_id.unwrap_or_default() })
         }
-        Err(error) if leaves_outcome_unknown(&error) => Err(WriteFailure::Unknown(error.into())),
-        Err(error) => Err(WriteFailure::Failed(error.into())),
+        Err(CallFailure::Request(error)) if leaves_outcome_unknown(&error) => {
+            Err(WriteFailure::Unknown(error.into()))
+        }
+        // A renewal that got no answer leaves nothing open: the write was not taken.
+        Err(failure) => Err(WriteFailure::NotTaken(failure.into())),
     }
 }
 
