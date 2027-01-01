@@ -33,7 +33,7 @@ without you noticing. chaveiro puts a policy in front of every signature:
 Download the archive for your system from the
 [releases](https://github.com/chaveiro-rs/chaveiro/releases) and put the programs on
 your `PATH` ([Installing](docs/install.md)), install the `.deb` or `.rpm` on Linux, or
-build them as in [Development](#development).
+[build them](CONTRIBUTING.md#build-and-run).
 
 Add a key file. This creates `config.toml` and its folder, and works before the agent
 runs:
@@ -196,79 +196,9 @@ prints the setting that makes git use the system one.
 
 ## Development
 
-The toolchain is pinned in `rust-toolchain.toml`, rust-analyzer included. Tests run with
-[cargo-nextest](https://nexte.st), licences and advisories with
-[cargo-deny](https://embarkstudios.github.io/cargo-deny/), and the changelog comes from
-[git-cliff](https://git-cliff.org). [`CHANGELOG.md`](CHANGELOG.md) is generated and not
-edited by hand: the version bump regenerates it whole
-([release steps](docs/release-signing.md)), and the pull request title must be a
-Conventional Commits subject (`feat(scope): ...`), since the squash commit takes its
-subject from it. On Linux the dialog needs the fontconfig headers (`libfontconfig1-dev` on
-Debian and Ubuntu).
-
-```sh
-cargo build --release             # the programs, in target/release
-cargo nextest run --workspace     # unit and integration tests
-cargo test --workspace --doc      # doctests, which nextest does not run
-cargo clippy --workspace --all-targets -- -D warnings
-cargo deny check
-git cliff --unreleased            # preview the next changelog section
-```
-
-The browser extension is in [`extension/`](extension/README.md), with its own tests.
-
-Two suites need a server and skip without one: logins through the agent to a local
-`sshd` ([how to run them](crates/chaveiro-agent/tests/sshd/README.md)) and the vault
-against Vaultwarden ([how to run them](crates/chaveiro-vault/tests/vaultwarden/README.md)).
-The Linux TPM key tests run against a software TPM and skip without one: install `swtpm`
-and set `CHAVEIRO_TEST_SWTPM=1` (the sshd logins also need `CHAVEIRO_TEST_SSHD=1`).
-
-Tests never touch the credentials of a real install. A test that starts a daemon builds
-its paths with `Paths::sandboxed`, which names the credentials `chaveiro-test-<label>`
-(Credential Manager targets `chaveiro-test-<label>/<name>`). In a debug build under
-`cargo nextest` (which sets `NEXTEST_RUN_ID`, and the daemons the tests start inherit it),
-or with `CHAVEIRO_TEST_RUN=1` for a plain `cargo test`, every credential store and Windows
-Hello key refuses a name that does not start with `chaveiro-test-`. Release builds ignore
-both variables, so the `test-release` job relies on `Paths::sandboxed` alone. The first
-test namespace a process makes also deletes the entries a killed run left behind (Windows,
-an hour old at least), so any `chaveiro-test-*` entry in Credential Manager is a test
-leftover and safe to delete.
-
-| Crate | What it holds |
-| --- | --- |
-| `chaveiro-agent` | The daemon: connections, prompter, audit log, control channel. |
-| `chaveiro` | The command. |
-| `chaveiro-prompt` | The approval dialog. |
-| `chaveiro-gui` | The password manager window. |
-| `chaveiro-browser-host` | What a browser starts for the extension: it carries its messages to the agent. |
-| `chaveiro-wsl` | The WSL relay: a listener inside WSL and a relay to the Windows agent. |
-| `chaveiro-core` | Policy, configuration, audit records. No I/O. |
-| `chaveiro-i18n` | The language catalogs: choosing the language, looking up text, and the test that keeps `locales/` current. |
-| `chaveiro-ssh` | The agent logic: keys, signing, origin classification, `known_hosts`. |
-| `chaveiro-vault` | The vault client: API, cryptography, item model, account state. |
-| `chaveiro-kdbx` | Reading and editing KeePass databases. No I/O. |
-| `chaveiro-update` | Finding, verifying and installing a newer release. |
-| `chaveiro-platform` | Paths, local IPC, memory pinning, process hardening, credentials. |
-| `chaveiro-clipboard` | Copying a secret with the sensitive-content hints, and clearing it. |
-| `chaveiro-autotype` | Typing a login into another program's window. |
-| `chaveiro-proto` | The control channel between the daemon and its clients. |
-| `chaveiro-test-alloc` | Tests only: the allocator of the tests that look for secrets left in freed memory. |
-| `chaveiro-ssh-parse`, `chaveiro-peercred`, `chaveiro-session`, `chaveiro-prompt-proto`, `chaveiro-passgen`, `chaveiro-totp` | Reusable libraries: the ssh-agent wire format, the identity of a socket peer, session lock events, the prompter contract, the password generator, TOTP codes. |
-
-The text the dialog, the window and the command line show comes from gettext catalogs in
-`locales/`: one template (`<program>.pot`) and one `.po` file per language
-(`pt-BR/LC_MESSAGES/<program>.po`) for each of `chaveiro-prompt`, `chaveiro-gui` and `chaveiro`.
-English is the source text in the code (`tr!("…")` in Rust, `@tr("…")` in Slint) and the
-fallback. A test (`cargo test -p chaveiro-i18n --test catalogs`, part of the normal test
-run) fails when a template is out of date, a message is missing from a catalog, or a
-translation drops a placeholder. After changing text, run it with
-`CHAVEIRO_UPDATE_CATALOGS=1`: it rewrites the templates and adds the new messages, empty,
-to each `.po` for you to translate. A new language is a `Language` variant in
-`chaveiro-i18n`, with its plural rule, and a directory under `locales/`.
-
-Commits follow [Conventional Commits](https://www.conventionalcommits.org). One that
-fixes something users of a release were exposed to ends with a `Security:` footer saying
-what; the changelog lists it under Security.
+[Contributing](CONTRIBUTING.md) has the build, test and check commands and the conventions
+for commits. [Architecture](docs/architecture.md) describes the processes, the channels
+between them and the crates.
 
 ## License
 
@@ -276,7 +206,8 @@ Copyright (c) 2026 Julio Polycarpo and Chaveiro contributors. Each contributor k
 copyright in their contributions.
 
 The application is licensed under [GPL-3.0-or-later](LICENSE). The reusable library crates
-carry their own licence files and are licensed under MIT OR Apache-2.0.
+carry their own licence files and are licensed under MIT OR Apache-2.0
+([which ones](docs/architecture.md#licences)).
 
 The dialog and the window are built with [Slint](https://slint.dev) under its GPL-3.0-only
 option, so the `chaveiro-prompt` and `chaveiro-gui` binaries as distributed are

@@ -5,7 +5,7 @@ processor, an MSI installer for each Windows processor, a `.dmg` for each macOS 
 and an `.rpm` for each Linux one, a `SHA256SUMS` file, the signed manifest the updater reads
 (`update-manifest.json` and `.sig`), and a build attestation for each archive, installer,
 disk image and package. To build from source instead, follow
-[Development](../README.md#development) and skip to [Put the programs in
+[Contributing](../CONTRIBUTING.md) and skip to [Put the programs in
 place](#put-the-programs-in-place) (the programs are in `target/release`). The commands
 below use `<version>` for the number of the release you download.
 
