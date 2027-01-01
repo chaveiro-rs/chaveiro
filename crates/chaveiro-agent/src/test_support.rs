@@ -299,14 +299,27 @@ pub(crate) fn config_text(sandbox: &Sandbox) -> String {
     std::fs::read_to_string(&sandbox.options.config_file).unwrap()
 }
 
+/// The records of the sandbox's audit log, oldest first; none while there is no log.
+pub(crate) fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
+    let audit = std::fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
+    audit.lines().map(str::to_owned).collect()
+}
+
+/// The [`audit_lines`] that contain `text`.
+pub(crate) fn audit_lines_with(sandbox: &Sandbox, text: &str) -> Vec<String> {
+    let mut lines = audit_lines(sandbox);
+    lines.retain(|line| line.contains(text));
+    lines
+}
+
+/// The newest of the [`audit_lines`], empty when there is none.
+pub(crate) fn last_audit_record(sandbox: &Sandbox) -> String {
+    audit_lines(sandbox).pop().unwrap_or_default()
+}
+
 /// The `policy` records of the sandbox's audit log, oldest first.
 pub(crate) fn policy_audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    std::fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(r#""action":"policy""#))
-        .map(str::to_owned)
-        .collect()
+    audit_lines_with(sandbox, r#""action":"policy""#)
 }
 
 /// Asserts `response` is an error with `code` and `reason`.

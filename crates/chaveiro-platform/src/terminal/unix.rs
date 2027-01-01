@@ -158,10 +158,10 @@ mod tests {
     use std::ffi::CStr;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::thread;
-    use std::time::{Duration, Instant};
 
     use super::super::{Echo, read_line};
     use super::*;
+    use crate::ipc::tests::wait_until;
 
     /// A pseudo-terminal: the side a terminal emulator holds, and the device a program
     /// reads from.
@@ -212,17 +212,6 @@ mod tests {
                 screen.extend_from_slice(&chunk[..read]);
             }
             String::from_utf8_lossy(&screen).into_owned()
-        }
-    }
-
-    fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !condition() {
-            assert!(
-                Instant::now() < deadline,
-                "(wait): expected {what} within 5s | received: timeout"
-            );
-            thread::sleep(Duration::from_millis(5));
         }
     }
 

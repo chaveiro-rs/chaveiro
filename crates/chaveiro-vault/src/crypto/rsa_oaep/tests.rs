@@ -9,18 +9,7 @@ use sha2::Sha256;
 use super::*;
 use crate::crypto::keys::RsaPrivateKey;
 use crate::crypto::test_rng::HashRng;
-use crate::crypto::test_support::test_private_key_der;
-
-fn hex_decode(text: &str) -> Vec<u8> {
-    assert!(
-        text.len().is_multiple_of(2),
-        "(hex): expected an even number of digits | received: {text:?}"
-    );
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-        .collect()
-}
+use crate::crypto::test_support::{test_private_key_der, unhex};
 
 fn hex(bytes: &[u8]) -> String {
     crate::crypto::encoding::hex_encode(bytes)
@@ -104,13 +93,13 @@ fn check_wycheproof_vectors(select: impl Fn(&str, u64) -> bool, expected_cases: 
         if !select(sha, group["keySize"].as_u64().unwrap()) {
             continue;
         }
-        let der = hex_decode(group["privateKeyPkcs8"].as_str().unwrap());
+        let der = unhex(group["privateKeyPkcs8"].as_str().unwrap());
         for case in group["tests"].as_array().unwrap() {
             let id = case["tcId"].as_u64().unwrap();
             let comment = case["comment"].as_str().unwrap();
-            let ciphertext = hex_decode(case["ct"].as_str().unwrap());
-            let label = hex_decode(case["label"].as_str().unwrap());
-            let message = hex_decode(case["msg"].as_str().unwrap());
+            let ciphertext = unhex(case["ct"].as_str().unwrap());
+            let label = unhex(case["label"].as_str().unwrap());
+            let message = unhex(case["msg"].as_str().unwrap());
             let result = match sha {
                 "SHA-1" => decrypt_with_der::<Sha1>(&der, &ciphertext, &label, id),
                 "SHA-256" => decrypt_with_der::<Sha256>(&der, &ciphertext, &label, id),

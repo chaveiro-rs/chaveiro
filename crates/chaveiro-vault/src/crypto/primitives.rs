@@ -328,13 +328,7 @@ pub(crate) fn unpad(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(text: &str) -> Vec<u8> {
-        (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-            .collect()
-    }
+    use crate::crypto::test_support::unhex;
 
     /// RFC 5869 appendix A.3: no salt and no context. Its first 32 bytes, which do not
     /// depend on the length asked for.
@@ -342,7 +336,7 @@ mod tests {
     fn hkdf_sha256_matches_rfc_5869_without_a_salt() {
         assert_eq!(
             hkdf_sha256(&[0x0b; 22], b"").unwrap().as_slice(),
-            hex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d")
+            unhex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d")
         );
         let (one, other) = (hkdf_sha256(b"secret", b"one"), hkdf_sha256(b"secret", b"other"));
         assert_ne!(one, other, "(label): expected a key of its own for each label");
@@ -354,7 +348,7 @@ mod tests {
         let key = [1u8; 32];
         let nonce = b"ABCDEFGHIJKLMNOPQRSTUVWX";
         let sealed = xaes256_gcm_encrypt(&key, nonce, b"", b"XAES-256-GCM").unwrap();
-        assert_eq!(sealed, hex("ce546ef63c9cc60765923609b33a9a1974e96e52daf2fcf7075e2271"));
+        assert_eq!(sealed, unhex("ce546ef63c9cc60765923609b33a9a1974e96e52daf2fcf7075e2271"));
         let opened = xaes256_gcm_decrypt("t", &key, nonce, b"", &sealed).unwrap();
         assert_eq!(opened.as_slice(), b"XAES-256-GCM");
     }

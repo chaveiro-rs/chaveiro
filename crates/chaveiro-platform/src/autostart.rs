@@ -337,18 +337,8 @@ mod tests {
         assert_eq!(waiting.to_string(), "registered for agent, waiting for approval");
     }
 
-    /// The files a test says exist, standing in for the file system.
-    struct FakeFiles(Vec<PathBuf>);
-
-    impl FakeFiles {
-        fn exists(&self, path: &Path) -> bool {
-            self.0.iter().any(|file| file == path)
-        }
-    }
-
     #[test]
     fn a_registered_program_with_no_file_is_missing() {
-        let files = FakeFiles(vec![PathBuf::from("present-agent")]);
         let cases = [
             (AutostartState::NotRegistered, None),
             (AutostartState::Registered { program: PathBuf::from("present-agent") }, None),
@@ -363,7 +353,7 @@ mod tests {
         ];
         for (state, expected) in cases {
             assert_eq!(
-                state.missing_program(|path| files.exists(path)),
+                state.missing_program(|path| path == Path::new("present-agent")),
                 expected,
                 "(missing program of {state:?}): expected {expected:?}"
             );

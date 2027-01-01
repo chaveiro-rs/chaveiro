@@ -1057,6 +1057,7 @@ mod tests {
         headless, scripted, start_headless_with_vault, start_with_vault,
         start_with_vault_and_window,
     };
+    use crate::test_support::audit_lines;
     use crate::vault::tests::{
         FAKE_API_CLIENT_ID, FAKE_API_CLIENT_SECRET, FAKE_TOTP_CODE, FakeVaultAccount, LOGIN_CODE,
         MASTER_PASSWORD, ReadOnlyFakeAccount, UNREADABLE_SECRET, login_item,
@@ -2031,11 +2032,6 @@ mod tests {
             Ok(Response::Vault(vault)) => vault,
             other => panic!("expected the vault | received: {other:?}"),
         }
-    }
-
-    fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
-        let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
-        audit.lines().map(str::to_owned).collect()
     }
 
     #[test]

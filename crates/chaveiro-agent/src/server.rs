@@ -158,7 +158,6 @@ fn refuse_wsl_client(stream: &mut Stream, body: &mut Vec<u8>, message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::io::Read;
     use std::sync::Mutex;
     use std::thread;
@@ -175,7 +174,7 @@ mod tests {
     use crate::daemon::tests::Sandbox;
     use crate::daemon::{Daemon, Replacements};
     use crate::test_support::freed_memory::unwiped_copies_freed;
-    use crate::test_support::wait_until;
+    use crate::test_support::{last_audit_record, wait_until};
 
     const PASSPHRASE: &str = "correct horse battery staple";
 
@@ -287,11 +286,6 @@ mod tests {
         Writer::new(&mut sign).u8(13).string(&key).string(&data).u32(0);
         write_frame(stream, &sign);
         read_reply(stream)
-    }
-
-    fn last_audit_record(sandbox: &Sandbox) -> String {
-        let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap();
-        audit.lines().last().unwrap_or_default().to_owned()
     }
 
     /// Regression: the buffer of a request was wiped only once the whole request had come, so
