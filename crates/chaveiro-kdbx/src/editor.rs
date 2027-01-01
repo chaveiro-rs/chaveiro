@@ -98,6 +98,11 @@ const PREVIOUS_PARENT_VERSION: Version = Version { major: 4, minor: 1 };
 const DEFAULT_HISTORY_MAX_ITEMS: i64 = 10;
 const DEFAULT_HISTORY_MAX_SIZE: i64 = 6 * 1024 * 1024;
 
+/// KeePass's standard folder icon.
+const FOLDER_ICON: u32 = 48;
+/// The standard icon KeePass gives the recycle bin.
+const RECYCLE_BIN_ICON: u32 = 43;
+
 /// What a change needs from outside the crate: the time, and an identifier no group or
 /// entry has, for the recycle bin a trash may have to create.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1065,19 +1070,13 @@ impl Editor {
         let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
         let before = self.element_at(&path).cloned().ok_or_else(|| not_found_entry(uuid))?;
         let content_before = self.content_of(&before);
-        // The protection of each new string is decided before the entry is borrowed.
-        let protections: Vec<bool> = edit
-            .set_fields
-            .iter()
-            .map(|field| field.protected.unwrap_or_else(|| self.default_protection(&field.key)))
-            .collect();
         let pool_start = self.pool.len();
         let new_indexes: Vec<usize> =
             edit.set_attachments.iter().map(|attachment| self.add_to_pool(attachment)).collect();
 
         let mut entry = before.clone();
-        for ((field, new_protection), _) in edit.set_fields.iter().zip(&protections).zip(0..) {
-            set_string(&mut entry, field, *new_protection);
+        for field in &edit.set_fields {
+            set_string(&mut entry, field, self.default_protection(&field.key));
         }
         for key in &edit.remove_fields {
             remove_string(&mut entry, key);
@@ -1188,40 +1187,28 @@ impl Editor {
 
     fn remove_entry(&mut self, uuid: Uuid, context: &Context) -> Result<Applied, EditError> {
         let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
-        let Some((&index, parent_path)) = path.split_last() else {
-            return Err(not_found_entry(uuid));
-        };
-        if self.recycle_bin().is_some_and(|bin| self.path_is_in_bin(&path, bin)) {
+        if self.is_in_bin(&path) {
             return Err(EditError::Invalid(format!(
                 "(entry {uuid}): expected an entry outside the recycle bin | received: one in it"
             )));
         }
         if self.remove_deletes_for_good() {
-            let parent = self.element_at_mut(parent_path).ok_or_else(|| not_found_entry(uuid))?;
-            parent.children.remove(index);
+            self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
             self.record_deletion(uuid, context.now);
             return Ok(Applied::Changed);
         }
-        let parent_uuid = self.element_at(parent_path).and_then(element_uuid);
+        let parent = self.parent_uuid(&path);
+        // A bin made here goes last under the root, so the path still holds.
         let bin = self.ensure_recycle_bin(context)?;
-        let parent = self.element_at_mut(parent_path).ok_or_else(|| not_found_entry(uuid))?;
-        let Node::Element(mut entry) = parent.children.remove(index) else {
-            return Err(not_found_entry(uuid));
-        };
+        let mut entry = self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
         touch_location(&mut entry, &self.stamp(context.now));
         // KDBX 4.1 remembers where the entry was, for a restore.
         if self.records_previous_parent()
-            && let Some(parent_uuid) = parent_uuid
+            && let Some(parent) = parent
         {
-            entry.set_child_text("PreviousParentGroup", &uuid_text(parent_uuid));
+            entry.set_child_text("PreviousParentGroup", &uuid_text(parent));
         }
-        let bin_path = self.group_path(bin).ok_or_else(|| {
-            EditError::NotFound(
-                "(recycle bin): expected the group just made | received: none".into(),
-            )
-        })?;
-        let group = self.element_at_mut(&bin_path).ok_or_else(|| not_found_entry(uuid))?;
-        insert_before_subgroups(group, entry);
+        self.attach(bin, entry)?;
         Ok(Applied::Changed)
     }
 
@@ -1240,17 +1227,7 @@ impl Editor {
             )));
         }
         let now = self.stamp(context.now);
-        let mut group = Element::new("Group");
-        group.push(Element::leaf("UUID", &uuid_text(bin)));
-        group.push(Element::leaf("Name", "Recycle Bin"));
-        group.push(Element::leaf("Notes", ""));
-        group.push(Element::leaf("IconID", "43"));
-        group.push(times_element(&now));
-        group.push(Element::leaf("IsExpanded", "True"));
-        group.push(Element::leaf("DefaultAutoTypeSequence", ""));
-        group.push(Element::leaf("EnableAutoType", "null"));
-        group.push(Element::leaf("EnableSearching", "false"));
-        group.push(Element::leaf("LastTopVisibleEntry", &uuid_text(Uuid::default())));
+        let group = group_element(bin, "Recycle Bin", "", RECYCLE_BIN_ICON, "false", &now);
         if let Some(root) = self.root_group_mut() {
             root.push(group);
         }
@@ -1279,9 +1256,6 @@ impl Editor {
 
     fn restore_entry(&mut self, uuid: Uuid, context: &Context) -> Result<Applied, EditError> {
         let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
-        let Some((&index, parent_path)) = path.split_last() else {
-            return Err(not_found_entry(uuid));
-        };
         let Some(bin) = self.recycle_bin().filter(|bin| self.path_is_in_bin(&path, *bin)) else {
             return Err(EditError::Invalid(format!(
                 "(entry {uuid}): expected an entry in the recycle bin | received: one outside it"
@@ -1293,10 +1267,7 @@ impl Editor {
             .and_then(|text| parse_uuid_text(&text))
             .and_then(|group| self.group_path(group))
             .filter(|group_path| !self.path_is_in_bin(group_path, bin));
-        let parent = self.element_at_mut(parent_path).ok_or_else(|| not_found_entry(uuid))?;
-        let Node::Element(mut entry) = parent.children.remove(index) else {
-            return Err(not_found_entry(uuid));
-        };
+        let mut entry = self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
         entry.remove_children("PreviousParentGroup");
         touch_location(&mut entry, &self.stamp(context.now));
         // The root group when the file does not say where the entry was.
@@ -1477,6 +1448,31 @@ fn times_element(now: &str) -> Element {
     times.push(Element::leaf("UsageCount", "0"));
     times.push(Element::leaf("LocationChanged", now));
     times
+}
+
+/// A new, empty group as KeePass clients write one. `searching` is its `EnableSearching`:
+/// `null` takes the parent's setting, and the recycle bin has `false`. `now` is already
+/// spelled for the file's version.
+fn group_element(
+    uuid: Uuid,
+    name: &str,
+    notes: &str,
+    icon: u32,
+    searching: &str,
+    now: &str,
+) -> Element {
+    let mut group = Element::new("Group");
+    group.push(Element::leaf("UUID", &uuid_text(uuid)));
+    group.push(Element::leaf("Name", name));
+    group.push(Element::leaf("Notes", notes));
+    group.push(Element::leaf("IconID", &icon.to_string()));
+    group.push(times_element(now));
+    group.push(Element::leaf("IsExpanded", "True"));
+    group.push(Element::leaf("DefaultAutoTypeSequence", ""));
+    group.push(Element::leaf("EnableAutoType", "null"));
+    group.push(Element::leaf("EnableSearching", searching));
+    group.push(Element::leaf("LastTopVisibleEntry", &uuid_text(Uuid::default())));
+    group
 }
 
 fn touch_modified(entry: &mut Element, now: &str) {

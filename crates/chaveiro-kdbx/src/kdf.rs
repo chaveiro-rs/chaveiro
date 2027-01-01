@@ -271,48 +271,6 @@ impl KdfParameters {
             }
         }
     }
-
-    /// Bytes that identify these parameters, seeds included, for [`crate::Header::kdf_digest`].
-    pub(crate) fn identity_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        match self {
-            Self::Aes { seed, rounds } => {
-                out.push(1);
-                out.extend(seed);
-                out.extend(rounds.to_le_bytes());
-            }
-            Self::Argon2 {
-                variant,
-                version,
-                salt,
-                memory_bytes,
-                iterations,
-                parallelism,
-                secret,
-                associated_data,
-            } => {
-                out.push(match variant {
-                    Argon2Variant::D => 2,
-                    Argon2Variant::Id => 3,
-                });
-                out.extend(version.to_le_bytes());
-                out.extend(memory_bytes.to_le_bytes());
-                out.extend(iterations.to_le_bytes());
-                out.extend(parallelism.to_le_bytes());
-                // Each variable-length part is length-prefixed so two parameter sets cannot
-                // concatenate to the same bytes. The secret enters as its digest.
-                for part in [
-                    salt.as_slice(),
-                    associated_data.as_slice(),
-                    &Sha256::digest(secret.as_slice()),
-                ] {
-                    out.extend((part.len() as u64).to_le_bytes());
-                    out.extend(part);
-                }
-            }
-        }
-        out
-    }
 }
 
 /// AES-KDF of `rounds` under `seed` as a KDBX 4 dictionary, with the `$UUID` KDBX 3 files
@@ -860,35 +818,6 @@ mod tests {
             Err(KdbxError::LimitExceeded { what: "Argon2 memory bytes", .. })
         ));
         assert!(TransformLimits::default().max_aes_rounds <= TransformLimits::HARD.max_aes_rounds);
-    }
-
-    #[test]
-    fn identity_bytes_differ_for_every_parameter_including_seed_and_secret() {
-        let base = argon2_parameters(1 << 20, 2, 1);
-        let mut other_salt = base.clone();
-        if let KdfParameters::Argon2 { salt, .. } = &mut other_salt {
-            salt[0] ^= 1;
-        }
-        let mut other_secret = base.clone();
-        if let KdfParameters::Argon2 { secret, .. } = &mut other_secret {
-            *secret = Zeroizing::new(vec![1]);
-        }
-        let identities = [
-            base.identity_bytes(),
-            other_salt.identity_bytes(),
-            other_secret.identity_bytes(),
-            argon2_parameters(1 << 21, 2, 1).identity_bytes(),
-            argon2_parameters(1 << 20, 3, 1).identity_bytes(),
-            argon2_parameters(1 << 20, 2, 2).identity_bytes(),
-            KdfParameters::aes([0; 32], 2).unwrap().identity_bytes(),
-            KdfParameters::aes([1; 32], 2).unwrap().identity_bytes(),
-        ];
-        for (i, left) in identities.iter().enumerate() {
-            for right in &identities[i + 1..] {
-                assert_ne!(left, right);
-            }
-        }
-        assert_eq!(base.identity_bytes(), base.clone().identity_bytes());
     }
 
     #[test]

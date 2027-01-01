@@ -19,10 +19,10 @@ use crate::key::TransformedKey;
 use crate::limits::ParseLimits;
 use crate::model::{Database, SecretBytes};
 
-const INNER_END: u8 = 0;
-const INNER_STREAM_ID: u8 = 1;
-const INNER_STREAM_KEY: u8 = 2;
-const INNER_BINARY: u8 = 3;
+pub(crate) const INNER_END: u8 = 0;
+pub(crate) const INNER_STREAM_ID: u8 = 1;
+pub(crate) const INNER_STREAM_KEY: u8 = 2;
+pub(crate) const INNER_BINARY: u8 = 3;
 
 /// What the KDBX 4 inner header says about the document that follows it.
 struct InnerHeader<'a> {

@@ -14,8 +14,8 @@ use crate::kdf::{Kdf, KdfParameters};
 use crate::limits::{MAX_HEADER_BYTES, ParseLimits};
 use crate::variant::VariantDictionary;
 
-const SIGNATURE_1: u32 = 0x9AA2_D903;
-const SIGNATURE_2_KDBX: u32 = 0xB54B_FB67;
+pub(crate) const SIGNATURE_1: u32 = 0x9AA2_D903;
+pub(crate) const SIGNATURE_2_KDBX: u32 = 0xB54B_FB67;
 const SIGNATURE_2_KDBX_PRERELEASE: u32 = 0xB54B_FB66;
 const SIGNATURE_2_KDB: u32 = 0xB54B_FB65;
 
@@ -29,17 +29,17 @@ const CIPHER_TWOFISH: [u8; 16] = [
     0xad, 0x68, 0xf2, 0x9f, 0x57, 0x6f, 0x4b, 0xb9, 0xa3, 0x6a, 0xd4, 0x7a, 0xf9, 0x65, 0x34, 0x6c,
 ];
 
-const FIELD_END: u8 = 0;
-const FIELD_CIPHER_ID: u8 = 2;
-const FIELD_COMPRESSION: u8 = 3;
-const FIELD_MASTER_SEED: u8 = 4;
-const FIELD_TRANSFORM_SEED: u8 = 5;
-const FIELD_TRANSFORM_ROUNDS: u8 = 6;
-const FIELD_ENCRYPTION_IV: u8 = 7;
-const FIELD_PROTECTED_STREAM_KEY: u8 = 8;
-const FIELD_STREAM_START_BYTES: u8 = 9;
-const FIELD_INNER_STREAM_ID: u8 = 10;
-const FIELD_KDF_PARAMETERS: u8 = 11;
+pub(crate) const FIELD_END: u8 = 0;
+pub(crate) const FIELD_CIPHER_ID: u8 = 2;
+pub(crate) const FIELD_COMPRESSION: u8 = 3;
+pub(crate) const FIELD_MASTER_SEED: u8 = 4;
+pub(crate) const FIELD_TRANSFORM_SEED: u8 = 5;
+pub(crate) const FIELD_TRANSFORM_ROUNDS: u8 = 6;
+pub(crate) const FIELD_ENCRYPTION_IV: u8 = 7;
+pub(crate) const FIELD_PROTECTED_STREAM_KEY: u8 = 8;
+pub(crate) const FIELD_STREAM_START_BYTES: u8 = 9;
+pub(crate) const FIELD_INNER_STREAM_ID: u8 = 10;
+pub(crate) const FIELD_KDF_PARAMETERS: u8 = 11;
 
 /// Domain separator of [`Header::kdf_digest`].
 const KDF_DIGEST_LABEL: &[u8] = b"chaveiro-kdbx kdf digest v1";
@@ -300,7 +300,8 @@ impl Header {
                     required(fields.inner_stream_id, "inner random stream id")?,
                 )?),
             };
-            let identity = kdf.identity_bytes();
+            // 1 for AES-KDF, which is the only one KDBX 3 has.
+            let identity = [&[1], seed.as_slice(), rounds_bytes].concat();
             (kdf, Some(legacy), identity, None)
         };
         let header_digest: [u8; 32] = Sha256::digest(&raw).into();
@@ -359,8 +360,9 @@ impl Header {
         self.header_digest
     }
 
-    /// SHA-256 over the KDF algorithm, its cost and its seed or salt (and secret key
-    /// digest). Equal digests mean the same credentials derive the same
+    /// SHA-256 over the format's major version and the KDF with its cost and its seed or
+    /// salt: the KDF dictionary as a KDBX 4 file holds it, or the AES-KDF seed and rounds of
+    /// a KDBX 3 file. Equal digests mean the same credentials derive the same
     /// [`crate::TransformedKey`], so a caller can bind a sealed transformed key to it.
     ///
     /// KeePass clients draw a new seed on every save, which changes this digest; see
@@ -528,6 +530,18 @@ mod tests {
             first.kdf_digest(),
             Header::parse(&HeaderFields::kdbx4_aes_kdf(11).encode()).unwrap().kdf_digest()
         );
+    }
+
+    /// Keys sealed for quick unlock are bound to this digest, so its bytes must not change.
+    #[test]
+    fn the_kdf_digest_of_a_kdbx3_file_is_over_its_seed_and_rounds() {
+        let fields = HeaderFields::kdbx3(7);
+        let mut input = KDF_DIGEST_LABEL.to_vec();
+        input.extend([3, 1]);
+        input.extend(&fields.kdf_seed);
+        input.extend(7u64.to_le_bytes());
+        let expected = <[u8; 32]>::from(Sha256::digest(&input));
+        assert_eq!(Header::parse(&fields.encode()).unwrap().kdf_digest(), expected);
     }
 
     #[test]
