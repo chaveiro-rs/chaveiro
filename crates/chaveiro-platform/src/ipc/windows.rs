@@ -149,8 +149,7 @@ fn accept_loop(
                 if accepted.send(Err(error)).is_err() {
                     return;
                 }
-                // Out of handles or memory: do not spin while it lasts.
-                thread::sleep(Duration::from_millis(200));
+                thread::sleep(super::ACCEPT_ERROR_PAUSE);
                 continue;
             }
         };
@@ -167,6 +166,7 @@ fn accept_loop(
                 if accepted.send(Err(error)).is_err() {
                     return;
                 }
+                thread::sleep(super::ACCEPT_ERROR_PAUSE);
             }
         }
     }
@@ -525,7 +525,7 @@ impl Write for Stream {
 mod tests {
     use super::*;
     use crate::ipc::CONNECT_WAIT;
-    use crate::ipc::tests::unique_endpoint;
+    use crate::ipc::tests::{unique_endpoint, wait_until};
 
     #[test]
     fn pipe_created_without_the_owner_rule_is_still_ours_and_passes_the_check() {
@@ -555,6 +555,37 @@ mod tests {
         // The first listener is still alive, only closed: the name is free all the same.
         let next = Listener::bind(&endpoint);
         assert!(next.is_ok(), "(bind after close): expected the name free | received: {next:?}");
+    }
+
+    /// Regression: an instance on which the wait for a client fails was replaced at once, so
+    /// a lasting failure span.
+    #[test]
+    fn a_failed_wait_for_a_client_pauses_before_the_next_instance() {
+        let endpoint = unique_endpoint("accept-error");
+        let path = pipe_path(&endpoint).unwrap();
+        let shared = Arc::new(Shared::for_current_user(&path).unwrap());
+        let (sender, receiver) = mpsc::channel();
+        // ConnectNamedPipe fails on anything but a pipe.
+        let not_a_pipe = OwnedHandle::from(File::open("NUL").unwrap());
+        let started = Instant::now();
+        let accepting = Arc::clone(&shared);
+        let acceptor = thread::spawn(move || accept_loop(&accepting, Some(not_a_pipe), &sender));
+        let listener = Listener {
+            shared,
+            accepted: Mutex::new(receiver),
+            acceptors: Mutex::new(vec![acceptor]),
+            path,
+        };
+        let error = listener.accept().unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::BrokenPipe, "(accept): received: {error}");
+        // The name exists once the next instance does.
+        wait_until("the next pipe instance", || Stream::connect(&endpoint, CONNECT_WAIT).is_ok());
+        let waited = started.elapsed();
+        assert!(
+            waited >= crate::ipc::ACCEPT_ERROR_PAUSE,
+            "(instance after {error}): expected a pause of {:?} | received: {waited:?}",
+            crate::ipc::ACCEPT_ERROR_PAUSE
+        );
     }
 
     #[test]

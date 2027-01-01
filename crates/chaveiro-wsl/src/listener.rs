@@ -130,9 +130,10 @@ impl ActiveRelay {
         for client in clients.into_iter().flat_map(HashMap::into_values) {
             client.socket.interrupt();
         }
-        // The relay reads end of input and exits, if it has not already.
-        self.writer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // The process before its input: a relay that hangs with a full pipe keeps the client
+        // that writes to it in `send`, holding the writer, until the process is gone.
         self.process.lock().unwrap_or_else(PoisonError::into_inner).end();
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 }
 
@@ -465,7 +466,7 @@ mod tests {
     struct InProcessRelay;
 
     impl RelayProcess for InProcessRelay {
-        // Ending its input, which the bridge does first, is what ends it.
+        // The end of its input, which the bridge drops next, is what ends it.
         fn end(&mut self) {}
     }
 
@@ -510,6 +511,64 @@ mod tests {
             writer: Box::new(writer),
             process: Box::new(DyingRelay),
         })
+    }
+
+    /// A relay that reads nothing, as a suspended one, until it is killed.
+    struct HungRelay {
+        unread_input: Option<PipeReader>,
+        _output: PipeWriter,
+    }
+
+    impl RelayProcess for HungRelay {
+        fn end(&mut self) {
+            self.unread_input.take();
+        }
+    }
+
+    /// Regression: stopping the bridge waited for the writer, which a client blocked on the
+    /// full pipe of a hung relay held for ever.
+    #[test]
+    fn stopping_ends_a_relay_that_hangs_with_a_client_writing_to_it() {
+        let bridge = Bridge::new(
+            Box::new(|| {
+                let (unread_input, writer) = io::pipe()?;
+                let (reader, output) = io::pipe()?;
+                Ok(RelayLink {
+                    reader: Box::new(reader),
+                    writer: Box::new(writer),
+                    process: Box::new(HungRelay {
+                        unread_input: Some(unread_input),
+                        _output: output,
+                    }),
+                })
+            }),
+            None,
+            RecordingReport::default().sink(),
+        );
+        let relay = bridge.relay().unwrap();
+        let writing = Arc::clone(&relay);
+        let client = thread::spawn(move || {
+            // No pipe holds this much, so the write blocks.
+            let frame = vec![0; chaveiro_ssh_parse::MAX_FRAME_LENGTH];
+            loop {
+                if let Err(error) = writing.send(1, Kind::Data, &frame) {
+                    return error;
+                }
+            }
+        });
+        wait_until("the client to hold the writer", || relay.writer.try_lock().is_err());
+        let (stopped, stop_returned) = mpsc::channel();
+        let stopping = Arc::clone(&bridge);
+        thread::spawn(move || {
+            stopping.stop();
+            let _ = stopped.send(());
+        });
+        assert!(
+            stop_returned.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "(Bridge::stop): expected it to return with the relay hung | received: still waiting"
+        );
+        let error = client.join().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "(client): received: {error}");
     }
 
     /// A listener socket served by `bridge`, as the binary sets it up.
