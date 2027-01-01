@@ -126,7 +126,9 @@ pub(super) fn seed_strings(entry: &Entry) -> Vec<&'static str> {
 ///
 /// The error never holds the seed; its position counts UTF-16 units, as .NET does.
 fn decoded_base32(text: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    let units: Vec<u16> = text.encode_utf16().collect();
+    // Sized ahead: text takes no more UTF-16 units than UTF-8 bytes, so it does not grow.
+    let mut units = Zeroizing::new(Vec::with_capacity(text.len()));
+    units.extend(text.encode_utf16());
     let mut bytes = Zeroizing::new(Vec::with_capacity(units.len() * 5 / 8));
     for (block_index, block) in units.chunks(8).enumerate() {
         let mut buffer = 0u32;
@@ -233,6 +235,7 @@ mod tests {
     use chaveiro_kdbx::{Field, SecretString, Times, Uuid};
 
     use super::*;
+    use crate::test_support::freed_memory::unwiped_copies_freed;
 
     /// RFC 6238 appendix B's SHA-1 seed, `12345678901234567890`, in each encoding.
     const BASE32: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -279,6 +282,16 @@ mod tests {
                 "({encoding:?} {text:?}): expected the seed in canonical base32"
             );
         }
+    }
+
+    /// Regression: the base32 text was decoded from a UTF-16 copy that was never wiped.
+    #[test]
+    fn decoding_a_base32_seed_leaves_no_utf_16_copy_of_it() {
+        let utf_16: Vec<u8> = BASE32.encode_utf16().flat_map(u16::to_ne_bytes).collect();
+        let freed = unwiped_copies_freed(&utf_16, || {
+            seed_base32(SeedEncoding::Base32, BASE32).unwrap();
+        });
+        assert_eq!(freed, 0, "(base32 seed): expected no unwiped copy freed | received: {freed}");
     }
 
     #[test]
