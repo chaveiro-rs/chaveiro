@@ -465,6 +465,18 @@ fn new_source_warning() -> &'static str {
     )
 }
 
+/// What the PIN dialog of a security key says when its device may not be the key's, before
+/// `other`, the warning the request has anyway.
+fn with_unsure_device_warning(request: &PromptRequest, other: String) -> String {
+    if !request.pin_device_may_lack_key {
+        return other;
+    }
+    let unsure = tr!(
+        "The security key plugged in does not say whether it holds this key. Check that it is the right one: a wrong PIN costs it a try."
+    );
+    if other.is_empty() { unsure.to_owned() } else { format!("{unsure} {other}") }
+}
+
 /// The lines that open the list of a vault whose source the user has not approved: what it
 /// reads now, and what the configuration they last approved had it read.
 fn unapproved_source_facts(unapproved: &UnapprovedVaultSource) -> Vec<Fact> {
@@ -788,7 +800,10 @@ pub fn describe_for_home(request: &PromptRequest, home: Option<&str>) -> PromptV
             request.unapproved_source.as_ref(),
             with_organization_warning(
                 &request.subject,
-                warning(&request.origin, &request.action, unrecognized, loosening),
+                with_unsure_device_warning(
+                    request,
+                    warning(&request.origin, &request.action, unrecognized, loosening),
+                ),
             ),
         ),
         secret_label,
@@ -3004,6 +3019,7 @@ mod tests {
             vault: None,
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: 100_000,
             sign_session: None,
         }
@@ -3066,6 +3082,34 @@ mod tests {
             "(4 tries): expected no count while there is room"
         );
         assert_eq!(label(None).as_deref(), Some("PIN for work"));
+    }
+
+    #[test]
+    fn a_pin_for_a_device_that_may_not_hold_the_key_says_so_and_still_starts_in_the_field() {
+        let view = |pin_device_may_lack_key, origin| {
+            describe(&PromptRequest {
+                ask: Ask::Pin,
+                retention: None,
+                pin_device_may_lack_key,
+                origin,
+                ..login_request()
+            })
+        };
+
+        assert_eq!(view(false, Origin::Local).warning, "");
+        let unsure = view(true, Origin::Local);
+        assert!(
+            unsure.warning.contains("does not say whether it holds this key"),
+            "(warning): expected the doubt named | received: {:?}",
+            unsure.warning
+        );
+        assert!(!unsure.starts_on_deny(), "(focus): expected it in the PIN field");
+        let from_nowhere = view(true, Origin::Unknown).warning;
+        assert!(
+            from_nowhere.starts_with(&unsure.warning)
+                && from_nowhere.ends_with(unknown_origin_warning()),
+            "(unknown origin): expected both warnings | received: {from_nowhere:?}"
+        );
     }
 
     #[test]
@@ -7531,6 +7575,7 @@ mod sign_session_tests {
             vault: None,
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: 1000,
         };
         let git = session_label(&request("git")).unwrap_or_default();

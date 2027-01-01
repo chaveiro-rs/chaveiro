@@ -246,10 +246,24 @@ pub struct DeviceInfo {
     /// `minPINLength` (key 0x0D): the fewest Unicode code points the device's PIN has, when
     /// it says. A device that does not say takes the 4 CTAP always asks for.
     pub min_pin_length: Option<u64>,
+    /// The extension `credProtect` is listed: a credential can be made that the device admits
+    /// to only in a request that verified the user.
+    pub credential_protection: bool,
+}
+
+impl DeviceInfo {
+    /// Whether the device may hold a `verify-required` credential and answer, to a request
+    /// that did not verify the user, that it does not. It protects credentials, and has a
+    /// way to verify the user, without which nobody could have used one.
+    #[must_use]
+    pub fn may_hide_a_credential(&self) -> bool {
+        self.credential_protection
+            && (self.built_in_user_verification || self.client_pin == Some(true))
+    }
 }
 
 /// The parts of an `authenticatorGetInfo` answer that say how the device checks the user:
-/// the options (key 4) and the PIN/UV auth protocols (key 6).
+/// the extensions (key 2), the options (key 4) and the PIN/UV auth protocols (key 6).
 ///
 /// # Errors
 ///
@@ -265,6 +279,12 @@ pub fn parse_device_info(answer: &[u8]) -> Result<DeviceInfo, AuthenticatorError
         Some(Value::Array(items)) => items.iter().filter_map(Value::as_unsigned).collect(),
         _ => Vec::new(),
     };
+    let credential_protection = match map.get_unsigned_key(2) {
+        Some(Value::Array(extensions)) => {
+            extensions.contains(&Value::Text("credProtect".to_owned()))
+        }
+        _ => false,
+    };
     Ok(DeviceInfo {
         // A device without the option has no built-in check.
         built_in_user_verification: option("uv").unwrap_or(false),
@@ -272,6 +292,7 @@ pub fn parse_device_info(answer: &[u8]) -> Result<DeviceInfo, AuthenticatorError
         token_permissions: option("pinUvAuthToken").unwrap_or(false),
         pin_uv_auth_protocols: protocols,
         min_pin_length: map.get_unsigned_key(0x0d).and_then(Value::as_unsigned),
+        credential_protection,
     })
 }
 
@@ -324,6 +345,30 @@ mod tests {
         let mut answer = vec![status];
         answer.extend_from_slice(&cbor::encode(&Value::Map(entries)));
         answer
+    }
+
+    #[test]
+    fn a_device_may_hide_a_credential_when_it_protects_them_and_can_verify_the_user() {
+        let option = |name: &str, on| (Value::Text(name.to_owned()), Value::Bool(on));
+        let extensions = |names: &[&str]| {
+            Value::Array(names.iter().map(|name| Value::Text((*name).to_owned())).collect())
+        };
+        let cases = [
+            (vec!["hmac-secret", "credProtect"], vec![option("clientPin", true)], true),
+            (vec!["credProtect"], vec![option("uv", true)], true),
+            (vec!["credProtect"], vec![option("clientPin", false), option("uv", false)], false),
+            (vec!["credProtect"], vec![], false),
+            (vec!["hmac-secret"], vec![option("clientPin", true)], false),
+        ];
+        for (listed, options, expected) in cases {
+            let case = format!("(extensions {listed:?}, options {options:?})");
+            let entries = vec![
+                (Value::Unsigned(2), extensions(&listed)),
+                (Value::Unsigned(4), Value::Map(options)),
+            ];
+            let info = parse_device_info(&answer_with(0, entries)).unwrap();
+            assert_eq!(info.may_hide_a_credential(), expected, "{case}");
+        }
     }
 
     #[test]
@@ -469,6 +514,7 @@ mod tests {
                 token_permissions: true,
                 pin_uv_auth_protocols: vec![2, 1],
                 min_pin_length: None,
+                credential_protection: false,
             }
         );
         let with_minimum = parse_device_info(&answer_with(

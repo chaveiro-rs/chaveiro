@@ -49,8 +49,9 @@ gone a moment later.
   key's own policy. The agent sends the line only to the `chaveiro-prompt` that ships with
   it: a program set in `agent.prompter` gets the request without it.
 - **A warning band** when the request is forwarded, comes from a container ("Allow it only
-  if you started it"), when its origin cannot be told, or when
-  the data to sign is not something an SSH client produces.
+  if you started it"), when its origin cannot be told, when the data to sign is not something
+  an SSH client produces, or when a PIN goes to a security key that does not say whether it
+  holds the key.
 - For a policy edit, each setting that changes, before and after. For a reload of the
   configuration that [loosens something](security.md#reloading-the-configuration), the file,
   then each loosened key with its changes (a key new to the agent is compared with the

@@ -17,6 +17,8 @@ pub struct PinQuestion {
     /// How many wrong tries the PIN has left, when the device said. The dialog shows it:
     /// the last tries are the ones to be careful with.
     pub retries: Option<u8>,
+    /// Whether the device does not say if it holds the key, so the PIN may go to another one.
+    pub may_lack_key: bool,
 }
 
 /// What the device made of a PIN.
@@ -89,7 +91,8 @@ mod tests {
     #[test]
     fn nobody_to_ask_cannot_ask_and_never_calls_the_check() {
         let mut calls = 0;
-        let asked = NobodyToAsk.ask(&PinQuestion { retries: Some(8) }, &|| false, &mut |_| {
+        let question = PinQuestion { retries: Some(8), may_lack_key: false };
+        let asked = NobodyToAsk.ask(&question, &|| false, &mut |_| {
             calls += 1;
             PinCheck::Accepted
         });

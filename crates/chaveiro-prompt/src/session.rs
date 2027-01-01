@@ -267,6 +267,7 @@ mod tests {
             vault: None,
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: 60_000,
             sign_session: None,
         }

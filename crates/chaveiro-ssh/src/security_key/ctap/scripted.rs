@@ -240,6 +240,9 @@ struct State {
     handles: Vec<Vec<u8>>,
     capabilities: u8,
     built_in_user_verification: bool,
+    /// Whether the credential was made with `credProtect` at its highest level, as
+    /// `ssh-keygen` does for `verify-required`.
+    hides_credential: bool,
     pin: PinSupport,
     touch: Touch,
     next_channel: u32,
@@ -278,6 +281,7 @@ impl ScriptedHidDevice {
                 // CBOR and wink, as a YubiKey says.
                 capabilities: CAPABILITY_CBOR | 0x01,
                 built_in_user_verification: false,
+                hides_credential: false,
                 pin: PinSupport::Unsupported,
                 touch: Touch::After(0),
                 next_channel: 0x1000_0001,
@@ -331,6 +335,13 @@ impl ScriptedHidDevice {
     /// Makes the device one that can check the user itself.
     pub(crate) fn with_built_in_user_verification(self) -> Self {
         self.state().built_in_user_verification = true;
+        self
+    }
+
+    /// Makes the device list `credProtect` and admit to its credential only in a request that
+    /// verified the user.
+    pub(crate) fn hiding_its_credential(self) -> Self {
+        self.state().hides_credential = true;
         self
     }
 
@@ -645,6 +656,10 @@ impl State {
                         }
                     }
                 }
+                if self.hides_credential {
+                    let extensions = vec![Value::Text("credProtect".into())];
+                    info.push((Value::Unsigned(2), Value::Array(extensions)));
+                }
                 info.push((Value::Unsigned(4), Value::Map(options)));
                 let answer = cbor_answer(0, Some(&Value::Map(info)));
                 self.queue(channel, COMMAND_CBOR, &answer);
@@ -816,7 +831,12 @@ impl State {
             options.and_then(|o| o.get_text_key("uv")).and_then(Value::as_bool).unwrap_or(false);
         self.events.push(Event::GetAssertion { user_presence, user_verification, hash });
 
-        let credential = allowed.iter().find(|id| self.handles.contains(id));
+        let verifies_user = map.get_unsigned_key(6).is_some()
+            || (user_verification && self.built_in_user_verification);
+        let credential = allowed
+            .iter()
+            .filter(|_| verifies_user || !self.hides_credential)
+            .find(|id| self.handles.contains(id));
         let Some(credential) = credential.filter(|_| rp_id == APPLICATION) else {
             let answer = cbor_answer(Status::NO_CREDENTIALS.0, None);
             self.queue(channel, COMMAND_CBOR, &answer);
