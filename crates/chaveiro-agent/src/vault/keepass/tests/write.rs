@@ -1877,7 +1877,7 @@ fn a_database_the_user_made_read_only_is_refused_before_anything_is_derived() {
             && reason.contains("received: a read-only file"),
         "(reason): expected the file's state named | received: {reason:?}"
     );
-    match crate::vault::writing(&mut account) {
+    match crate::vault::writing::writing(&mut account) {
         Err(WriteError::Refused(text)) => assert_eq!(text, reason),
         Err(other) => panic!("(vault write): expected a refusal | received: {other:?}"),
         Ok(_) => panic!("(vault write): expected a refusal | received: a writing vault"),
