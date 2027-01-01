@@ -395,7 +395,7 @@ fn a_cancelled_touch_id_prompt_leaves_the_key_be() {
 #[test]
 fn what_the_enclave_says_becomes_what_the_account_acts_on() {
     type IsExpected = fn(&ProviderError) -> bool;
-    let table: [(EnclaveFailure, IsExpected); 5] = [
+    let table: [(EnclaveFailure, IsExpected); 6] = [
         (EnclaveFailure::NoEnclave("a".into()), |e| matches!(e, ProviderError::Unavailable { .. })),
         (EnclaveFailure::Cancelled("b".into()), |e| matches!(e, ProviderError::Cancelled)),
         (EnclaveFailure::NotAuthenticated("c".into()), |e| {
@@ -404,6 +404,7 @@ fn what_the_enclave_says_becomes_what_the_account_acts_on() {
         (EnclaveFailure::BlobRejected("d".into()), |e| {
             matches!(e, ProviderError::CredentialGone { .. })
         }),
+        (EnclaveFailure::BlobUnreadable("f".into()), |e| matches!(e, ProviderError::Failed { .. })),
         (EnclaveFailure::Failed("e".into()), |e| matches!(e, ProviderError::Failed { .. })),
     ];
     for (failure, expected) in table {

@@ -1492,7 +1492,9 @@ or `tpm2_dictionarylockout --clear-lockout` is given the lockout password. The a
 2.0 resource manager device | received: none`, and a device the user may not open is
 `expected read and write access to the TPM | received: permission denied`, with the `tss`
 group named. A TPM that is not started, in failure mode or disabled is reported with its
-response code. Each leaves the other keys served, and `problems` holds the reason.
+response code. The TPM's owner must have no password, which is how Linux distributions leave
+it: with one, making or using a TPM key, or quick unlock with a PIN, fails with a message that
+says so. Each leaves the other keys served, and `problems` holds the reason.
 
 **Why not `tpm2-tss`.** The agent holds your keys, and links no C library to reach the TPM:
 `libtss2` is a native dependency with a build-time `bindgen` and `libclang`, a package per

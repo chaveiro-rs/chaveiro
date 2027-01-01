@@ -178,7 +178,9 @@ fn refused_by_enclave(failure: &EnclaveFailure) -> Refused {
         EnclaveFailure::Cancelled(_) | EnclaveFailure::NotAuthenticated(_) => {
             (AuditOutcome::Refused, "enclave-refused")
         }
-        EnclaveFailure::BlobRejected(_) => (AuditOutcome::Failed, "enclave-key-refused"),
+        EnclaveFailure::BlobRejected(_) | EnclaveFailure::BlobUnreadable(_) => {
+            (AuditOutcome::Failed, "enclave-key-refused")
+        }
         EnclaveFailure::Failed(_) => (AuditOutcome::Failed, "enclave-failed"),
     };
     Refused::new(outcome, ErrorCode::Failed, reason, failure.to_string())

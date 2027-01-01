@@ -100,6 +100,10 @@ pub enum EnclaveFailure {
     /// The blob is not one this Mac's enclave takes: a key made on another Mac, a corrupted
     /// blob, or an enclave that cannot be reached.
     BlobRejected(String),
+    /// The system says the blob is corrupted, with a code that does not say for certain that it
+    /// comes from the enclave. The key may be gone, so nothing that depends on it is deleted
+    /// for this.
+    BlobUnreadable(String),
     /// The user cancelled the prompt of the key's access control.
     Cancelled(String),
     /// The enclave refused the user's fingerprint or password, or biometry is locked out.
@@ -115,6 +119,7 @@ impl EnclaveFailure {
         match self {
             Self::NoEnclave(reason)
             | Self::BlobRejected(reason)
+            | Self::BlobUnreadable(reason)
             | Self::Cancelled(reason)
             | Self::NotAuthenticated(reason)
             | Self::Failed(reason) => reason,
@@ -145,7 +150,9 @@ pub trait EnclaveKeys: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`EnclaveFailure::BlobRejected`] for a blob this Mac's enclave does not take.
+    /// [`EnclaveFailure::BlobRejected`] for a blob this Mac's enclave does not take, and
+    /// [`EnclaveFailure::BlobUnreadable`] for one that may be corrupted. The other calls that
+    /// take a blob load it too, and fail in the same way.
     fn public_point(&self, blob: &[u8]) -> Result<Vec<u8>, EnclaveFailure>;
 
     /// Signs `data` with the key `blob` gives back: ECDSA over its SHA-256, as the DER
@@ -208,6 +215,8 @@ const LA_ERROR_BIOMETRY_NOT_ENROLLED: isize = -7;
 const ERR_SEC_PARAM: isize = -50;
 /// `errSecDecode`.
 const ERR_SEC_DECODE: isize = -26_275;
+/// `TKErrorCodeCorruptedData`, of CryptoTokenKit's `TKErrorDomain`.
+const TK_ERROR_CORRUPTED_DATA: isize = -3;
 /// The longest blob the callers store: their stored form gives its length two bytes.
 const MAX_BLOB_LENGTH: usize = 65_535;
 
@@ -225,8 +234,9 @@ pub fn signing_failure(code: Option<isize>, detail: &str) -> EnclaveFailure {
 /// later, such as the token daemon not being ready early in a login, and is
 /// [`EnclaveFailure::Failed`]: it must never cost anyone their envelope.
 ///
-/// That includes `-3`, which the token answers for a blob it does not know ("corrupted
-/// objectID detected", seen on a macOS runner for 40 bytes of garbage). `-3` is
+/// `-3` is [`EnclaveFailure::BlobUnreadable`], which tells the user more and deletes nothing
+/// either. The token answers it for a blob it does not know ("corrupted
+/// objectID detected", seen on a macOS runner for 40 bytes of garbage). It is
 /// `TKErrorCodeCorruptedData` in CryptoTokenKit's `TKErrorDomain` (Apple's `TKError.Code`:
 /// "the system identified the data as corrupted"), but the code reaches here without its
 /// domain, and a bare `-3` is not specific enough to delete an envelope for. A blob that is
@@ -237,6 +247,7 @@ pub fn load_failure(code: Option<isize>, message: String) -> EnclaveFailure {
         Some(ERR_SEC_PARAM | ERR_SEC_DECODE | ERR_SEC_ITEM_NOT_FOUND) => {
             EnclaveFailure::BlobRejected(message)
         }
+        Some(TK_ERROR_CORRUPTED_DATA) => EnclaveFailure::BlobUnreadable(message),
         _ => EnclaveFailure::Failed(message),
     }
 }

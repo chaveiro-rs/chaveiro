@@ -443,6 +443,68 @@ fn a_sealed_secret_comes_back_with_its_pin_only() {
     }
 }
 
+/// Sets the authorization of the TPM's owner, as `tpm2_changeauth -c owner` does.
+fn set_owner_password(swtpm: &Swtpm, password: &[u8]) {
+    const HIERARCHY_CHANGE_AUTH: u32 = 0x129;
+    let length = u16::try_from(password.len()).unwrap();
+    let mut body = Vec::new();
+    // TPM_RH_OWNER, then a 9-byte area with the password session and no password.
+    body.extend([0x40, 0, 0, 0x01, 0, 0, 0, 9, 0x40, 0, 0, 0x09, 0, 0, 0, 0, 0]);
+    body.extend(length.to_be_bytes());
+    body.extend(password);
+    // TPM_ST_SESSIONS, the size and the command.
+    let mut command = vec![0x80, 0x02];
+    command.extend(u32::try_from(10 + body.len()).unwrap().to_be_bytes());
+    command.extend(HIERARCHY_CHANGE_AUTH.to_be_bytes());
+    command.extend(body);
+    let answer = swtpm.transport().exchange(&command).unwrap();
+    assert_eq!(answer.get(6..10), Some(&[0; 4][..]), "(TPM2_HierarchyChangeAuth): {answer:02x?}");
+}
+
+/// Regression: with a password on the TPM's owner, the right PIN was reported as a wrong one.
+#[test]
+fn an_owner_password_is_not_reported_as_a_wrong_pin() {
+    let Some(swtpm) = Swtpm::requested() else { return };
+    let scratch = private_scratch("tpm-owner-password");
+    // The software TPM takes one connection at a time, so each store goes before the next.
+    let sealed = {
+        let store = store_over(&swtpm, scratch.path());
+        store.create_key(KEY_NAME, Some(PIN)).unwrap();
+        store.seal(b"secret", PIN).unwrap()
+    };
+    set_owner_password(&swtpm, b"owned");
+
+    let store = store_over(&swtpm, scratch.path());
+    // TPM_RC_BAD_AUTH of the first session.
+    let refused = TpmFailure::ResponseCode { call: "TPM2_CreatePrimary", code: 0x9A2 };
+    let signed = store.sign_digest(KEY_NAME, &digest_of(b"data"), Some(PIN)).map(drop);
+    assert_eq!(signed, Err(refused.clone()), "(sign with the right PIN)");
+    assert_eq!(store.unseal(&sealed, PIN).map(drop), Err(refused.clone()), "(unseal)");
+    let text = refused.to_string();
+    assert!(
+        text.contains("expected a TPM whose owner has no password")
+            && text.contains("TPM_RC_BAD_AUTH"),
+        "(message): expected the owner's password named | received: {text}"
+    );
+    assert_eq!(store.open_key(KEY_NAME).map(drop), Err(refused), "(open)");
+}
+
+#[test]
+fn only_the_commands_that_prove_the_pin_find_it_wrong() {
+    for code in [0x98E, 0x9A2] {
+        let failure = |call, pin| failure_of(CommandError::Code { call, code }, pin);
+        for call in ["TPM2_Sign", "TPM2_Unseal"] {
+            assert_eq!(failure(call, true), TpmFailure::WrongPin, "({call} with a PIN)");
+            let without = TpmFailure::ResponseCode { call, code };
+            assert_eq!(failure(call, false), without, "({call} without a PIN)");
+        }
+        for call in ["TPM2_CreatePrimary", "TPM2_StartAuthSession", "TPM2_Load"] {
+            let expected = TpmFailure::ResponseCode { call, code };
+            assert_eq!(failure(call, true), expected, "({call} for a key with a PIN)");
+        }
+    }
+}
+
 #[test]
 fn a_secret_sealed_by_one_tpm_does_not_open_in_another() {
     let Some(swtpm) = Swtpm::requested() else { return };

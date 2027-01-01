@@ -78,6 +78,17 @@ fn a_wrong_pin_and_a_lockout_keep_the_envelope() {
 }
 
 #[test]
+fn a_password_on_the_tpms_owner_is_named_and_not_taken_for_a_wrong_pin() {
+    let failure = TpmFailure::ResponseCode { call: "TPM2_CreatePrimary", code: 0x9A2 };
+    let received = provider_error(failure);
+    assert!(
+        matches!(&received, ProviderError::Unavailable { reason }
+            if reason.contains("expected a TPM whose owner has no password")),
+        "(owner with a password): expected Unavailable with the TPM's reason | received: {received:?}"
+    );
+}
+
+#[test]
 fn a_blob_under_another_vaults_name_opens_nothing_and_a_forgotten_one_is_gone() {
     let store = SharedMaterialStore::default();
     let system = system(&store);
