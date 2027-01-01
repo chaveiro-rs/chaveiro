@@ -225,7 +225,6 @@ pub(crate) fn set_settings(
         Ok(loaded) => loaded,
         Err(refused) => return Response::Error(refused.error),
     };
-    let path = &loaded.path;
     let edits: Vec<SettingEdit> = wanted.iter().map(core_edit).collect();
     let rewrite = match rewrite_settings(loaded.text(), &edits) {
         Ok(rewrite) => rewrite,
@@ -328,38 +327,10 @@ pub(crate) fn set_settings(
 
     // The dialog may have stayed open a while: the file is checked again just before it is
     // replaced. Each way out is recorded once, with what became of the change.
-    if !loaded.is_unchanged().unwrap_or(false) {
-        record_settings(
-            state,
-            caller,
-            &lines,
-            AuditOutcome::Refused,
-            approval,
-            Some("config-changed"),
-        );
-        return refused(
-            ErrorCode::Failed,
-            "config-changed",
-            format!(
-                "({path}): expected the configuration the agent loaded | received: a file \
-                 edited while the dialog was open; nothing was written"
-            ),
-        );
-    }
-    if let Err(error) = loaded.file.replace(&rewrite.text) {
-        record_settings(
-            state,
-            caller,
-            &lines,
-            AuditOutcome::Failed,
-            approval,
-            Some("config-unwritable"),
-        );
-        return refused(
-            ErrorCode::Failed,
-            "config-unwritable",
-            format!("({path}): expected the configuration written | received: {error}"),
-        );
+    if let Err(refused) = loaded.replace(&rewrite.text, "the configuration written") {
+        let reason = refused.error.reason.as_deref();
+        record_settings(state, caller, &lines, refused.outcome, approval, reason);
+        return Response::Error(refused.error);
     }
     record_settings(state, caller, &lines, AuditOutcome::Allowed, approval, None);
     if approval.is_some() {
