@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chaveiro_core::config::{VaultSource, expand_home};
+use chaveiro_core::config::{Config, VaultSource, expand_home};
 use chaveiro_core::display_text::without_disguises;
 use chaveiro_core::policy::RelockEvent;
 use chaveiro_core::timestamp::utc_time_words;
@@ -21,7 +21,7 @@ use chaveiro_ssh::certificate::{CertificateReading, Validity};
 
 use crate::daemon::{read_configuration_silently, require_config_file};
 use crate::helpers::{InstallWarning, SystemInstallAccess, install_warnings};
-use crate::keys::load_file_keys;
+use crate::keys::{LoadedKeys, load_file_keys};
 use crate::machine_notes::{
     AF_ALG_BACKEND, NoteContext, everything_locks_on_suspend, machine_lines, machine_notes,
 };
@@ -56,6 +56,15 @@ fn keys_in_words(count: usize) -> String {
     }
 }
 
+/// The configuration a check read and the keys it loaded, for the reports after the verdict:
+/// loading them again would ask the devices twice. The defaults for a file with a verdict of
+/// its own: one that is missing, or that does not read.
+#[derive(Debug, Default)]
+pub struct Checked {
+    config: Config,
+    loaded: LoadedKeys,
+}
+
 /// Checks `config_file`. `home` replaces a leading `~` in the key paths. `explicit` is
 /// true when the file came from `--config`, which must name a file that exists.
 #[must_use]
@@ -64,24 +73,33 @@ pub fn check_configuration(
     home: &Path,
     state_dir: &Path,
     explicit: bool,
-) -> Report {
-    let path = config_file.display();
+) -> (Report, Checked) {
     if explicit && let Err(error) = require_config_file(config_file) {
-        return Report::failed(format!("{error}\n"));
+        return (Report::failed(format!("{error}\n")), Checked::default());
     }
-    let (config, text) = match read_configuration_silently(config_file) {
-        Ok(read) => read,
+    match read_configuration_silently(config_file) {
         // The error names the file, and for a file that does not parse every problem.
-        Err(error) => return Report::failed(format!("{error}\n")),
-    };
-    if text.is_none() {
-        return Report::passed(format!(
-            "No configuration at {path}: the agent would start with no keys from files. \
-             Create the file, with a [keys.<name>] table per key, to serve some.\n"
-        ));
+        Err(error) => (Report::failed(format!("{error}\n")), Checked::default()),
+        Ok((_, None)) => {
+            let report = Report::passed(format!(
+                "No configuration at {}: the agent would start with no keys from files. \
+                 Create the file, with a [keys.<name>] table per key, to serve some.\n",
+                config_file.display()
+            ));
+            (report, Checked::default())
+        }
+        Ok((config, Some(_))) => {
+            let loaded = load_file_keys(&config, home, state_dir);
+            let checked = Checked { config, loaded };
+            (verdict(config_file, home, &checked), checked)
+        }
     }
+}
 
-    let loaded = load_file_keys(&config, home, state_dir);
+/// What a start would make of `checked`, read from `config_file`.
+fn verdict(config_file: &Path, home: &Path, checked: &Checked) -> Report {
+    let path = config_file.display();
+    let Checked { config, loaded } = checked;
     let mut report = if loaded.problems.is_empty() {
         format!(
             "The configuration {path} is valid: {} would be served.\n",
@@ -139,13 +157,11 @@ pub fn check_configuration(
 /// What `--check` adds about where the programs the agent starts live: the lines under
 /// `Install:` for a directory or a program that the user's own programs can write, and
 /// nothing when there is none. It is not part of the verdict: the agent runs from such an
-/// install, and the warning is there to be read. `config_file` names the prompter, which
-/// may be the user's own program; a file that cannot be read is left to
-/// [`check_configuration`] to report.
+/// install, and the warning is there to be read. The configuration names the prompter, which
+/// may be the user's own program.
 #[must_use]
-pub fn install_report(config_file: &Path, home: &Path) -> String {
-    let config = read_configuration_silently(config_file).map(|(config, _)| config);
-    let programs = crate::daemon::helper_programs(&config.unwrap_or_default(), home);
+pub fn install_report(checked: &Checked, home: &Path) -> String {
+    let programs = crate::daemon::helper_programs(&checked.config, home);
     install_lines(&install_warnings(&SystemInstallAccess, &programs))
 }
 
@@ -169,22 +185,15 @@ fn sealing_line(detected: Result<&str, String>) -> String {
 
 /// The machine settings the protections depend on, read now, as a block after the verdict
 /// and not part of it (see [`crate::machine_notes`]). Whether hibernation is noted follows
-/// the vault and the key files of `config_file`; a key of the vault is not known before an
+/// the vault and the key files that were `checked`; a key of the vault is not known before an
 /// unlock, so the vault's own `relock_on` decides for it. The credential store is not
 /// chosen here: choosing it may move entries into the keyring, and a check changes nothing.
 /// Nor is whether a suspend waits for the lock: that is the running agent's inhibitor, which
 /// `chaveiro status` reports. The disk is read under `stored_dirs`, the state and cache
 /// directories.
 #[must_use]
-pub fn machine_report(
-    config_file: &Path,
-    home: &Path,
-    state_dir: &Path,
-    stored_dirs: &[&Path],
-) -> String {
-    let config =
-        read_configuration_silently(config_file).map(|(config, _)| config).unwrap_or_default();
-    let loaded = load_file_keys(&config, home, state_dir);
+pub fn machine_report(checked: &Checked, stored_dirs: &[&Path]) -> String {
+    let Checked { config, loaded } = checked;
     // Every vault has to lock on a suspend for everything to.
     let vault_locks_on_suspend = (!config.vaults.is_empty())
         .then(|| config.vaults.iter().all(|vault| vault.relock_on.contains(&RelockEvent::Suspend)));
@@ -286,7 +295,12 @@ mod tests {
         }
 
         fn check(&self, file: &Path, explicit: bool) -> Report {
-            check_configuration(file, self.path(), self.path(), explicit)
+            check_configuration(file, self.path(), self.path(), explicit).0
+        }
+
+        /// What the reports after the verdict on `file` are made from.
+        fn checked(&self, file: &Path) -> Checked {
+            check_configuration(file, self.path(), self.path(), true).1
         }
     }
 
@@ -577,7 +591,7 @@ mod tests {
             prompter.display().to_string().replace('\\', "/")
         ));
 
-        let report = install_report(&file, scratch.path());
+        let report = install_report(&scratch.checked(&file), scratch.path());
 
         assert!(
             report.starts_with("Install:\n  install directory  "),
@@ -599,7 +613,7 @@ mod tests {
         let state_dir = scratch.path().join("state");
         let stays_open =
             scratch.config("[vault]\nserver = \"https://vault.example.com\"\nrelock_on = []\n");
-        let report = machine_report(&stays_open, scratch.path(), &state_dir, &[&state_dir]);
+        let report = machine_report(&scratch.checked(&stays_open), &[&state_dir]);
         if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
             assert!(
                 report.starts_with("Machine (notes, not part of the check):\n  disk-encryption  "),
@@ -614,7 +628,7 @@ mod tests {
             let locks = scratch.config(
                 "[vault]\nserver = \"https://vault.example.com\"\nrelock_on = [\"suspend\"]\n",
             );
-            let report = machine_report(&locks, scratch.path(), &state_dir, &[&state_dir]);
+            let report = machine_report(&scratch.checked(&locks), &[&state_dir]);
             assert!(
                 !report.contains("hibernation"),
                 "(vault that locks on suspend): expected no hibernation note | {report}"

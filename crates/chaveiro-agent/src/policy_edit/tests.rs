@@ -13,7 +13,7 @@ use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
     ApprovingTerminal, DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, config_text,
-    copy_key_fixture, expect_error, policy_audit_lines,
+    copy_key_fixture, expect_error, policy_audit_lines, start_with,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -31,12 +31,8 @@ fn start_with_account(
     dialog: &ScriptedDialog,
     account: Option<FakeVaultAccount>,
 ) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: account.map(|account| Box::new(account) as _),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    let vault_account = account.map(|account| Box::new(account) as _);
+    start_with(sandbox, dialog, Replacements { vault_account, ..Replacements::default() })
 }
 
 /// Asks `daemon` to give key `name` the policy `policy`, as a client that is `window` and

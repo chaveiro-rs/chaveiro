@@ -3,25 +3,23 @@
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chaveiro_core::config::{Config, UpdateChannel, UpdateInstall};
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_core::policy_change::policy_changes;
 use chaveiro_platform::display::DisplayEnvironment;
 use chaveiro_proto::{ErrorCode, ProblemKind, Request, Response, SshKeyPolicy};
-use chaveiro_ssh::agent::Requester;
 use chaveiro_ssh::key::FileKeySource;
 
 use super::*;
-use crate::control::respond;
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
-use crate::daemon::{Daemon, Replacements, StopReason};
+use crate::daemon::{Daemon, Replacements};
 use crate::helpers::tests::CollectedAudit;
 use crate::keys::load_file_keys;
 use crate::test_support::{
-    DialogAnswer, PASSPHRASE, ScratchDirectory, ScriptedDialog, client_caller, copy_key_fixture,
-    scripted_prompter,
+    DialogAnswer, PASSPHRASE, ScratchDirectory, ScriptedDialog, ask, copy_key_fixture, gate_of,
+    scripted_prompter, start, start_with_account, stop, wait_until,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -1428,67 +1426,18 @@ fn work_section(name: &str, gate: &str) -> String {
     format!("\n[keys.{name}]\npath = \"~/id_ed25519\"\ngate = \"{gate}\"\n")
 }
 
-fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
-    let replacements =
-        Replacements { approver: Some(Box::new(dialog.clone())), ..Replacements::default() };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn start_with_vault(
-    sandbox: &Sandbox,
-    dialog: &ScriptedDialog,
-    account: FakeVaultAccount,
-) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: Some(Box::new(account)),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn caller_response(daemon: &Daemon, request: &Request) -> Response {
-    let requester = Requester::default();
-    respond(daemon.state(), request, &client_caller(&requester))
-}
-
 fn unlock_work(daemon: &Daemon) {
-    let response =
-        caller_response(daemon, &Request::SshUnlock { key: "work".into(), keep_for: None });
+    let response = ask(daemon, &Request::SshUnlock { key: "work".into(), keep_for: None });
     assert!(
         matches!(response, Response::SshUnlocked { .. }),
         "(unlock work): expected it unlocked | received: {response:?}"
     );
 }
 
-fn stop(daemon: Daemon) {
-    daemon.stopper().stop(StopReason::Requested);
-    drop(daemon.wait());
-}
-
 fn status_of(daemon: &Daemon) -> chaveiro_proto::DaemonStatus {
-    match caller_response(daemon, &Request::Status) {
+    match ask(daemon, &Request::Status) {
         Response::Status(status) => *status,
         other => panic!("(status): expected a status | received: {other:?}"),
-    }
-}
-
-fn gate_of(daemon: &Daemon, name: &str) -> String {
-    daemon
-        .state()
-        .agent
-        .statuses()
-        .iter()
-        .find(|key| key.name == name)
-        .map_or_else(|| "(not served)".to_owned(), |key| key.policy.gate.to_string())
-}
-
-/// Waits for what another thread of the daemon does after an unlock.
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(Instant::now() < deadline, "(waiting for {what}): expected it within 20 s");
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -1710,8 +1659,7 @@ fn a_policy_edit_is_refused_while_the_file_holds_what_nobody_approved() {
         )
     };
 
-    let response =
-        caller_response(&second, &Request::SshSetPolicy { key: "work".into(), policy: wanted });
+    let response = ask(&second, &Request::SshSetPolicy { key: "work".into(), policy: wanted });
 
     let Response::Error(error) = response else {
         panic!("(edit): expected a refusal | received: {response:?}");
@@ -1759,7 +1707,7 @@ fn a_swapped_prompter_holds_the_file_back_and_a_policy_edit_cannot_approve_it() 
         second.state().file_is_held_back(),
         "(file naming a prompter nobody approved): expected it held back"
     );
-    let response = caller_response(&second, &tightening_of_work(&second));
+    let response = ask(&second, &tightening_of_work(&second));
 
     let Response::Error(error) = response else {
         panic!("(tightening edit): expected a refusal | received: {response:?}");
@@ -1813,7 +1761,7 @@ fn the_first_unlock_asks_about_a_swapped_prompter_alone_and_a_refusal_keeps_it_o
     );
     assert!(!second.state().baseline.prompter_trusted(), "(prompter): expected it not trusted");
     // An edit after the refusal is as refused as one before the unlock.
-    let response = caller_response(&second, &tightening_of_work(&second));
+    let response = ask(&second, &tightening_of_work(&second));
     assert!(
         matches!(&response, Response::Error(error) if error.reason.as_deref() == Some("config-not-approved")),
         "(edit after the refusal): expected config-not-approved | received: {response:?}"
@@ -2007,7 +1955,7 @@ fn a_reload_that_names_a_prompter_nobody_approved_asks_first() {
         work_section("work", "confirm")
     ));
 
-    let response = caller_response(&daemon, &Request::Reload);
+    let response = ask(&daemon, &Request::Reload);
 
     assert!(matches!(response, Response::Reloaded { .. }), "received: {response:?}");
     let shown = dialog.shown();
@@ -2030,8 +1978,8 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
     let account =
         || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
-    let first = start_with_vault(&sandbox, &dialog, account());
-    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    let first = start_with_account(&sandbox, &dialog, account());
+    let unlocked = ask(&first, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
     let written = baseline_text(&sandbox).unwrap();
@@ -2047,14 +1995,14 @@ fn a_vault_unlock_authenticates_the_baseline_and_a_loosened_vault_setting_is_ask
         DialogAnswer::Secret(MASTER_PASSWORD),
         DialogAnswer::Secret(MASTER_PASSWORD),
     ]);
-    let second = start_with_vault(&sandbox, &dialog, account());
+    let second = start_with_account(&sandbox, &dialog, account());
     assert_eq!(
         second.state().vault_cli_gate("default"),
         Gate::Master,
         "(before the unlock): stricter"
     );
 
-    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    let unlocked = ask(&second, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the reload dialog to be answered", || {
         second.state().vault_cli_gate("default") == Gate::Confirm
@@ -2127,8 +2075,8 @@ fn a_verified_record_without_sources_is_sealed_again_with_them() {
     let account =
         || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
-    let first = start_with_vault(&sandbox, &dialog, account());
-    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    let first = start_with_account(&sandbox, &dialog, account());
+    let unlocked = ask(&first, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
     // What the released version would have written: the same record without the source,
@@ -2146,9 +2094,9 @@ fn a_verified_record_without_sources_is_sealed_again_with_them() {
     assert!(!legacy.contains("\"source\""), "(legacy record): expected no source");
 
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
-    let second = start_with_vault(&sandbox, &dialog, account());
+    let second = start_with_account(&sandbox, &dialog, account());
     copy_key_fixture("id_ed25519_plain", &sandbox.options.home);
-    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    let unlocked = ask(&second, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the baseline sealed again with the source", || {
         baseline_text(&sandbox).is_some_and(|text| text.contains("\"source\": \"bitwarden "))
@@ -2175,8 +2123,8 @@ fn a_vault_renamed_while_the_agent_was_down_is_held_and_asked_about_as_added() {
     let account =
         || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
-    let first = start_with_vault(&sandbox, &dialog, account());
-    let unlocked = caller_response(&first, &Request::VaultUnlock);
+    let first = start_with_account(&sandbox, &dialog, account());
+    let unlocked = ask(&first, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
     stop(first);
@@ -2187,14 +2135,14 @@ fn a_vault_renamed_while_the_agent_was_down_is_held_and_asked_about_as_added() {
     ));
     let dialog =
         ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Deny]);
-    let second = start_with_vault(&sandbox, &dialog, account());
+    let second = start_with_account(&sandbox, &dialog, account());
     assert_eq!(
         second.state().vault_cli_gate("x"),
         Gate::Confirm,
         "(x before the unlock): expected the default, a vault the baseline does not know"
     );
 
-    let unlocked = caller_response(&second, &Request::VaultUnlock);
+    let unlocked = ask(&second, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the refusal to reach the status", || {
         status_of(&second)

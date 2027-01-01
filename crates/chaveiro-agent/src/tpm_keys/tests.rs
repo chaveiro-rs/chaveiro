@@ -6,15 +6,13 @@ use std::sync::Arc;
 use chaveiro_platform::tpm::{TpmFailure, TpmKeyDescription, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, SshKeySource};
-use chaveiro_ssh::agent::Requester;
 use chaveiro_ssh::tpm::testing::FakeTpmKeyStore;
 use chaveiro_ssh::tpm::tpm_key_name;
 
-use crate::control::respond;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, client_caller, config_text, expect_error, policy_audit_lines,
+    DialogAnswer, ScriptedDialog, ask, config_text, expect_error, policy_audit_lines, start_with,
 };
 
 use super::*;
@@ -22,17 +20,8 @@ use super::*;
 const PLAIN_CONFIG: &str = "# my agent\n[agent]\nprompter = \"{prompter}\"\n";
 
 fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, tpm: &Arc<FakeTpmKeyStore>) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        tpm: Some(Arc::clone(tpm) as Arc<dyn TpmKeyStore>),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn ask(daemon: &Daemon, request: &Request) -> Response {
-    let requester = Requester::default();
-    respond(daemon.state(), request, &client_caller(&requester))
+    let tpm = Some(Arc::clone(tpm) as Arc<dyn TpmKeyStore>);
+    start_with(sandbox, dialog, Replacements { tpm, ..Replacements::default() })
 }
 
 fn create_request(name: &str, pin: bool) -> Request {
@@ -354,12 +343,9 @@ impl TpmKeyStore for TpmThatDeletesNothing {
 fn a_new_key_that_could_not_be_deleted_again_is_named_in_the_refusal() {
     let sandbox = Sandbox::new("tpm-create-stranded", PLAIN_CONFIG);
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        tpm: Some(Arc::new(TpmThatDeletesNothing(FakeTpmKeyStore::new()))),
-        ..Replacements::default()
-    };
-    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let tpm: Arc<dyn TpmKeyStore> = Arc::new(TpmThatDeletesNothing(FakeTpmKeyStore::new()));
+    let replacements = Replacements { tpm: Some(tpm), ..Replacements::default() };
+    let daemon = start_with(&sandbox, &dialog, replacements);
     let path = sandbox.options.config_file.clone();
     dialog.while_open(move || fs::write(&path, format!("{PLAIN_CONFIG}# edited\n")).unwrap());
 

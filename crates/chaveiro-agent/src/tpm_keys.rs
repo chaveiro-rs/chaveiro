@@ -59,14 +59,13 @@ pub(crate) fn create(
     name: &str,
     wants_pin: bool,
 ) -> Response {
-    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut attempt = Attempt::default();
-    let result = make(state, caller, name, wants_pin, &mut attempt);
-    record(state, caller, name, &attempt, result.as_ref().err());
-    match result {
-        Ok(key) => Response::SshTpmCreated { key: Box::new(key), pin: wants_pin },
-        Err(refused) => Response::Error(refused.error),
-    }
+    recorded(
+        state,
+        caller,
+        name,
+        |attempt| make(state, caller, name, wants_pin, attempt),
+        |key| Response::SshTpmCreated { key: Box::new(key), pin: wants_pin },
+    )
 }
 
 /// Answers `ssh-tpm-delete`: deletes the key from the TPM and its entry from the file.
@@ -84,16 +83,17 @@ pub(crate) fn delete(state: &DaemonState, caller: &Caller<'_>, name: &str) -> Re
         }
         _ => {}
     }
-    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut attempt = Attempt::default();
-    let result = remove(state, caller, name, &mut attempt);
-    record(state, caller, name, &attempt, result.as_ref().err());
-    match result {
-        Ok((fingerprint, kept_key_name)) => {
-            Response::SshTpmDeleted { name: name.to_owned(), fingerprint, kept_key_name }
-        }
-        Err(refused) => Response::Error(refused.error),
-    }
+    recorded(
+        state,
+        caller,
+        name,
+        |attempt| remove(state, caller, name, attempt),
+        |(fingerprint, kept_key_name)| Response::SshTpmDeleted {
+            name: name.to_owned(),
+            fingerprint,
+            kept_key_name,
+        },
+    )
 }
 
 /// Where the key of the entry `name` of the configuration in effect is kept.
@@ -102,8 +102,27 @@ fn configured_source(state: &DaemonState, name: &str) -> Option<KeySource> {
     config.keys.into_iter().find(|entry| entry.name == name).map(|entry| entry.source)
 }
 
+/// Runs `edit`, which adds or removes the entry `name`, while no other edit or reload runs,
+/// records it once whatever its outcome, and answers with `done` when it went through.
+pub(crate) fn recorded<T>(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    name: &str,
+    edit: impl FnOnce(&mut Attempt) -> Result<T, Refused>,
+    done: impl FnOnce(T) -> Response,
+) -> Response {
+    let _one_at_a_time = state.policy_edit.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut attempt = Attempt::default();
+    let result = edit(&mut attempt);
+    record(state, caller, name, &attempt, result.as_ref().err());
+    match result {
+        Ok(edited) => done(edited),
+        Err(refused) => Response::Error(refused.error),
+    }
+}
+
 /// Writes the audit record of a request, whatever its outcome.
-pub(crate) fn record(
+fn record(
     state: &DaemonState,
     caller: &Caller<'_>,
     name: &str,

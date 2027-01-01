@@ -4,28 +4,14 @@ use std::fs;
 
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, SshKeySource};
-use chaveiro_ssh::agent::Requester;
 
-use crate::control::respond;
 use crate::daemon::tests::Sandbox;
-use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, client_caller, config_text, copy_key_fixture, expect_error,
-    policy_audit_lines,
+    DialogAnswer, ScriptedDialog, ask, config_text, copy_key_fixture, expect_error,
+    policy_audit_lines, start,
 };
 
 const PLAIN_CONFIG: &str = "# my agent\n[agent]\nprompter = \"{prompter}\"\n";
-
-fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
-    let replacements =
-        Replacements { approver: Some(Box::new(dialog.clone())), ..Replacements::default() };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
-}
-
-fn ask(daemon: &Daemon, request: &Request) -> Response {
-    let requester = Requester::default();
-    respond(daemon.state(), request, &client_caller(&requester))
-}
 
 fn add(name: &str, path: &str, gate: Option<&str>, allow_unencrypted: bool) -> Request {
     Request::SshAdd {

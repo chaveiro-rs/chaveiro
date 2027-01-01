@@ -5,14 +5,15 @@ use std::fs;
 use chaveiro_core::burst::{Lineage, ProcessIdentity};
 use chaveiro_core::policy::KeyPolicy;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ControlError, Request, Response};
+use chaveiro_proto::{Request, Response};
 use chaveiro_ssh::agent::Requester;
 
 use crate::control::respond;
 use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
-    DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, copy_key_fixture, policy_audit_lines,
+    DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, copy_key_fixture, gate_of,
+    policy_audit_lines, refusal, start_with,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -32,12 +33,8 @@ fn plain_key(sandbox: &Sandbox, gate: &str) -> String {
 }
 
 fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAccount>) -> Daemon {
-    let replacements = Replacements {
-        approver: Some(Box::new(dialog.clone())),
-        vault_account: account.map(|account| Box::new(account) as _),
-        ..Replacements::default()
-    };
-    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+    let vault_account = account.map(|account| Box::new(account) as _);
+    start_with(sandbox, dialog, Replacements { vault_account, ..Replacements::default() })
 }
 
 /// A client process the pause after a refusal can tell apart.
@@ -58,21 +55,6 @@ fn reload_as(daemon: &Daemon, requester: &Requester) -> Response {
 
 fn reload(daemon: &Daemon) -> Response {
     reload_as(daemon, &Requester::default())
-}
-
-fn gate_of(daemon: &Daemon, name: &str) -> String {
-    let served = daemon.state().agent.statuses();
-    served
-        .iter()
-        .find(|key| key.name == name)
-        .map_or_else(|| "(not served)".to_owned(), |key| key.policy.gate.to_string())
-}
-
-fn refusal(response: Response) -> ControlError {
-    match response {
-        Response::Error(error) => error,
-        other => panic!("(reload): expected a refusal | received: {other:?}"),
-    }
 }
 
 fn reload_action(

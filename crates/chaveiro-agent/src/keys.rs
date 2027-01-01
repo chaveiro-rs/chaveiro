@@ -206,6 +206,23 @@ fn open_security_key(
     Ok((entry, path))
 }
 
+/// The public key `line` that the entry `name` lists for a key a TPM or a Secure Enclave
+/// holds: those make P-256 keys only.
+fn listed_p256_key(name: &str, line: &str) -> Result<PublicKeyInfo, String> {
+    let refused = |received: &str| {
+        format!(
+            "(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: \
+             {received}"
+        )
+    };
+    let public =
+        PublicKeyInfo::from_openssh_line(line).map_err(|error| refused(&error.to_string()))?;
+    if public.algorithm != "ECDSA P-256" {
+        return Err(refused(&public.algorithm));
+    }
+    Ok(public)
+}
+
 /// The entry of a TPM key, and the name that stands where a path does in the report of a
 /// duplicate; or why it does not load.
 ///
@@ -219,15 +236,7 @@ fn open_tpm_key(
     policy: &KeyPolicy,
     tpm: TpmFor<'_>,
 ) -> Result<(KeyEntry, PathBuf), String> {
-    let public = PublicKeyInfo::from_openssh_line(public_key).map_err(|error| {
-        format!("(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {error}")
-    })?;
-    if public.algorithm != "ECDSA P-256" {
-        return Err(format!(
-            "(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {}",
-            public.algorithm
-        ));
-    }
+    let public = listed_p256_key(&name, public_key)?;
     let store = tpm().map_err(|failure| failure.to_string())?;
     let source = TpmKeySource::listing(store, key_name, public.clone());
     source.check_provider_key().map_err(|error| error.to_string())?;
@@ -256,15 +265,7 @@ fn open_enclave_key(
     policy: &KeyPolicy,
     enclave: EnclaveFor<'_>,
 ) -> Result<(KeyEntry, PathBuf), String> {
-    let public = PublicKeyInfo::from_openssh_line(public_key).map_err(|error| {
-        format!("(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {error}")
-    })?;
-    if public.algorithm != "ECDSA P-256" {
-        return Err(format!(
-            "(keys.{name}.public_key): expected an ecdsa-sha2-nistp256 public key | received: {}",
-            public.algorithm
-        ));
-    }
+    let public = listed_p256_key(&name, public_key)?;
     let wrapped = decode_blob(blob).map_err(|reason| format!("(keys.{name}.blob): {reason}"))?;
     let keys = enclave().map_err(|failure| failure.reason().to_owned())?;
     let source = EnclaveKeySource::listing(keys, &name, wrapped, public.clone());

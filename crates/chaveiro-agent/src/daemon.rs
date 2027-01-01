@@ -1629,56 +1629,44 @@ fn open_vault(
     let mut credential_store: Option<String> = None;
     let mut credential_store_in_files = false;
     let mut keyring_problem: Option<String> = None;
-    let account: Result<Box<dyn VaultAccount>, String> = match (replacement, &configured.source) {
-        (Some(account), _) => account,
-        (None, VaultSource::Bitwarden { server, .. }) => {
-            let selected = credentials::select_store(
-                &options.paths.state_dir,
-                &options.paths.credential_namespace,
-            );
-            credential_store = Some(selected.description);
-            credential_store_in_files = selected.in_files;
-            keyring_problem = selected.keyring_problem;
-            ClientAccount::open(server, &cache, selected.store)
-                .map(|mut account| {
-                    // An envelope the account drops takes its system credential with it.
-                    account.on_quick_unlock_dropped(forget_in_namespace(
-                        Arc::clone(&quick_unlock),
-                        &options.paths.credential_namespace,
-                    ));
-                    Box::new(account) as Box<dyn VaultAccount>
-                })
-                .map_err(|error| error.to_string())
-        }
-        (None, VaultSource::KeePass { path, key_file, accept_weak_kdf, backups }) => {
-            // Only the quick unlock envelope goes through the store; the database and its
-            // key file are the user's own files.
-            let selected = credentials::select_store(
-                &options.paths.state_dir,
-                &options.paths.credential_namespace,
-            );
-            credential_store = Some(selected.description);
-            credential_store_in_files = selected.in_files;
-            let database = expand_home(path, &options.home);
-            let backups = Backups::of(&database, &options.paths.state_dir, *backups);
-            let account = KeePassAccount::open(
-                KeePassLocation {
+    let account: Result<Box<dyn VaultAccount>, String> = replacement.unwrap_or_else(|| {
+        let namespace = &options.paths.credential_namespace;
+        let selected = credentials::select_store(&options.paths.state_dir, namespace);
+        credential_store = Some(selected.description);
+        credential_store_in_files = selected.in_files;
+        let forget = forget_in_namespace(Arc::clone(&quick_unlock), namespace);
+        match &configured.source {
+            VaultSource::Bitwarden { server, .. } => {
+                keyring_problem = selected.keyring_problem;
+                ClientAccount::open(server, &cache, selected.store)
+                    .map(|mut account| {
+                        // An envelope the account drops takes its system credential with it.
+                        account.on_quick_unlock_dropped(forget);
+                        Box::new(account) as Box<dyn VaultAccount>
+                    })
+                    .map_err(|error| error.to_string())
+            }
+            VaultSource::KeePass { path, key_file, accept_weak_kdf, backups } => {
+                // Only the quick unlock envelope goes through the store; the database and its
+                // key file are the user's own files.
+                let database = expand_home(path, &options.home);
+                let backups = Backups::of(&database, &options.paths.state_dir, *backups);
+                let location = KeePassLocation {
                     database,
                     key_file: key_file.as_deref().map(|file| expand_home(file, &options.home)),
                     accept_weak_kdf: *accept_weak_kdf,
-                },
-                &cache,
-            )
-            .with_backups(backups)
-            // Entries of its own, so a database never reads the envelope an account left
-            // in the same store.
-            .with_quick_unlock(
-                Box::new(CredentialTokenStore::new(selected.store, &cache.join("keepass"))),
-                forget_in_namespace(Arc::clone(&quick_unlock), &options.paths.credential_namespace),
-            );
-            Ok(Box::new(account))
+                };
+                // Entries of its own, so a database never reads the envelope an account left
+                // in the same store.
+                let envelopes = CredentialTokenStore::new(selected.store, &cache.join("keepass"));
+                Ok(Box::new(
+                    KeePassAccount::open(location, &cache)
+                        .with_backups(backups)
+                        .with_quick_unlock(Box::new(envelopes), forget),
+                ))
+            }
         }
-    };
+    });
     match account {
         Ok(account) => {
             let (changed, changes) = mpsc::channel();
@@ -2657,10 +2645,6 @@ fn follow_changes(changes: &mpsc::Receiver<VaultChange>, follower: &mut impl Cha
     }
 }
 
-/// Starts the threads that follow the vault at `index` of the state's vaults: one that
-/// rebuilds the key list when `changes` tells of a change, one that locks the vault when
-/// it goes unused, one that syncs it. Each vault has its own, so one vault's lock or sync
-/// waits for nothing of another's. The idle lock reads the time from `idle_clock`.
 /// Records a sync or a write of the vault at `index` that its server's certificate, or
 /// another network rule, refused, as it is refused.
 fn record_network_refusals(state: &Arc<DaemonState>, index: usize) {
@@ -2675,6 +2659,10 @@ fn record_network_refusals(state: &Arc<DaemonState>, index: usize) {
     }));
 }
 
+/// Starts the threads that follow the vault at `index` of the state's vaults: one that
+/// rebuilds the key list when `changes` tells of a change, one that locks the vault when
+/// it goes unused, one that syncs it. Each vault has its own, so one vault's lock or sync
+/// waits for nothing of another's. The idle lock reads the time from `idle_clock`.
 fn follow_vault(
     state: &Arc<DaemonState>,
     index: usize,
@@ -2771,7 +2759,7 @@ pub(crate) mod tests {
     use chaveiro_ssh_parse::wire::{Reader, Writer};
 
     use super::*;
-    use crate::test_support::{copy_key_fixture, scripted_prompter};
+    use crate::test_support::{copy_key_fixture, scripted_prompter, wait_until};
     use crate::vault::tests::{
         FakeNewerCopyWatch, FakeVaultAccount, MASTER_PASSWORD, ReadOnlyFakeAccount,
     };
@@ -3221,17 +3209,6 @@ pub(crate) mod tests {
         Daemon::start_replacing(&sandbox.options, replacements).unwrap()
     }
 
-    /// Waits for `holds`: the key list follows the vault on a thread of its own.
-    fn eventually(what: &str, holds: impl Fn() -> bool) {
-        for _ in 0..300 {
-            if holds() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        panic!("({what}): expected it within 3 s | received: not yet");
-    }
-
     pub(crate) fn sign_a_file_with(sandbox: &Sandbox, key_blob: &[u8]) -> Vec<u8> {
         let mut data = b"SSHSIG".to_vec();
         Writer::new(&mut data).string(b"file").string(b"").string(b"sha512").string(&[7; 64]);
@@ -3266,7 +3243,7 @@ pub(crate) mod tests {
         assert!(audit.contains(r#""subject":"deploy""#), "received: {audit}");
 
         // The whole vault is unlocked now, and the list is rebuilt with the item's policy.
-        eventually("the key list rebuilt after the unlock", || {
+        wait_until("the key list rebuilt after the unlock", || {
             vault_key().is_some_and(|key| key.policy.gate == Gate::None)
         });
         assert_eq!(vault_key().unwrap().state, KeyState::Unlocked { remaining: None });
@@ -3279,7 +3256,7 @@ pub(crate) mod tests {
 
         // Locking the vault takes the key and its policy back.
         assert!(daemon.state.default_vault().unwrap().service.lock("test"));
-        eventually("the key list rebuilt after the lock", || {
+        wait_until("the key list rebuilt after the lock", || {
             vault_key().is_some_and(|key| key.policy == KeyPolicy::vault_default())
         });
         assert_eq!(vault_key().unwrap().state, KeyState::Locked);
@@ -3306,7 +3283,7 @@ pub(crate) mod tests {
         let vault = daemon.state.default_vault().unwrap();
         vault.service.prove_password(MASTER_PASSWORD).unwrap();
 
-        eventually("the keys the sync after the unlock brought", || served() == ["work", "backup"]);
+        wait_until("the keys the sync after the unlock brought", || served() == ["work", "backup"]);
         assert_eq!(server.fetches(), 1);
     }
 
@@ -3355,16 +3332,16 @@ pub(crate) mod tests {
         assert!(vault.service.state().is_unlocked());
 
         clock.advance(Duration::from_secs(3600));
-        eventually("the idle vault locked", || !vault.service.state().is_unlocked());
+        wait_until("the idle vault locked", || !vault.service.state().is_unlocked());
         // The record is written right after the lock it describes.
         let audit = || fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
-        eventually("the record of the lock", || audit().contains(r#""action":"lock""#));
+        wait_until("the record of the lock", || audit().contains(r#""action":"lock""#));
         let audit = audit();
         let record = audit.lines().last().unwrap();
         assert!(record.contains(r#""action":"lock""#), "received: {record}");
         assert!(record.contains(r#""reason":"idle""#), "received: {record}");
         assert!(record.contains(r#""subject":"ana@example.com""#), "received: {record}");
-        eventually("the key list rebuilt after the lock", || {
+        wait_until("the key list rebuilt after the lock", || {
             daemon.agent().statuses().iter().all(|key| key.state == KeyState::Locked)
         });
 
@@ -3401,7 +3378,7 @@ pub(crate) mod tests {
         assert!(probe.unseal().is_ok(), "(before the timeout): expected the value to open");
 
         clock.advance(Duration::from_secs(3600));
-        eventually("the idle database locked", || !vault.service.state().is_unlocked());
+        wait_until("the idle database locked", || !vault.service.state().is_unlocked());
         let error = probe.unseal().unwrap_err();
         assert!(
             matches!(error, chaveiro_core::seal::SealError::SessionEnded { .. }),
@@ -3425,7 +3402,7 @@ pub(crate) mod tests {
         let unlock = || {
             vault.service.prove_password(MASTER_PASSWORD).unwrap();
             // The item's policy is known once the list is rebuilt from the open vault.
-            eventually("the key list rebuilt after the unlock", || {
+            wait_until("the key list rebuilt after the unlock", || {
                 daemon.agent().statuses().iter().any(|key| !key.policy.relock_on.is_empty())
             });
         };
@@ -3469,7 +3446,7 @@ pub(crate) mod tests {
                 vault.service.prove_password(MASTER_PASSWORD).unwrap();
                 // Until the list is rebuilt from the open vault, the key has the cautious
                 // policy of a locked one.
-                eventually("the key list rebuilt after the unlock", || {
+                wait_until("the key list rebuilt after the unlock", || {
                     daemon
                         .agent()
                         .statuses()
@@ -3522,7 +3499,7 @@ pub(crate) mod tests {
                 },
             )
         };
-        eventually("(audit log): expected the screen lock the login applied", lock_recorded);
+        wait_until("the record of the screen lock the login applied", lock_recorded);
     }
 
     #[test]
@@ -3640,7 +3617,7 @@ pub(crate) mod tests {
             }
             other => panic!("(vault-unlock): expected the vault's status | received: {other:?}"),
         }
-        eventually("the keys of the database", || {
+        wait_until("the keys of the database", || {
             names() == ["work", "Deploy key", "Encrypted deploy key"]
         });
 
@@ -3654,7 +3631,7 @@ pub(crate) mod tests {
 
         // Locked, the keys stay listed, and using one asks for the master password.
         assert!(vault.service.lock("test"));
-        eventually("the keys locked", || {
+        wait_until("the keys locked", || {
             daemon.agent().statuses().iter().skip(1).all(|key| key.state == KeyState::Locked)
         });
         assert_eq!(names(), ["work", "Deploy key", "Encrypted deploy key"]);
@@ -3668,7 +3645,7 @@ pub(crate) mod tests {
         let read_before = vault.service.last_sync();
         thread::sleep(Duration::from_millis(1100));
         fs::copy(fixtures.join("kdbx4-aes-kdf-aes-resaved.kdbx"), &database).unwrap();
-        eventually("the saved file read again", || {
+        wait_until("the saved file read again", || {
             commands::sync_unattended(vault);
             vault.service.last_sync() > read_before
         });
@@ -3757,14 +3734,14 @@ pub(crate) mod tests {
 
         // Unlocked, and the source as it was read: the watch is asked and nothing is read.
         vault.service.prove_password(MASTER_PASSWORD).unwrap();
-        eventually("a look at the source after the unlock", || watch.looks() >= 1);
+        wait_until("a look at the source after the unlock", || watch.looks() >= 1);
         assert_eq!(server.fetches(), 0);
         assert_eq!(served(), ["work", "deploy"]);
 
         // Another program replaced the key in the source.
         server.hold_only_the_rsa_key("item-2", "backup", KeyPolicy::vault_default());
         watch.announce_a_newer_copy();
-        eventually("the keys of the newer copy", || served() == ["work", "backup"]);
+        wait_until("the keys of the newer copy", || served() == ["work", "backup"]);
         assert_eq!(server.fetches(), 1);
     }
 
