@@ -2672,13 +2672,263 @@ programs you run cannot change it, and carries the hash of the line before it: s
 | Field | Values |
 | --- | --- |
 | `prev` | The SHA-256 of the line before this one, 64 lowercase hex digits; zeros on the first line of a new log. Absent from lines written before the chain existed. Readers that do not know it ignore it. |
-| `action` | `sign`, `unlock`, `lock`, `login`, `logout`, `reveal` (a `vault get`), `write` (a `vault add`, `edit`, `rm` or `restore`; refused with the `reason` `unapproved-source` while the vault's source is not approved), `sync` (a vault sync, recorded only when refused: the `reason` `unapproved-source` says the vault's source is not approved, so its session stays on the device), `mutate` (an `ssh-add` that tried to change the agent; always refused), `helper` (a dialog or window program the agent refused to start because it changed since the agent started, with the `reason` `helper-changed` and a `purpose` that says what differs: content, size, modification time or file; or, on Linux, one whose answer it did not trust because another program was attached to it, with the `reason` `helper-traced` and a `purpose` that names the attacher, or `helper-unchecked` when that could not be read; the `subject` is the file name), `policy` (an edit of a key's policy from the window, or a `reload` that loosens: its `subject` names the loosened keys, and `settings` for loosened settings, and its `purpose` starts with `reload: `; or a save of the window's Settings page, with the `subject` `settings` and a `purpose` that starts with `settings: ` and lists every change and every vault source the save approved; or quick unlock turned on or off, with the `purpose` `quick-unlock on` or `quick-unlock off`) |
+| `action` | What was attempted: see [Actions](#actions). |
 | `outcome` | `allowed`, `denied` (you said no or did not answer), `refused` (a rule said no before you were asked), `failed` |
-| `reason` | Why, for anything but a plain success: `origin-not-allowed`, `user-denied`, `recently-denied` (refused without a dialog because you said no to the same request from the same process a few seconds before; a loop of retries leaves one such record per refusal), `timeout`, `wrong-secret`, `sha1-refused`, `agent-is-read-only`, `ssh-private-key`, `unknown-item`, `ambiguous-item`, `unreadable-item` (an entry of a KeePass database with the id of another), `unknown-field`, `field-absent`, `gate-tightened` (a sync made the key's gate ask for the master password after Windows Hello or a click approved the signature), `not-asked` (a client read a field on its own, such as the window's next TOTP code, and the gate or a locked vault would have opened a dialog), `config-changed` (a policy edit found the configuration file edited since the agent loaded it), `beyond-item` (a policy edit would loosen what the vault's items with the key, or another entry that names it, allow), `invalid-policy`, `sources-unapproved` (a save of the window's Settings page refused before its dialog: it would approve a vault source no configuration you approved names, and the only proof at hand was a click), `unapproved-source` (an allowed `unlock` of a vault whose source, its server and account or its database, no configuration you approved names, recorded once per run at the first unlock; or a refused `login` with an API key to such a source, refused before the key is sent), for a key a device keeps `device-missing`, `device-refused`, `device-timeout`, `device-failed`, `key-changed`, `key-unavailable`, `not-ssh-data` and `on-device` ([what they mean](security.md#keys-a-device-keeps)), ... A `lock` always says why: `user` (`chaveiro ssh lock`, `vault lock`, the window's Lock), `expired` (the time to stay unlocked ran out), `idle` (the vault went unused), `screen-lock`, `suspend`, `logout`, `agent-stopped`. One lock is one record: it names the key when it locked one, and no key when it locked several. A lock that found nothing unlocked is not recorded. |
+| `reason` | Why, for anything but a plain success: see [Reasons](#reasons). |
 | `detail` | What lies behind `reason` when the identifier alone cannot say: the message of a device that did not sign, such as `(security key): expected a touch within 30 s \| received: none`. Absent from other entries. |
 | `approval` | `none`, `confirm`, `passphrase`, `master-password`, `master-password+code` (a login with a second step), `master-password+security-key` (one with a security key), `api-key+master-password` (a login with a personal API key), `sso+master-password`, `sso+master-password+code` and `sso+master-password+security-key` (a single sign-on), `quick-unlock` (an unlock by [quick unlock](#quick-unlock): Windows Hello, Touch ID or the TPM's PIN), `burst`, `sign-session` (a file signature under a [signing session](security.md#signing-sessions)), `window` (a field read in the agent's own window, where the click was the confirmation) |
 | `origin` | `local`, `wsl:<distribution>` (`wsl` from a relay that names none), `container:<runtime>-<id>` (the first 12 characters of the container id, as `container:docker-3f2a9c1d4e5b`; `container:user:[4026532456]` when the control group names no container, `container:unreadable` when the namespaces could not be read), `unknown`, `forwarded:<host>` |
 | `vault` | The vault an entry is about, by the name of its `[vaults.<name>]` table, when the file has [several vaults](configuration.md#several-vaults): entries of `chaveiro vault` commands and the window's vault actions, a vault locked on request, by a timer or by a session event, and a vault key's Windows Hello unlock. Entries about one SSH key, such as a signature or `chaveiro ssh unlock`, name the key and not its vault. Absent for the vault of a `[vault]` table, as in a log written before a file could name several. |
+
+### Actions
+
+| Action | Meaning |
+| --- | --- |
+| `helper` | The agent refused to start the dialog or window program, or did not trust its answer. `subject` is the file name. |
+| `lock` | A key or a vault was locked. `reason` always says why. |
+| `login` | A login to the vault's account. |
+| `logout` | The vault's account, its session and its offline copy were removed from this device. |
+| `mutate` | An `ssh-add` tried to change the agent. Always refused. |
+| `policy` | The configuration, or what you approved, was changed or was to be changed. `purpose` says how. |
+| `reveal` | A field of a vault item was given out (`chaveiro vault get`, `run`, `git-credential`, the browser extension, the window), or the notes and text fields of a vault were searched (`vault list --in-notes`). |
+| `sign` | A signature with an SSH key. |
+| `sync` | A sync of the vault with its server. Recorded only when refused. |
+| `unlock` | A key or a vault was unlocked. |
+| `write` | A change to the vault or to a KeePass database, an import or an export. `purpose` says which. |
+
+### Reasons
+
+The codes do not change, so a script can rely on them. `chaveiro log` prints them, and the window says them in words.
+
+#### Asking you
+
+| Reason | Meaning |
+| --- | --- |
+| `cancelled` | The program that asked went away before you answered, or you cancelled the Windows Hello, Touch ID or PIN prompt of a quick unlock. |
+| `gui-only` | The key asks only in the dialog (`prompt = "gui-only"`), and only a terminal was available. |
+| `no-prompter` | Nothing could ask: no dialog and no terminal. |
+| `not-asked` | A client read a field on its own, such as the window's next TOTP code, and the gate or a locked vault would have opened a dialog. |
+| `prompter-failed` | The dialog program did not start, crashed or broke off. |
+| `prompter-protocol` | The dialog program gave an answer the agent does not accept. |
+| `recently-denied` | Refused without a dialog: you said no to the same request from the same process a few seconds before. A loop of retries leaves one such record per refusal. |
+| `secret-required` | The key needs a passphrase, and the dialog had asked only for a click. |
+| `terminal-needs-secret` | Only a terminal was available. A terminal approves with a typed secret, and this key has none. |
+| `timeout` | You did not answer in time. |
+| `too-many-attempts` | The passphrase, password or code was wrong too many times. |
+| `user-denied` | You said no. |
+| `wrong-secret` | The secret did not open the key. |
+
+#### Signatures and keys
+
+| Reason | Meaning |
+| --- | --- |
+| `agent-is-read-only` | `ssh-add` tried to add or remove a key, or to lock the agent. |
+| `certificate-expired` | The SSH certificate the request names is past its validity. |
+| `certificate-not-yet-valid` | The SSH certificate the request names is not valid yet. |
+| `corrupt-key` | The private key could not be read once decrypted. |
+| `gate-tightened` | You approved with a click or a quick unlock, and a sync had meanwhile made the key's gate ask for the master password. |
+| `host-key-mismatch` | The login names another server key than the one the connection was opened to. An honest client does not send this. |
+| `key-changed` | The key behind the entry is no longer the one the agent listed, such as a key file replaced by another. |
+| `key-mismatch` | The data to sign names another key than the request. An honest client does not send this. |
+| `key-unavailable` | The key could not be read, such as a deleted key file; or a `chaveiro ssh unlock` was approved and the key was not kept, because a reload removed it or changed its policy. |
+| `on-device` | `chaveiro ssh unlock` named a key that signs on its device, so there is nothing to unlock. |
+| `origin-not-allowed` | The key's `origins` do not list where the request came from. |
+| `retains-nothing` | `chaveiro ssh unlock` named a key whose policy keeps nothing unlocked. |
+| `session-mismatch` | The login is for another session than the one the connection was opened for. An honest client does not send this. |
+| `sha1-refused` | The client asked for an RSA signature with SHA-1. |
+| `sign-failed` | The key was at hand and the signature could not be made. |
+| `unknown-key` | The agent serves no such key, or a reload removed it while the request waited. |
+| `unprotected` | `chaveiro ssh unlock` named a key file with no passphrase, so there is nothing to unlock. |
+| `unsupported-key-type` | The request used an SSH host certificate, which no login signs with. |
+| `vault-key` | `chaveiro ssh unlock` named a vault key: `chaveiro vault unlock` opens it. |
+
+#### Keys a device keeps
+
+[Keys a device keeps](security.md#keys-a-device-keeps), [the TPM](security.md#keys-the-tpm-keeps) and [the Secure Enclave](security.md#keys-the-secure-enclave-keeps) say more.
+
+| Reason | Meaning |
+| --- | --- |
+| `device-failed` | The device answered with an error, or with something the agent cannot read. |
+| `device-missing` | No device that holds the key was found. |
+| `device-refused` | You cancelled the system's prompt, or the device refused. |
+| `device-timeout` | Nobody touched the device in time. |
+| `enclave-failed` | The Secure Enclave answered with an error. |
+| `enclave-key-refused` | The Secure Enclave did not take the key, or gave one the agent cannot read. |
+| `enclave-refused` | You cancelled the system's prompt, or it did not accept your fingerprint or password. |
+| `no-enclave` | This computer has no Secure Enclave the agent can use. |
+| `no-tpm` | This computer has no TPM 2.0 the agent can use. |
+| `not-ssh-data` | A security key made for a web site signs only SSH logins and `ssh-keygen -Y` signatures, and this was neither. |
+| `tpm-failed` | The TPM answered with an error. |
+| `tpm-key-changed` | The TPM's key became another one while you were asked about deleting it. Nothing was deleted. |
+| `tpm-key-exists` | The TPM already has a key of that name. |
+| `tpm-key-missing` | The TPM no longer has the key. |
+| `tpm-key-refused` | The TPM gave a key the agent cannot read. |
+
+#### Login and the vault's state
+
+| Reason | Meaning |
+| --- | --- |
+| `api-key-refused` | The server did not accept the personal API key. |
+| `browser-unavailable` | The browser for a single sign-on could not be opened. |
+| `invalidated` | What quick unlock had stored could not be used and was deleted. Unlock with the master password, then turn quick unlock on again. |
+| `keyring-unavailable` | The write needs a session, and the system's keyring that may hold it could not be used. |
+| `locked` | A browser asked for a password and the vault was locked. |
+| `logged-out` | The vault has no account on this device, or its database cannot be read. |
+| `login-required` | The server no longer accepts the session: log in again. |
+| `no-vault` | The agent has no such vault open. |
+| `read-only-vault` | The vault can only be read. |
+| `second-factor-unsupported` | The server wants a code sent by email, which single sign-on cannot use here. |
+| `sso-not-completed` | The single sign-on in the browser did not finish. |
+| `sso-refused` | The server refused the single sign-on. |
+| `superseded` | The vault was locked, logged out or unlocked another way while the quick unlock prompt was open, so its answer was not used. |
+| `unapproved-source` | No configuration you approved names the vault's source, its server and account or its database. On an `unlock` it is a warning, written once per run at the first unlock. A `login` with an API key or single sign-on is refused before anything is sent. A `sync` or `write` is refused, and the session stays on the device. See [Reloading the configuration](security.md#reloading-the-configuration). |
+| `vault-locked` | The vault was locked, or was locked while you were asked. |
+
+#### Reading items
+
+| Reason | Meaning |
+| --- | --- |
+| `ambiguous-attachment` | Several attachments of the item have that name. |
+| `ambiguous-field` | Several custom fields of the item have that name. |
+| `ambiguous-item` | Several items have that name. |
+| `ambiguous-login` | Several logins match the address Git asked about. |
+| `field-absent` | The item has nothing stored in that field. |
+| `no-login` | No login with a password matches the address. |
+| `password-hidden` | The item's organization hides its password from you. |
+| `ssh-private-key` | A private key was asked for. The agent does not release one. |
+| `unknown-attachment` | The item has no such attachment. |
+| `unknown-field` | The item has no such field. |
+| `unknown-item` | The vault has no such item. |
+| `unknown-version` | The item's history has no such entry. |
+| `unreadable-item` | The entry of a KeePass database has the id of another entry. |
+| `unsupported-source` | An earlier password was asked for, and a KeePass database keeps whole versions of an item instead. |
+
+#### The browser extension
+
+| Reason | Meaning |
+| --- | --- |
+| `bad-proof` | The browser did not prove that it holds the key it was paired with. |
+| `browser-name-taken` | Another paired browser has that name. |
+| `browser-not-paired` | The browser profile is not paired with the vault. |
+| `browser-pairings-changed` | The list of paired browsers is not the one the agent wrote. Pair the browsers again. |
+| `browser-pairings-unusable` | The list of paired browsers could not be read, or a newer agent wrote it. |
+| `browser-pairings-unwritten` | The list of paired browsers could not be written. |
+| `no-challenge` | The browser asked for a password without the handshake that starts a connection. |
+| `no-master-password` | Only a key file opens the vault, and the list of paired browsers needs a master password to protect it. |
+| `not-a-web-page` | The page's address is not `http` or `https`. |
+| `too-many-browsers` | The vault is paired with as many browsers as it can be. |
+
+#### Changing the vault
+
+| Reason | Meaning |
+| --- | --- |
+| `ambiguous-collection` | Several collections have that name. |
+| `ambiguous-folder` | Several folders have that name. |
+| `ambiguous-organization` | Several organizations have that name. |
+| `conflict` | What was to be changed had changed meanwhile. Nothing was written. |
+| `duplicate-key` | The vault holds the SSH key already, or the agent serves it from a file. |
+| `folder-not-found` | There is no such folder. |
+| `folder-not-trashed` | The folder to restore is not in the recycle bin. |
+| `folder-trashed` | The folder is in the recycle bin. |
+| `invalid-collection` | The organization has no such collection, or none was named. |
+| `invalid-folder` | The folder cannot be used for this. |
+| `invalid-folder-name` | A folder cannot have that name. |
+| `invalid-item` | The new or changed item is not one that can be saved, such as one without a name. |
+| `invalid-key` | The SSH key could not be read, or is of a kind the agent does not sign with. |
+| `invalid-organization` | The account is in no such organization. |
+| `invalid-setting` | A KeePass database cannot have that setting. |
+| `io` | The export file could not be written. |
+| `item-missing` | The item is no longer in the vault. |
+| `name-taken` | The name is in use, or a `[keys.<name>]` entry refers to the item by it. |
+| `named-by-entry` | A `[keys.<name>]` entry names an SSH key item that would be moved or deleted. |
+| `no-history` | The item has no earlier versions. |
+| `not-a-keepass-database` | Only a KeePass database can do this. |
+| `not-a-login` | The item to edit is not a login. |
+| `not-a-server-account` | Only an account on a server can do this. |
+| `nothing-to-change` | The change would leave everything as it is. |
+| `nothing-to-empty` | The trash holds nothing that can be deleted from here. |
+| `outcome-unknown` | The server did not say whether it took the write. Sync and look before you try again. |
+| `read-only-collection` | You may not add items to the collection. |
+| `unsupported-algorithm` | The agent does not make SSH keys of that type. |
+| `wrong-passphrase` | The passphrase of the key file to import is wrong or missing. |
+| `wrong-type` | The edit is for another kind of item. |
+
+#### Moving an item to another vault
+
+| Reason | Meaning |
+| --- | --- |
+| `changed-while-asked` | The item or a vault changed while you were asked. Nothing was written. |
+| `invalid-pick` | The choices for a merge do not fit the two items. |
+| `move-in-progress` | Another move of the item is running. |
+| `not-carried` | The item has something a move does not carry. |
+| `not-mergeable` | The two items cannot become one. |
+| `not-storable` | The other vault cannot hold the item as it is. |
+| `read-back-mismatch` | The other vault does not hold what was written to it. The original stays. |
+| `same-vault` | The item is in that vault already. |
+| `source-changed` | The original changed after it was copied, so it was not removed: the item is in both vaults. |
+| `source-gone` | Something else removed the original after it was copied. The item is in the other vault. |
+| `source-not-removed` | The original could not be moved to the trash, or the server did not say: the item may be in both vaults. |
+| `target-unanswered` | The other vault did not answer. It may hold a copy; the original stays. |
+
+#### The configuration and its baseline
+
+The baseline is the agent's sealed record of the configuration you approved: see [Reloading the configuration](security.md#reloading-the-configuration).
+
+| Reason | Meaning |
+| --- | --- |
+| `baseline-mac` | The baseline does not match its authentication code: something other than the agent changed it, or its key. The stricter of the file and the baseline is served until `chaveiro reload` loads what you approve. |
+| `baseline-not-verified` | `chaveiro vault approve` needs a baseline that an unlock of this run verified, and there is none. |
+| `baseline-unreadable` | The baseline could not be read. It is not replaced until you approve something. |
+| `beyond-item` | The edit would loosen what the vault's items with the key, or another entry that names it, allow. |
+| `config-changed` | The configuration file was edited after the agent loaded it. `chaveiro reload` loads it. |
+| `config-not-approved` | The configuration file loosens what you approved, and you have not approved that. `chaveiro reload` asks. |
+| `config-unreadable` | The configuration file could not be read, or is not one the agent may rewrite. |
+| `config-unwritable` | The configuration file could not be written. |
+| `entry-exists` | The configuration has an entry of that name. |
+| `invalid-name` | An entry cannot have that name. |
+| `invalid-policy` | The configuration does not accept the policy. |
+| `invalid-public-key` | The entry's `public_key` could not be read. |
+| `key-gone` | The configuration was written, and the agent does not serve the key after it. |
+| `key-unusable` | The key file to add could not be loaded. |
+| `no-entry` | The configuration has no such entry. |
+| `relative-path` | The path of a key file is neither absolute nor starts with `~/`. |
+| `reload-failed` | The configuration was written and the agent could not load it. |
+| `sealing-source-changed` | `chaveiro vault approve` asks for the password of the vault that verified the baseline, and that vault now reads another source. |
+| `sources-unapproved` | The window's Settings page would approve a vault source no configuration you approved names, and only a click was at hand to prove it was you. Refused before its dialog. |
+
+#### The dialog and window programs
+
+| Reason | Meaning |
+| --- | --- |
+| `helper-changed` | The program changed since the agent started, so it was not started. `purpose` says what differs: content, size, modification time or file. |
+| `helper-traced` | Another program was attached to it, so its answer was not trusted. `purpose` names the other one. Linux only. |
+| `helper-unchecked` | The agent could not read whether another program was attached to it, so its answer was not trusted. Linux only. |
+
+#### Locks and logout
+
+Every `lock` and `logout` says why. One lock is one record: it names the key when it locked one, and no key when it locked several. A lock that found nothing unlocked is not recorded.
+
+| Reason | Meaning |
+| --- | --- |
+| `agent-stopped` | The agent stopped. |
+| `expired` | The time to stay unlocked ran out. On a failed `unlock`: the master password was typed too long ago for quick unlock, which is now off. |
+| `idle` | The vault went unused. |
+| `logout` | You logged out of the system. |
+| `screen-lock` | The screen was locked. |
+| `suspend` | The computer was suspended. |
+| `user` | You asked: `chaveiro ssh lock`, `vault lock`, `vault logout`, or the window's Lock. |
+
+#### Any action
+
+The command that failed prints more than the code says.
+
+| Reason | Meaning |
+| --- | --- |
+| `internal` | An error in the agent itself. |
+| `refused` | The vault, the server or the agent does not allow this change or approval. |
+| `unavailable` | Something the action needed failed: the vault or its server, a file, or a step of an open dialog. |
+
+### Details of some entries
 
 A `sign` entry for a login made with an SSH certificate has `certificate`: its `key_id`
 and `serial`, the `authority` fingerprint, and `configured`, which is false when the client
@@ -2689,18 +2939,33 @@ A `reveal` entry names the item in `subject`, its id in `subject_id` and the fie
 `purpose`; the value is never written.
 
 A `write` entry names the item in `subject` and its id in `subject_id`, when known;
-`purpose` is `create` (a login), `create note`, `create card`, `create identity`,
-`trash`, `delete` (a remove from a KeePass database with no recycle bin), `restore`, or
-`edit` and the names of the fields it changes:
-`edit username, password`, with `field_order` for a new order of the custom fields.
-A new KeePass database has the purpose `create database` and a new master key
-`change master key`, with the database file as `subject`; their `approval` is
-`new-password` and `master-password`.
-Reasons of its own are `vault-locked`, `logged-out`,
-`not-a-login`, `wrong-type` (an edit for another kind than the item's),
-`nothing-to-change`, `invalid-item`, `conflict`, `item-missing`, `refused`
-and `login-required`. No value is written.
+no value is written. `purpose` is one of:
+
+- for an item, `create` (a login), `create note`, `create card`, `create identity`,
+  `create ssh-key` and the key's fingerprint, `trash`, `delete` (for good), `restore`, or
+  `edit` and the names of the fields it changes: `edit username, password`, with
+  `field_order` for a new order of the custom fields;
+- for an item's earlier versions, `restore history`, `delete history version` or
+  `delete history`;
+- for a folder, `create folder`, `rename folder`, `move folder`, `trash folder`,
+  `delete folder` or `restore folder`;
+- for the whole vault, `empty trash`, `import` or `export`, the last two with the file as
+  `subject`;
+- for a move to another vault, `move to` and that vault, then what came of it. Once the
+  move starts, each record is written once for each of the two vaults;
+- for a KeePass database, `create database`, `change master key`, or
+  `change database settings:` and the names of the settings, with the database file as
+  `subject`. The `approval` of the first is `new-password`.
 
 A `policy` entry names the key in `subject` and its fingerprint in `subject_id`; `purpose`
 lists each changed setting, old value then new: `gate confirm → none; retain 8h → session`.
-Every attempt is recorded, approved or not. A reader older than this action does not know it.
+Every attempt is recorded, approved or not. Other changes have the same action:
+
+- a `reload` that loosens: `subject` names the loosened keys, and `settings` for loosened
+  settings, and `purpose` starts with `reload: `;
+- a save of the window's Settings page: `subject` is `settings`, and `purpose` starts with
+  `settings: ` and lists every change and every vault source the save approved;
+- quick unlock turned on or off: `purpose` is `quick-unlock on` or `quick-unlock off`;
+- `chaveiro vault approve`: `purpose` starts with `approve vault sources` and names them;
+- a key added to the configuration or removed from it, and a browser paired or revoked:
+  `purpose` says so in words.
