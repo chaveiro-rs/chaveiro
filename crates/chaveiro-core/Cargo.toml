@@ -26,5 +26,8 @@ toml_edit = { workspace = true }
 unicode-segmentation = { workspace = true }
 zeroize = { workspace = true }
 
+[dev-dependencies]
+chaveiro-test-alloc = { workspace = true }
+
 [lints]
 workspace = true
