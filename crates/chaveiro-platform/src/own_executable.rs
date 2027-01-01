@@ -168,18 +168,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     const WAITING_CHILD_VARIABLE: &str = "CHAVEIRO_TEST_OWN_EXECUTABLE_WAITING_CHILD";
 
-    /// A child process that is killed and collected when the test ends, passed or failed.
-    #[cfg(target_os = "linux")]
-    struct KilledOnDrop(std::process::Child);
-
-    #[cfg(target_os = "linux")]
-    impl Drop for KilledOnDrop {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     /// The child's half: a program that keeps running until it is killed. Does nothing
     /// outside the child.
     #[cfg(target_os = "linux")]
@@ -216,7 +204,7 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let child = KilledOnDrop(child);
+        let child = crate::killed_on_drop::KilledOnDrop(child);
         let link = PathBuf::from(format!("/proc/{}/exe", child.0.id()));
         // The link names the copy only while the child runs it: a child that exited, or one
         // still running something else, would make the checks below say nothing. `spawn` may

@@ -5,7 +5,7 @@
 //! [`crate::tpm::swtpm`]) and print a note otherwise.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
@@ -13,6 +13,7 @@ use p256::ecdsa::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::scratch_directory::ScratchDirectory;
 use crate::tpm::swtpm::{SocketTransport, Swtpm};
 
 use super::commands::{TPM_CC_CREATE_PRIMARY, TPM_CC_FLUSH_CONTEXT, TPM_CC_START_AUTH_SESSION};
@@ -34,21 +35,11 @@ impl TpmTransport for RecordingTransport {
     }
 }
 
-/// A scratch directory of the test's own, removed when the test ends.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "chaveiro-tpm-{label}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&path);
-        make_private_directory(&path);
-        Self(path)
-    }
+/// A directory of the test's own that only the user reaches.
+fn private_scratch(label: &str) -> ScratchDirectory {
+    let scratch = ScratchDirectory::new(label);
+    make_private_directory(scratch.path());
+    scratch
 }
 
 /// A directory only the user reaches, whatever the umask: the store refuses to keep keys in
@@ -57,12 +48,6 @@ fn make_private_directory(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(path).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn store_over(swtpm: &Swtpm, keys: &Path) -> SystemTpm {
@@ -95,8 +80,8 @@ fn on_the_bus(sent: &Mutex<Vec<Vec<u8>>>, needle: &[u8]) -> bool {
 #[test]
 fn a_key_made_in_the_tpm_signs_and_the_signature_verifies_with_its_public_key() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("sign");
-    let store = store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-sign");
+    let store = store_over(&swtpm, scratch.path());
 
     let made = store.create_key(KEY_NAME, None).unwrap();
     assert_eq!(made.algorithm, ECDSA_P256);
@@ -126,8 +111,8 @@ fn a_key_made_in_the_tpm_signs_and_the_signature_verifies_with_its_public_key() 
 #[test]
 fn a_key_that_exists_is_not_made_again_and_a_deleted_one_is_gone() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("exists");
-    let store = store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-exists");
+    let store = store_over(&swtpm, scratch.path());
 
     let first = store.create_key(KEY_NAME, None).unwrap();
     assert_eq!(store.create_key(KEY_NAME, None), Err(TpmFailure::KeyExists));
@@ -148,8 +133,8 @@ fn a_key_that_exists_is_not_made_again_and_a_deleted_one_is_gone() {
 #[test]
 fn a_key_with_a_pin_signs_only_with_it() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("pin");
-    let (store, sent) = recording_store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-pin");
+    let (store, sent) = recording_store_over(&swtpm, scratch.path());
 
     let made = store.create_key(KEY_NAME, Some(PIN)).unwrap();
     assert!(made.pin_required);
@@ -178,8 +163,8 @@ fn a_key_with_a_pin_signs_only_with_it() {
 #[test]
 fn a_pin_never_crosses_the_bus_in_the_clear_or_as_its_hash() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("bus");
-    let (store, sent) = recording_store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-bus");
+    let (store, sent) = recording_store_over(&swtpm, scratch.path());
 
     store.create_key(KEY_NAME, Some(PIN)).unwrap();
     store.sign_digest(KEY_NAME, &digest_of(b"data"), Some(PIN)).unwrap();
@@ -223,8 +208,8 @@ fn a_pin_never_crosses_the_bus_in_the_clear_or_as_its_hash() {
 #[test]
 fn too_many_wrong_pins_are_named_as_the_tpms_lockout() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("lockout");
-    let store = store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-lockout");
+    let store = store_over(&swtpm, scratch.path());
     store.create_key(KEY_NAME, Some(PIN)).unwrap();
 
     let digest = digest_of(b"data");
@@ -265,9 +250,9 @@ fn too_many_wrong_pins_are_named_as_the_tpms_lockout() {
 fn a_wrapped_key_of_one_tpm_does_not_load_into_another() {
     let Some(first) = Swtpm::requested() else { return };
     let second = Swtpm::start();
-    let scratch = Scratch::new("elsewhere");
-    let home = scratch.0.join("first");
-    let elsewhere = scratch.0.join("second");
+    let scratch = private_scratch("tpm-elsewhere");
+    let home = scratch.path().join("first");
+    let elsewhere = scratch.path().join("second");
     let store = store_over(&first, &home);
     let made = store.create_key(KEY_NAME, None).unwrap();
 
@@ -296,11 +281,11 @@ fn a_wrapped_key_of_one_tpm_does_not_load_into_another() {
 #[test]
 fn a_key_file_changed_after_it_was_written_does_not_load() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("tampered");
-    let store = store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-tampered");
+    let store = store_over(&swtpm, scratch.path());
     store.create_key(KEY_NAME, None).unwrap();
 
-    let path = scratch.0.join(format!("{KEY_NAME}.tpmkey"));
+    let path = scratch.path().join(format!("{KEY_NAME}.tpmkey"));
     let mut bytes = fs::read(&path).unwrap();
     // A byte inside the wrapped private part: after the 5-byte header, the flags, the storage
     // key's Name (a size and 34 bytes) and the private part's size.
@@ -318,8 +303,8 @@ fn a_key_file_changed_after_it_was_written_does_not_load() {
 #[test]
 fn a_key_that_is_not_the_one_listed_is_a_different_public_point() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("two-keys");
-    let store = store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-two-keys");
+    let store = store_over(&swtpm, scratch.path());
     let first = store.create_key("chaveiro-ssh-tester-one", None).unwrap();
     let second = store.create_key("chaveiro-ssh-tester-two", Some(PIN)).unwrap();
     assert_ne!(first.public_point, second.public_point);
@@ -331,8 +316,8 @@ fn a_key_that_is_not_the_one_listed_is_a_different_public_point() {
 #[test]
 fn nothing_stays_loaded_in_the_tpm_between_requests() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("flush");
-    let store = store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-flush");
+    let store = store_over(&swtpm, scratch.path());
     store.create_key(KEY_NAME, Some(PIN)).unwrap();
     // A TPM without a resource manager holds three transient objects and three sessions; far
     // more requests than that only work when each one flushes what it loaded.
@@ -373,8 +358,8 @@ impl TpmTransport for ImpostorStorageKeyTransport {
 fn a_storage_key_that_is_not_the_recorded_one_is_refused_before_the_pin_goes_anywhere() {
     let Some(genuine) = Swtpm::requested() else { return };
     let impostor = Swtpm::start();
-    let scratch = Scratch::new("impostor-storage-key");
-    let made = store_over(&genuine, &scratch.0).create_key(KEY_NAME, Some(PIN)).unwrap();
+    let scratch = private_scratch("tpm-impostor-storage-key");
+    let made = store_over(&genuine, scratch.path()).create_key(KEY_NAME, Some(PIN)).unwrap();
 
     let sent = Arc::new(Mutex::new(Vec::new()));
     let interposed = SystemTpm::with_transport(
@@ -383,7 +368,7 @@ fn a_storage_key_that_is_not_the_recorded_one_is_refused_before_the_pin_goes_any
             impostor: impostor.transport(),
             sent: Arc::clone(&sent),
         }),
-        scratch.0.clone(),
+        scratch.path().to_owned(),
     );
 
     assert_eq!(
@@ -412,15 +397,15 @@ fn a_storage_key_that_is_not_the_recorded_one_is_refused_before_the_pin_goes_any
     // The same key over the genuine TPM still works. The software TPM takes one connection
     // at a time, so the interposed store lets go of it first.
     drop(interposed);
-    assert_eq!(store_over(&genuine, &scratch.0).open_key(KEY_NAME).unwrap(), made);
+    assert_eq!(store_over(&genuine, scratch.path()).open_key(KEY_NAME).unwrap(), made);
 }
 
 #[test]
 fn the_storage_key_name_is_recorded_when_a_key_is_made() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("recorded-name");
-    store_over(&swtpm, &scratch.0).create_key(KEY_NAME, None).unwrap();
-    let file = KeyDirectory::new(scratch.0.clone()).read(KEY_NAME).unwrap();
+    let scratch = private_scratch("tpm-recorded-name");
+    store_over(&swtpm, scratch.path()).create_key(KEY_NAME, None).unwrap();
+    let file = KeyDirectory::new(scratch.path().to_owned()).read(KEY_NAME).unwrap();
     // A Name is the algorithm (SHA-256) and the digest of the public area.
     assert_eq!(file.storage_name.len(), 34, "(storage key name length)");
     assert_eq!(file.storage_name.get(..2), Some(&[0x00, 0x0B][..]), "(storage key name algorithm)");
@@ -432,16 +417,16 @@ fn the_storage_key_name_is_recorded_when_a_key_is_made() {
 
 /// The Name of the storage key a TPM makes.
 fn tempdir_key_name(swtpm: &Swtpm) -> Vec<u8> {
-    let scratch = Scratch::new("name-of");
-    store_over(swtpm, &scratch.0).create_key(KEY_NAME, None).unwrap();
-    KeyDirectory::new(scratch.0.clone()).read(KEY_NAME).unwrap().storage_name
+    let scratch = private_scratch("tpm-name-of");
+    store_over(swtpm, scratch.path()).create_key(KEY_NAME, None).unwrap();
+    KeyDirectory::new(scratch.path().to_owned()).read(KEY_NAME).unwrap().storage_name
 }
 
 #[test]
 fn a_sealed_secret_comes_back_with_its_pin_only() {
     let Some(swtpm) = Swtpm::requested() else { return };
-    let scratch = Scratch::new("seal");
-    let (store, sent) = recording_store_over(&swtpm, &scratch.0);
+    let scratch = private_scratch("tpm-seal");
+    let (store, sent) = recording_store_over(&swtpm, scratch.path());
     let secret = [0xa7_u8; 32];
 
     let sealed = store.seal(&secret, PIN).unwrap();
@@ -462,10 +447,10 @@ fn a_sealed_secret_comes_back_with_its_pin_only() {
 fn a_secret_sealed_by_one_tpm_does_not_open_in_another() {
     let Some(swtpm) = Swtpm::requested() else { return };
     let other = Swtpm::start();
-    let scratch = Scratch::new("seal-other");
-    let sealed = store_over(&swtpm, &scratch.0).seal(&[1; 32], PIN).unwrap();
+    let scratch = private_scratch("tpm-seal-other");
+    let sealed = store_over(&swtpm, scratch.path()).seal(&[1; 32], PIN).unwrap();
 
-    let opened = store_over(&other, &scratch.0).unseal(&sealed, PIN).map(|_| ());
+    let opened = store_over(&other, scratch.path()).unseal(&sealed, PIN).map(|_| ());
 
     assert_eq!(opened, Err(TpmFailure::StorageKeyChanged), "(unseal on another TPM)");
 }
