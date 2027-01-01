@@ -13,12 +13,11 @@
 //! the name of a line the command did not ask for: without its `name=` such a line could
 //! be a secret.
 
-use std::io::{self, Read};
+use std::io::Read;
 
 use chaveiro_proto::SecretText;
-use zeroize::Zeroizing;
 
-use crate::standard_input::unbuffered_standard_input;
+use crate::standard_input::{read_bounded_line, unbuffered_standard_input};
 
 /// The longest line taken: room for notes on one line, far more than any other secret.
 const MAX_SECRET_LINE: usize = 16 * 1024;
@@ -41,7 +40,9 @@ impl SecretsFromStdin {
     pub fn read(source: &mut impl Read, expected: &[String]) -> Result<Self, String> {
         let mut secrets: Vec<(String, SecretText)> = Vec::with_capacity(expected.len());
         let mut number = 0_usize;
-        while let Some(line) = next_line(source, number + 1)? {
+        while let Some(line) = read_bounded_line(source, MAX_SECRET_LINE).map_err(|received| {
+            format!("(--secrets-stdin line {}): expected a line | received: {received}", number + 1)
+        })? {
             number += 1;
             let at = |message: &str| format!("(--secrets-stdin line {number}): {message}");
             if line.is_empty() {
@@ -91,48 +92,6 @@ impl SecretsFromStdin {
         })?;
         Ok(self.secrets.swap_remove(index).1)
     }
-}
-
-/// The next line of `source` without its line end, in a buffer that never grows past
-/// [`MAX_SECRET_LINE`] and is wiped; `None` at the end of input. `number` names the line in
-/// an error.
-fn next_line(source: &mut impl Read, number: usize) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    let failed = |received: &str| {
-        format!("(--secrets-stdin line {number}): expected a line | received: {received}")
-    };
-    let mut line = Zeroizing::new(Vec::with_capacity(256));
-    let mut ended = false;
-    loop {
-        let mut byte = [0_u8; 1];
-        match source.read(&mut byte) {
-            Ok(0) => break,
-            Ok(_) if byte[0] == b'\n' => {
-                ended = true;
-                break;
-            }
-            Ok(_) if line.len() == MAX_SECRET_LINE => {
-                return Err(failed(&format!("a line longer than {MAX_SECRET_LINE} bytes")));
-            }
-            Ok(_) => {
-                // Grown by hand so that no copy of a part of the secret is left behind.
-                if line.len() == line.capacity() {
-                    let mut larger = Zeroizing::new(Vec::with_capacity(line.capacity() * 2));
-                    larger.extend_from_slice(&line);
-                    line = larger;
-                }
-                line.push(byte[0]);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(failed(&error.to_string())),
-        }
-    }
-    if line.is_empty() && !ended {
-        return Ok(None);
-    }
-    if line.last() == Some(&b'\r') {
-        line.pop();
-    }
-    Ok(Some(line))
 }
 
 #[cfg(test)]

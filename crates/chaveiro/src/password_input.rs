@@ -26,13 +26,8 @@ pub fn read_new_password(
     device: &mut impl TerminalDevice,
     item: &str,
 ) -> Result<SecretText, String> {
-    let mut ask = |prompt: &str| match read_line(device, prompt, Echo::Hidden) {
-        Ok(Some(mut line)) => Ok(SecretText::new(std::mem::take(&mut *line))),
-        Ok(None) => Err("(password): expected it typed | received: end of input".to_owned()),
-        Err(error) => Err(format!("(password): expected it typed | received: {error}")),
-    };
-    let first = ask(&tr!("Password for {item}: ", item = item))?;
-    let again = ask(tr!("The same password again: "))?;
+    let first = read_hidden_value(device, &tr!("Password for {item}: ", item = item), "password")?;
+    let again = read_hidden_value(device, tr!("The same password again: "), "password")?;
     if first.expose() != again.expose() {
         return Err(
             "(password): expected the same password twice | received: two different ones; \

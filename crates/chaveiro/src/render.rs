@@ -31,9 +31,9 @@ use chaveiro_proto::{
     SshKey, SshKeyCertificate, SshKeyCertificateState, SshKeyState, TransferCounts, TransferLoss,
     VaultExportReport, VaultFolder, VaultFolderWritten, VaultHistory, VaultHistoryWritten,
     VaultImportReport, VaultItem, VaultItemType, VaultLoginMethod, VaultMoved, VaultQuickUnlock,
-    VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus, VaultTrashEmptied,
-    VaultWritten, WslCompatibility, WslListener, local_time_words, parse_rfc3339_utc,
-    utc_time_words,
+    VaultRow, VaultSourceApproved, VaultSshKeyCreated, VaultState, VaultStatus,
+    VaultTransferOmission, VaultTrashEmptied, VaultWritten, WslCompatibility, WslListener,
+    local_time_words, parse_rfc3339_utc, utc_time_words,
 };
 
 pub use crate::duration::human_duration;
@@ -1349,18 +1349,7 @@ pub fn vault_import(report: &VaultImportReport, chosen: Option<&str>) -> String 
             )
         );
     }
-    for left in &report.left_out {
-        let _ = writeln!(
-            text,
-            "{}",
-            tr!(
-                "Not carried, {what} ({count}): {names}",
-                what = transfer_loss_words(left.what),
-                count = left.count,
-                names = listed(&left.names, left.count)
-            )
-        );
-    }
+    text.push_str(&left_out_lines(&report.left_out));
     text
 }
 
@@ -1379,18 +1368,7 @@ pub fn vault_exported(report: &VaultExportReport, unencrypted: bool) -> String {
     for line in transfer_count_lines(&report.counts) {
         let _ = writeln!(text, "  {line}");
     }
-    for left in &report.left_out {
-        let _ = writeln!(
-            text,
-            "{}",
-            tr!(
-                "Not carried, {what} ({count}): {names}",
-                what = transfer_loss_words(left.what),
-                count = left.count,
-                names = listed(&left.names, left.count)
-            )
-        );
-    }
+    text.push_str(&left_out_lines(&report.left_out));
     if unencrypted {
         let _ = writeln!(
             text,
@@ -1414,6 +1392,19 @@ pub fn vault_imported(report: &VaultImportReport, chosen: Option<&str>) -> Strin
     );
     push_sync_problem(&mut text, report.sync_problem.as_deref(), chosen);
     text
+}
+
+/// A line for each kind of thing an import or an export does not carry.
+fn left_out_lines(left_out: &[VaultTransferOmission]) -> String {
+    let line = |left: &VaultTransferOmission| {
+        tr!(
+            "Not carried, {what} ({count}): {names}",
+            what = transfer_loss_words(left.what),
+            count = left.count,
+            names = listed(&left.names, left.count)
+        ) + "\n"
+    };
+    left_out.iter().map(line).collect()
 }
 
 /// A list of names, with how many more there are than it shows.
@@ -1515,10 +1506,7 @@ pub fn tpm_key_created(key: &SshKey, pin: bool) -> String {
     if pin {
         text.push_str(tr!("Each signature asks for its PIN in the chaveiro dialog.\n"));
     }
-    text.push_str(tr!("The agent serves it now. Its public key:\n"));
-    text.push_str(&key.public_key);
-    text.push('\n');
-    text
+    text + tr!("The agent serves it now. Its public key:\n") + &key.public_key + "\n"
 }
 
 /// `chaveiro ssh new --source secure-enclave`: what was made and what each signature asks,
@@ -1539,10 +1527,7 @@ pub fn enclave_key_created(key: &SshKey, access: SshEnclaveAccess) -> String {
             "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
         ),
     });
-    text.push_str(tr!("The agent serves it now. Its public key:\n"));
-    text.push_str(&key.public_key);
-    text.push('\n');
-    text
+    text + tr!("The agent serves it now. Its public key:\n") + &key.public_key + "\n"
 }
 
 /// `chaveiro ssh add`: what was written, and the key as it is served.
@@ -2580,7 +2565,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::{sample_database, sample_vault};
+    use crate::test_support::{sample_database, sample_status, sample_vault};
 
     fn key(name: &str, algorithm: &str, state: SshKeyState, origins: &[&str]) -> SshKey {
         SshKey {
@@ -2603,40 +2588,6 @@ mod tests {
             },
             policy_edit: None,
             certificate: None,
-        }
-    }
-
-    fn sample_status() -> DaemonStatus {
-        DaemonStatus {
-            version: "0.1.0".into(),
-            pid: 4242,
-            started: "2026-12-07T09:12:00.000Z".into(),
-            uptime_seconds: 11_520,
-            config_file: "/home/ana/.config/chaveiro/config.toml".into(),
-            agent_endpoint: "/run/user/1000/chaveiro/agent.sock".into(),
-            identity_agent: "/run/user/1000/chaveiro/agent.sock".into(),
-            wsl_endpoint: None,
-            wsl_listeners: Vec::new(),
-            prompter: "/usr/bin/chaveiro-prompt".into(),
-            prompter_available: true,
-            keys: 2,
-            unlocked_keys: 1,
-            hardening: vec!["not_dumpable".into(), "core_size_zeroed".into()],
-            sealing: None,
-            helpers_readable: None,
-            update_installed: false,
-            update_available: None,
-            update_install: None,
-            window_shortcut: None,
-            window_auto_type: false,
-            vault: None,
-            vaults: Vec::new(),
-            credential_store: None,
-            configuration: None,
-            machine: Vec::new(),
-            problems: Vec::new(),
-            capabilities: None,
-            sign_sessions: Vec::new(),
         }
     }
 
@@ -5432,7 +5383,7 @@ mod tests {
             counts: TransferCounts { logins: 2, duplicates: 1, ..TransferCounts::default() },
             folders: Vec::new(),
             duplicates: vec!["Mail".into()],
-            left_out: vec![chaveiro_proto::VaultTransferOmission {
+            left_out: vec![VaultTransferOmission {
                 what: TransferLoss::Passkeys,
                 count: 3,
                 names: vec!["GitHub".into()],

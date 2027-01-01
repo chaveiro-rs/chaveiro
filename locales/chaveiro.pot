@@ -1510,10 +1510,6 @@ msgid "Left out, as the vault has them already ({count}): {names}. --duplicates 
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Not carried, {what} ({count}): {names}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
 msgid "Wrote {count} item of the vault {vault} to {file}.\n"
 msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
 msgstr[0] ""
@@ -1528,6 +1524,10 @@ msgid "Imported {count} item into the vault {vault}.\n"
 msgid_plural "Imported {count} items into the vault {vault}.\n"
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/chaveiro/src/render.rs
+msgid "Not carried, {what} ({count}): {names}"
+msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid ", and {more} more"
