@@ -5,15 +5,18 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use chaveiro_core::engine::Prompter;
 pub(crate) use chaveiro_platform::scratch_directory::ScratchDirectory;
 use chaveiro_prompt_proto as prompt;
-use chaveiro_proto::{ErrorCode, Response};
+use chaveiro_proto::{ControlError, ErrorCode, Request, Response};
 use chaveiro_ssh::agent::{Approver, AskOutcome, PrompterSupports, Requester};
 
-use crate::control::Caller;
+use crate::control::{Caller, respond};
 use crate::daemon::tests::Sandbox;
+use crate::daemon::{Daemon, Replacements, StopReason};
+use crate::vault::tests::FakeVaultAccount;
 
 pub(crate) mod freed_memory;
 
@@ -214,6 +217,80 @@ pub(crate) fn client_caller(requester: &Requester) -> Caller<'_> {
         browser: None,
         vault: None,
         audit_vault: None,
+    }
+}
+
+/// A daemon on `sandbox` that asks through `dialog`.
+pub(crate) fn start(sandbox: &Sandbox, dialog: &ScriptedDialog) -> Daemon {
+    start_with(sandbox, dialog, Replacements::default())
+}
+
+/// [`start`], with the other parts `replacements` stands in for.
+pub(crate) fn start_with(
+    sandbox: &Sandbox,
+    dialog: &ScriptedDialog,
+    replacements: Replacements,
+) -> Daemon {
+    let replacements = Replacements { approver: Some(Box::new(dialog.clone())), ..replacements };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// [`start`], with `account` as the account of the only vault.
+pub(crate) fn start_with_account(
+    sandbox: &Sandbox,
+    dialog: &ScriptedDialog,
+    account: FakeVaultAccount,
+) -> Daemon {
+    let replacements =
+        Replacements { vault_account: Some(Box::new(account)), ..Replacements::default() };
+    start_with(sandbox, dialog, replacements)
+}
+
+/// Stops `daemon` and waits until it is gone.
+pub(crate) fn stop(daemon: Daemon) {
+    daemon.stopper().stop(StopReason::Requested);
+    drop(daemon.wait());
+}
+
+/// What `daemon` answers to `request` from [`client_caller`].
+pub(crate) fn ask(daemon: &Daemon, request: &Request) -> Response {
+    let requester = Requester::default();
+    respond(daemon.state(), request, &client_caller(&requester))
+}
+
+/// What `daemon` answers to `request` from its own window.
+pub(crate) fn ask_from_the_window(daemon: &Daemon, request: &Request) -> Response {
+    let requester = Requester::default();
+    let caller = Caller { window: true, ..client_caller(&requester) };
+    respond(daemon.state(), request, &caller)
+}
+
+/// The error `response` is.
+pub(crate) fn refusal(response: Response) -> ControlError {
+    match response {
+        Response::Error(error) => error,
+        other => panic!("(response): expected a refusal | received: {other:?}"),
+    }
+}
+
+/// The gate `daemon` serves the key `name` with.
+pub(crate) fn gate_of(daemon: &Daemon, name: &str) -> String {
+    let served = daemon.state().agent.statuses();
+    served
+        .iter()
+        .find(|key| key.name == name)
+        .map_or_else(|| "(not served)".to_owned(), |key| key.policy.gate.to_string())
+}
+
+/// Waits for what another thread does.
+pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(
+            Instant::now() < deadline,
+            "(waiting for {what}): expected it within 20 s | received: not yet"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

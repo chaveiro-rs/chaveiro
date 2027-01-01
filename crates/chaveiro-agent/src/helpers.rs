@@ -369,14 +369,7 @@ impl HelperGuard {
         if let (Some(held), Some(baseline)) = (self.descriptor_to_start_from(), &self.baseline) {
             let now =
                 helper_file::inspect_open_helper(&self.program, held, baseline.content_was_read())?;
-            let differences = baseline.differences(&now);
-            if !differences.is_empty() {
-                let what = differences.join(", ");
-                return Err(
-                    self.refuse(&format!("it changed since the agent started ({what})"), &what)
-                );
-            }
-            *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.require_unchanged(baseline, &now)?;
             return held.try_clone().map(Some);
         }
         let opened = match self.files.open(&self.program) {
@@ -386,25 +379,32 @@ impl HelperGuard {
             }
             Err(error) => return Err(error),
         };
-        let changed = match &self.baseline {
-            None => Some("not there when the agent started".to_owned()),
-            Some(baseline) => {
-                let differences = baseline.differences(&opened.fingerprint);
-                (!differences.is_empty()).then(|| differences.join(", "))
-            }
+        let Some(baseline) = &self.baseline else {
+            return Err(self.refuse(
+                "it was not there when the agent started",
+                "not there when the agent started",
+            ));
         };
-        if let Some(what) = changed {
-            let words = if self.baseline.is_some() {
-                format!("it changed since the agent started ({what})")
-            } else {
-                format!("it was {what}")
-            };
-            return Err(self.refuse(&words, &what));
-        }
-        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.require_unchanged(baseline, &opened.fingerprint)?;
         Ok(opened
             .file
             .filter(|_| !opened.is_script && self.starts_from_descriptor(opened.is_native_elf)))
+    }
+
+    /// Refuses the launch when `now`, the program as it is, is not what `baseline` recorded.
+    /// When it is, a refusal made earlier is no problem any more.
+    fn require_unchanged(
+        &self,
+        baseline: &HelperFingerprint,
+        now: &HelperFingerprint,
+    ) -> io::Result<()> {
+        let differences = baseline.differences(now);
+        if !differences.is_empty() {
+            let what = differences.join(", ");
+            return Err(self.refuse(&format!("it changed since the agent started ({what})"), &what));
+        }
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
     }
 
     /// Refuses the launch: writes the audit record and the log line, remembers the reason

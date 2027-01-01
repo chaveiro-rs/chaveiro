@@ -170,6 +170,7 @@ mod tests {
     use super::*;
     use crate::daemon::tests::Sandbox;
     use crate::daemon::{Daemon, Replacements};
+    use crate::test_support::wait_until;
 
     const PASSPHRASE: &str = "correct horse battery staple";
 
@@ -636,17 +637,6 @@ mod tests {
 
         fn open(&self) -> usize {
             self.open.load(std::sync::atomic::Ordering::SeqCst)
-        }
-    }
-
-    fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !condition() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "({what}): expected it within 5s | received: timeout"
-            );
-            thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 

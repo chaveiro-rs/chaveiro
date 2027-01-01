@@ -26,12 +26,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The longest the agent gets to start again and log it.
-const DEADLINE: Duration = Duration::from_secs(60);
-
-/// The longest a refused agent gets to exit: it reads nothing first, and the test must end
-/// with its own message before nextest's 60 s limit.
-const REFUSAL_DEADLINE: Duration = Duration::from_secs(20);
+/// The longest the agent gets to log a line, or to exit when it refuses to start. A test
+/// waits at most twice, and must end with its own message before nextest's 60 s limit.
+const DEADLINE: Duration = Duration::from_secs(20);
 
 /// The constructor of the library preloaded into the agent: one line per load.
 const PRELOADED_LIBRARY_SOURCE: &str = r#"
@@ -132,7 +129,7 @@ impl Sandbox {
     }
 
     /// Starts the agent with `variables` set and waits for it to exit, killing it after
-    /// [`REFUSAL_DEADLINE`]: its exit status, or what kept it from one, and its standard error.
+    /// [`DEADLINE`]: its exit status, or what kept it from one, and its standard error.
     fn run_agent_until_it_exits(&self, variables: &[(&str, &Path)]) -> (String, String) {
         use std::io::Read as _;
 
@@ -148,10 +145,10 @@ impl Sandbox {
             if let Some(status) = agent.try_wait().unwrap() {
                 break status.to_string();
             }
-            if started.elapsed() > REFUSAL_DEADLINE {
+            if started.elapsed() > DEADLINE {
                 let _ = agent.kill();
                 let _ = agent.wait();
-                break format!("still running after {REFUSAL_DEADLINE:?}");
+                break format!("still running after {DEADLINE:?}");
             }
             thread::sleep(Duration::from_millis(50));
         };
