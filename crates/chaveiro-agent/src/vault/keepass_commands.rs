@@ -330,7 +330,7 @@ pub(crate) fn change_key(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use chaveiro_platform::safe_replace::ReplaceSteps;
@@ -344,7 +344,9 @@ mod tests {
     use crate::control::respond;
     use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
     use crate::daemon::{Daemon, Replacements};
-    use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
+    use crate::test_support::{
+        DialogAnswer, ScriptedDialog, client_caller, start_with, stop, wait_until,
+    };
     use crate::vault::VaultAccount as _;
     use crate::vault::keepass::{KeePassAccount, KeePassLocation};
 
@@ -357,6 +359,23 @@ mod tests {
         dialog: ScriptedDialog,
         database: PathBuf,
         sandbox: Sandbox,
+    }
+
+    /// The account of `database`, keeping its copies under `cache`.
+    fn account_of(database: &Path, cache: &Path) -> KeePassAccount {
+        let location = KeePassLocation {
+            database: database.to_owned(),
+            key_file: None,
+            accept_weak_kdf: true,
+        };
+        KeePassAccount::open(location, cache)
+    }
+
+    /// A daemon on `sandbox` whose only vault is `account`, asking through `dialog`.
+    fn start_over(sandbox: &Sandbox, dialog: &ScriptedDialog, account: KeePassAccount) -> Daemon {
+        let replacements =
+            Replacements { vault_account: Some(Box::new(account)), ..Replacements::default() };
+        start_with(sandbox, dialog, replacements)
     }
 
     impl DatabaseDaemon {
@@ -384,14 +403,7 @@ mod tests {
             let xml = database_xml("Written", None, &root, &mut writer.protector());
             let key = CompositeKey::new(Some(OLD_PASSWORD), None).unwrap();
             fs::write(&database, writer.write(&key, &xml)).unwrap();
-            let mut account = KeePassAccount::open(
-                KeePassLocation {
-                    database: database.clone(),
-                    key_file: None,
-                    accept_weak_kdf: true,
-                },
-                &sandbox.options.paths.cache_dir,
-            );
+            let mut account = account_of(&database, &sandbox.options.paths.cache_dir);
             if let Some(steps) = steps {
                 account = account.with_replace_steps(steps);
             }
@@ -399,12 +411,7 @@ mod tests {
                 account.unlock(OLD_PASSWORD).unwrap();
             }
             let dialog = ScriptedDialog::answering(answers);
-            let replacements = Replacements {
-                approver: Some(Box::new(dialog.clone())),
-                vault_account: Some(Box::new(account)),
-                ..Replacements::default()
-            };
-            let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+            let daemon = start_over(&sandbox, &dialog, account);
             Self { daemon, dialog, database, sandbox }
         }
 
@@ -412,23 +419,10 @@ mod tests {
         /// unlocked by `password`, as a restart and the first unlock after it do.
         fn restarted_unlocked_with(self, password: &str) -> Self {
             let Self { daemon, dialog, database, sandbox } = self;
-            daemon.stopper().stop(crate::daemon::StopReason::Requested);
-            drop(daemon.wait());
-            let mut account = KeePassAccount::open(
-                KeePassLocation {
-                    database: database.clone(),
-                    key_file: None,
-                    accept_weak_kdf: true,
-                },
-                &sandbox.options.paths.cache_dir,
-            );
+            stop(daemon);
+            let mut account = account_of(&database, &sandbox.options.paths.cache_dir);
             account.unlock(password).unwrap();
-            let replacements = Replacements {
-                approver: Some(Box::new(dialog.clone())),
-                vault_account: Some(Box::new(account)),
-                ..Replacements::default()
-            };
-            let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+            let daemon = start_over(&sandbox, &dialog, account);
             Self { daemon, dialog, database, sandbox }
         }
 
@@ -448,14 +442,8 @@ mod tests {
         }
 
         fn opens_with(&self, password: &str) -> bool {
-            let mut account = KeePassAccount::open(
-                KeePassLocation {
-                    database: self.database.clone(),
-                    key_file: None,
-                    accept_weak_kdf: true,
-                },
-                &self.sandbox.options.home.join("check-cache"),
-            );
+            let cache = self.sandbox.options.home.join("check-cache");
+            let mut account = account_of(&self.database, &cache);
             account.unlock(password).is_ok()
         }
     }
@@ -742,15 +730,7 @@ mod tests {
         );
         let baseline = daemon.sandbox.options.paths.config_baseline();
         // The first unlock's key reaches the baseline on a thread of its own.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !baseline.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "(before the change): expected a baseline sealed by the vault | received: none \
-                 after 10 s"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_until("the baseline sealed by the vault", || baseline.exists());
         let answer = daemon.respond(&Request::VaultKeepassChangeKey {
             key_file: None,
             remove_key_file: false,

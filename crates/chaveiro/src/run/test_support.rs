@@ -6,9 +6,9 @@
 use std::io::{self, Cursor, Read, Write};
 
 use chaveiro_proto::{
-    Client, DaemonGaveUp, DaemonStatus, Problem, ProblemKind, Response, SecretText, SshKey,
-    SshKeyPolicy, SshKeySource, SshKeyState, TerminalAction, TerminalAnswer, TerminalAsk,
-    TerminalSecret, TerminalSubject, VaultState, VaultWritten, write_response, write_terminal_ask,
+    Client, DaemonGaveUp, DaemonStatus, Problem, ProblemKind, Response, SecretText, TerminalAction,
+    TerminalAnswer, TerminalAsk, TerminalSecret, TerminalSubject, VaultState, VaultWritten,
+    write_response, write_terminal_ask,
 };
 
 use crate::cli::{Command, PasswordSource};
@@ -167,30 +167,6 @@ pub(super) fn run<'a>(
     response: &Response,
 ) -> Result<String, Failure> {
     converse(command, std::slice::from_ref(response)).0
-}
-
-pub(super) fn sample_key() -> SshKey {
-    SshKey {
-        name: "work".into(),
-        fingerprint: "SHA256:abc".into(),
-        algorithm: "ED25519".into(),
-        public_key: "ssh-ed25519 AAAA work".into(),
-        source: SshKeySource::File,
-        state: SshKeyState::Locked,
-        passphrase: Some(true),
-        policy: SshKeyPolicy {
-            gate: "confirm".into(),
-            retain: "8h".into(),
-            max_retain: "session".into(),
-            relock_on: Vec::new(),
-            origins: vec!["local".into()],
-            gui_only: false,
-            burst: true,
-            sign_session: "off".to_owned(),
-        },
-        policy_edit: None,
-        certificate: None,
-    }
 }
 
 /// A status problem as an agent builds it, of `kind` and about `subject`.

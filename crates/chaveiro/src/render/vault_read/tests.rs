@@ -5,46 +5,19 @@ use chaveiro_proto::VaultHistoryField;
 
 use super::*;
 use crate::render::test_support::{SummerTimeAtSix, UnknownOffsets, rendered_in};
+use crate::test_support::bare_item;
 
 #[test]
 fn vault_items_are_listed_in_columns_with_a_short_id() {
     let items = [
         VaultItem {
-            id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into(),
-            name: "GitHub".into(),
-            item_type: VaultItemType::Login,
             subtitle: Some("ana".into()),
             uris: vec!["https://github.com".into()],
             favorite: true,
             folder: Some("Work".into()),
-            filled_fields: None,
-            custom_fields: None,
-            edit_refusal: None,
-            trash_refusal: None,
-            card: None,
-            identity: None,
-            reprompt: false,
-            password_hidden: false,
-            attachments: Vec::new(),
+            ..bare_item("0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10", "GitHub", VaultItemType::Login)
         },
-        VaultItem {
-            id: "7f1e2d3c-0000-4000-8000-000000000001".into(),
-            name: "deploy".into(),
-            item_type: VaultItemType::SshKey,
-            subtitle: None,
-            uris: Vec::new(),
-            favorite: false,
-            folder: None,
-            filled_fields: None,
-            custom_fields: None,
-            edit_refusal: None,
-            trash_refusal: None,
-            card: None,
-            identity: None,
-            reprompt: false,
-            password_hidden: false,
-            attachments: Vec::new(),
-        },
+        bare_item("7f1e2d3c-0000-4000-8000-000000000001", "deploy", VaultItemType::SshKey),
     ];
     assert_eq!(
         vault_items(Style::PLAIN, &items, None),
@@ -62,22 +35,8 @@ fn vault_items_are_listed_in_columns_with_a_short_id() {
 #[test]
 fn a_protected_item_says_so_beside_its_type() {
     let item = VaultItem {
-        id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into(),
-        name: "Bank".into(),
-        item_type: VaultItemType::Login,
-        subtitle: None,
-        uris: Vec::new(),
-        favorite: false,
-        folder: None,
-        filled_fields: None,
-        custom_fields: None,
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
         reprompt: true,
-        password_hidden: false,
-        attachments: Vec::new(),
+        ..bare_item("0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10", "Bank", VaultItemType::Login)
     };
 
     let listed = vault_items(Style::PLAIN, &[item], None);
@@ -114,22 +73,8 @@ fn the_trash_listing_says_when_it_is_empty_and_lists_like_the_vault() {
         "No item in the trash matches \"git\".\n"
     );
     let item = VaultItem {
-        id: "3f1c2a9e-77aa".into(),
-        name: "GitHub".into(),
-        item_type: VaultItemType::Login,
         subtitle: Some("ana".into()),
-        uris: Vec::new(),
-        favorite: false,
-        folder: None,
-        filled_fields: None,
-        custom_fields: None,
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
-        reprompt: false,
-        password_hidden: false,
-        attachments: Vec::new(),
+        ..bare_item("3f1c2a9e-77aa", "GitHub", VaultItemType::Login)
     };
     let items = [item];
     assert_eq!(trashed_items(Style::PLAIN, &items, None), vault_items(Style::PLAIN, &items, None));

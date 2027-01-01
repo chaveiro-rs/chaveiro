@@ -474,26 +474,10 @@ fn field_words(field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::bare_item;
 
     fn item(id: &str, name: &str, item_type: VaultItemType) -> VaultItem {
-        VaultItem {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            item_type,
-            subtitle: Some(format!("{id}@example.com")),
-            uris: Vec::new(),
-            favorite: false,
-            folder: None,
-            filled_fields: None,
-            custom_fields: None,
-            edit_refusal: None,
-            trash_refusal: None,
-            card: None,
-            identity: None,
-            reprompt: false,
-            password_hidden: false,
-            attachments: Vec::new(),
-        }
+        VaultItem { subtitle: Some(format!("{id}@example.com")), ..bare_item(id, name, item_type) }
     }
 
     fn source() -> MergeSource {

@@ -19,8 +19,8 @@ use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 use super::tests::{KEEPASS_VAULT_SECTION, Sandbox};
 use super::*;
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, audit_lines_with, client_caller, start_with, start_with_account,
-    stop, wait_until,
+    DialogAnswer, ScriptedDialog, audit_lines_with, client_caller, request_about_key, start_with,
+    start_with_account, stop, wait_until,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 use crate::vault::{KeyFileChange, MasterKeyChange};
@@ -1075,27 +1075,15 @@ fn approving_a_warning_approves_its_source_and_not_one_shown_alike() {
         Arc::clone(&state.baseline),
     );
     let request = proto::PromptRequest {
-        version: proto::PROTOCOL_VERSION,
-        id: "1".to_owned(),
         ask: proto::Ask::MasterPassword,
         subject: proto::Subject::Vault {
             account: "ana@example.com".to_owned(),
             server: default_server.clone(),
         },
         action: proto::Action::Unlock,
-        origin: proto::Origin::Local,
-        process: None,
-        retention: None,
-        burst_seconds: None,
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
         vault: Some("default".to_owned()),
         unapproved_source: Some(default_notice),
-        pin_tries_left: None,
-        pin_device_may_lack_key: false,
-        timeout_ms: 1000,
-        sign_session: None,
+        ..request_about_key("default")
     };
     witness.ask(&request, &|| false, &mut |_| proto::Verdict::Accepted);
 

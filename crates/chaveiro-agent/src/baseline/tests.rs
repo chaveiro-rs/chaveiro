@@ -18,7 +18,7 @@ use crate::helpers::tests::CollectedAudit;
 use crate::keys::load_file_keys;
 use crate::test_support::{
     DialogAnswer, PASSPHRASE, ScratchDirectory, ScriptedDialog, ask, copy_key_fixture, gate_of,
-    scripted_prompter, start, start_with_account, stop, wait_until,
+    request_about_key, scripted_prompter, start, start_with_account, stop, wait_until,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -1418,31 +1418,7 @@ fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_nam
         Box::new(CountingApprover(Arc::clone(&named))),
         Arc::clone(&baseline),
     );
-    let request = proto::PromptRequest {
-        version: proto::PROTOCOL_VERSION,
-        id: "1".to_owned(),
-        ask: proto::Ask::Confirm,
-        subject: proto::Subject::SshKey {
-            name: "work".to_owned(),
-            fingerprint: "SHA256:abc".to_owned(),
-            algorithm: "ED25519".to_owned(),
-            source: proto::KeySource::File,
-        },
-        action: proto::Action::Unlock,
-        origin: proto::Origin::Local,
-        process: None,
-        retention: None,
-        burst_seconds: None,
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
-        unapproved_source: None,
-        pin_tries_left: None,
-        pin_device_may_lack_key: false,
-        timeout_ms: 1000,
-        sign_session: None,
-    };
+    let request = request_about_key("work");
 
     dialog.ask(&request, &|| false, &mut |_| proto::Verdict::Accepted);
     baseline.offer(mac_key("key-file:SHA256:work", 7));
@@ -2498,27 +2474,14 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
     baseline.begin(&config, &[], true, BTreeSet::new(), None);
     let warning = baseline.unapproved_source("default", &source);
     let request = |warned: bool| proto::PromptRequest {
-        version: proto::PROTOCOL_VERSION,
-        id: "1".to_owned(),
         ask: proto::Ask::MasterPassword,
         subject: proto::Subject::Vault {
             account: "ana@example.com".to_owned(),
             server: "https://v".to_owned(),
         },
         action: proto::Action::Unlock,
-        origin: proto::Origin::Local,
-        process: None,
-        retention: None,
-        burst_seconds: None,
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
         unapproved_source: warning.clone().filter(|_| warned),
-        pin_tries_left: None,
-        pin_device_may_lack_key: false,
-        timeout_ms: 1000,
-        sign_session: None,
+        ..request_about_key("default")
     };
     let ask = |answer: DialogAnswer, warned: bool, verdict: proto::Verdict| {
         let dialog = ScriptedDialog::answering(&[answer]);

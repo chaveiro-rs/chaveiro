@@ -175,6 +175,36 @@ impl Approver for ScriptedDialog {
     }
 }
 
+/// A yes or no question about the key `name`, which the user has 10 s to answer and which
+/// offers nothing optional. A test writes the fields it is about over it.
+pub(crate) fn request_about_key(name: &str) -> prompt::PromptRequest {
+    prompt::PromptRequest {
+        version: prompt::PROTOCOL_VERSION,
+        id: "1".to_owned(),
+        ask: prompt::Ask::Confirm,
+        subject: prompt::Subject::SshKey {
+            name: name.to_owned(),
+            fingerprint: "SHA256:abc".to_owned(),
+            algorithm: "ED25519".to_owned(),
+            source: prompt::KeySource::File,
+        },
+        action: prompt::Action::Unlock,
+        origin: prompt::Origin::Local,
+        process: None,
+        retention: None,
+        burst_seconds: None,
+        code_source: None,
+        quick_unlock: None,
+        quick_unlock_notice: None,
+        vault: None,
+        unapproved_source: None,
+        pin_tries_left: None,
+        pin_device_may_lack_key: false,
+        timeout_ms: 10_000,
+        sign_session: None,
+    }
+}
+
 /// A client's terminal that approves anything put to it, typing the fixture passphrase.
 pub(crate) struct ApprovingTerminal;
 

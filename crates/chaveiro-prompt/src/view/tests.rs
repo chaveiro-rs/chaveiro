@@ -1,30 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use chaveiro_prompt_proto::{
-    KeyPolicyChanges, KeySource, PROTOCOL_VERSION, PolicyChange, Process, RetentionChoices,
-    UnapprovedVaultSource,
+    KeyPolicyChanges, KeySource, PolicyChange, Process, RetentionChoices, UnapprovedVaultSource,
 };
 
 use super::*;
+use crate::test_support::signature_request;
 
 pub(super) fn login_request() -> PromptRequest {
     PromptRequest {
-        version: PROTOCOL_VERSION,
-        id: "7".into(),
         ask: Ask::Passphrase,
-        subject: Subject::SshKey {
-            name: "work".into(),
-            fingerprint: "SHA256:abc".into(),
-            algorithm: "ED25519".into(),
-            source: KeySource::File,
-        },
         action: Action::SshLogin {
             user: "deploy".into(),
             host: Some("bastion.example.com".into()),
             host_key_fingerprint: Some("SHA256:host".into()),
             certificate: None,
         },
-        origin: Origin::Local,
         process: Some(Process {
             pid: 79510,
             name: "ssh".into(),
@@ -36,16 +27,8 @@ pub(super) fn login_request() -> PromptRequest {
             choices: vec!["never".into(), "15m".into(), "1h".into(), "8h".into()],
             default: "8h".into(),
         }),
-        burst_seconds: None,
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
-        unapproved_source: None,
-        pin_tries_left: None,
-        pin_device_may_lack_key: false,
         timeout_ms: 100_000,
-        sign_session: None,
+        ..signature_request()
     }
 }
 

@@ -620,9 +620,9 @@ impl FixtureDaemon {
 mod tests {
     use std::path::Path;
 
-    use chaveiro_proto::{Request, VaultFolder};
+    use chaveiro_proto::{Request, VaultFolder, VaultItemType};
 
-    use super::super::Scenario;
+    use super::super::{Scenario, bare_item};
     use super::*;
     use crate::daemon::Daemon;
 
@@ -921,22 +921,8 @@ mod tests {
     fn folders_of_items_join_the_list_with_the_folders_above_them() {
         let mut tree = FolderTree { live: vec!["Home".to_owned()], bin: Vec::new() };
         let item = |folder: &str| VaultItem {
-            id: "1".into(),
-            name: "n".into(),
-            item_type: chaveiro_proto::VaultItemType::Login,
-            subtitle: None,
-            uris: Vec::new(),
-            favorite: false,
             folder: Some(folder.to_owned()),
-            filled_fields: None,
-            custom_fields: None,
-            edit_refusal: None,
-            trash_refusal: None,
-            card: None,
-            identity: None,
-            reprompt: false,
-            password_hidden: false,
-            attachments: Vec::new(),
+            ..bare_item("1", "n", VaultItemType::Login)
         };
         tree.include_folders_of(&[item("Home/Bills"), item("Shop/Wishes/Gifts"), item("")]);
         assert_eq!(

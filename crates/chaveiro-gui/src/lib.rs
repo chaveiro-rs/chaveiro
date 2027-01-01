@@ -87,6 +87,8 @@ pub mod view;
 pub mod words;
 pub mod worker;
 
+#[cfg(test)]
+mod test_support;
 // Checks that only read the `.slint` sources. As integration tests they made every test
 // build link the window's executable, with fat LTO in the release tests.
 #[cfg(test)]

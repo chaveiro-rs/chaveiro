@@ -210,16 +210,7 @@ mod tests {
 
     use super::*;
     use crate::credentials::tests::{check_invalid_names_are_refused, check_store_contract};
-    use crate::scratch_directory::ScratchDirectory;
-
-    fn entries(directory: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
+    use crate::scratch_directory::{ScratchDirectory, names_in};
 
     #[test]
     fn file_store_meets_the_store_contract() {
@@ -241,7 +232,7 @@ mod tests {
         store.set("api-key", b"one").unwrap();
         store.set("api-key", b"two").unwrap();
         store.set("refresh-token", b"three").unwrap();
-        assert_eq!(entries(&state.path().join("credentials")), ["api-key", "refresh-token"]);
+        assert_eq!(names_in(&state.path().join("credentials")), ["api-key", "refresh-token"]);
     }
 
     #[test]

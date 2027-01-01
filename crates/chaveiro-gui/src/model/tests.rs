@@ -10,7 +10,7 @@ use chaveiro_proto::{ControlError, ErrorCode, PasswordRules, Request, VaultItemT
 use super::*;
 use crate::custom_fields::CustomEdit;
 use crate::daemon::Daemon;
-use crate::fixture::{FixtureDaemon, Scenario};
+use crate::fixture::{FixtureDaemon, Scenario, bare_item};
 use crate::login_editor::LoginEdit;
 use crate::view::{ActivityScreen, WritesView};
 use crate::worker::ItemWrite;
@@ -1756,24 +1756,7 @@ fn small_helpers_read_as_expected() {
     assert_eq!(grouped_code("12345678"), "1234 5678");
     assert_eq!(grouped_code("12345"), "12345");
     assert_eq!(grouped_code("12a456"), "12a456");
-    let unnamed = VaultItem {
-        id: "1".into(),
-        name: String::new(),
-        item_type: VaultItemType::Login,
-        subtitle: None,
-        uris: Vec::new(),
-        favorite: false,
-        folder: None,
-        filled_fields: None,
-        custom_fields: None,
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
-        reprompt: false,
-        password_hidden: false,
-        attachments: Vec::new(),
-    };
+    let unnamed = bare_item("1", "", VaultItemType::Login);
     assert_eq!(display_name(&unnamed), "(name could not be read)");
 }
 

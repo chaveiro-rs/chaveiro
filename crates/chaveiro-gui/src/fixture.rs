@@ -305,6 +305,34 @@ const GENERATED_NAMES: [&str; 24] = [
     "Zephyr",
 ];
 
+/// An item with nothing beyond its `id`, `name` and type, for the caller to write the rest
+/// over. `VaultItem` has no `Default`, so that the agent's own listing fails to build when it
+/// misses a field.
+pub(crate) fn bare_item(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    item_type: VaultItemType,
+) -> VaultItem {
+    VaultItem {
+        id: id.into(),
+        name: name.into(),
+        item_type,
+        subtitle: None,
+        uris: Vec::new(),
+        favorite: false,
+        folder: None,
+        filled_fields: None,
+        custom_fields: None,
+        edit_refusal: None,
+        trash_refusal: None,
+        card: None,
+        identity: None,
+        reprompt: false,
+        password_hidden: false,
+        attachments: Vec::new(),
+    }
+}
+
 /// `count` items made up from a fixed list of words, mostly logins, the same every time.
 fn generated_items(count: usize) -> Vec<VaultItem> {
     (0..count)
@@ -319,10 +347,9 @@ fn generated_items(count: usize) -> Vec<VaultItem> {
             };
             let host =
                 format!("{}{}.example.com", word.to_lowercase(), index / GENERATED_NAMES.len());
+            let id = format!("{index:08x}-0000-4000-8000-{index:012x}");
+            let name = format!("{word} {}", index / GENERATED_NAMES.len() + 1);
             VaultItem {
-                id: format!("{index:08x}-0000-4000-8000-{index:012x}"),
-                name: format!("{word} {}", index / GENERATED_NAMES.len() + 1),
-                item_type,
                 subtitle: match item_type {
                     VaultItemType::Login => Some(format!("user{index}@{host}")),
                     VaultItemType::Card => Some(format!("Visa, *{:04}", index % 10_000)),
@@ -334,17 +361,7 @@ fn generated_items(count: usize) -> Vec<VaultItem> {
                 } else {
                     Vec::new()
                 },
-                favorite: false,
-                folder: None,
-                filled_fields: None,
-                custom_fields: None,
-                edit_refusal: None,
-                trash_refusal: None,
-                card: None,
-                identity: None,
-                reprompt: false,
-                password_hidden: false,
-                attachments: Vec::new(),
+                ..bare_item(id, name, item_type)
             }
         })
         .collect()
@@ -2483,14 +2500,10 @@ impl FixtureDaemon {
                         state.created, state.created
                     );
                     let mut item = VaultItem {
-                        id: id.clone(),
-                        name: login.name.clone(),
-                        item_type: VaultItemType::Login,
                         subtitle: login.username.as_deref().and_then(stored),
                         uris: login.uris.iter().filter(|uri| !uri.is_empty()).cloned().collect(),
                         favorite: login.favorite,
                         folder: login.folder.clone().filter(|folder| !folder.is_empty()),
-                        filled_fields: None,
                         custom_fields: Some(
                             login
                                 .fields
@@ -2501,13 +2514,7 @@ impl FixtureDaemon {
                                 })
                                 .collect(),
                         ),
-                        edit_refusal: None,
-                        trash_refusal: None,
-                        card: None,
-                        identity: None,
-                        reprompt: false,
-                        password_hidden: false,
-                        attachments: Vec::new(),
+                        ..bare_item(&id, &login.name, VaultItemType::Login)
                     };
                     let mut secrets = HashMap::new();
                     for (field, value) in [
@@ -2607,22 +2614,11 @@ impl FixtureDaemon {
                         write_custom_fields(&mut custom, &mut values, &changes);
                     }
                     let mut item = VaultItem {
-                        id: id.clone(),
-                        name: name.clone(),
-                        item_type: write.item_type,
                         subtitle: typed_subtitle(write.item_type, &values),
-                        uris: Vec::new(),
                         favorite: write.favorite.unwrap_or(false),
                         folder: write.folder.clone().filter(|folder| !folder.is_empty()),
-                        filled_fields: None,
                         custom_fields: Some(custom),
-                        edit_refusal: None,
-                        trash_refusal: None,
-                        card: None,
-                        identity: None,
-                        reprompt: false,
-                        password_hidden: false,
-                        attachments: Vec::new(),
+                        ..bare_item(&id, &name, write.item_type)
                     };
                     item.filled_fields = Some(filled_with_custom(&item, &values));
                     list_plain_fields(&mut item, &values);
@@ -2824,22 +2820,11 @@ impl FixtureDaemon {
             state.created += 1;
             let id = format!("c0ffee{:02x}-0000-4000-8000-{:012x}", state.created, state.created);
             state.items.push(VaultItem {
-                id: id.clone(),
-                name: name.clone(),
-                item_type: VaultItemType::SshKey,
                 subtitle: Some(made.fingerprint().to_owned()),
-                uris: Vec::new(),
                 favorite: key.favorite,
                 folder: key.folder.clone().filter(|folder| !folder.is_empty()),
                 filled_fields: Some(vec!["public-key".to_owned()]),
-                custom_fields: None,
-                edit_refusal: None,
-                trash_refusal: None,
-                card: None,
-                identity: None,
-                reprompt: false,
-                password_hidden: false,
-                attachments: Vec::new(),
+                ..bare_item(&id, &name, VaultItemType::SshKey)
             });
             let mut held = HashMap::new();
             held.insert("public-key".to_owned(), made.public_key().to_owned());

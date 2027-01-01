@@ -14,6 +14,7 @@ use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
     DialogAnswer, PASSPHRASE, ScriptedDialog, ask_from_the_window, client_caller, config_text,
     copy_key_fixture, gate_of, policy_audit_lines, refusal, start_with, start_with_account, stop,
+    wait_until,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -320,11 +321,7 @@ fn after_a_first_session(
     let unlocked = respond(first.state(), &Request::VaultUnlock, &caller);
     assert!(matches!(unlocked, Response::Vault(_)), "(first unlock): received: {unlocked:?}");
     let baseline = sandbox.options.paths.config_baseline();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !baseline.exists() {
-        assert!(std::time::Instant::now() < deadline, "(baseline): expected it written in 20 s");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_until("the baseline to be written", || baseline.exists());
     stop(first);
     sandbox
 }
@@ -424,11 +421,7 @@ fn sealed_by_a_key_file(label: &str) -> Sandbox {
         "(first session): expected the key unlocked | received: {unlocked:?}"
     );
     let baseline = sandbox.options.paths.config_baseline();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !baseline.exists() {
-        assert!(std::time::Instant::now() < deadline, "(baseline): expected it written in 20 s");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_until("the baseline to be written", || baseline.exists());
     stop(first);
     sandbox
 }

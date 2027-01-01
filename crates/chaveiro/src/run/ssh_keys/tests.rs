@@ -7,9 +7,9 @@ use super::*;
 use crate::cli::{KeyFileToAdd, KeysFormat};
 use crate::run::test_support::{
     NOT_WRITTEN_TO, Said, ScriptedDaemon, a_problem, converse, converse_in_terminal, database,
-    in_json, passphrase_ask, sample_key, status_with_dialog,
+    in_json, passphrase_ask, status_with_dialog,
 };
-use crate::test_support::{sample_database, sample_status, sample_vault, status_with};
+use crate::test_support::{sample_database, sample_key, sample_status, sample_vault, status_with};
 
 fn keys_with_work(state: SshKeyState) -> Response {
     Response::SshKeys { keys: vec![SshKey { state, ..sample_key() }] }

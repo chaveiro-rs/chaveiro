@@ -236,40 +236,21 @@ impl<W: Write> Session<W> {
 
 #[cfg(test)]
 mod tests {
-    use chaveiro_prompt_proto::{
-        Action, KeySource, Origin, PROTOCOL_VERSION, RetentionChoices, Subject, read_message,
-    };
+    use chaveiro_prompt_proto::{Action, RetentionChoices, read_message};
 
     use super::*;
+    use crate::test_support::signature_request;
 
     fn request(ask: Ask) -> PromptRequest {
         PromptRequest {
-            version: PROTOCOL_VERSION,
             id: "request-9".into(),
             ask,
-            subject: Subject::SshKey {
-                name: "work".into(),
-                fingerprint: "SHA256:abc".into(),
-                algorithm: "ED25519".into(),
-                source: KeySource::File,
-            },
-            action: Action::SshSignature { namespace: "git".into() },
-            origin: Origin::Local,
-            process: None,
             retention: Some(RetentionChoices {
                 choices: vec!["never".into(), "15m".into(), "8h".into()],
                 default: "8h".into(),
             }),
             burst_seconds: Some(30),
-            code_source: None,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: None,
-            unapproved_source: None,
-            pin_tries_left: None,
-            pin_device_may_lack_key: false,
-            timeout_ms: 60_000,
-            sign_session: None,
+            ..signature_request()
         }
     }
 

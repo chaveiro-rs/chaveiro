@@ -92,25 +92,13 @@ mod tests {
     use chaveiro_proto::VaultItemType;
 
     use super::*;
+    use crate::fixture::bare_item;
 
     fn item_in(folder: Option<&str>) -> VaultItem {
+        let id = "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10";
         VaultItem {
-            id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into(),
-            name: "GitHub".into(),
-            item_type: VaultItemType::Login,
-            subtitle: None,
-            uris: Vec::new(),
-            favorite: false,
             folder: folder.map(str::to_owned),
-            filled_fields: None,
-            custom_fields: None,
-            edit_refusal: None,
-            trash_refusal: None,
-            card: None,
-            identity: None,
-            reprompt: false,
-            password_hidden: false,
-            attachments: Vec::new(),
+            ..bare_item(id, "GitHub", VaultItemType::Login)
         }
     }
 
