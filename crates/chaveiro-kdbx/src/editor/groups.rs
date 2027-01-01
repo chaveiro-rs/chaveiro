@@ -47,12 +47,28 @@ fn group_binned_since(uuid: Uuid) -> EditError {
     ))
 }
 
+/// Why a group of identifier `uuid` is not changed when `count` groups have it: a change
+/// names a group by its identifier, and would take the first. The root group may have the nil
+/// one, which names it when no other group does.
+fn id_refusal(uuid: Uuid, count: usize, is_root: bool) -> Option<String> {
+    let received = match count {
+        0 | 1 if is_root || !uuid.is_nil() => return None,
+        _ if uuid.is_nil() => "none".to_owned(),
+        several => format!("one that {several} groups have"),
+    };
+    Some(format!(
+        "(group {uuid}): expected a group with an identifier (UUID) of its own | received: \
+         {received}; in a KeePass program, move what it holds to a new group and delete it"
+    ))
+}
+
 /// What a group's subtree holds, to tell whether another client changed it: every group by
-/// name and parent, every entry by its content.
+/// name and parent, every entry by its content. Several with one identifier, or with none
+/// (the nil one), are kept in document order.
 #[derive(PartialEq)]
 struct SubtreeState {
-    groups: HashMap<Uuid, (String, Option<Uuid>)>,
-    entries: HashMap<Uuid, EntryContent>,
+    groups: HashMap<Uuid, Vec<(String, Uuid)>>,
+    entries: HashMap<Uuid, Vec<EntryContent>>,
 }
 
 impl Editor {
@@ -69,7 +85,7 @@ impl Editor {
             bin: Option<Uuid>,
             out: &mut Vec<GroupSummary>,
         ) {
-            let Some(uuid) = element_uuid(group) else { return };
+            let uuid = element_uuid(group).unwrap_or_default();
             let in_bin = in_bin || bin == Some(uuid);
             let name = group.child_text("Name").unwrap_or_default();
             out.push(GroupSummary {
@@ -79,6 +95,7 @@ impl Editor {
                 path: path.clone(),
                 in_recycle_bin: in_bin,
                 entries: group.elements().filter(|child| child.name == "Entry").count(),
+                change_refusal: None,
             });
             for child in group.elements().filter(|child| child.name == "Group") {
                 let child_name = child.child_text("Name").unwrap_or_default();
@@ -91,7 +108,24 @@ impl Editor {
         if let Some(root) = self.root_group() {
             walk(root, None, &mut Vec::new(), false, self.recycle_bin(), &mut out);
         }
+        let mut counts: HashMap<Uuid, usize> = HashMap::new();
+        for group in &out {
+            *counts.entry(group.uuid).or_default() += 1;
+        }
+        for group in &mut out {
+            let count = counts.get(&group.uuid).copied().unwrap_or_default();
+            group.change_refusal = id_refusal(group.uuid, count, group.parent.is_none());
+        }
         out
+    }
+
+    /// The path of group `uuid`, for a change to it or to what it holds.
+    pub(super) fn changeable_group(&self, uuid: Uuid) -> Result<Vec<usize>, EditError> {
+        let listed = self.groups().into_iter().find(|group| group.uuid == uuid);
+        if let Some(reason) = listed.and_then(|group| group.change_refusal) {
+            return Err(EditError::Invalid(reason));
+        }
+        self.group_path(uuid).ok_or_else(|| not_found_group(uuid))
     }
 
     /// The recycle bin group, when the database has one.
@@ -118,7 +152,7 @@ impl Editor {
 
     /// The path of `group`, which must exist outside the recycle bin to receive something.
     fn destination(&self, group: Uuid, what: &str) -> Result<Vec<usize>, EditError> {
-        let path = self.group_path(group).ok_or_else(|| not_found_group(group))?;
+        let path = self.changeable_group(group)?;
         if self.is_in_bin(&path) {
             return Err(EditError::Invalid(format!(
                 "({what}): expected a group outside the recycle bin | received: the bin or a \
@@ -182,16 +216,16 @@ impl Editor {
 
     fn subtree_state(&self, group: &Element) -> SubtreeState {
         fn walk(editor: &Editor, group: &Element, state: &mut SubtreeState) {
-            let parent = element_uuid(group);
+            let parent = element_uuid(group).unwrap_or_default();
             for child in group.elements() {
-                let Some(uuid) = element_uuid(child) else { continue };
+                let uuid = element_uuid(child).unwrap_or_default();
                 match child.name.as_str() {
                     "Entry" => {
-                        state.entries.insert(uuid, editor.content_of(child));
+                        state.entries.entry(uuid).or_default().push(editor.content_of(child));
                     }
                     "Group" => {
                         let name = child.child_text("Name").unwrap_or_default();
-                        state.groups.insert(uuid, (name, parent));
+                        state.groups.entry(uuid).or_default().push((name, parent));
                         walk(editor, child, state);
                     }
                     _ => {}
@@ -201,20 +235,6 @@ impl Editor {
         let mut state = SubtreeState { groups: HashMap::new(), entries: HashMap::new() };
         walk(self, group, &mut state);
         state
-    }
-
-    /// Records a deleted object for every group and entry of `element`, itself included.
-    fn record_subtree_deletion(&mut self, element: &Element, now: i64) {
-        if let Some(uuid) = element_uuid(element) {
-            self.record_deletion(uuid, now);
-        }
-        if element.name == "Group" {
-            for child in element.elements() {
-                if matches!(child.name.as_str(), "Group" | "Entry") {
-                    self.record_subtree_deletion(child, now);
-                }
-            }
-        }
     }
 
     // ----- entries between groups, and their history -----
@@ -425,7 +445,7 @@ impl Editor {
         edit: &GroupEdit,
         context: &Context,
     ) -> Result<Applied, EditError> {
-        let path = self.group_path(uuid).ok_or_else(|| not_found_group(uuid))?;
+        let path = self.changeable_group(uuid)?;
         let now = self.stamp(context.now);
         let group = self.element_at_mut(&path).ok_or_else(|| not_found_group(uuid))?;
         let icon = edit.icon.map(|icon| icon.to_string());
@@ -451,7 +471,7 @@ impl Editor {
 
     /// Refuses to move or remove the root group or the recycle bin itself.
     fn movable_group(&self, uuid: Uuid, what: &str) -> Result<Vec<usize>, EditError> {
-        let path = self.group_path(uuid).ok_or_else(|| not_found_group(uuid))?;
+        let path = self.changeable_group(uuid)?;
         if path.is_empty() {
             return Err(EditError::Invalid(format!(
                 "(group {uuid}): expected a group below the root to {what} | received: the root \
@@ -524,7 +544,7 @@ impl Editor {
         let parent = self.parent_uuid(&path);
         if self.remove_deletes_for_good() {
             let group = self.detach(&path).ok_or_else(|| not_found_group(uuid))?;
-            self.record_subtree_deletion(&group, context.now);
+            self.record_deletions(&[group], context.now);
             return Ok(Applied::Changed);
         }
         // A bin yet to be made goes under the root: one level below it.
@@ -559,7 +579,7 @@ impl Editor {
             .and_then(|group| group.child_text("PreviousParentGroup"))
             .and_then(|text| parse_uuid_text(&text))
             .filter(|parent| {
-                self.group_path(*parent).is_some_and(|parent_path| {
+                self.changeable_group(*parent).is_ok_and(|parent_path| {
                     !self.path_is_in_bin(&parent_path, bin) && !parent_path.starts_with(&path)
                 })
             });
@@ -576,7 +596,7 @@ impl Editor {
 
     pub(super) fn empty_recycle_bin(&mut self, context: &Context) -> Result<Applied, EditError> {
         let Some(bin) = self.recycle_bin() else { return Ok(Applied::Unchanged) };
-        let path = self.group_path(bin).ok_or_else(|| not_found_group(bin))?;
+        let path = self.changeable_group(bin)?;
         let group = self.element_at_mut(&path).ok_or_else(|| not_found_group(bin))?;
         let mut removed = Vec::new();
         group.children.retain(|node| match node {
@@ -589,9 +609,7 @@ impl Editor {
         if removed.is_empty() {
             return Ok(Applied::Unchanged);
         }
-        for element in &removed {
-            self.record_subtree_deletion(element, context.now);
-        }
+        self.record_deletions(&removed, context.now);
         Ok(Applied::Changed)
     }
 
@@ -865,13 +883,12 @@ impl Editor {
         };
         let (was, is) = (state(base), state(self));
         let Some(is) = is else { return Ok(()) };
-        let unseen = is
-            .groups
-            .keys()
-            .any(|uuid| !was.as_ref().is_some_and(|was| was.groups.contains_key(uuid)))
-            || is.entries.iter().any(|(uuid, content)| {
-                was.as_ref().and_then(|was| was.entries.get(uuid)) != Some(content)
-            });
+        let unseen = is.groups.iter().any(|(uuid, groups)| {
+            let seen = was.as_ref().and_then(|was| was.groups.get(uuid));
+            seen.map_or(0, Vec::len) < groups.len()
+        }) || is.entries.iter().any(|(uuid, entries)| {
+            was.as_ref().and_then(|was| was.entries.get(uuid)) != Some(entries)
+        });
         if unseen {
             return Err(EditError::Conflict(
                 "(recycle bin): expected it to hold what it held when the file was read | \

@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use super::SubtreeState;
-use crate::editor::{Editor, EntryContent};
+use super::{SubtreeState, not_found_group};
+use crate::editor::{EditError, Editor, EntryContent};
 use crate::model::Uuid;
 
 type DeletionMac = Hmac<Sha256>;
@@ -30,35 +30,52 @@ impl Editor {
     }
 
     /// HMAC-SHA-256 under `key` of everything under group `uuid`: every group by name and
-    /// parent, every entry by its content. `None` when there is no such group.
-    #[must_use]
-    pub fn group_digest(&self, uuid: Uuid, key: &[u8; 32]) -> Option<[u8; 32]> {
-        let path = self.group_path(uuid)?;
-        let SubtreeState { groups, entries } = self.subtree_state(self.element_at(&path)?);
-        let mut mac = DeletionMac::new_from_slice(key).ok()?;
+    /// parent, every entry by its content.
+    ///
+    /// # Errors
+    /// The refusal of a removal: no such group, or one without an identifier of its own.
+    pub fn group_digest(&self, uuid: Uuid, key: &[u8; 32]) -> Result<[u8; 32], EditError> {
+        let path = self.changeable_group(uuid)?;
+        let group = self.element_at(&path).ok_or_else(|| not_found_group(uuid))?;
+        let SubtreeState { groups, entries } = self.subtree_state(group);
+        let mut mac = DeletionMac::new_from_slice(key)
+            .map_err(|error| EditError::Invalid(format!("(digest key): {error}")))?;
         // By identifier: what is where, not the order another program wrote it in.
         let groups: BTreeMap<_, _> =
             groups.into_iter().map(|(uuid, held)| (*uuid.as_bytes(), held)).collect();
         add_count(&mut mac, groups.len());
-        for (uuid, (name, parent)) in &groups {
+        for (uuid, held) in &groups {
             mac.update(uuid);
-            add_text(&mut mac, name);
-            mac.update(&parent.map_or([0; 16], |parent| *parent.as_bytes()));
+            add_count(&mut mac, held.len());
+            for (name, parent) in held {
+                add_text(&mut mac, name);
+                mac.update(parent.as_bytes());
+            }
         }
         let entries: BTreeMap<_, _> =
-            entries.into_iter().map(|(uuid, content)| (*uuid.as_bytes(), content)).collect();
+            entries.into_iter().map(|(uuid, held)| (*uuid.as_bytes(), held)).collect();
         add_count(&mut mac, entries.len());
-        for (uuid, content) in &entries {
+        for (uuid, held) in &entries {
             mac.update(uuid);
-            add_content(&mut mac, content);
+            add_count(&mut mac, held.len());
+            for content in held {
+                add_content(&mut mac, content);
+            }
         }
-        Some(mac.finalize().into_bytes().into())
+        Ok(mac.finalize().into_bytes().into())
     }
 
-    /// [`Editor::group_digest`] of the recycle bin. `None` when the database has no bin.
-    #[must_use]
-    pub fn recycle_bin_digest(&self, key: &[u8; 32]) -> Option<[u8; 32]> {
-        self.group_digest(self.recycle_bin()?, key)
+    /// [`Editor::group_digest`] of the recycle bin.
+    ///
+    /// # Errors
+    /// As [`Editor::group_digest`], and for a database without a bin.
+    pub fn recycle_bin_digest(&self, key: &[u8; 32]) -> Result<[u8; 32], EditError> {
+        let bin = self.recycle_bin().ok_or_else(|| {
+            EditError::NotFound(
+                "(recycle bin): expected one in the database | received: none".to_owned(),
+            )
+        })?;
+        self.group_digest(bin, key)
     }
 }
 

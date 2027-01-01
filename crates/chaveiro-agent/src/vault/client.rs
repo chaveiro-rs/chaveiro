@@ -848,6 +848,7 @@ impl VaultWriting for ClientAccount {
                     .filter(|item| item.folder_id.as_deref() == Some(folder.id.as_str()))
                     .count(),
                 trashed: false,
+                change_refusal: None,
             })
             .collect();
         listings.sort_by(|a, b| a.name.cmp(&b.name));

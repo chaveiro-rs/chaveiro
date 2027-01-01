@@ -378,16 +378,15 @@ impl VaultDatabaseWriting for KeePassAccount {
         }
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
-        let digest = match deletion {
-            Deletion::Item(id) => editor.entry_digest(uuid_of_id(id)?, key),
-            Deletion::Folder(id) => editor.group_digest(uuid_of_id(id)?, key),
-            Deletion::RecycleBin => editor.recycle_bin_digest(key),
-        };
-        digest.ok_or_else(|| {
-            WriteError::ItemMissing(format!(
-                "({deletion:?}): expected it in the database | received: none"
-            ))
-        })
+        match deletion {
+            Deletion::Item(id) => editor.entry_digest(uuid_of_id(id)?, key).ok_or_else(|| {
+                WriteError::ItemMissing(format!(
+                    "({deletion:?}): expected it in the database | received: none"
+                ))
+            }),
+            Deletion::Folder(id) => editor.group_digest(uuid_of_id(id)?, key).map_err(edit_failure),
+            Deletion::RecycleBin => editor.recycle_bin_digest(key).map_err(edit_failure),
+        }
     }
 
     /// What each earlier version differs in, read from the file opened for it: the strings
@@ -831,6 +830,9 @@ impl Placement {
         let root = groups.iter().find(|group| group.parent.is_none()).ok_or_else(|| {
             EditError::NotFound("(root group): expected one | received: none".to_owned())
         })?;
+        if let Some(reason) = &root.change_refusal {
+            return Err(EditError::Invalid(reason.clone()));
+        }
         let mut parent = root.uuid;
         let mut added = Vec::new();
         for (name, spare) in self.path.iter().zip(&self.spare) {
@@ -840,6 +842,9 @@ impl Placement {
             match existing.flatten() {
                 Some(group) if group.in_recycle_bin => {
                     return Err(EditError::Invalid(in_bin_folder(&self.path.join("/"))));
+                }
+                Some(GroupSummary { change_refusal: Some(reason), .. }) => {
+                    return Err(EditError::Invalid(reason.clone()));
                 }
                 Some(group) => parent = group.uuid,
                 None => {
@@ -902,6 +907,7 @@ fn changes_of(planned: &[Planned], groups: &[GroupSummary]) -> Result<Vec<Change
                     path,
                     in_recycle_bin: false,
                     entries: 0,
+                    change_refusal: None,
                 });
             }
         }
@@ -1144,31 +1150,39 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
     })
 }
 
-/// Whether `group` is the recycle bin: in it, and not in a group that is.
-fn is_recycle_bin(group: &GroupSummary, groups: &[GroupSummary]) -> bool {
-    group.in_recycle_bin
-        && !group
-            .parent
-            .and_then(|parent| groups.iter().find(|other| other.uuid == parent))
-            .is_some_and(|parent| parent.in_recycle_bin)
+/// The group the one at `index` is in. By place, since two groups can have one identifier:
+/// `groups` has each group right after its parent and the subtrees of the siblings before it.
+fn parent_index(groups: &[GroupSummary], index: usize) -> Option<usize> {
+    let depth = groups.get(index)?.path.len().checked_sub(1)?;
+    groups.get(..index)?.iter().rposition(|group| group.path.len() == depth)
+}
+
+/// Whether the group at `index` is the recycle bin: in it, and not in a group that is.
+fn is_recycle_bin(groups: &[GroupSummary], index: usize) -> bool {
+    let in_bin = |index: usize| groups.get(index).is_some_and(|group| group.in_recycle_bin);
+    in_bin(index) && !parent_index(groups, index).is_some_and(in_bin)
 }
 
 /// The folders a file's `groups` make: every group but the root and the recycle bin, those
 /// outside the bin first. The path of a folder in the bin starts below the bin, which is
-/// not named in it.
+/// not named in it. Groups without an identifier of their own get ids no write finds a group
+/// by, so that what each holds is counted under it alone.
 fn folder_listings(groups: &[GroupSummary]) -> Vec<FolderListing> {
-    let bin_depth =
-        groups.iter().find(|group| is_recycle_bin(group, groups)).map_or(0, |bin| bin.path.len());
-    // A folder directly under the root, or in the bin, has no folder above it.
-    let unlisted_parent = |parent: Uuid| {
-        groups
-            .iter()
-            .find(|group| group.uuid == parent)
-            .is_none_or(|group| group.parent.is_none() || is_recycle_bin(group, groups))
+    // The root group and the bin are not folders.
+    let is_folder = |index: usize| index > 0 && !is_recycle_bin(groups, index);
+    let bin_depth = (0..groups.len())
+        .find(|index| is_recycle_bin(groups, *index))
+        .and_then(|index| groups.get(index))
+        .map_or(0, |bin| bin.path.len());
+    let id_of = |index: usize| {
+        groups.get(index).map(|group| match group.change_refusal {
+            Some(_) => format!("{}-{index}", id_of_uuid(group.uuid)),
+            None => id_of_uuid(group.uuid),
+        })
     };
-    let listing = |group: &GroupSummary| FolderListing {
-        id: id_of_uuid(group.uuid),
-        parent: group.parent.filter(|parent| !unlisted_parent(*parent)).map(id_of_uuid),
+    let listing = |(index, group): (usize, &GroupSummary)| FolderListing {
+        id: id_of(index).unwrap_or_default(),
+        parent: parent_index(groups, index).filter(|parent| is_folder(*parent)).and_then(id_of),
         name: group.name.clone(),
         path: if group.in_recycle_bin {
             group.path.iter().skip(bin_depth).cloned().collect()
@@ -1177,11 +1191,11 @@ fn folder_listings(groups: &[GroupSummary]) -> Vec<FolderListing> {
         },
         items: group.entries,
         trashed: group.in_recycle_bin,
+        change_refusal: group.change_refusal.clone(),
     };
-    let folders =
-        || groups.iter().filter(|group| group.parent.is_some() && !is_recycle_bin(group, groups));
-    let outside = folders().filter(|group| !group.in_recycle_bin).map(listing);
-    let inside = folders().filter(|group| group.in_recycle_bin).map(listing);
+    let folders = || groups.iter().enumerate().filter(|(index, _)| is_folder(*index));
+    let outside = folders().filter(|(_, group)| !group.in_recycle_bin).map(listing);
+    let inside = folders().filter(|(_, group)| group.in_recycle_bin).map(listing);
     outside.chain(inside).collect()
 }
 
@@ -1313,13 +1327,16 @@ fn plan_folder(
 ) -> Result<Planned, WriteError> {
     let known = |id: &str| -> Result<Uuid, WriteError> {
         let uuid = uuid_of_id(id)?;
-        if groups.iter().any(|group| group.uuid == uuid) {
-            return Ok(uuid);
+        match groups.iter().find(|group| group.uuid == uuid) {
+            Some(GroupSummary { change_refusal: Some(reason), .. }) => {
+                Err(WriteError::Refused(reason.clone()))
+            }
+            Some(_) => Ok(uuid),
+            None => Err(WriteError::ItemMissing(format!(
+                "(folder {id}): expected a folder of the database | received: none; `chaveiro \
+                 vault folder list` shows them"
+            ))),
         }
-        Err(WriteError::ItemMissing(format!(
-            "(folder {id}): expected a folder of the database | received: none; `chaveiro vault \
-             folder list` shows them"
-        )))
     };
     let change = match write {
         FolderWrite::Create { name, parent } => Change::AddGroup(NewGroup {

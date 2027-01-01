@@ -39,13 +39,14 @@ fn a_group_digest_follows_the_entries_and_groups_under_it() {
     let read = fixture().editor().group_digest(uuid(ROOT), &KEY);
     let bank = fixture().editor().group_digest(uuid(WORK), &KEY);
 
-    assert!(read.is_some(), "(group digest): expected one | received: none");
+    assert!(read.is_ok(), "(group digest): expected one | received: {read:?}");
     let edited = applied(&password_edit("changed"));
     assert_ne!(edited.group_digest(uuid(ROOT), &KEY), read, "(entry under it edited)");
     assert_eq!(edited.group_digest(uuid(WORK), &KEY), bank, "(entry elsewhere edited)");
     let grown = applied(&empty_folder_in(WORK));
     assert_ne!(grown.group_digest(uuid(WORK), &KEY), bank, "(empty folder added under it)");
-    assert_eq!(fixture().editor().group_digest(uuid(0x55), &KEY), None, "(no such group)");
+    let missing = fixture().editor().group_digest(uuid(0x55), &KEY);
+    assert!(matches!(missing, Err(EditError::NotFound(_))), "(no such group): {missing:?}");
 }
 
 #[test]
@@ -55,5 +56,6 @@ fn a_recycle_bin_digest_is_the_bin_groups() {
     assert_eq!(editor.recycle_bin_digest(&KEY), editor.group_digest(uuid(BIN), &KEY));
     let trashed = applied(&Change::Remove { uuid: uuid(MAIL) });
     assert_ne!(trashed.recycle_bin_digest(&KEY), editor.recycle_bin_digest(&KEY), "(one more)");
-    assert_eq!(Fixture::with(rich_writer(), "").editor().recycle_bin_digest(&KEY), None);
+    let none = Fixture::with(rich_writer(), "").editor().recycle_bin_digest(&KEY);
+    assert!(matches!(none, Err(EditError::NotFound(_))), "(no bin): {none:?}");
 }
