@@ -108,7 +108,10 @@ fn asking_for_a_click_with_a_burst_is_not_marked_as_loosening() {
     let view = editor.view();
     assert_eq!(
         view.summary.iter().map(|line| (line.text.as_str(), line.loosens)).collect::<Vec<_>>(),
-        [("Approval: no approval → one click per use", false), ("Burst: false → true", false),],
+        [
+            ("Approval: no approval → one click per use", false),
+            ("Burst: not offered → offered", false),
+        ],
         "(none → confirm, burst on): expected both changes listed, none marked"
     );
     assert!(view.can_save && !view.loosens);
@@ -422,8 +425,50 @@ fn the_summary_of_a_change_is_in_portuguese_and_still_marks_a_loosening() {
         open.apply(PolicyEdit::Gate(1));
         open.apply(PolicyEdit::Burst(true));
         let lines: Vec<String> = open.view().summary.into_iter().map(|line| line.text).collect();
-        assert_eq!(lines, ["Aprovação: sem aprovação → um clique por uso", "Rajada: false → true"]);
+        assert_eq!(
+            lines,
+            ["Aprovação: sem aprovação → um clique por uso", "Rajada: não oferecida → oferecida"]
+        );
     });
+}
+
+/// The changes read as the agent's dialog words them, not as the configuration does.
+#[test]
+fn the_changes_of_a_policy_read_in_words_in_each_language() {
+    let changed = || {
+        let policy = SshKeyPolicy {
+            relock_on: vec!["screen-lock".into(), "suspend".into()],
+            origins: vec!["local".into(), "forwarded:*.example.com".into()],
+            gui_only: false,
+            burst: false,
+            ..file_key().policy
+        };
+        let mut editor = editor(&SshKey { policy, ..file_key() });
+        editor.apply(PolicyEdit::Relock(0, false));
+        editor.apply(PolicyEdit::Relock(1, false));
+        editor.apply(PolicyEdit::RemoveOrigin(1));
+        editor.apply(PolicyEdit::GuiOnly(true));
+        editor.apply(PolicyEdit::Burst(true));
+        editor.view().summary.into_iter().map(|line| line.text).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        changed(),
+        [
+            "Locks on: screen lock, suspend → nothing",
+            "Answers: this computer, forwarded from *.example.com → this computer",
+            "Dialog: dialog or terminal → dialog only",
+            "Burst: not offered → offered",
+        ]
+    );
+    assert_eq!(
+        in_portuguese(changed),
+        [
+            "Bloqueia em caso de: bloqueio de tela, suspensão → nada",
+            "Responde a: este computador, encaminhado de *.example.com → este computador",
+            "Diálogo: diálogo ou terminal → somente diálogo",
+            "Rajada: não oferecida → oferecida",
+        ]
+    );
 }
 
 #[test]
@@ -432,7 +477,7 @@ fn the_ceiling_and_what_goes_past_it_are_worded_in_portuguese() {
         let mut editor = editor(&vault_key());
         assert_eq!(
             editor.view().ceiling,
-            "O item do cofre permite no máximo: um clique por uso, mantida por 8 horas, de local. As escolhas mais permissivas ficam desativadas."
+            "O item do cofre permite no máximo: um clique por uso, mantida por 8 horas, com origem em: este computador. As escolhas mais permissivas ficam desativadas."
         );
         editor.apply(PolicyEdit::MaxRetain(RETENTION_PRESETS.len()));
         editor.apply(PolicyEdit::MaxRetainText("12h".into()));

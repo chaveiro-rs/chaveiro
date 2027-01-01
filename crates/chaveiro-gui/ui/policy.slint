@@ -42,6 +42,8 @@ export component Segment inherits Rectangle {
     border-color: focus.has-focus ? Theme.focus-ring : root.choice.selected ? Theme.brass : Theme.hairline;
     accessible-role: button;
     accessible-label: root.choice.label;
+    accessible-checkable: true;
+    accessible-checked: root.choice.selected;
     accessible-enabled: root.choice.enabled;
     accessible-action-default => {
         if (root.choice.enabled) {

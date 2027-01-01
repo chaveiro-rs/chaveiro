@@ -20,6 +20,8 @@ use chaveiro_core::policy_change::{PolicyChange, PolicySetting, PolicyText, poli
 use chaveiro_i18n::tr;
 use chaveiro_proto::{SshKey, SshKeyPolicy, SshKeySource, VaultSshKeyPolicy};
 
+use crate::policy_terms::{burst_words, origin_list_words, prompt_mode_words, relock_list_words};
+
 /// The retention presets, in the order the editor offers them; one more choice is a
 /// duration the user types.
 pub const RETENTION_PRESETS: [&str; 5] = ["never", "15m", "1h", "8h", "session"];
@@ -797,11 +799,22 @@ fn summary_line(change: &PolicyChange) -> SummaryLine {
         PolicySetting::MaxRetain => {
             tr!("At most: {from} → {to}", from = retention_label(from), to = retention_label(to))
         }
-        // The values of these are the configuration's own words.
-        PolicySetting::RelockOn => tr!("Locks on: {from} → {to}", from = from, to = to),
-        PolicySetting::Origins => tr!("Answers: {from} → {to}", from = from, to = to),
-        PolicySetting::Prompt => tr!("Dialog: {from} → {to}", from = from, to = to),
-        PolicySetting::Burst => tr!("Burst: {from} → {to}", from = from, to = to),
+        PolicySetting::RelockOn => tr!(
+            "Locks on: {from} → {to}",
+            from = relock_list_words(from),
+            to = relock_list_words(to)
+        ),
+        PolicySetting::Origins => tr!(
+            "Answers: {from} → {to}",
+            from = origin_list_words(from),
+            to = origin_list_words(to)
+        ),
+        PolicySetting::Prompt => {
+            tr!("Dialog: {from} → {to}", from = prompt_mode_words(from), to = prompt_mode_words(to))
+        }
+        PolicySetting::Burst => {
+            tr!("Burst: {from} → {to}", from = burst_words(from), to = burst_words(to))
+        }
         PolicySetting::SignSession => tr!(
             "Signing session: {from} → {to}",
             from = session_label(from),
@@ -821,7 +834,7 @@ fn ceiling_words(ceiling: &KeyPolicy) -> String {
         "The vault item allows at most: {gate}, {kept}, from {origins}. Looser choices are off.",
         gate = gate_words(&ceiling.gate.to_string()),
         kept = kept,
-        origins = ceiling.origins.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        origins = origin_list_words(&PolicySetting::Origins.value_in(ceiling))
     )
 }
 

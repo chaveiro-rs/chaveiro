@@ -4608,6 +4608,28 @@ msgid "logout"
 msgstr ""
 
 #: shared/dialog-and-window/policy_terms.rs
+msgid "nothing"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "dialog only"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "dialog or terminal"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgctxt "burst"
+msgid "offered"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgctxt "burst"
+msgid "not offered"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
 msgid "this computer"
 msgstr ""
 

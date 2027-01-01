@@ -148,6 +148,7 @@ component FilterChoice inherits Rectangle {
     border-color: key-focus.has-focus ? Theme.focus-ring : Theme.hairline;
     accessible-role: radio-button;
     accessible-label: root.label;
+    accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => {
         root.clicked();

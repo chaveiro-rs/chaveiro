@@ -130,6 +130,28 @@ fn no_screen_suggests_the_keys_array_form_the_configuration_does_not_read() {
     );
 }
 
+/// A screen reader tells which choice is in effect only from a control that says both that
+/// it can be checked and whether it is. No render shows that, so this reads the sources.
+#[test]
+fn a_choice_says_that_it_can_be_checked_and_whether_it_is() {
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for (file, component) in [
+        ("policy.slint", "Segment"),
+        ("policy.slint", "EditorCheck"),
+        ("activity.slint", "FilterChoice"),
+    ] {
+        let source = fs::read_to_string(ui.join(file)).unwrap();
+        let (_, after) = source
+            .split_once(&format!("component {component} "))
+            .unwrap_or_else(|| panic!("({file}): expected the component {component}"));
+        // A component of the file ends at the first brace that closes at the margin.
+        let body = after.split("\n}").next().unwrap_or_default();
+        for property in ["accessible-checkable:", "accessible-checked:"] {
+            assert!(body.contains(property), "({file}, {component}): expected {property} | none");
+        }
+    }
+}
+
 // The words of every screen stay inside `@tr(...)`, so a catalog can translate them. The
 // render tests run in English and cannot tell a translated string from a bare one; these
 // read the `.slint` sources instead.
