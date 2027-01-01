@@ -118,7 +118,7 @@ fn make(
     let written = add_enclave_entry(text, name, &created.blob, &line).map_err(rewrite_refused)?;
     // The key made is not stored anywhere else, so it is lost with a refusal.
     loaded.replace(&written, "the configuration written")?;
-    load_written(state, &loaded.path, &written, Some(&created.public.fingerprint))?;
+    load_written(state, &loaded.path, &written, Some((name, &created.public.fingerprint)))?;
     served_after(state, &created.public.fingerprint, "it was made")
 }
 

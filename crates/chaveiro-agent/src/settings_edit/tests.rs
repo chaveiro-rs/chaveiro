@@ -13,7 +13,7 @@ use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
     DialogAnswer, PASSPHRASE, ScriptedDialog, ask_from_the_window, client_caller, config_text,
-    policy_audit_lines, refusal, start_with, start_with_account, stop,
+    copy_key_fixture, gate_of, policy_audit_lines, refusal, start_with, start_with_account, stop,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -1014,4 +1014,24 @@ fn turning_auto_type_on_asks_first_and_a_denial_writes_nothing() {
         assert_eq!(status.window_auto_type, expected, "({name}): the status");
         stop(daemon);
     }
+}
+
+/// A settings change compares the keys before its dialog and loads them after it.
+#[test]
+fn a_key_file_put_back_while_a_settings_change_asks_is_not_served_as_the_file_says() {
+    let sandbox = Sandbox::new(
+        "settings-key-came-back",
+        &config_with(
+            "\n[keys.back]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\ngate = \"none\"\n",
+        ),
+    );
+    let home = sandbox.options.home.clone();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start(&sandbox, &dialog);
+    dialog.while_open(move || drop(copy_key_fixture("id_ed25519_plain", &home)));
+
+    applied(set(&daemon, vec![text("vault.lock_after", "1h")]));
+
+    assert_eq!(dialog.shown().len(), 1, "(longer timer): expected it asked about");
+    assert_eq!(gate_of(&daemon, "back"), "confirm", "(key not shown): expected the default gate");
 }

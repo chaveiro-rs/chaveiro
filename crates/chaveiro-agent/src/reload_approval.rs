@@ -32,6 +32,7 @@ use chaveiro_proto::{ControlError, ErrorCode, Response};
 use chaveiro_ssh::agent::{Judgement, KeyEntry, QuestionOutcome};
 use chaveiro_ssh::key::UnlockError;
 
+use crate::baseline::ComparedKeys;
 use crate::control::{Caller, count, problems};
 use crate::daemon::{DaemonState, OpenVault};
 use crate::keys::in_configured_order;
@@ -60,6 +61,8 @@ struct Loosening {
     keys: Vec<LoosenedKey>,
     /// Only the settings that loosen.
     settings: Vec<SettingChange>,
+    /// Every key that was compared, those that loosen nothing included.
+    compared: ComparedKeys,
 }
 
 impl Loosening {
@@ -69,6 +72,7 @@ impl Loosening {
     fn of(state: &DaemonState, new: &Config, prompter: PrompterCounts) -> Self {
         let served = state.agent.statuses();
         let entries = in_configured_order(new, state.keys_of(new).entries);
+        let compared = ComparedKeys::of(&entries);
         let keys = entries
             .into_iter()
             .filter_map(|entry| {
@@ -109,7 +113,7 @@ impl Loosening {
         if prompter == PrompterCounts::Yes {
             settings.extend(prompter_change(state, new));
         }
-        Self { keys, settings }
+        Self { keys, settings, compared }
     }
 
     fn is_empty(&self) -> bool {
@@ -258,16 +262,19 @@ pub(crate) fn reload(state: &DaemonState, caller: &Caller<'_>) -> Response {
             ));
         }
     };
-    let outcome = match approve_loosening(state, caller, &config, PrompterCounts::Yes) {
-        LooseningVerdict::Nothing => return reloaded(state, caller, config, text),
+    let verdict = approve_loosening(state, caller, &config, PrompterCounts::Yes);
+    let outcome = match &verdict {
+        LooseningVerdict::Nothing(compared) => {
+            return reloaded(state, caller, config, text, compared);
+        }
         LooseningVerdict::Asked(asked) => {
             asked.record(state, caller, RELOAD_PURPOSE_PREFIX);
             // The text read and shown, not the file read again: it may have changed while
             // the dialog was open.
             if asked.accepted() {
-                return reloaded(state, caller, config, text);
+                return reloaded(state, caller, config, text, verdict.compared());
             }
-            asked.outcome
+            asked.outcome.clone()
         }
     };
     let refused =
@@ -295,10 +302,21 @@ pub(crate) enum PrompterCounts {
 
 /// What [`approve_loosening`] came to.
 pub(crate) enum LooseningVerdict {
-    /// The configuration loosens nothing: no dialog.
-    Nothing,
+    /// The configuration loosens nothing: no dialog. Holds the keys compared, for the load
+    /// that follows.
+    Nothing(ComparedKeys),
     /// It loosens, and the dialog was asked.
     Asked(LooseningAsked),
+}
+
+impl LooseningVerdict {
+    /// The keys compared, for the load that follows.
+    pub(crate) const fn compared(&self) -> &ComparedKeys {
+        match self {
+            Self::Nothing(compared) => compared,
+            Self::Asked(asked) => &asked.loosening.compared,
+        }
+    }
 }
 
 /// A dialog about what loosens, and how it ended. Nothing is recorded yet: a reload records
@@ -384,7 +402,7 @@ fn ask_loosening(
 ) -> LooseningVerdict {
     let loosening = Loosening::of(state, config, prompter);
     if loosening.is_empty() {
-        return LooseningVerdict::Nothing;
+        return LooseningVerdict::Nothing(loosening.compared);
     }
     let proof = Proof::for_reload(state, &loosening);
     let outcome = ask_about_reload(state, caller, &loosening, &proof, asking);
@@ -401,9 +419,10 @@ fn reloaded(
     caller: &Caller<'_>,
     config: Config,
     text: Option<String>,
+    compared: &ComparedKeys,
 ) -> Response {
     let before = state.config_in_effect();
-    let keys = state.load(config, text);
+    let keys = state.load(config, text, compared);
     // A Touch ID key that takes the login password the file no longer allows is not kept.
     crate::settings_edit::withdraw_login_password_keys(state, caller, &before);
     let mut found = state.problems();

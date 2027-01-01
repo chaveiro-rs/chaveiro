@@ -45,8 +45,8 @@ use chaveiro_update::store::UpdateStore;
 
 use crate::audit_log::{AuditLimits, AuditLog};
 use crate::baseline::{
-    ApprovedPrompter, ConfigBaseline, KeyFileWatch, MacKey, Offer, SystemBaselineFile, VAULT_LABEL,
-    WarningWitness, account_identity,
+    ApprovedPrompter, ComparedKeys, ConfigBaseline, KeyFileWatch, MacKey, Offer,
+    SystemBaselineFile, VAULT_LABEL, WarningWitness, account_identity,
 };
 use crate::control::{Caller, serve_control};
 use crate::diagnostics;
@@ -463,17 +463,13 @@ thread_local! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Serving<'a> {
     /// The configuration is what the user approved, or what a reload just loaded: it
-    /// becomes the baseline, the prompter it names included.
-    Approved,
-    /// The configuration is what a settings change or a vault setup just wrote, compared
-    /// whole with what is in force and asked about if it loosens: it becomes the baseline,
-    /// and the prompter stays the one approved, for nothing was asked about it.
-    Compared,
-    /// As [`Serving::Compared`], for the edit of one key's entry, which compared no other:
-    /// only the key with the fingerprint `approved` is served as the file says, `None` for
-    /// an entry removed. Any other is served as strictly as the baseline holds it: one whose
-    /// key file was missing until now may loosen it, and nobody was asked.
-    Edited { approved: Option<&'a str> },
+    /// becomes the baseline, the prompter it names included. A key that is not one of those
+    /// compared, such as one whose file came back since, is held to the baseline before.
+    Approved(&'a ComparedKeys),
+    /// The configuration is what a settings change, a vault setup or the edit of one key's
+    /// entry just wrote. As [`Serving::Approved`], but the prompter stays the one approved,
+    /// for nothing was asked about it.
+    Compared(&'a ComparedKeys),
     /// The configuration may not be: each key and setting is served as strictly as the
     /// baseline holds it, and the baseline stays as it is.
     HeldToBaseline,
@@ -858,9 +854,15 @@ impl DaemonState {
     }
 
     /// Makes `config`, read from `text`, the configuration in effect and tells the
-    /// clients. Returns how many keys are served.
-    pub(crate) fn load(&self, config: Config, text: Option<String>) -> usize {
-        let served = self.apply(config, text, Serving::Approved);
+    /// clients. `compared` holds the keys [`crate::reload_approval`] compared and asked
+    /// about: the key files are read again here. Returns how many keys are served.
+    pub(crate) fn load(
+        &self,
+        config: Config,
+        text: Option<String>,
+        compared: &ComparedKeys,
+    ) -> usize {
+        let served = self.apply_loaded(config, text, None, Serving::Approved(compared));
         self.events.publish(&Event::Reloaded);
         served
     }
@@ -868,24 +870,21 @@ impl DaemonState {
     /// As [`DaemonState::load`], for the text a settings change or a vault setup wrote after
     /// [`crate::reload_approval`] compared it whole: it approves that text, not the prompter
     /// the file names.
-    pub(crate) fn load_compared(&self, config: Config, text: Option<String>) -> usize {
-        let served = self.apply(config, text, Serving::Compared);
+    pub(crate) fn load_compared(
+        &self,
+        config: Config,
+        text: Option<String>,
+        compared: &ComparedKeys,
+    ) -> usize {
+        let served = self.apply_loaded(config, text, None, Serving::Compared(compared));
         self.events.publish(&Event::Reloaded);
         served
     }
 
-    /// As [`DaemonState::load`], for the text an edit of one key's entry wrote: it approves
-    /// the key with the fingerprint `approved` (`None` for an entry removed), no other key
-    /// and not the prompter the file names.
-    pub(crate) fn load_edited(
-        &self,
-        config: Config,
-        text: Option<String>,
-        approved: Option<&str>,
-    ) -> usize {
-        let served = self.apply(config, text, Serving::Edited { approved });
-        self.events.publish(&Event::Reloaded);
-        served
+    /// The keys as they are served now: what an edit of one entry leaves as it is.
+    pub(crate) fn keys_in_force(&self) -> ComparedKeys {
+        let served = self.agent.statuses().into_iter();
+        ComparedKeys(served.map(|key| (key.public.fingerprint, key.policy)).collect())
     }
 
     /// Whether the file loosens what is served and the user has not approved it yet: a
@@ -1137,13 +1136,8 @@ impl DaemonState {
         self.config_text.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Makes `config`, read from `text`, the configuration in effect. Returns how many keys
-    /// are served.
-    fn apply(&self, config: Config, text: Option<String>, serving: Serving<'_>) -> usize {
-        self.apply_loaded(config, text, None, serving)
-    }
-
-    /// [`DaemonState::apply`], with the keys of `config` when the caller loaded them.
+    /// Makes `config`, read from `text`, the configuration in effect, with its keys when the
+    /// caller loaded them. Returns how many keys are served.
     fn apply_loaded(
         &self,
         config: Config,
@@ -1162,16 +1156,7 @@ impl DaemonState {
         let openssh_pipe = config.agent.openssh_pipe;
         let mut in_effect = self.config.lock().unwrap_or_else(PoisonError::into_inner);
         *in_effect = config;
-        let mut loaded = loaded.unwrap_or_else(|| self.keys_of(&in_effect));
-        if let Serving::Edited { approved } = serving {
-            // By fingerprint: a key file put at the entry's path since is another key.
-            self.baseline.hold_back_entries(
-                loaded
-                    .entries
-                    .iter_mut()
-                    .filter(|entry| approved != Some(entry.public.fingerprint.as_str())),
-            );
-        }
+        let loaded = loaded.unwrap_or_else(|| self.keys_of(&in_effect));
         let served = self.serve_keys(&in_effect, loaded, serving);
         // After the keys: a client of a pipe just opened finds them.
         self.openssh.follow(openssh_pipe, &self.agent, &self.wsl_listeners);
@@ -1189,8 +1174,12 @@ impl DaemonState {
     /// holds the configuration lock.
     fn serve_keys(&self, config: &Config, mut loaded: LoadedKeys, serving: Serving<'_>) -> usize {
         match serving {
-            Serving::Approved => self.baseline.adopt(config, &loaded.entries),
-            Serving::Compared | Serving::Edited { .. } => {
+            Serving::Approved(compared) => {
+                self.baseline.hold_back_uncompared(&mut loaded.entries, compared);
+                self.baseline.adopt(config, &loaded.entries);
+            }
+            Serving::Compared(compared) => {
+                self.baseline.hold_back_uncompared(&mut loaded.entries, compared);
                 self.baseline.adopt_edited(config, &loaded.entries);
             }
             Serving::HeldToBaseline => self.baseline.hold_back_entries(&mut loaded.entries),
@@ -2906,7 +2895,8 @@ pub(crate) mod tests {
     /// tests of what a configuration does once in effect.
     fn apply_the_file(state: &DaemonState) {
         let (config, text) = state.read_configuration_again().unwrap();
-        state.load(config, text);
+        let compared = ComparedKeys::of(&state.keys_of(&config).entries);
+        state.load(config, text, &compared);
     }
 
     pub(crate) fn config_with_key(name: &str) -> String {

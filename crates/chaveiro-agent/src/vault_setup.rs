@@ -69,7 +69,8 @@ pub(crate) fn set_up(
         return refused(ErrorCode::Failed, "no-such-file", problem);
     }
     let change = vec![format!("vault none → {}", vault.source.label())];
-    let approval = match approve_first_vault(state, caller, &rewrite.config) {
+    let verdict = approve_first_vault(state, caller, &rewrite.config);
+    let approval = match &verdict {
         LooseningVerdict::Asked(asked) if asked.accepted() => Some(asked.approval),
         LooseningVerdict::Asked(asked) => {
             if asked.outcome.is_worth_recording() {
@@ -86,7 +87,7 @@ pub(crate) fn set_up(
             let refusal = not_answered(
                 "vault setup",
                 "an approval of the new vault",
-                asked.outcome,
+                asked.outcome.clone(),
                 Prompter::Graphical,
             );
             return Response::Error(ControlError {
@@ -95,7 +96,7 @@ pub(crate) fn set_up(
             });
         }
         // A vault the file did not have always loosens: without a dialog nothing is taken.
-        LooseningVerdict::Nothing => {
+        LooseningVerdict::Nothing(_) => {
             return refused(
                 ErrorCode::Failed,
                 "not-asked",
@@ -125,7 +126,7 @@ pub(crate) fn set_up(
         approve();
         state.follow_source_approvals();
     } else {
-        state.load_compared(rewrite.config.clone(), Some(rewrite.text.clone()));
+        state.load_compared(rewrite.config.clone(), Some(rewrite.text.clone()), verdict.compared());
     }
     match opened {
         Ok(()) => Response::VaultSetUp { config_file: path.clone() },

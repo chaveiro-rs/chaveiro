@@ -2434,7 +2434,9 @@ What a start does:
   would write and load the file as it stands. An edit of one key's entry, or its removal,
   approves that entry alone. Any other key the file loosens, such as one whose key file was
   missing when the file was compared and is back now, stays as strict as the baseline has it
-  until a reload asks about it. An edit never approves a prompter either: its dialog shows
+  until a reload asks about it. A reload and a settings change approve the keys they compared
+  and no other: a key file put back, or swapped, between the comparison and the load is held
+  the same way, and without a baseline gets the default policy. An edit never approves a prompter either: its dialog shows
   one key's change, so the prompter stays the one you last approved in a reload.
 - If the HMAC fails, the baseline is treated as unverifiable: `chaveiro status` lists a
   `configuration` problem, the audit log gets a `policy` entry with the reason

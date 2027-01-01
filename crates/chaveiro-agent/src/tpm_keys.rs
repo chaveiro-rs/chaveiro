@@ -247,7 +247,7 @@ fn make(
     let written = add_tpm_entry(text, name, &key_name, &line)
         .map_err(|error| undo(rewrite_refused(error)))?;
     loaded.replace(&written, "the configuration written").map_err(&undo)?;
-    load_written(state, &loaded.path, &written, Some(&created.public.fingerprint))?;
+    load_written(state, &loaded.path, &written, Some((name, &created.public.fingerprint)))?;
     served_after(state, &created.public.fingerprint, "it was made")
 }
 
