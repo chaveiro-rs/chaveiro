@@ -112,9 +112,22 @@ impl Ancestor {
     }
 }
 
+/// The system that gave the process and group ids of a [`Lineage`]. Each WSL distribution
+/// numbers its own, so the same id in two of them is not the same process or group.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ProcessSystem {
+    /// The one the agent runs on.
+    #[default]
+    Host,
+    /// A WSL distribution, by the name its listener gives. `None` when it gave none.
+    Wsl(Option<String>),
+}
+
 /// A requesting process and where it sits in the process tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lineage {
+    /// Where the process runs.
+    pub system: ProcessSystem,
     /// The process that connected to the agent.
     pub process: ProcessIdentity,
     /// Its process group, on systems that have them.
@@ -127,22 +140,29 @@ impl Lineage {
     /// How far up the tree a later request may sit below the approved parent.
     const FAMILY_DEPTH: usize = 3;
 
-    /// True when `later` belongs to the family this lineage was approved for:
+    /// True when `later` runs on the same system and belongs to the family this lineage was
+    /// approved for:
     ///
     /// - it is the same process;
     /// - it is in the same process group, which covers a shell pipeline or job. A group that
-    ///   the desktop's shell is in does not count: programs it starts may keep its group;
+    ///   the desktop's shell is in does not count: programs it starts may keep its group. Nor
+    ///   does one of an unnamed WSL distribution: a group has no start time to tell it from
+    ///   the group of the same id in another;
     /// - the approved process's parent is among its nearest ancestors, which covers the
     ///   helpers one tool spawns in a row (`git` starting an `ssh-keygen` per commit). A
     ///   parent that everything of the user's runs under, such as the desktop's shell, makes
     ///   no family.
     #[must_use]
     pub fn covers(&self, later: &Self) -> bool {
+        if self.system != later.system {
+            return false;
+        }
         if self.process.is_same_process(&later.process) {
             return true;
         }
         if let (Some(mine), Some(theirs)) = (self.process_group, later.process_group)
             && mine == theirs
+            && self.system != ProcessSystem::Wsl(None)
             && !self.is_in_a_shared_group()
             && !later.is_in_a_shared_group()
         {
@@ -237,6 +257,7 @@ mod tests {
 
     fn lineage(pid: u32, group: Option<u32>, ancestors: &[u32]) -> Lineage {
         Lineage {
+            system: ProcessSystem::Host,
             process: process(pid),
             process_group: group,
             ancestors: ancestors
@@ -401,6 +422,24 @@ mod tests {
         let approved = lineage(10, Some(77), &[2, 1]);
         assert!(approved.covers(&lineage(30, Some(77), &[9, 8])));
         assert!(!approved.covers(&lineage(30, None, &[9, 8])));
+    }
+
+    /// Regression: every WSL distribution numbers its own process groups, and a burst approved
+    /// in one covered the group of the same id in another.
+    #[test]
+    fn a_group_is_not_matched_across_wsl_distributions() {
+        let in_wsl = |distribution: Option<&str>, pid| Lineage {
+            system: ProcessSystem::Wsl(distribution.map(str::to_owned)),
+            ..lineage(pid, Some(77), &[pid + 1])
+        };
+        let approved = in_wsl(Some("Ubuntu"), 10);
+        assert!(approved.covers(&in_wsl(Some("Ubuntu"), 30)), "(same distribution)");
+        assert!(!approved.covers(&in_wsl(Some("Debian"), 30)), "(another distribution)");
+        assert!(!approved.covers(&in_wsl(None, 30)), "(a distribution with no name)");
+
+        let unnamed = in_wsl(None, 10);
+        assert!(!unnamed.covers(&in_wsl(None, 30)), "(two with no name): expected no group rule");
+        assert!(unnamed.covers(&unnamed), "(no name): expected the process itself covered");
     }
 
     #[test]
