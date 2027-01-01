@@ -261,7 +261,7 @@ mod system {
 
     /// `GetVolumePathNameW` of `path`: the root of the volume it is on, ending in `\`.
     pub(super) fn volume_path_name(path: &str) -> std::io::Result<String> {
-        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide = crate::win32::wide(path);
         // The volume's root is never longer than the path it holds; MAX_PATH at least, as
         // the documentation suggests.
         let mut root = vec![0_u16; wide.len().max(261)];
