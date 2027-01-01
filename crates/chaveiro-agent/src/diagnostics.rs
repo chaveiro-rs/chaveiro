@@ -19,7 +19,29 @@ use chaveiro_core::timestamp::rfc3339_utc;
 /// A log file is started over once it is this large, keeping the previous one.
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
+#[cfg(not(test))]
 static LOG_FILE: Mutex<Option<LogFile>> = Mutex::new(None);
+
+// The tests of this crate share a process under `cargo test`: with one file for all, a test
+// that reads its log would find the lines of the others, or lose its own to their file.
+#[cfg(test)]
+thread_local! {
+    static LOG_FILE: Mutex<Option<LogFile>> = const { Mutex::new(None) };
+}
+
+/// Runs `work` on the log file: the one of the process, or in this crate's tests of the
+/// thread.
+fn with_log_file(work: impl FnOnce(&mut Option<LogFile>)) {
+    let locked = |file: &Mutex<Option<LogFile>>| {
+        work(&mut file.lock().unwrap_or_else(PoisonError::into_inner));
+    };
+    #[cfg(not(test))]
+    locked(&LOG_FILE);
+    #[cfg(test)]
+    // A thread that is ending has no log file any more, and a line it still logs is not lost:
+    // it went to standard error.
+    let _ = LOG_FILE.try_with(locked);
+}
 
 /// The log file and how much it holds.
 struct LogFile {
@@ -96,7 +118,8 @@ pub fn log_to_file(path: &Path) -> std::io::Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
-    *LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner) = Some(LogFile::open(path)?);
+    let opened = LogFile::open(path)?;
+    with_log_file(|log_file| *log_file = Some(opened));
     Ok(())
 }
 
@@ -125,9 +148,11 @@ pub fn log(level: Level, message: fmt::Arguments<'_>) {
     let line = format_line(SystemTime::now(), level, message);
     // Nowhere to report a failure to log: best effort.
     let _ = std::io::stderr().write_all(line.as_bytes());
-    if let Some(file) = LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-        file.write(line.as_bytes());
-    }
+    with_log_file(|log_file| {
+        if let Some(file) = log_file {
+            file.write(line.as_bytes());
+        }
+    });
 }
 
 /// Logs a measurement, when debug lines are on.
@@ -201,6 +226,29 @@ mod tests {
         assert!(lines[1].ends_with(" warn  no session events"));
         assert!(lines[2].ends_with(" error cannot bind"));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_log_of_a_test_holds_no_line_of_another_running_beside_it() {
+        let path = temporary_file("own");
+        log_to_file(&path).unwrap();
+        let other = temporary_file("other");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                info(format_args!("before its own file"));
+                log_to_file(&other).unwrap();
+                info(format_args!("in its own file"));
+            });
+        });
+        info(format_args!("mine"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.lines().count() == 1 && text.ends_with(" info  mine\n"),
+            "(log of this test): expected its one line | received: {text:?}"
+        );
+        for path in [path, other] {
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
     }
 
     #[test]
