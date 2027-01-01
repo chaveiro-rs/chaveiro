@@ -237,8 +237,14 @@ pub fn random_bytes(backend: &'static str, buffer: &mut [u8]) -> Result<(), Seal
 /// AES-256-GCM encryption of `plaintext` under `key`, for a backend that holds the key
 /// and has it in the clear for this one call. Returns the ciphertext and the tag.
 ///
+/// The cipher leaves its key schedule and the last bytes of the secret on the stack, so the
+/// backend calls [`scrub_call_stack`] after this, as after the two functions below. None of
+/// them is inlined: what they leave would then lie in the caller's own frame, which that
+/// wipe does not reach.
+///
 /// # Errors
 /// [`SealError::Backend`] naming `backend` for a key that is not [`SESSION_KEY_LEN`] bytes.
+#[inline(never)]
 pub fn aes256_gcm_seal(
     backend: &'static str,
     key: &[u8],
@@ -255,6 +261,7 @@ pub fn aes256_gcm_seal(
 ///
 /// # Errors
 /// As [`aes256_gcm_seal`].
+#[inline(never)]
 pub fn aes256_gcm_seal_batch(
     backend: &'static str,
     key: &[u8],
@@ -293,6 +300,7 @@ fn seal_with(
 /// # Errors
 /// [`SealError::Unauthentic`] (with `session`) when the tag does not verify,
 /// [`SealError::Backend`] for a key of another size.
+#[inline(never)]
 pub fn aes256_gcm_open(
     backend: &'static str,
     session: u64,
@@ -339,6 +347,18 @@ struct InProcessKey {
     key: SecretBytes,
 }
 
+impl InProcessKey {
+    /// Runs `operation` with the key, and wipes the stack it used. The key is in the process
+    /// all along, but a second copy in the cipher's key schedule need not stay there, nor
+    /// the end of the secret.
+    #[inline(never)]
+    fn with_key<T>(&self, operation: impl FnOnce(&[u8]) -> T) -> T {
+        let result = operation(self.key.expose());
+        scrub_call_stack();
+        result
+    }
+}
+
 impl SessionKey for InProcessKey {
     fn seal(
         &self,
@@ -346,7 +366,7 @@ impl SessionKey for InProcessKey {
         aad: &[u8],
         plaintext: &[u8],
     ) -> Result<Vec<u8>, SealError> {
-        aes256_gcm_seal(IN_PROCESS_BACKEND, self.key.expose(), nonce, aad, plaintext)
+        self.with_key(|key| aes256_gcm_seal(IN_PROCESS_BACKEND, key, nonce, aad, plaintext))
     }
 
     fn open(
@@ -357,16 +377,11 @@ impl SessionKey for InProcessKey {
     ) -> Result<SecretBytes, SealError> {
         // The session id is the associated data, so the error can name it.
         let session = aad.try_into().map_or(0, u64::from_le_bytes);
-        aes256_gcm_open(IN_PROCESS_BACKEND, session, self.key.expose(), nonce, aad, sealed)
+        self.with_key(|key| aes256_gcm_open(IN_PROCESS_BACKEND, session, key, nonce, aad, sealed))
     }
 
-    #[inline(never)]
     fn seal_batch(&self, aad: &[u8], values: &[BatchValue<'_>]) -> Result<Vec<Vec<u8>>, SealError> {
-        let sealed = aes256_gcm_seal_batch(IN_PROCESS_BACKEND, self.key.expose(), aad, values);
-        // The key is in the process all along, but the key schedule the cipher built
-        // need not stay on the stack as a second copy.
-        scrub_call_stack();
-        sealed
+        self.with_key(|key| aes256_gcm_seal_batch(IN_PROCESS_BACKEND, key, aad, values))
     }
 }
 

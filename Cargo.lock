@@ -925,6 +925,7 @@ version = "0.1.0-rc.1"
 dependencies = [
  "aes-gcm",
  "chaveiro-i18n",
+ "chaveiro-test-alloc",
  "getrandom 0.4.4",
  "idna",
  "rayon",
