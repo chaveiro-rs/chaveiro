@@ -29,7 +29,7 @@
 use std::collections::HashSet;
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, WritePurpose};
-use chaveiro_core::config::{Config, KeySource as ConfiguredSource, VaultKeySelector};
+use chaveiro_core::config::{Config, KeyConfig, KeySource as ConfiguredSource, VaultKeySelector};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_core::policy_change::{PolicySetting as CorePolicySetting, policy_changes};
@@ -1284,7 +1284,7 @@ pub(crate) fn create_ssh_key(
     let (policy, prepared, name) =
         check_new_ssh_key(operation, new, &fields).map_err(|refusal| refuse(&target, refusal))?;
     target.name.clone_from(&name);
-    check_name_free(operation, &name, &vault.service.ssh_keys(), &state.config_in_effect())
+    check_name_free(operation, &name, vault, &state.config_in_effect())
         .map_err(|refusal| refuse(&target, refusal))?;
     if let Prepared::Imported(key) = &prepared {
         target.purpose = WritePurpose::CreateSshKey(Some(key.fingerprint())).to_string();
@@ -1311,7 +1311,8 @@ pub(crate) fn create_ssh_key(
         Prepared::Imported(key) => key,
         Prepared::Generate(algorithm) => {
             NewKey::generate(algorithm, &mut system_rng()).map_err(|error| {
-                ControlError::new(ErrorCode::Failed, format!("({operation}): {error}"))
+                let error = ControlError::new(ErrorCode::Failed, format!("({operation}): {error}"));
+                records.failed(&target, approval, "internal", error)
             })?
         }
     };
@@ -1319,8 +1320,7 @@ pub(crate) fn create_ssh_key(
     // Checked again: a sync, a reload or another write may have come while the dialog was
     // open, bringing an item of that name or a key that is this one.
     let refuse_approved = |refusal: Refusal| records.refused_approved(&target, approval, refusal);
-    check_name_free(operation, &name, &vault.service.ssh_keys(), &state.config_in_effect())
-        .map_err(refuse_approved)?;
+    check_name_free(operation, &name, vault, &state.config_in_effect()).map_err(refuse_approved)?;
     check_key_new(operation, state, vault, key.public_key(), None).map_err(refuse_approved)?;
     let (public_key, fingerprint) = (key.public_key().to_owned(), key.fingerprint().to_owned());
     let algorithm = key.algorithm().to_owned();
@@ -1520,18 +1520,28 @@ fn decrypt_key_file(
     })
 }
 
-/// Refuses a name an SSH key item has, or an `item = "<name>"` entry of the configuration
-/// names. A second item of that name would make such an entry name two items, and the
-/// key it means could no longer be told apart. Matched as
-/// [`crate::vault::load_scoped_vault_keys`] matches an entry: exactly.
+/// The entry of `config` that names an item of `vault` with `item = "<name>"`. Matched as
+/// [`crate::vault::load_scoped_vault_keys`] matches an entry: exactly, and only the entries
+/// for `vault`, as an entry for another vault never looks here.
+fn entry_naming<'a>(config: &'a Config, vault: &OpenVault, name: &str) -> Option<&'a KeyConfig> {
+    config.keys.iter().filter(|key| key.source.is_held_by_vault(&vault.name)).find(|key| {
+        matches!(&key.source, ConfiguredSource::Vault {
+            selector: VaultKeySelector::ItemName(named), ..
+        } if named == name)
+    })
+}
+
+/// Refuses a name an SSH key item of `vault` has, or an entry of the configuration names
+/// there ([`entry_naming`]). A second item of that name would make such an entry name two
+/// items, and the key it means could no longer be told apart.
 fn check_name_free(
     operation: &str,
     name: &str,
-    vault_keys: &[VaultSshKey],
+    vault: &OpenVault,
     config: &Config,
 ) -> Result<(), Refusal> {
     let choose = "; choose another name (for ssh import, with --name)";
-    if let Some(existing) = vault_keys.iter().find(|key| key.name == name) {
+    if let Some(existing) = vault.service.ssh_keys().iter().find(|key| key.name == name) {
         return Err(Refusal::new(
             "name-taken",
             format!(
@@ -1541,12 +1551,7 @@ fn check_name_free(
             ),
         ));
     }
-    let entry = config.keys.iter().find(|key| {
-        matches!(&key.source, ConfiguredSource::Vault {
-            selector: VaultKeySelector::ItemName(named), ..
-        } if named == name)
-    });
-    if let Some(entry) = entry {
+    if let Some(entry) = entry_naming(config, vault, name) {
         return Err(Refusal::new(
             "name-taken",
             format!(
@@ -1559,22 +1564,20 @@ fn check_name_free(
     Ok(())
 }
 
-/// Refuses renaming an SSH key item from `old` to `new` when an `item = "<name>"` entry of
-/// the configuration names either: away from it, the entry would name no item and its
-/// tighter policy would no longer apply; to it, the entry would take an item it did not
-/// mean. Matched exactly, as [`check_name_free`] matches.
-fn check_rename_keeps_entries(old: &str, new: &str, config: &Config) -> Result<(), Refusal> {
+/// Refuses renaming an SSH key item of `vault` from `old` to `new` when an entry of the
+/// configuration names either ([`entry_naming`]): away from it, the entry would name no item
+/// and its tighter policy would no longer apply; to it, the entry would take an item it did
+/// not mean.
+fn check_rename_keeps_entries(
+    old: &str,
+    new: &str,
+    vault: &OpenVault,
+    config: &Config,
+) -> Result<(), Refusal> {
     if old == new {
         return Ok(());
     }
-    let naming = |name: &str| {
-        config.keys.iter().find(|key| {
-            matches!(&key.source, ConfiguredSource::Vault {
-                selector: VaultKeySelector::ItemName(named), ..
-            } if named == name)
-        })
-    };
-    if let Some(entry) = naming(old) {
+    if let Some(entry) = entry_naming(config, vault, old) {
         return Err(Refusal::new(
             "name-taken",
             format!(
@@ -1585,7 +1588,7 @@ fn check_rename_keeps_entries(old: &str, new: &str, config: &Config) -> Result<(
             ),
         ));
     }
-    if let Some(entry) = naming(new) {
+    if let Some(entry) = entry_naming(config, vault, new) {
         return Err(Refusal::new(
             "name-taken",
             format!(
@@ -1875,6 +1878,17 @@ impl WriteRecords<'_> {
         })
     }
 
+    /// Records a question that `outcome` ended without the answer the write needs. `approval`
+    /// is what the user had approved it with before, when this was not the first question.
+    pub(super) fn unanswered(
+        self,
+        target: &Target,
+        approval: Option<&str>,
+        outcome: &QuestionOutcome,
+    ) {
+        self.record(audit_outcome_of(outcome), outcome.audit_reason(), approval, target);
+    }
+
     /// Records an approved write that went through.
     pub(super) fn allowed(self, target: &Target, approval: &str) {
         self.record(AuditOutcome::Allowed, None, Some(approval), target);
@@ -1952,6 +1966,7 @@ fn carry_out(
                     check_rename_keeps_entries(
                         shown_name(found),
                         new_name,
+                        vault,
                         &state.config_in_effect(),
                     )
                     .map_err(|refusal| refuse(&target, refusal))?;
@@ -2734,10 +2749,7 @@ pub(super) fn approve_about(
         return Ok(approval);
     }
     if outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            reason: outcome.audit_reason().map(str::to_owned),
-            ..write_event(caller, audit_outcome_of(&outcome), target)
-        });
+        WriteRecords { state, caller }.unanswered(target, None, &outcome);
     }
     let wanted_answer =
         if ask == prompt::Ask::Confirm { "an approval" } else { "the master password" };
@@ -6485,6 +6497,33 @@ mod tests {
                     error.message
                 );
                 assert!(running.dialog.shown().is_empty(), "(rename {label}): expected no dialog");
+            }
+        }
+
+        /// Regression: an entry for one vault kept its item's name from the keys of every
+        /// other vault.
+        #[test]
+        fn a_name_is_held_only_by_the_entries_of_its_own_vault() {
+            let running = Running::start("ssh-name-scope", "", unlocked_account(), &[]);
+            let vault = running.daemon.state().default_vault().unwrap();
+            for (held_by, expected) in [("default", Some("name-taken")), ("work", None)] {
+                let config: Config = format!(
+                    "[vaults.default]\nserver = \"https://vault.example.com\"\n\
+                     [vaults.work]\nkind = \"keepass\"\npath = \"~/work.kdbx\"\n\
+                     [keys.infra]\nsource = \"vault\"\nvault = \"{held_by}\"\nitem = \"infra\"\n"
+                )
+                .parse()
+                .unwrap();
+                let refusals = [
+                    check_name_free("ssh new", "infra", vault, &config),
+                    check_rename_keeps_entries("infra", "other", vault, &config),
+                    check_rename_keeps_entries("other", "infra", vault, &config),
+                ]
+                .map(|checked| checked.err().map(|refusal| refusal.reason));
+                assert_eq!(
+                    refusals, [expected; 3],
+                    "(new, renamed from, renamed to, entry of vault {held_by})"
+                );
             }
         }
 

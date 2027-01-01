@@ -13,7 +13,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use chaveiro_core::audit::{AuditOutcome, AuditSink as _, WritePurpose};
+use chaveiro_core::audit::WritePurpose;
 use chaveiro_platform::safe_replace::{SystemSteps, replace_file};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
@@ -241,13 +241,16 @@ fn contents(vault: &OpenVault, format: VaultExportFormat) -> Result<Contents, St
     Ok(contents)
 }
 
-/// Asks for the password that protects the export file.
+/// Asks for the password that protects the export file, for the export of `target` the user
+/// approved with `approval`. A question that ends without one is recorded with its reason.
 fn ask_password(
-    state: &DaemonState,
-    caller: &Caller<'_>,
+    records: WriteRecords<'_>,
     vault: &OpenVault,
-    file: &str,
+    target: &Target,
+    approval: &str,
 ) -> Result<Zeroizing<String>, ControlError> {
+    let WriteRecords { state, caller } = records;
+    let file = target.name.as_str();
     let question = Question {
         ask: prompt::Ask::NewPassword,
         burst_seconds: None,
@@ -275,6 +278,7 @@ fn ask_password(
     match chosen {
         Some(password) if outcome == QuestionOutcome::Accepted => Ok(password),
         _ => {
+            records.unanswered(target, Some(approval), &outcome);
             let asker = state.agent.prompter_with(caller.terminal);
             Err(not_answered(OPERATION, "a password for the file", outcome, asker))
         }
@@ -339,19 +343,13 @@ pub(crate) fn export(
     let subject = vault_subject(vault);
     let approval = approve_about(state, vault, caller, OPERATION, action, subject, &target)?;
     let password = (!request.unencrypted)
-        .then(|| ask_password(state, caller, vault, request.file))
-        .transpose()
-        .inspect_err(|_| {
-            state.audit.record(crate::vault::write::write_event(
-                caller,
-                AuditOutcome::Denied,
-                &target,
-            ));
-        })?;
+        .then(|| ask_password(records, vault, &target, approval))
+        .transpose()?;
     // The dialogs may have stayed open while the vault changed or locked.
     check_unlocked(vault)
         .map_err(|refusal| records.refused_approved(&target, approval, refusal))?;
-    let now = contents(vault, request.format).map_err(|reason| refused(&reason))?;
+    let now = contents(vault, request.format)
+        .map_err(|reason| records.failed(&target, approval, "unavailable", refused(&reason)))?;
     if now != approved {
         let error = ControlError::new(
             ErrorCode::Failed,
