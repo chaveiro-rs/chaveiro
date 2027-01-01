@@ -18,10 +18,10 @@ use chaveiro_passgen as generator;
 use chaveiro_proto::{
     CallError, Client, ControlError, DaemonGaveUp, DaemonStatus, ErrorCode, InputPending,
     NO_LOGIN_REASON, NewVaultSource, PasswordRules, Request, Response, SecretText, SshKeyMaterial,
-    SshKeyState, TerminalAnswer, TerminalAsk, VaultCard, VaultCardChanges, VaultCredential,
-    VaultCredentialQuery, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
-    VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewItem, VaultNewSshKey,
-    VaultQuickUnlock, VaultRunField, VaultState, VaultStatus, capability, sso_login_command,
+    SshKeyState, TerminalAnswer, TerminalAsk, VaultCredential, VaultCredentialQuery,
+    VaultCustomField, VaultFieldValue, VaultFolder, VaultItem, VaultLogin, VaultMergePick,
+    VaultNewItem, VaultNewSshKey, VaultQuickUnlock, VaultRunField, VaultState, VaultStatus,
+    capability, sso_login_command,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -210,10 +210,7 @@ pub fn reload_may_ask(config_file: &Path) -> bool {
 ///
 /// See [`Failure`]: the agent did not answer its status.
 pub fn reload_notice_wanted<S: Read + Write>(client: &mut Client<S>) -> Result<bool, Failure> {
-    match client.call(&Request::Status)? {
-        Response::Status(status) => Ok(reload_may_ask(Path::new(&status.config_file))),
-        _ => Err(Failure::UnexpectedAnswer { request: "status" }),
-    }
+    Ok(reload_may_ask(Path::new(&daemon_status(client)?.config_file)))
 }
 
 /// What `chaveiro reload` prints, and whether the agent still reports problems after it.
@@ -1022,26 +1019,26 @@ fn typed_new_item(
             VaultNewItem::Note(note)
         }
         NewItem::Card(mut card) => {
-            let (mut number, mut code) = (card.number.take(), card.code.take());
             let mut set_fields = set_login_secret(None, &mut card.notes, &mut card.fields);
             read_asked(asked, &name, read_hidden, &mut |secret, value| match secret {
-                AskedSecret::CardNumber => number = Some(value),
-                AskedSecret::CardCode => code = Some(value),
+                AskedSecret::CardNumber => card.number = Some(value),
+                AskedSecret::CardCode => card.code = Some(value),
                 other => set_fields(other, value),
             })?;
             drop(set_fields);
-            VaultNewItem::Card(VaultCard { number, code, ..card })
+            VaultNewItem::Card(card)
         }
         NewItem::Identity(identity) => {
             let mut identity = *identity;
-            let mut fields = identity.identity.clone();
             let mut set_fields = set_login_secret(None, &mut identity.notes, &mut identity.fields);
             read_asked(asked, &name, read_hidden, &mut |secret, value| match secret {
-                AskedSecret::IdentityField(field) => *field.slot(&mut fields) = Some(value),
+                AskedSecret::IdentityField(field) => {
+                    *field.slot(&mut identity.identity) = Some(value);
+                }
                 other => set_fields(other, value),
             })?;
             drop(set_fields);
-            VaultNewItem::Identity(VaultIdentity { identity: fields, ..identity })
+            VaultNewItem::Identity(identity)
         }
     })
 }
@@ -1062,32 +1059,26 @@ fn edit_item_request(
             Request::VaultEditNote { item: item_name, changes }
         }
         ItemChanges::Card(mut changes) => {
-            let (mut number, mut code) = (changes.number.take(), changes.code.take());
             let mut set_fields = set_login_secret(None, &mut changes.notes, &mut changes.fields);
             read_asked(asked, item, read_hidden, &mut |secret, value| match secret {
-                AskedSecret::CardNumber => number = Some(value),
-                AskedSecret::CardCode => code = Some(value),
+                AskedSecret::CardNumber => changes.number = Some(value),
+                AskedSecret::CardCode => changes.code = Some(value),
                 other => set_fields(other, value),
             })?;
             drop(set_fields);
-            Request::VaultEditCard {
-                item: item_name,
-                changes: VaultCardChanges { number, code, ..changes },
-            }
+            Request::VaultEditCard { item: item_name, changes }
         }
         ItemChanges::Identity(changes) => {
             let mut changes = *changes;
-            let mut fields = changes.identity.clone();
             let mut set_fields = set_login_secret(None, &mut changes.notes, &mut changes.fields);
             read_asked(asked, item, read_hidden, &mut |secret, value| match secret {
-                AskedSecret::IdentityField(field) => *field.slot(&mut fields) = Some(value),
+                AskedSecret::IdentityField(field) => {
+                    *field.slot(&mut changes.identity) = Some(value);
+                }
                 other => set_fields(other, value),
             })?;
             drop(set_fields);
-            Request::VaultEditIdentity {
-                item: item_name,
-                changes: VaultIdentityChanges { identity: fields, ..changes },
-            }
+            Request::VaultEditIdentity { item: item_name, changes }
         }
         // `--notes` alone is the one secret an SSH key edit types.
         ItemChanges::SshKey(mut changes) => {
@@ -2181,7 +2172,7 @@ mod tests {
     use crate::cli::{AutostartAction, IdentitySecret, KeyFileToAdd, UpdateAction};
     use crate::secrets_stdin::SecretsFromStdin;
     use crate::test_support::{sample_database, sample_status, sample_vault, status_with};
-    use chaveiro_proto::{VaultNote, VaultNoteChanges};
+    use chaveiro_proto::{VaultCard, VaultCardChanges, VaultNote, VaultNoteChanges};
 
     /// A daemon that answers each request with the next prepared response and keeps what
     /// it was sent.
