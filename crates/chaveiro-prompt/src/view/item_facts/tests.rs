@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use chaveiro_prompt_proto::{Ask, PolicyChange, ProgramField, PromptRequest};
+use chaveiro_prompt_proto::{Ask, PolicyChange, ProgramField, PromptRequest, TransferLoss};
 
 use super::*;
 use crate::view::tests::{change_lines, folder_lines, login_request, vault_write_request};

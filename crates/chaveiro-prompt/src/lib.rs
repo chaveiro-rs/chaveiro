@@ -44,4 +44,6 @@ pub mod session;
 #[cfg(test)]
 mod test_support;
 pub mod timings;
+#[path = "../../../shared/dialog-and-cli/transfer_loss.rs"]
+mod transfer_loss;
 pub mod view;

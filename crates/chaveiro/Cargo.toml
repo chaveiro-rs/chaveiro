@@ -16,7 +16,8 @@ chaveiro-clipboard = { workspace = true }
 chaveiro-core = { workspace = true }
 chaveiro-i18n = { workspace = true, features = ["system"] }
 chaveiro-platform = { workspace = true }
-# The `Rejection` that `shared/dialog-and-cli` words, as the dialog names it.
+# The `Rejection` and `TransferLoss` that `shared/dialog-and-cli` words, as the dialog names
+# them.
 chaveiro-prompt-proto = { workspace = true }
 chaveiro-proto = { workspace = true }
 # Reads and decrypts a key file for `ssh import`, here, so that its passphrase never

@@ -86,7 +86,7 @@ pub fn detail_line(detail: &TerminalDetail) -> Option<String> {
         }
         TerminalDetail::TransferLeftOut { left } => tr!(
             "Not carried: {what} ({count}).",
-            what = crate::render::transfer_loss_words(left.what),
+            what = crate::transfer_loss::transfer_loss_words(left.what),
             count = left.count
         ),
         TerminalDetail::MasterPasswordStays => tr!("The master password stays.").to_owned(),

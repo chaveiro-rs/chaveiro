@@ -8,11 +8,11 @@ use std::fmt::Write as _;
 use chaveiro_core::display_text::without_disguises;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_proto::{
-    TransferCounts, TransferLoss, VaultExportReport, VaultImportReport, VaultMoved,
-    VaultTransferOmission,
+    TransferCounts, VaultExportReport, VaultImportReport, VaultMoved, VaultTransferOmission,
 };
 
 use super::{in_vault, push_sync_problem, short_item_id};
+use crate::transfer_loss::transfer_loss_words;
 
 /// `chaveiro vault move`: where the item is now, and where the original went.
 #[must_use]
@@ -179,30 +179,6 @@ pub(crate) fn transfer_count_lines(counts: &TransferCounts) -> Vec<String> {
     // Counted after the name, which needs no plural form.
     .map(|(kind, count)| format!("{kind}: {count}"))
     .collect()
-}
-
-/// What an import does not carry, in words.
-pub(crate) fn transfer_loss_words(what: TransferLoss) -> &'static str {
-    match what {
-        TransferLoss::Attachments => tr!("attachments"),
-        TransferLoss::Passkeys => tr!("passkeys"),
-        TransferLoss::PasswordHistory => tr!("password history"),
-        TransferLoss::Reprompt => tr!("the master password re-prompt"),
-        TransferLoss::LinkedField => tr!("linked custom fields"),
-        TransferLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
-        TransferLoss::Favorite => tr!("the favorite mark"),
-        TransferLoss::UriMatch => tr!("URI match types"),
-        TransferLoss::Organization => tr!("organization ownership"),
-        TransferLoss::Trashed => tr!("items in the trash"),
-        TransferLoss::UnsupportedType => tr!("items of an unsupported type"),
-        TransferLoss::Column => tr!("CSV columns"),
-        TransferLoss::FieldReference => tr!("items holding a field reference"),
-        TransferLoss::Refused => tr!("items the vault does not take"),
-        TransferLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
-        TransferLoss::OrganizationItem => tr!("items of an organization"),
-        TransferLoss::SharedId => tr!("items with the id of another item"),
-        TransferLoss::Other => tr!("something a newer agent names"),
-    }
 }
 
 #[cfg(test)]

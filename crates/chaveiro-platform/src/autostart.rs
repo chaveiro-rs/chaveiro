@@ -62,6 +62,24 @@ pub(crate) fn agent_service(program: &Path) -> systemd::UserService {
     }
 }
 
+/// What a run of `launchctl` or `systemctl` printed and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ServiceCommandOutput {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+impl From<std::process::Output> for ServiceCommandOutput {
+    fn from(output: std::process::Output) -> Self {
+        Self {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
 /// Whether the agent starts at login, and which program does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutostartState {

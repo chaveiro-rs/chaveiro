@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::{AutostartState, Enabled, invalid_input, write_through_temporary};
+use super::{
+    AutostartState, Enabled, ServiceCommandOutput, invalid_input, write_through_temporary,
+};
 
 /// The launchd label of the agent, which also names its property list.
 pub(crate) const AGENT_LABEL: &str = "io.github.chaveiro-rs.chaveiro.agent";
@@ -217,44 +219,32 @@ fn launch_agents_directory(variable: &dyn Fn(&str) -> Option<OsString>) -> io::R
         })
 }
 
-/// What a `launchctl` run printed and how it ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LaunchctlOutput {
-    pub(crate) success: bool,
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-}
-
 /// Runs `launchctl` with the given arguments. A trait so tests record the calls instead of
 /// changing the login session.
 pub(crate) trait Launchctl {
     /// # Errors
     ///
     /// The error from starting `launchctl`, such as [`io::ErrorKind::NotFound`].
-    fn run(&self, arguments: &[&str]) -> io::Result<LaunchctlOutput>;
+    fn run(&self, arguments: &[&str]) -> io::Result<ServiceCommandOutput>;
 }
 
 /// The real `/bin/launchctl`.
 pub(crate) struct SystemLaunchctl;
 
 impl Launchctl for SystemLaunchctl {
-    fn run(&self, arguments: &[&str]) -> io::Result<LaunchctlOutput> {
+    fn run(&self, arguments: &[&str]) -> io::Result<ServiceCommandOutput> {
         let output = Command::new("/bin/launchctl").args(arguments).output().map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("(launchctl): expected /bin/launchctl to start | received: {error}"),
             )
         })?;
-        Ok(LaunchctlOutput {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        Ok(output.into())
     }
 }
 
 /// Runs `arguments` and fails unless `launchctl` reports success.
-fn run_checked(launchctl: &dyn Launchctl, arguments: &[&str]) -> io::Result<LaunchctlOutput> {
+fn run_checked(launchctl: &dyn Launchctl, arguments: &[&str]) -> io::Result<ServiceCommandOutput> {
     let output = launchctl.run(arguments)?;
     failure_unless_success(arguments, output)
 }
@@ -263,7 +253,7 @@ fn run_checked(launchctl: &dyn Launchctl, arguments: &[&str]) -> io::Result<Laun
 /// the case when the user has no login session at the screen. launchctl's text is not an
 /// API, so this matches only the wordings seen: error 125 from `bootstrap`, and the
 /// domain lookup that `print` and `print-disabled` fail.
-fn says_no_session(output: &LaunchctlOutput) -> bool {
+fn says_no_session(output: &ServiceCommandOutput) -> bool {
     !output.success
         && [&output.stdout, &output.stderr].iter().any(|text| {
             text.contains("125: Domain does not support specified action")
@@ -278,7 +268,7 @@ const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Whether a failed `bootstrap` is launchd's `5: Input/output error`, which it gives while
 /// a job of the same label is still being booted out.
-fn is_bootout_in_progress(output: &LaunchctlOutput) -> bool {
+fn is_bootout_in_progress(output: &ServiceCommandOutput) -> bool {
     !output.success
         && [&output.stdout, &output.stderr]
             .iter()
@@ -289,7 +279,7 @@ fn is_bootout_in_progress(output: &LaunchctlOutput) -> bool {
 fn run_unless_no_session(
     launchctl: &dyn Launchctl,
     arguments: &[&str],
-) -> io::Result<Option<LaunchctlOutput>> {
+) -> io::Result<Option<ServiceCommandOutput>> {
     let output = launchctl.run(arguments)?;
     if says_no_session(&output) {
         return Ok(None);
@@ -299,8 +289,8 @@ fn run_unless_no_session(
 
 fn failure_unless_success(
     arguments: &[&str],
-    output: LaunchctlOutput,
-) -> io::Result<LaunchctlOutput> {
+    output: ServiceCommandOutput,
+) -> io::Result<ServiceCommandOutput> {
     if output.success {
         return Ok(output);
     }
@@ -331,7 +321,7 @@ enum JobState {
 /// API, so only a positive `state = not running` with no `pid = <number>` line reads as
 /// stopped. Anything else that loaded reads as running: a misread then leaves a job alone
 /// rather than booting out an agent that holds unlocked keys.
-fn job_state_in_print(output: &LaunchctlOutput) -> JobState {
+fn job_state_in_print(output: &ServiceCommandOutput) -> JobState {
     if !output.success {
         return JobState::NotLoaded;
     }
@@ -627,7 +617,7 @@ pub(in crate::autostart) mod tests {
     }
 
     impl Launchctl for &RecordingLaunchctl {
-        fn run(&self, arguments: &[&str]) -> io::Result<LaunchctlOutput> {
+        fn run(&self, arguments: &[&str]) -> io::Result<ServiceCommandOutput> {
             if self.missing {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -636,7 +626,7 @@ pub(in crate::autostart) mod tests {
             }
             self.calls.borrow_mut().push(arguments.join(" "));
             let command = arguments.first().copied().unwrap_or_default();
-            let failure = |stderr: &str| LaunchctlOutput {
+            let failure = |stderr: &str| ServiceCommandOutput {
                 success: false,
                 stdout: String::new(),
                 stderr: stderr.to_owned(),
@@ -673,7 +663,7 @@ pub(in crate::autostart) mod tests {
                 }
                 _ => String::new(),
             };
-            Ok(LaunchctlOutput { success: true, stdout, stderr: String::new() })
+            Ok(ServiceCommandOutput { success: true, stdout, stderr: String::new() })
         }
     }
 
@@ -971,7 +961,7 @@ pub(in crate::autostart) mod tests {
 
     #[test]
     fn job_state_reads_stopped_only_from_a_positive_not_running() {
-        let output = |success: bool, stdout: &str| LaunchctlOutput {
+        let output = |success: bool, stdout: &str| ServiceCommandOutput {
             success,
             stdout: stdout.to_owned(),
             stderr: String::new(),
@@ -1150,7 +1140,7 @@ pub(in crate::autostart) mod tests {
 
     #[test]
     fn no_session_is_read_only_from_its_known_wordings() {
-        let failure = |stderr: &str| LaunchctlOutput {
+        let failure = |stderr: &str| ServiceCommandOutput {
             success: false,
             stdout: String::new(),
             stderr: stderr.to_owned(),
@@ -1164,7 +1154,7 @@ pub(in crate::autostart) mod tests {
         for other in ["Bootstrap failed: 5: Input/output error", "Operation not permitted", ""] {
             assert!(!says_no_session(&failure(other)), "({other:?}): expected another failure");
         }
-        let succeeded = LaunchctlOutput {
+        let succeeded = ServiceCommandOutput {
             success: true,
             stdout: "Could not find domain for user gui: 501".to_owned(),
             stderr: String::new(),
