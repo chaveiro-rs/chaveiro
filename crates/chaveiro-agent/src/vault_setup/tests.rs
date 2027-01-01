@@ -12,8 +12,8 @@ use chaveiro_proto::{NewVaultSource, Request, Response};
 use crate::daemon::Daemon;
 use crate::daemon::tests::Sandbox;
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, ask_from_the_window, config_text, expect_error,
-    policy_audit_lines, start, start_with_account, stop, wait_until,
+    DialogAnswer, ScriptedDialog, ask_from_the_window, config_text, copy_key_fixture, expect_error,
+    gate_of, policy_audit_lines, start, start_with_account, stop, wait_until,
 };
 use crate::vault::keepass::{NewDatabaseFile, create_database};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
@@ -257,4 +257,24 @@ fn another_vault_leaves_the_old_baseline_unchecked_and_says_so_as_after_a_restar
         !restarted.verified && restarted.detail.contains("chaveiro reload"),
         "(baseline of another vault): {restarted:?}"
     );
+}
+
+/// The setup compares the keys before its dialog and loads them after it. With nothing to
+/// check a baseline with until then, there is no start's floor to hold them to either.
+#[test]
+fn a_key_file_put_back_while_the_setup_asks_is_not_served_as_the_file_says() {
+    let sandbox = Sandbox::new(
+        "setup-key-came-back",
+        "[keys.back]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\ngate = \"none\"\n",
+    );
+    database(&sandbox);
+    let home = sandbox.options.home.clone();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog);
+    dialog.while_open(move || drop(copy_key_fixture("id_ed25519_plain", &home)));
+
+    let answer = ask_from_the_window(&daemon, &set_up_keepass("~/vault.kdbx"));
+
+    assert!(matches!(answer, Response::VaultSetUp { .. }), "(setup): received: {answer:?}");
+    assert_eq!(gate_of(&daemon, "back"), "confirm", "(key not shown): expected the default gate");
 }

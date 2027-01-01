@@ -303,3 +303,51 @@ fn loosening_an_unencrypted_key_with_no_vault_takes_one_click() {
     assert_eq!(dialog.shown()[0].ask, prompt::Ask::Confirm);
     assert!(policy_audit_lines(&sandbox)[0].contains(r#""approval":"confirm""#));
 }
+
+/// The reload compares the keys it can load, then loads them again. A key file put back
+/// while the dialog about another key is open was never shown: it gets the gate of a key
+/// that nobody approved, in force and in the baseline, until a reload asks about it. With a
+/// key that has a passphrase there is a baseline to hold it to, and without one there is not.
+#[test]
+fn a_key_file_put_back_while_the_dialog_is_open_is_not_served_as_the_file_says() {
+    let cases = [
+        ("reload-back-baseline", "id_ed25519", DialogAnswer::Secret(PASSPHRASE)),
+        ("reload-back-none", "id_ed25519_plain_second", DialogAnswer::Approve),
+    ];
+    for (label, shown, answer) in cases {
+        let sandbox = Sandbox::new(label, HEADER);
+        let home = sandbox.options.home.clone();
+        if !home.join(shown).exists() {
+            copy_key_fixture(shown, &home);
+        }
+        let config = |shown_gate: &str, back: &str| {
+            format!(
+                "{HEADER}\n[keys.shown]\npath = \"~/{shown}\"\nallow_unencrypted = true\n\
+                 gate = \"{shown_gate}\"\n{back}"
+            )
+        };
+        sandbox.write_config(&config("confirm", ""));
+        let dialog = ScriptedDialog::answering(&[answer, DialogAnswer::Approve]);
+        let daemon = start(&sandbox, &dialog, None);
+        let back = "\n[keys.back]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\n\
+                    gate = \"none\"\n";
+        sandbox.write_config(&config("none", back));
+        dialog.while_open(move || drop(copy_key_fixture("id_ed25519_plain", &home)));
+
+        let response = reload(&daemon);
+
+        assert!(matches!(response, Response::Reloaded { keys: 2, .. }), "received: {response:?}");
+        assert_eq!(gate_of(&daemon, "shown"), "none", "({label}, key shown)");
+        assert_eq!(
+            gate_of(&daemon, "back"),
+            "confirm",
+            "({label}, key not shown): expected the default gate"
+        );
+
+        let again = reload(&daemon);
+        assert!(matches!(again, Response::Reloaded { .. }), "received: {again:?}");
+        let (keys, _, _) = reload_action(&dialog.shown()[1]);
+        assert_eq!(keys, [("back".to_owned(), false)], "({label}): expected it asked about");
+        assert_eq!(gate_of(&daemon, "back"), "none", "({label}, after the second dialog)");
+    }
+}

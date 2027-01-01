@@ -733,6 +733,26 @@ impl Approved {
     }
 }
 
+/// The keys a comparison saw, each by its fingerprint with the policy it had then: what the
+/// user approved, or was not asked about because it loosens nothing. See
+/// [`ConfigBaseline::hold_back_uncompared`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ComparedKeys(pub(crate) Vec<(String, KeyPolicy)>);
+
+impl ComparedKeys {
+    /// The keys `entries`, with the policies the file gives them.
+    pub(crate) fn of(entries: &[KeyEntry]) -> Self {
+        let key = |entry: &KeyEntry| (entry.public.fingerprint.clone(), entry.policy.clone());
+        Self(entries.iter().map(key).collect())
+    }
+
+    /// Takes `policy` as the only one seen for the key `fingerprint`, or none at all.
+    pub(crate) fn replace(&mut self, fingerprint: &str, policy: Option<&KeyPolicy>) {
+        self.0.retain(|(key, _)| key != fingerprint);
+        self.0.extend(policy.map(|policy| (fingerprint.to_owned(), policy.clone())));
+    }
+}
+
 /// What the file holds.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1303,15 +1323,40 @@ impl ConfigBaseline {
 
     /// Holds each key file of `entries` to the policy the baseline records for it, or, for
     /// a key it does not know, to what an entry that sets nothing but its path gets.
-    pub(crate) fn hold_back_entries<'a>(
-        &self,
-        entries: impl IntoIterator<Item = &'a mut KeyEntry>,
-    ) {
+    pub(crate) fn hold_back_entries(&self, entries: &mut [KeyEntry]) {
         let inner = self.inner();
         let Some(floor) = &inner.floor else { return };
-        for entry in entries.into_iter().filter(|entry| entry.kind.policy_is_in_file()) {
+        for entry in entries.iter_mut().filter(|entry| entry.kind.policy_is_in_file()) {
             let approved = floor.policy_for(&entry.public.fingerprint, &entry.name);
             entry.policy = stricter_policy(&approved, &entry.policy);
+        }
+    }
+
+    /// As [`ConfigBaseline::hold_back_entries`], for the key files of `entries` that are not
+    /// among those `compared`: a file that was away while the configuration was compared, or
+    /// another key at its path. Nobody was asked about its policy, so without a baseline it
+    /// gets what an entry that sets nothing but its path gets.
+    pub(crate) fn hold_back_uncompared(&self, entries: &mut [KeyEntry], compared: &ComparedKeys) {
+        let inner = self.inner();
+        for entry in entries.iter_mut().filter(|entry| entry.kind.policy_is_in_file()) {
+            let fingerprint = &entry.public.fingerprint;
+            if compared.0.iter().any(|(key, policy)| key == fingerprint && *policy == entry.policy)
+            {
+                continue;
+            }
+            let approved = inner.floor.as_ref().map_or_else(default_file_key_policy, |floor| {
+                floor.policy_for(fingerprint, &entry.name)
+            });
+            let held = stricter_policy(&approved, &entry.policy);
+            if held != entry.policy {
+                diagnostics::warning(format_args!(
+                    "(keys.{}): expected a policy the user was asked about | received: one of a \
+                     key that was not there when the file was compared; the key is served \
+                     stricter until `chaveiro reload` asks",
+                    entry.name
+                ));
+                entry.policy = held;
+            }
         }
     }
 
@@ -1349,21 +1394,23 @@ impl ConfigBaseline {
     }
 
     /// The daemon takes `vault`, the first of a file that named none, while it runs, in
-    /// `config`. True when no key has checked a baseline yet: it is then read again as
+    /// `config`. True when a baseline is there and no key has checked it: it is then read again as
     /// [`ConfigBaseline::start`] reads it for that file, and the caller applies the file as
     /// a start does, so that the next unlock finds what it would find after a restart. What
-    /// was approved in a dialog of this run stays approved.
+    /// was approved in a dialog of this run stays approved. With no baseline, the vault is
+    /// what one can be checked with from now on, and the setup's comparison is what approves
+    /// the file.
     pub(crate) fn first_vault_added(&self, config: &Config, vault: &VaultConfig) -> bool {
         let mut inner = self.inner();
-        if matches!(
-            inner.standing,
-            Standing::NothingToVerifyWith | Standing::NoKeyForBaseline | Standing::Waiting { .. }
-        ) {
+        if matches!(inner.standing, Standing::NoKeyForBaseline | Standing::Waiting { .. }) {
             let mut read = Self::read(&*self.file, &self.audit, config, true);
             read.keys = std::mem::take(&mut inner.keys);
             read.approved_sources = std::mem::take(&mut inner.approved_sources);
             *inner = read;
             return true;
+        }
+        if inner.standing == Standing::NothingToVerifyWith {
+            inner.standing = Standing::NoBaseline;
         }
         // A baseline of this run, checked or written with a key file: the vault joins it.
         inner.configured_sources.insert(vault.name.clone(), vault.source.identity());
