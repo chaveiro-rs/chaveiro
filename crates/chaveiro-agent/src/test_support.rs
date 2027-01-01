@@ -95,6 +95,33 @@ impl ScriptedDialog {
         self.0.lock().unwrap().while_open = Some(Box::new(event));
     }
 
+    /// Counts the live copies of `secret` while each of the next `dialogs` dialogs is open,
+    /// in order. For a request made inside [`freed_memory::following_live_blocks`].
+    pub(crate) fn copies_held_while_open(
+        &self,
+        secret: &'static str,
+        dialogs: usize,
+    ) -> Arc<Mutex<Vec<usize>>> {
+        fn count_in_the_next(
+            dialog: &ScriptedDialog,
+            secret: &'static str,
+            left: usize,
+            held: Arc<Mutex<Vec<usize>>>,
+        ) {
+            if left == 0 {
+                return;
+            }
+            let then = dialog.clone();
+            dialog.while_open(move || {
+                held.lock().unwrap().push(freed_memory::live_copies(secret.as_bytes()));
+                count_in_the_next(&then, secret, left - 1, held);
+            });
+        }
+        let held = Arc::new(Mutex::new(Vec::new()));
+        count_in_the_next(self, secret, dialogs, Arc::clone(&held));
+        held
+    }
+
     pub(crate) fn shown(&self) -> Vec<prompt::PromptRequest> {
         self.0.lock().unwrap().shown.clone()
     }
