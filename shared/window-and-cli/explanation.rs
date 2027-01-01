@@ -125,6 +125,10 @@ fn words(why: &Explanation) -> Option<String> {
             tr!("{reason}: the lock may race the suspend", reason = words(reason)?)
         }
         E::NoSystemBus => tr!("the system bus could not be reached").to_owned(),
+        E::SystemBusLost => tr!(
+            "the system bus connection dropped, and events are missed until it is back"
+        )
+        .to_owned(),
         E::NoLogind => tr!("logind is not running").to_owned(),
         E::InhibitorReleased => {
             tr!("released for the suspend or shutdown in progress").to_owned()
@@ -221,6 +225,7 @@ mod tests {
             E::LogindWaits,
             E::SuspendRaces { reason: in_it(E::NoLogind) },
             E::NoSystemBus,
+            E::SystemBusLost,
             E::NoLogind,
             E::InhibitorReleased,
             E::MonitorStopped,

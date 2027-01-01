@@ -135,9 +135,9 @@ impl ScreenLockTokens {
     }
 }
 
-/// Delivers what a screen lock notify message stands for. The macOS monitor's delivery
-/// admits every lock (`Delivery::admit_repeated_relocks`), so a missed or forged unlock
-/// cannot make it drop a later lock from this source or the console user one.
+/// Delivers what a screen lock notify message stands for. The delivery admits
+/// every lock, so a missed or forged unlock cannot make it drop a later lock from this
+/// source or the console user one.
 pub(crate) fn deliver_screen_lock_message(
     tokens: ScreenLockTokens,
     token: i32,
@@ -235,12 +235,10 @@ mod tests {
 
     const FAKE_TOKENS: ScreenLockTokens = ScreenLockTokens { locked: 4, unlocked: 5 };
 
-    /// A delivery set up as the macOS monitor sets up its own, recording what reaches the
-    /// callback.
+    /// A delivery that records what reaches the callback.
     fn recording_delivery() -> (std::sync::Arc<Delivery>, mpsc::Receiver<SessionEvent>) {
         let (sender, receiver) = mpsc::channel();
         let delivery = Delivery::new(move |event| sender.send(event).unwrap());
-        delivery.admit_repeated_relocks();
         (delivery, receiver)
     }
 

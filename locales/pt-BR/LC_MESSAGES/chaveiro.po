@@ -2647,6 +2647,9 @@ msgstr "{reason}: o bloqueio pode não terminar antes da suspensão"
 msgid "the system bus could not be reached"
 msgstr "não foi possível acessar o barramento do sistema"
 
+msgid "the system bus connection dropped, and events are missed until it is back"
+msgstr "a conexão com o barramento do sistema caiu, e os eventos se perdem até ela voltar"
+
 msgid "logind is not running"
 msgstr "o logind não está em execução"
 

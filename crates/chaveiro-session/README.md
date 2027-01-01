@@ -14,9 +14,11 @@ let monitor = SessionMonitor::start(|event| match event {
 // Events arrive on a background thread until `monitor` is dropped.
 ```
 
-The callback runs one event at a time, in order. When two sources report the same
-transition (logind's `Lock` signal and its `LockedHint`, or the two Windows resume
-notifications), it runs once.
+The callback runs one event at a time, in order. Every `Locked` and `Suspending` reaches it,
+even when the last state was the same: an unlock in between may go unreported, and a dropped
+lock would leave secrets in use. So one lock that two sources report (logind's `Lock` signal
+and its `LockedHint`) may run it twice. A repeated `Unlocked` or `Resumed` (the two Windows
+resume notifications) runs it once.
 
 - **Windows**: a hidden top-level window (never shown, kept off the taskbar) registered with
   `WTSRegisterSessionNotification` and `RegisterSuspendResumeNotification`. It receives
@@ -27,18 +29,20 @@ notifications), it runs once.
 - **Linux**: logind on the system bus (`PrepareForSleep`, `PrepareForShutdown`,
   `SessionRemoved`, and the caller's session `Lock`, `Unlock` and `LockedHint`), plus
   `ActiveChanged` from the freedesktop and GNOME screen savers on the session bus. One
-  missing bus is fine; `start` fails only when neither is reachable. The monitor holds a
-  logind `delay` inhibitor for sleep and shutdown, and closes it only after the callback for
-  `Suspending` or `Ending` has returned, so logind waits for it (up to its
-  `InhibitDelayMaxSec`, 5 seconds by default). It takes a new one on resume.
+  missing bus is fine; `start` fails only when neither is reachable. The session is looked
+  up again when logind starts or reports a new or removed one, so a program started before
+  the login sees the lock of that session. A bus that hangs up is connected to again, 1
+  second later at first and up to 30 seconds after further failures; its events in between
+  are lost. The monitor holds a logind `delay` inhibitor for sleep and shutdown, and closes
+  it only after the callback for `Suspending` or `Ending` has returned, so logind waits for
+  it (up to its `InhibitDelayMaxSec`, 5 seconds by default). It takes a new one on resume.
   `SessionMonitor::suspend_wait` says whether one is held, and why not when it is not.
   A logout has no inhibitor in logind, so `SessionRemoved` does not wait.
 
 The crate has its own small D-Bus client: it connects, authenticates, subscribes, receives
 the inhibitor's file descriptor, and decodes signals in either byte order, with every length
 bounds-checked. That keeps the dependencies to `libc` on Linux and `windows-sys` on
-Windows; macOS declares the few system framework functions it calls and needs no crate. It
-does not reconnect if the bus restarts.
+Windows; macOS declares the few system framework functions it calls and needs no crate.
 
 Events are hints. Another process of the same user can forge them, so use them only to
 tighten security: lock on `Locked`, `Suspending` and `Ending`, and never unlock on
@@ -53,9 +57,7 @@ accepted only from the connection that owns `org.freedesktop.login1`.
   screen lock comes from the Darwin notify(3) names loginwindow posts,
   `com.apple.sessionagent.screenIsLocked` and `...screenIsUnlocked`, received on a Mach
   port. The names are undocumented. A CI probe saw loginwindow post the lock name after
-  `pmset displaysleepnow` locked the session; nothing has seen the unlock name yet. On
-  macOS every `Locked`, from either source, is reported even when the last state was
-  locked, so a missed or forged unlock cannot hide the next lock. The
+  `pmset displaysleepnow` locked the session; nothing has seen the unlock name yet. The
   `com.apple.screenIsLocked` distributed notification is not used: it reaches only the
   main thread's run loop, which a library does not own. macOS has no logout event here; a
   logout shows as the console change. No Objective-C runtime is involved, and nothing

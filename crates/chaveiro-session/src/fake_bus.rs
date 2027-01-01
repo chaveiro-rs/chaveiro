@@ -2,7 +2,7 @@
 
 //! An in-process stand-in for a D-Bus daemon, for end-to-end tests of the Linux backend.
 //!
-//! [`FakeBus`] listens on a Unix socket in the temp directory, accepts one client, performs
+//! [`FakeBus`] listens on a Unix socket in the temp directory, serves one client at a time, performs
 //! the SASL handshake, and answers `Hello`, `AddMatch`, `GetNameOwner`, `GetSession` and
 //! `Inhibit` the way the system bus with logind does. Tests then [`FakeBus::emit`] signals
 //! built with [`FakeBus::signal`].
@@ -88,6 +88,8 @@ impl FakeInhibitor {
 /// The fake daemon. Dropping it removes the socket file.
 pub(crate) struct FakeBus {
     path: PathBuf,
+    /// What `GetSession` answers from now on, [`FakeBusScript::session_path`] at first.
+    session_path: Arc<Mutex<Option<&'static str>>>,
     /// The write side of the accepted connection, shared by replies and emitted signals so
     /// that messages never interleave.
     client: Arc<Mutex<Option<UnixStream>>>,
@@ -111,21 +113,48 @@ impl FakeBus {
         let listener = UnixListener::bind(&path).unwrap();
         let bus = FakeBus {
             path,
+            session_path: Arc::new(Mutex::new(script.session_path)),
             client: Arc::new(Mutex::new(None)),
             calls: Arc::new(Mutex::new(Vec::new())),
             inhibitors: Arc::new(Mutex::new(Vec::new())),
             next_serial: AtomicU32::new(1000),
         };
+        let session_path = Arc::clone(&bus.session_path);
         let client = Arc::clone(&bus.client);
         let calls = Arc::clone(&bus.calls);
         let inhibitors = Arc::clone(&bus.inhibitors);
         thread::spawn(move || {
-            if let Ok((stream, _)) = listener.accept() {
+            // Until the test process ends, for a client that connects again.
+            while let Ok((stream, _)) = listener.accept() {
                 // The client hanging up ends the conversation; nothing to report.
-                let _ = serve(stream, script, &client, &calls, &inhibitors);
+                let _ = serve(stream, script, &session_path, &client, &calls, &inhibitors);
             }
         });
         bus
+    }
+
+    /// Changes what `GetSession("auto")` answers, as a login or a logout does.
+    pub(crate) fn set_session_path(&self, path: Option<&'static str>) {
+        *self.session_path.lock().unwrap() = path;
+    }
+
+    /// Waits until a client has subscribed `expected` times to the screen savers, each time
+    /// over its own connection.
+    pub(crate) fn expect_connections(&self, expected: usize) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let calls = self.calls();
+            let received =
+                calls.iter().filter(|call| call.contains("org.gnome.ScreenSaver")).count();
+            if received == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "(connections): expected {expected} subscribed | received: {received}"
+            );
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// The arguments of each inhibitor granted so far, oldest first.
@@ -222,6 +251,7 @@ impl Drop for FakeBus {
 fn serve(
     mut stream: UnixStream,
     script: FakeBusScript,
+    session_path: &Mutex<Option<&'static str>>,
     client: &Mutex<Option<UnixStream>>,
     calls: &Mutex<Vec<String>>,
     inhibitors: &Mutex<Vec<FakeInhibitor>>,
@@ -276,7 +306,7 @@ fn serve(
                 Some(owner) if argument == "org.freedesktop.login1" => ("s", string(owner), None),
                 _ => ("s", string("no owner"), Some("org.freedesktop.DBus.Error.NameHasNoOwner")),
             },
-            "GetSession" => match script.session_path {
+            "GetSession" => match *session_path.lock().unwrap() {
                 Some(path) => ("o", string(path), None),
                 None => (
                     "s",
@@ -394,7 +424,7 @@ pub(crate) fn boolean(value: bool) -> Vec<u8> {
     writer.into_bytes()
 }
 
-/// The `so` body of `SessionRemoved`.
+/// The `so` body of `SessionRemoved` and `SessionNew`.
 pub(crate) fn session_removed(id: &str, path: &str) -> Vec<u8> {
     let mut writer = Writer::new(Endian::Little);
     writer.string(id);

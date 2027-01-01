@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The callback, shared by every source of events, behind a filter that drops repeats.
+//! The callback, shared by every source of events, behind a filter that drops repeated
+//! unlocks and resumes.
 
 // Without a backend nothing delivers; the code still has to compile there.
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
@@ -37,7 +38,8 @@ pub(crate) fn current_delivery() -> Option<Arc<Delivery>> {
         .flatten()
 }
 
-/// Hands events to the user's callback one at a time, in arrival order, without repeats.
+/// Hands events to the user's callback one at a time, in arrival order, through
+/// the [`TransitionFilter`].
 pub(crate) struct Delivery {
     state: Mutex<DeliveryState>,
 }
@@ -57,19 +59,7 @@ impl Delivery {
         })
     }
 
-    /// Lets every [`SessionEvent::Locked`] and [`SessionEvent::Suspending`] through, repeats
-    /// included; an extra relock costs nothing, while a dropped one leaves keys unlocked.
-    /// macOS may send `kIOMessageSystemWillSleep` twice without a wake in between (an
-    /// aborted sleep, a dark wake). Its screen lock and console sources share the lock
-    /// state, and the screen unlock name has never been seen posted: a missed or forged
-    /// unlock must not make the filter swallow the next lock from either source.
-    #[cfg(any(test, target_os = "macos"))]
-    pub(crate) fn admit_repeated_relocks(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.filter.repeat_relocks = true;
-    }
-
-    /// Runs the callback for `event` unless it repeats the current state. Returns once the
+    /// Runs the callback for `event` unless the filter drops it. Returns once the
     /// callback has returned, which the Windows `WM_ENDSESSION` handler relies on.
     pub(crate) fn deliver(&self, event: SessionEvent) {
         // The lock is only poisoned by a panic outside the callback, which cannot leave the
@@ -85,33 +75,35 @@ impl Delivery {
 }
 
 /// Tracks the lock and power state reported so far, to drop a second report of the same
-/// transition from another source.
+/// unlock or resume from another source.
+///
+/// Every [`SessionEvent::Locked`], [`SessionEvent::Suspending`] and [`SessionEvent::Ending`]
+/// passes: an extra relock costs nothing, while a dropped one leaves keys unlocked. What came
+/// in between may never be reported (the login after a logout, a cancelled shutdown, the
+/// unlock after logind's `Lock` with a screen locker that sets no `LockedHint`, the unlock on
+/// macOS, whose name has never been seen posted) or may be forged, and macOS may announce a
+/// sleep twice without a wake in between (an aborted sleep, a dark wake).
 #[derive(Debug, Default)]
 struct TransitionFilter {
     locked: Option<bool>,
     suspended: Option<bool>,
-    last_admitted: Option<SessionEvent>,
-    /// Admit a `Locked` or `Suspending` that repeats the current state too.
-    repeat_relocks: bool,
 }
 
 impl TransitionFilter {
     fn admit(&mut self, event: SessionEvent) -> bool {
-        let admitted = match event {
-            SessionEvent::Locked => self.locked.replace(true) != Some(true) || self.repeat_relocks,
+        match event {
+            SessionEvent::Locked => {
+                self.locked = Some(true);
+                true
+            }
             SessionEvent::Unlocked => self.locked.replace(false) != Some(false),
             SessionEvent::Suspending => {
-                self.suspended.replace(true) != Some(true) || self.repeat_relocks
+                self.suspended = Some(true);
+                true
             }
             SessionEvent::Resumed => self.suspended.replace(false) != Some(false),
-            // A cancelled shutdown can be followed by a real one, so only back-to-back
-            // reports collapse.
-            SessionEvent::Ending => self.last_admitted != Some(SessionEvent::Ending),
-        };
-        if admitted {
-            self.last_admitted = Some(event);
+            SessionEvent::Ending => true,
         }
-        admitted
     }
 }
 
@@ -138,43 +130,26 @@ mod tests {
         assert!(current_delivery().is_none());
     }
 
+    /// Regression: a second lock with no unlock reported in between was dropped as a repeat,
+    /// and the keys stayed unlocked.
     #[test]
-    fn repeated_lock_state_is_dropped() {
+    fn every_lock_is_admitted_and_a_repeated_unlock_is_dropped() {
         assert_eq!(
             admitted(&[Locked, Locked, Unlocked, Unlocked, Locked]),
-            [Locked, Unlocked, Locked]
+            [Locked, Locked, Unlocked, Locked]
+        );
+        assert_eq!(
+            admitted(&[Locked, Suspending, Resumed, Locked]),
+            [Locked, Suspending, Resumed, Locked]
         );
     }
 
     #[test]
-    fn lock_state_survives_power_events_in_between() {
-        // logind's LockedHint can arrive after the resume that followed the Lock signal.
-        assert_eq!(admitted(&[Locked, Suspending, Resumed, Locked]), [Locked, Suspending, Resumed]);
-    }
-
-    #[test]
-    fn repeated_power_state_is_dropped() {
+    fn every_suspend_is_admitted_and_a_repeated_resume_is_dropped() {
         // Windows sends PBT_APMRESUMEAUTOMATIC and then PBT_APMRESUMESUSPEND for one resume.
         assert_eq!(
             admitted(&[Suspending, Suspending, Resumed, Resumed, Suspending]),
-            [Suspending, Resumed, Suspending]
-        );
-    }
-
-    #[test]
-    fn repeated_relocks_are_admitted_when_asked_and_the_rest_still_filters() {
-        let (sender, receiver) = mpsc::channel();
-        let delivery = Delivery::new(move |event| sender.send(event).unwrap());
-        delivery.admit_repeated_relocks();
-        let sent = [Suspending, Suspending, Resumed, Resumed, Locked, Locked, Unlocked, Unlocked];
-        for event in sent {
-            delivery.deliver(event);
-        }
-        assert_eq!(
-            receiver.try_iter().collect::<Vec<_>>(),
-            [Suspending, Suspending, Resumed, Locked, Locked, Unlocked],
-            "(admit_repeated_relocks, sent {sent:?}): expected every Suspending and Locked, \
-             repeated Resumed and Unlocked dropped"
+            [Suspending, Suspending, Resumed, Suspending]
         );
     }
 
@@ -184,9 +159,11 @@ mod tests {
         assert_eq!(admitted(&[Resumed]), [Resumed]);
     }
 
+    /// Regression: an ending right after another was dropped, so a logout after a new login,
+    /// or a shutdown after a cancelled one, left what was unlocked in between unlocked.
     #[test]
-    fn only_back_to_back_endings_collapse() {
-        assert_eq!(admitted(&[Ending, Ending, Locked, Ending]), [Ending, Locked, Ending]);
+    fn every_ending_is_admitted() {
+        assert_eq!(admitted(&[Ending, Ending, Locked, Ending]), [Ending, Ending, Locked, Ending]);
     }
 
     #[test]
@@ -198,7 +175,7 @@ mod tests {
                 panic!("callback panics on purpose");
             }
         });
-        for event in [Locked, Locked, Suspending, Resumed] {
+        for event in [Locked, Suspending, Resumed, Resumed] {
             delivery.deliver(event);
         }
         assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [Locked, Suspending, Resumed]);
