@@ -8,7 +8,7 @@
 //! vault already has (same type, name, user name and URIs) is left out unless the request
 //! asks for duplicates, so running an import again creates nothing twice.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -18,8 +18,8 @@ use chaveiro_core::policy_change::policy_changes;
 use chaveiro_core::synced_policy::{is_certificate_setting, policy_setting};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferCounts, TransferLeft, TransferLoss,
-    VaultImportColumn, VaultImportFormat, VaultImportReport, VaultKind, VaultTransferOmission,
+    ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferCounts, TransferLoss, VaultImportColumn,
+    VaultImportFormat, VaultImportReport, VaultKind,
 };
 use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_vault::account::PASSWORD_HISTORY_LIMIT;
@@ -28,8 +28,8 @@ use zeroize::Zeroizing;
 
 use super::bitwarden_json::{self, Export, OpenError};
 use super::csv;
-use super::{ImportedItem, ItemContent, ParsedFile, counts_of};
-use crate::control::Caller;
+use super::{ImportedItem, ItemContent, LeftOut, ParsedFile, counts_of};
+use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 use crate::vault::commands::{not_answered, open_vault};
 use crate::vault::items::Refusal;
@@ -283,7 +283,7 @@ struct Plan {
     /// The names of the items the vault has already.
     duplicates: Vec<String>,
     /// What is lost, and the items or columns it touches.
-    left_out: BTreeMap<TransferLoss, Vec<String>>,
+    left_out: LeftOut,
 }
 
 impl Plan {
@@ -292,13 +292,6 @@ impl Plan {
             duplicates: count(self.duplicates.len()),
             ..counts_of(&self.items, self.folders.len())
         }
-    }
-
-    fn left(&self) -> Vec<TransferLeft> {
-        self.left_out
-            .iter()
-            .map(|(what, names)| TransferLeft { what: *what, count: count(names.len()) })
-            .collect()
     }
 
     fn report(&self, vault: &str) -> VaultImportReport {
@@ -314,22 +307,10 @@ impl Plan {
             counts: self.counts(),
             folders: shown(&self.folders),
             duplicates: shown(&self.duplicates),
-            left_out: self
-                .left_out
-                .iter()
-                .map(|(what, names)| VaultTransferOmission {
-                    what: *what,
-                    count: count(names.len()),
-                    names: shown(names),
-                })
-                .collect(),
+            left_out: self.left_out.omissions(shown),
             ..VaultImportReport::default()
         }
     }
-}
-
-fn count(number: usize) -> u32 {
-    u32::try_from(number).unwrap_or(u32::MAX)
 }
 
 /// Works out what `parsed` would add to `vault`, as it is now.
@@ -345,13 +326,13 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
         items: Vec::new(),
         folders: Vec::new(),
         duplicates: Vec::new(),
-        left_out: BTreeMap::new(),
+        left_out: LeftOut::default(),
     };
     for (name, what) in &parsed.skipped {
-        plan.left_out.entry(*what).or_default().push(name.clone());
+        plan.left_out.add(*what, name.clone());
     }
-    if !parsed.columns.is_empty() {
-        plan.left_out.insert(TransferLoss::Column, parsed.columns.clone());
+    for column in &parsed.columns {
+        plan.left_out.add(TransferLoss::Column, column.clone());
     }
     let mut folders = BTreeSet::new();
     for parsed in &parsed.items {
@@ -379,11 +360,11 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
             } else {
                 TransferLoss::Refused
             };
-            plan.left_out.entry(what).or_default().push(name);
+            plan.left_out.add(what, name);
             continue;
         }
         for what in losses {
-            plan.left_out.entry(what).or_default().push(name.clone());
+            plan.left_out.add(what, name.clone());
         }
         if let Some(folder) = &item.folder
             && !vault.service.has_folder(folder)
@@ -463,7 +444,7 @@ pub(crate) fn import(
     let action = prompt::Action::ImportItems {
         file: request.file.to_owned(),
         counts: planned.counts(),
-        left_out: planned.left(),
+        left_out: planned.left_out.counted(),
     };
     let approval =
         approve_about(state, vault, caller, OPERATION, action, vault_subject(vault), &target)?;

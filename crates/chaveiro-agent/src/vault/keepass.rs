@@ -56,7 +56,7 @@ use crate::vault::{
     DerivedPassword, FetchedVault, KeyDerive, NewerCopyWatch, PasswordDerive, PasswordFinishError,
     RevealedSecret, SyncError, VaultAccount, VaultDatabaseWriting, VaultError, VaultFetch,
     VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
-    VaultWarning, VaultWriting, foreign_derivation, read_wiped,
+    VaultWarning, VaultWriting, WriteError, foreign_derivation, read_wiped,
 };
 use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
@@ -492,6 +492,11 @@ impl KeePassAccount {
         })
     }
 
+    /// [`KeePassAccount::unlocked`], for a write and what is asked about one.
+    fn unlocked_to_write(&self, what: &str) -> Result<&Unlocked, WriteError> {
+        self.unlocked.as_ref().ok_or_else(|| WriteError::not_unlocked(what))
+    }
+
     fn entries(&self, what: &str) -> Result<&ReadEntries, VaultError> {
         self.unlocked(what).map(|unlocked| &unlocked.entries)
     }
@@ -523,6 +528,17 @@ fn candidate_keys(
     Ok(keys)
 }
 
+/// The key for `label` that [`VaultAccount::derived_key`] gives out of the database's key.
+fn key_for_label(
+    key: &CompositeKey,
+    label: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, hkdf::InvalidLength> {
+    let mut derived = Zeroizing::new([0u8; 32]);
+    // A 32-byte output is far below the HKDF limit, so this cannot fail.
+    hkdf::Hkdf::<Sha256>::new(None, key.expose_digest()).expand(label, derived.as_mut_slice())?;
+    Ok(derived)
+}
+
 /// The key of [`VaultAccount::start_derived_key`] for the database at `location`.
 fn derived_key_of(
     location: &KeePassLocation,
@@ -540,12 +556,7 @@ fn derived_key_of(
     let Some(composite) = candidates.last() else {
         return Err(VaultError::WrongPassword);
     };
-    let mut key = Zeroizing::new([0u8; 32]);
-    // A 32-byte output is far below the HKDF limit, so this cannot fail.
-    hkdf::Hkdf::<Sha256>::new(None, composite.expose_digest())
-        .expand(label, key.as_mut_slice())
-        .map_err(|error| VaultError::Unavailable(error.to_string()))?;
-    Ok(key)
+    key_for_label(composite, label).map_err(|error| VaultError::Unavailable(error.to_string()))
 }
 
 /// Whether `key`, which opened the database at `location`, was made with a password
@@ -721,13 +732,7 @@ impl VaultAccount for KeePassAccount {
 
     fn derived_key(&self, label: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
         let unlocked = self.unlocked.as_ref().filter(|_| self.password_in_key)?;
-        let held = unlocked.composite_key().ok()?;
-        let mut key = Zeroizing::new([0u8; 32]);
-        // A 32-byte output is far below the HKDF limit, so this cannot fail.
-        hkdf::Hkdf::<Sha256>::new(None, held.expose_digest())
-            .expand(label, key.as_mut_slice())
-            .ok()?;
-        Some(key)
+        key_for_label(&unlocked.composite_key().ok()?, label).ok()
     }
 
     fn start_derived_key(&self, label: &[u8]) -> Result<KeyDerive, VaultError> {

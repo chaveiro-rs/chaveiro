@@ -16,13 +16,15 @@ mod tests;
 
 pub(crate) use import::vault_subject;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
-use chaveiro_proto::{TransferCounts, TransferLoss};
+use chaveiro_proto::{TransferCounts, TransferLeft, TransferLoss, VaultTransferOmission};
 use chaveiro_vault::model::ItemType;
 use zeroize::Zeroizing;
 
 use super::{EditableItem, PlannedWrite, SshKeyItem, VaultWrite};
+use crate::control::count;
 
 /// The content of an item that is created, in the daemon's neutral form. Wiped when
 /// dropped, as each item type is.
@@ -115,9 +117,38 @@ impl fmt::Debug for EarlierPassword {
     }
 }
 
+/// What a transfer leaves out, and the names of the items or columns each loss touches.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct LeftOut(BTreeMap<TransferLoss, Vec<String>>);
+
+impl LeftOut {
+    fn add(&mut self, what: TransferLoss, name: String) {
+        self.0.entry(what).or_default().push(name);
+    }
+
+    /// How many names each loss touches, for the dialog.
+    fn counted(&self) -> Vec<TransferLeft> {
+        self.0
+            .iter()
+            .map(|(what, names)| TransferLeft { what: *what, count: count(names.len()) })
+            .collect()
+    }
+
+    /// The same for the report, with the names that `shown` picks.
+    fn omissions(&self, shown: impl Fn(&[String]) -> Vec<String>) -> Vec<VaultTransferOmission> {
+        self.0
+            .iter()
+            .map(|(what, names)| VaultTransferOmission {
+                what: *what,
+                count: count(names.len()),
+                names: shown(names),
+            })
+            .collect()
+    }
+}
+
 /// What `items` in `folders` folders are, counted by kind.
 fn counts_of(items: &[ImportedItem], folders: usize) -> TransferCounts {
-    let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
     let of = |kind: ItemType| {
         count(items.iter().filter(|item| item.content.item_type() == kind).count())
     };

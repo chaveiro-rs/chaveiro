@@ -488,13 +488,11 @@ impl Wanted<'_> {
     }
 }
 
-/// The item types the daemon writes: the ones it moves to the trash and brings back.
+/// The item types the daemon writes: the ones it edits, moves to the trash and brings back.
+/// An SSH key's edit leaves the key alone; an account refuses it, a KeePass database takes
+/// it.
 pub(super) const WRITTEN_TYPES: &[ItemType] =
     &[ItemType::Login, ItemType::SecureNote, ItemType::Card, ItemType::Identity, ItemType::SshKey];
-
-/// The item types whose content the daemon edits. An SSH key's edit leaves the key alone;
-/// an account refuses it, a KeePass database takes it.
-const EDITED_TYPES: &[ItemType] = WRITTEN_TYPES;
 
 /// A save of an item of `kind`, for the dialog.
 const fn save_item(
@@ -2425,7 +2423,7 @@ pub(super) fn listed_refusals(
     kind: VaultKind,
 ) -> (Option<String>, Option<String>) {
     let message = |checked: Result<(), Refusal>| checked.err().map(|refusal| refusal.error.message);
-    let edited = if EDITED_TYPES.contains(&item.item_type) {
+    let edited = if WRITTEN_TYPES.contains(&item.item_type) {
         std::slice::from_ref(&item.item_type)
     } else {
         &[ItemType::Login]
@@ -2461,7 +2459,7 @@ pub(super) fn refusal_of(
     if !types.is_empty() && !types.contains(&item.item_type) {
         // The reason a login edit always gave stays its own.
         let reason = if types == [ItemType::Login] { "not-a-login" } else { "wrong-type" };
-        let editable = EDITED_TYPES.contains(&item.item_type);
+        let editable = WRITTEN_TYPES.contains(&item.item_type);
         let hint = if editable {
             "; edit it with the options of its type"
         } else if on_server {
