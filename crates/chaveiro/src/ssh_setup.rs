@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use chaveiro_core::display_text::without_disguises;
 use chaveiro_i18n::tr;
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_platform::user_environment::{EnvironmentValue, UserEnvironment};
@@ -624,11 +625,12 @@ pub fn undo(plan: &Plan, targets: &Targets<'_>) -> Result<(), String> {
 /// what it says now.
 #[must_use]
 pub fn describe(plan: &Plan) -> String {
+    // A signing key's comment is the name of its item, which somebody else may have chosen.
     let indented = |values: &[String]| {
         values
             .iter()
             .flat_map(|value| value.lines())
-            .map(|line| format!("\n      {line}"))
+            .map(|line| format!("\n      {}", without_disguises(line)))
             .collect()
     };
     let mut out = String::new();
@@ -683,7 +685,8 @@ pub fn signing_key<'a>(
     requested: Option<&str>,
 ) -> Result<Result<&'a SshKey, NoSigningKey>, String> {
     let keys = served.unwrap_or_default();
-    let names = || keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>();
+    // Only for the terminal: whoever shares an item names it.
+    let names = || keys.iter().map(|key| without_disguises(&key.name)).collect::<Vec<_>>();
     if let Some(name) = requested {
         return keys.iter().find(|key| key.name == name).map(Ok).ok_or_else(|| {
             tr!(

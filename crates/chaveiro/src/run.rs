@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaveiro_core::audit::AuditRecord;
+use chaveiro_core::display_text::lines_without_disguises;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_i18n::{tr, trn};
@@ -90,35 +91,33 @@ pub enum Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Call(error) => write!(f, "{error}"),
+        let text = match self {
+            Self::Call(error) => error.to_string(),
             // The refusal is the agent's sentence, in English; what follows is this program's.
-            Self::KdfChanged(refusal) => f.write_str(&tr!(
+            Self::KdfChanged(refusal) => tr!(
                 "{refusal}\nNothing was sent to the server. If your account uses these settings \
                  because you set them in the web vault, run `chaveiro vault login \
                  --accept-kdf-change`; if you did not, the server may not be the one you think \
                  it is.",
                 refusal = refusal
-            )),
-            Self::SsoRequired { refusal, command } => f.write_str(&tr!(
+            ),
+            Self::SsoRequired { refusal, command } => tr!(
                 "{refusal}\nThis account signs in with single sign-on. Run `{command}`.",
                 refusal = refusal,
                 command = command
-            )),
-            Self::OlderAgent(refusal) => f.write_str(&tr!(
+            ),
+            Self::OlderAgent(refusal) => tr!(
                 "{refusal}\nThe agent is older than this chaveiro. Restart it to use this \
                  command: `chaveiro stop`, then start `chaveiro-agent` again.",
                 refusal = refusal
-            )),
-            Self::UnexpectedAnswer { request } => write!(
-                f,
+            ),
+            Self::UnexpectedAnswer { request } => format!(
                 "(control response): expected the answer to \"{request}\" | received: an answer of another kind"
             ),
             Self::NotForTheDaemon => {
-                f.write_str("(command): expected one the agent carries out | received: a local one")
+                "(command): expected one the agent carries out | received: a local one".to_owned()
             }
-            Self::SecretOnTerminal { field } => write!(
-                f,
+            Self::SecretOnTerminal { field } => format!(
                 "(vault get): expected --show to print {field:?} on this terminal, or --copy to \
                  put it on the clipboard | received: neither, with standard output on a \
                  terminal; piped or redirected it prints without them"
@@ -129,8 +128,10 @@ impl fmt::Display for Failure {
             | Self::NotForThisVault(message)
             | Self::KeyInput(message)
             | Self::QuickUnlockNotAsked(message)
-            | Self::FileName(message) => f.write_str(message),
-        }
+            | Self::FileName(message) => message.clone(),
+        };
+        // The agent's words may name an item or repeat a server's answer.
+        f.write_str(&lines_without_disguises(&text))
     }
 }
 
@@ -4995,6 +4996,29 @@ mod tests {
         assert_eq!(
             other.unwrap_err().to_string(),
             "(control response): expected the answer to \"status\" | received: an answer of another kind"
+        );
+    }
+
+    /// A refusal may repeat an item's name or a server's answer. It keeps its lines and
+    /// loses what steers a terminal; `--json` carries a name as it is.
+    #[test]
+    fn a_refusal_cannot_steer_the_terminal_and_json_keeps_the_name() {
+        let refusal = ControlError::new(ErrorCode::Failed, "no\u{1b}[2K\r\n\u{202e}item");
+        assert_eq!(Failure::KeyInput(refusal.message.clone()).to_string(), "no[2K\nitem");
+        assert_eq!(Failure::Call(CallError::Refused(refusal)).to_string(), "no[2K\nitem");
+        let written = Response::VaultWritten(VaultWritten {
+            item: "Mail\u{1b}[2K".into(),
+            item_id: "0b9c1a6e".into(),
+            sync_problem: None,
+            deleted_for_good: false,
+        });
+        let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
+        let remove = Command::VaultRm { item: "Mail".into() };
+        let (json, ..) = converse_write(in_json(&remove), &[unlocked, written]);
+        let json = json.unwrap();
+        assert!(
+            json.contains("\"Mail\\u001b[2K\""),
+            "(--json): expected the name as it is | received: {json}"
         );
     }
 

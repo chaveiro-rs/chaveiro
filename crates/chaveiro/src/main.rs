@@ -36,6 +36,7 @@ use chaveiro::{
 use chaveiro_clipboard::{ClearOutcome, SystemClipboard};
 #[cfg(windows)]
 use chaveiro_core::config::Config;
+use chaveiro_core::display_text::lines_without_disguises;
 use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::{Paths, System};
@@ -687,7 +688,7 @@ fn main() -> ExitCode {
     };
     // What to read on the side goes to stderr: stdout is the command's answer, which for
     // `vault get` is a value meant for a pipe.
-    let mut notice = |text: &str| eprintln!("{text}");
+    let mut notice = |text: &str| eprintln!("{}", lines_without_disguises(text));
     let mut prompter = terminal_for(&command);
     // A copied secret is taken off the clipboard by this process, so Ctrl+C has to reach
     // it; a prompt needs the same to put the terminal's echo back. Without that guarantee
