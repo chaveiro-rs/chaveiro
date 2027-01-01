@@ -195,13 +195,14 @@ impl CacheDir {
         self.write_atomic(INDEX, &bytes)
     }
 
-    /// Deletes the index and every sync file; the device id stays.
+    /// Deletes the index and every sync file; the device id stays. One that does not delete
+    /// does not stop the rest; the first failure is the error.
     pub(crate) fn clear(&self) -> io::Result<()> {
-        match fs::remove_file(self.path.join(INDEX)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        self.remove_sync_files(None)
+        let index = match fs::remove_file(self.path.join(INDEX)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+        index.and(self.remove_sync_files(None))
     }
 
     /// Deletes every sync file but `keep`, and temporary files left behind. One that stays
@@ -388,6 +389,26 @@ pub(crate) mod tests {
             result.is_err() && !generated,
             "(unreadable id): expected the read error and no new id | received: {result:?}, \
              generated: {generated}"
+        );
+    }
+
+    /// Regression: an index that did not delete kept the synced vault on the disk too.
+    #[test]
+    fn a_clear_deletes_the_sync_files_when_the_index_stays_and_says_so() {
+        let dir = TestDir::new("clear-index");
+        let cache = CacheDir::open(&dir.0).unwrap();
+        let mut index = sample_index();
+        cache.store(&mut index, b"{}").unwrap();
+        // A directory in the place of the index does not delete as a file.
+        fs::remove_file(dir.0.join(INDEX)).unwrap();
+        fs::create_dir(dir.0.join(INDEX)).unwrap();
+
+        let result = cache.clear();
+
+        assert!(result.is_err(), "(index that stays): expected its error | received: {result:?}");
+        assert!(
+            !dir.0.join(&index.sync_file).exists(),
+            "(sync file): expected it deleted | received: still there"
         );
     }
 
