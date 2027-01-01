@@ -313,7 +313,8 @@ fn going_back_to_the_agent_s_value_drops_the_change() {
     text(&mut page, "Vault work", "Lock after", "1h");
     text(&mut page, "Vault work", "Lock after", "15m");
 
-    assert!(!page.has_changes(), "(typed back): expected no change left");
+    let changes = page.view(None).changes;
+    assert!(changes.is_empty(), "(typed back): expected no change left | received: {changes:?}");
     assert!(page.save().is_none());
 }
 
@@ -350,7 +351,7 @@ fn a_save_shows_what_the_agent_read_back() {
     let view = page.view(None);
     assert_eq!(view.rows[row(&page, "Vault work", "Lock after")].value, "5m");
     assert_eq!(view.notice.0, Tone::Good);
-    assert!(view.changes.is_empty() && !page.has_changes());
+    assert!(view.changes.is_empty(), "(saved): expected none left | received: {:?}", view.changes);
 }
 
 #[test]

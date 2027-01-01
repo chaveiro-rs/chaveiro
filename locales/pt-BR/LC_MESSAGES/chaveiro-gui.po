@@ -859,9 +859,6 @@ msgstr "Novo login"
 msgid "(password rules): expected at least one of a–z, A–Z, 0–9, symbols | received: none"
 msgstr "(regras da senha): esperado pelo menos um entre a–z, A–Z, 0–9, símbolos | recebido: nenhum"
 
-msgid "(name could not be read)"
-msgstr "(não foi possível ler o nome)"
-
 msgid "{to} holds no secure notes to merge into."
 msgstr "{to} não tem notas seguras para mesclar."
 
@@ -1542,6 +1539,9 @@ msgstr "recarga falhou"
 
 msgid "sync failed"
 msgstr "sincronização falhou"
+
+msgid "(name could not be read)"
+msgstr "(não foi possível ler o nome)"
 
 msgid "Checking again every few seconds"
 msgstr "Verificando de novo a cada poucos segundos"

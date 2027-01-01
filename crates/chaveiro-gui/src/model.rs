@@ -1435,14 +1435,11 @@ impl AppModel {
             Ok(_) => (Tone::Danger, answered_otherwise_words().to_owned()),
             Err(error) => {
                 let tone = match &error {
-                    DaemonError::Refused(refusal) if refusal.code == ErrorCode::NotApproved => {
-                        Tone::Neutral
-                    }
                     DaemonError::Refused(refusal) if refusal.code == ErrorCode::UnknownRequest => {
                         self.quick_unlock = QuickUnlock::Unsupported;
                         Tone::Caution
                     }
-                    _ => Tone::Danger,
+                    _ => error.tone(),
                 };
                 let doing =
                     if on { tr!("turn quick unlock on") } else { tr!("turn quick unlock off") };
@@ -1654,14 +1651,8 @@ impl AppModel {
             }
             Ok(_) => answered_otherwise_notice(),
             Err(error) => {
-                let tone = match &error {
-                    DaemonError::Refused(refusal) if refusal.code == ErrorCode::NotApproved => {
-                        Tone::Neutral
-                    }
-                    _ => Tone::Danger,
-                };
                 let doing = tr!("unlock {name}", name = name);
-                Notice::lasting(tone, words::refusal_words(&doing, &error))
+                Notice::lasting(error.tone(), words::refusal_words(&doing, &error))
             }
         });
         vec![Effect::PollNow]
@@ -2887,19 +2878,17 @@ impl AppModel {
     /// What the panel's action may do now: the vault takes writes, the agent knows the
     /// request, no form is open and no write waits.
     fn history_gates(&self) -> HistoryGates {
+        let restore_offered = self.history_listed()
+            && self.offers().is_database()
+            && self.offers().write()
+            && self.capable("vault-history-restore") == Some(true);
         HistoryGates {
             // Every entry of a hidden password's history is refused, so there is no panel.
             can_open: self.history_listed()
                 && self.selected_item().is_some_and(|item| !item.password_hidden),
             server: !self.offers().is_database(),
-            restore_offered: self.history_listed()
-                && self.offers().is_database()
-                && self.offers().write()
-                && self.capable("vault-history-restore") == Some(true),
-            can_restore: self.history_listed()
-                && self.offers().is_database()
-                && self.offers().write()
-                && self.capable("vault-history-restore") == Some(true)
+            restore_offered,
+            can_restore: restore_offered
                 && self.write_block(None, false).is_none()
                 && !self.write_waiting()
                 && !self.form_open(),
@@ -3828,13 +3817,12 @@ impl AppModel {
     }
 
     fn writes_view(&self) -> WritesView {
-        let unlocked = self.unlocked();
         let item = self.selected_item();
         let edit_block = self.write_block(item, false);
         let trash_block = self.write_block(item, true);
         let waiting = self.write_waiting();
-        let free = unlocked && !waiting && !self.form_open();
-        let item_free = free && item.is_some();
+        let item_free = self.unlocked() && !waiting && !self.form_open() && item.is_some();
+        let delete_offered = self.trash.is_some() && self.delete_offered();
         let can_create = self.can_open_new();
         let deletes_for_good = self.trash_deletes_for_good();
         WritesView {
@@ -3849,10 +3837,10 @@ impl AppModel {
                 Vec::new()
             },
             can_restore: item_free && self.trash.is_some(),
-            delete_offered: self.trash.is_some() && self.delete_offered(),
-            can_delete: item_free && self.trash.is_some() && self.delete_offered(),
+            delete_offered,
+            can_delete: item_free && delete_offered,
             empty_trash_offered: self.trash.is_some() && self.empty_trash_offered(),
-            can_empty_trash: unlocked && !waiting && !self.form_open() && self.can_empty_trash(),
+            can_empty_trash: !self.form_open() && self.can_empty_trash(),
             emptying: self.emptying.is_some(),
             deletes_for_good,
             blocked: Self::write_block_words(
@@ -4004,14 +3992,8 @@ impl AppModel {
                 ));
             }
             Err(error) => {
-                let tone = match &error {
-                    DaemonError::Refused(refusal) if refusal.code == ErrorCode::NotApproved => {
-                        Tone::Neutral
-                    }
-                    _ => Tone::Danger,
-                };
                 self.vault_notice =
-                    Some(Notice::lasting(tone, words::refusal_words(doing, &error)));
+                    Some(Notice::lasting(error.tone(), words::refusal_words(doing, &error)));
             }
         }
         vec![Effect::PollNow]
@@ -4636,12 +4618,6 @@ impl AppModel {
             && self.trash.is_none()
     }
 
-    /// Whether the items listed are marked with their vault: a search that looks at every
-    /// vault lists items of several.
-    fn marks_vaults(&self) -> bool {
-        self.searches_every_vault()
-    }
-
     /// Selects the item at `position` of the visible list. An item of another vault,
     /// found by the search, chooses that vault first, keeping the search.
     pub fn select_visible(&mut self, position: usize) -> Vec<Effect> {
@@ -4692,8 +4668,6 @@ impl AppModel {
         self.select_visible(target)
     }
 
-    /// Whether another vault may be chosen now: not while a dialog of the chosen one is up
-    /// or a write to it waits, whose answer belongs to what is on screen.
     /// Says on the notice line why another vault was not chosen, so the click or key that
     /// asked does not look ignored.
     fn refuse_switch(&mut self) {
@@ -4707,6 +4681,8 @@ impl AppModel {
         self.vault_notice = Some(Notice::lasting(Tone::Caution, reason));
     }
 
+    /// Whether another vault may be chosen now: not while a dialog of the chosen one is up
+    /// or a write to it waits, whose answer belongs to what is on screen.
     fn can_switch_vault(&self) -> bool {
         self.vault_action.is_none()
             && !self.write_waiting()
@@ -4900,12 +4876,6 @@ impl AppModel {
             Ok(Response::VaultSetUp { .. }) => None,
             Ok(_) => Some(answered_otherwise_notice()),
             Err(error) => {
-                let tone = match &error {
-                    DaemonError::Refused(refusal) if refusal.code == ErrorCode::NotApproved => {
-                        Tone::Neutral
-                    }
-                    _ => Tone::Danger,
-                };
                 let mut words = words::refusal_words(tr!("set up the vault"), &error);
                 if created {
                     words.push(' ');
@@ -4913,7 +4883,7 @@ impl AppModel {
                         "The new database was made: add it as an existing KeePass file."
                     ));
                 }
-                Some(Notice::lasting(tone, words))
+                Some(Notice::lasting(error.tone(), words))
             }
         };
     }
@@ -5692,7 +5662,7 @@ impl AppModel {
             },
             quick_unlock: self.quick_unlock_view(),
             vaults: self.vault_entries(),
-            marks_vaults: self.marks_vaults(),
+            marks_vaults: self.searches_every_vault(),
             search_elsewhere: self.vault_to_search_from().is_some(),
             content_search: self.content_search_view(),
             folders: self.folder_panel.view(&self.folder_gates()),
@@ -6150,7 +6120,6 @@ fn known_empty(item: &VaultItem, spec: &FieldSpec) -> bool {
     listed_empty || (spec.source == FieldSource::Daemon && unlisted)
 }
 
-/// `secret_wait` is what a secret field says while its answer is slow to come.
 /// What the pane says of an item's files: a line each, the name and the size.
 fn attachment_lines(files: &[VaultAttachment]) -> String {
     let line = |file: &VaultAttachment| {
@@ -6172,6 +6141,7 @@ fn attachment_lines(files: &[VaultAttachment]) -> String {
     files.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
+/// `secret_wait` is what a secret field says while its answer is slow to come.
 fn field_view(
     spec: &FieldSpec,
     state: &FieldState,
