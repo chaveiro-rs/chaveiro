@@ -2347,6 +2347,9 @@ msgstr "O item do cofre permite menos que isso"
 msgid "The policy is not one the configuration accepts"
 msgstr "A política não é uma que a configuração aceita"
 
+msgid "The configuration could not be read"
+msgstr "Não foi possível ler a configuração"
+
 msgid "The configuration could not be written"
 msgstr "Não foi possível gravar a configuração"
 

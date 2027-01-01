@@ -1158,7 +1158,9 @@ impl DaemonState {
         *in_effect = config;
         let loaded = loaded.unwrap_or_else(|| self.keys_of(&in_effect));
         let served = self.serve_keys(&in_effect, loaded, serving);
-        // After the keys: a client of a pipe just opened finds them.
+        drop(in_effect);
+        // After the keys: a client of a pipe just opened finds them. It may wait for the
+        // pipe's name, so without the configuration lock.
         self.openssh.follow(openssh_pipe, &self.agent, &self.wsl_listeners);
         served
     }
@@ -4074,7 +4076,12 @@ pub(crate) mod tests {
     /// The keys listed to a client of `endpoint`, or why it cannot be reached.
     #[cfg(windows)]
     fn keys_listed_on(endpoint: &Endpoint) -> io::Result<Vec<String>> {
-        let mut stream = Stream::connect(endpoint)?;
+        keys_listed_over(&mut Stream::connect(endpoint)?)
+    }
+
+    /// The keys listed to the client at the other end of `stream`.
+    #[cfg(windows)]
+    fn keys_listed_over(stream: &mut Stream) -> io::Result<Vec<String>> {
         let mut frame = Vec::new();
         Writer::new(&mut frame).string(&[11]);
         stream.write_all(&frame)?;
@@ -4129,6 +4136,107 @@ pub(crate) mod tests {
         let _ = daemon.wait();
         // The name is free again: another listener takes it.
         Listener::bind(&openssh).unwrap();
+    }
+
+    /// A client that keeps its connection, as `ssh -A` does, neither goes on being served
+    /// after the pipe is turned off nor keeps it from being turned on again.
+    #[cfg(windows)]
+    #[test]
+    fn turning_the_openssh_pipe_off_ends_the_connections_it_has() {
+        let sandbox = Sandbox::new("openssh-off-on", &config_with_openssh_pipe(true));
+        let openssh = sandbox.options.paths.openssh.clone().unwrap();
+        let _daemon = Daemon::start(&sandbox.options).unwrap();
+        let reload = |on: bool| {
+            sandbox.write_config(&config_with_openssh_pipe(on));
+            sandbox.control().call(&chaveiro_proto::Request::Reload).unwrap()
+        };
+        let mut held = Stream::connect(&openssh).unwrap();
+        assert!(!keys_listed_over(&mut held).unwrap().is_empty(), "(pipe on): expected keys");
+
+        reload(false);
+        let after = keys_listed_over(&mut held);
+        assert!(after.is_err(), "(client of a pipe turned off): expected it cut | {after:?}");
+
+        // Turned on while connections of its own are still ending, more than once.
+        for round in 0..3 {
+            reload(true);
+            assert_eq!(openssh_problem(&sandbox), None, "(turned on again, round {round})");
+            let mut client = Stream::connect(&openssh).unwrap();
+            assert!(!keys_listed_over(&mut client).unwrap().is_empty(), "(round {round})");
+            reload(false);
+        }
+    }
+
+    /// A question open for a client of the pipe closes with it: its answer has nowhere to go.
+    #[cfg(windows)]
+    #[test]
+    fn turning_the_openssh_pipe_off_closes_the_question_open_for_its_client() {
+        use crate::test_support::{DialogAnswer, PASSPHRASE, ScriptedDialog, start};
+
+        let sandbox = Sandbox::new("openssh-off-asked", &config_with_openssh_pipe(true));
+        let openssh = sandbox.options.paths.openssh.clone().unwrap();
+        let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE)]);
+        let daemon = start(&sandbox, &dialog);
+        let key_blob = listed_keys(&sandbox.request(&[11])).remove(0).0;
+        let state = Arc::clone(&daemon.state);
+        let config = config_with_openssh_pipe(false);
+        sandbox.write_config(&config);
+        let file = fs::read_to_string(&sandbox.options.config_file).unwrap();
+        dialog.while_open(move || {
+            let config: Config = file.parse().unwrap();
+            let compared = ComparedKeys::of(&state.keys_of(&config).entries);
+            state.load(config, Some(file), &compared);
+        });
+
+        let mut stream = Stream::connect(&openssh).unwrap();
+        let mut data = b"SSHSIG".to_vec();
+        Writer::new(&mut data).string(b"file").string(b"").string(b"sha512").string(&[7; 64]);
+        let mut sign = Vec::new();
+        Writer::new(&mut sign).u8(13).string(&key_blob).string(&data).u32(0);
+        let mut frame = Vec::new();
+        Writer::new(&mut frame).string(&sign);
+        stream.write_all(&frame).unwrap();
+        let answered = stream.read_exact(&mut [0_u8; 4]);
+
+        assert!(answered.is_err(), "(request on a pipe turned off): expected no answer");
+        wait_until("the record of the question", || {
+            fs::read_to_string(sandbox.options.paths.audit_log())
+                .is_ok_and(|audit| audit.contains(r#""reason":"cancelled""#))
+        });
+    }
+
+    /// Opening the pipe may wait for its name. Signing and the status read the configuration
+    /// meanwhile, and must not wait with it.
+    #[cfg(windows)]
+    #[test]
+    fn waiting_for_the_openssh_pipe_does_not_hold_the_configuration() {
+        let sandbox = Sandbox::new("openssh-wait", &config_with_openssh_pipe(false));
+        let openssh = sandbox.options.paths.openssh.clone().unwrap();
+        let daemon = Daemon::start(&sandbox.options).unwrap();
+        // Held by this process, as by a connection that has not ended: the load waits.
+        let _holder = Listener::bind(&openssh).unwrap();
+        sandbox.write_config(&config_with_openssh_pipe(true));
+        let state = Arc::clone(&daemon.state);
+        let started = Instant::now();
+        let load = thread::spawn(move || apply_the_file(&state));
+
+        let mut longest = Duration::ZERO;
+        loop {
+            let asked = Instant::now();
+            let on = daemon.state.config_in_effect().agent.openssh_pipe;
+            longest = longest.max(asked.elapsed());
+            if on {
+                break;
+            }
+        }
+        load.join().unwrap();
+
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_secs(1), "(setup): expected the load to wait: {waited:?}");
+        assert!(
+            longest < Duration::from_millis(500),
+            "(configuration read during the wait): expected it at once | received: {longest:?}"
+        );
     }
 
     #[cfg(windows)]

@@ -293,6 +293,13 @@ fn an_item_of_another_site_is_refused_as_one_that_is_not_there() {
     assert!(last_audit_line(&sandbox).contains(r#""outcome":"refused""#));
     let settings = browser.fill(&daemon, "about:blank", "item-2");
     expect_error(&settings, ErrorCode::Failed, "not-a-web-page");
+    let secret = browser.fill(&daemon, "data:text/plain,a-sign-in-token", "item-2");
+    expect_error(&secret, ErrorCode::Failed, "not-a-web-page");
+    let record = last_audit_line(&sandbox);
+    for part in [r#""outcome":"refused""#, r#""reason":"not-a-web-page""#, "SHA256:"] {
+        assert!(record.contains(part), "(record): expected {part} | received: {record}");
+    }
+    assert!(!record.contains("a-sign-in-token"), "(record): expected no address | {record}");
     let hidden = browser.fill(&daemon, PAGE, "item-6");
     expect_error(&hidden, ErrorCode::Failed, "password-hidden");
     assert_eq!(dialog.shown().len(), 2, "(refused fills): expected no dialog");
