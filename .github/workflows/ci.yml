@@ -284,7 +284,10 @@ jobs:
   # Compiling took nine of its ten minutes, so the build is split in two jobs per system:
   # the window and the dialog, and the rest. Our crates get the same features either way.
   test-release:
-    name: test-release (${{ matrix.os }}, ${{ matrix.group.name }})
+    # macOS runs five jobs at a time, and compiling the window takes one of them for most of
+    # twenty minutes. A pull request tests the release build of the window for ARM on Linux
+    # instead; on macOS the `test` job runs the same tests, and a push to main runs these.
+    name: test-release (${{ matrix.os == 'macos-latest' && matrix.group.id == 'window' && github.event_name == 'pull_request' && 'ubuntu-24.04-arm' || matrix.os }}, ${{ matrix.group.name }})
     strategy:
       fail-fast: false
       matrix:
@@ -308,7 +311,8 @@ jobs:
           - name: the rest
             id: rest
             packages: --workspace --exclude chaveiro-gui --exclude chaveiro-prompt --exclude chaveiro-agent --exclude chaveiro-clipboard --features chaveiro-platform/test-support,chaveiro-ssh/test-support
-    runs-on: ${{ matrix.os }}
+    # The same expression as in the name.
+    runs-on: ${{ matrix.os == 'macos-latest' && matrix.group.id == 'window' && github.event_name == 'pull_request' && 'ubuntu-24.04-arm' || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -560,25 +564,12 @@ jobs:
           fi
           .github/scripts/macos-bundle.sh "$scratch/programs" 0.1.0 "$scratch/out"
           codesign --verify --strict --verbose=2 "$scratch/out/Chaveiro.app"
-
-  # The built `chaveiro` and `chaveiro-agent` through the runner's own launchd: `autostart
-  # enable` and `disable`, `launchctl disable`, a crash and a stop, a second agent, and a
-  # minute of idling. The script lists what it proves and what still needs a person at a
-  # Mac. It loads the job into the runner's gui/<uid> session and writes
-  # ~/Library/LaunchAgents, so a job of its own keeps it away from the other macOS jobs.
-  macos-start-at-login:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Also drops the image's own toolchains, which would otherwise key the cache.
-      - run: .github/scripts/prune-rust-toolchains.sh
-        shell: bash
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build the programs
-        run: cargo build --locked -p chaveiro -p chaveiro-agent
+      # The built `chaveiro` and `chaveiro-agent` through the runner's own launchd: `autostart
+      # enable` and `disable`, `launchctl disable`, a crash and a stop, a second agent, and a
+      # minute of idling. The script lists what it proves and what still needs a person at a
+      # Mac. It loads the job into the runner's gui/<uid> session and writes
+      # ~/Library/LaunchAgents, so it comes last. The steps above leave nothing it meets: they
+      # wrote their own property list under a scratch HOME, loaded no job and ended their agent.
       - name: Start at login with the real agent
         run: .github/scripts/macos-start-at-login.sh target/debug
         env:
