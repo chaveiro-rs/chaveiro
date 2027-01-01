@@ -2975,7 +2975,9 @@ What it does not cover:
   the window cannot wipe; emptying the field drops it.
 - A configuration entry whose `item = "<name>"` matches several items, however that came
   about, names none of them, and its restrictions apply to each of them: the key it meant
-  is never served more loosely than the entry says.
+  is never served more loosely than the entry says. When two entries name the same item,
+  one by name and one by `item_id`, say, the agent reports the second one and serves the
+  key under the first one's name with the restrictions of both.
 - The vault stores the private key of an SSH key item as an unencrypted OpenSSH key,
   encrypted under the item's key like every other field, which is what the official
   clients write and read; a passphrase of its own would make it unusable to them. The
