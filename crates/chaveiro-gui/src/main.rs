@@ -1430,6 +1430,9 @@ impl Shell {
         app.set_activity_older(activity.older_exist);
         app.set_activity_selected(activity.selected_position.map_or(-1, count));
         app.set_activity_refused_only(activity.filter == ActivityFilter::Refused);
+        write_back(app.get_activity_search_text(), &activity.search, &|text| {
+            app.set_activity_search_text(text);
+        });
         app.set_activity_empty_text(activity.empty_text.as_str().into());
         app.set_activity_detail_open(activity.detail.is_some());
         if let Some(detail) = &activity.detail {

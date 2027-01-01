@@ -667,6 +667,8 @@ pub struct ActivityView {
     pub problem: String,
     /// Which records the list shows.
     pub filter: ActivityFilter,
+    /// The search text in effect.
+    pub search: String,
     /// How many records are loaded.
     pub total: usize,
     /// How many of them were not allowed.

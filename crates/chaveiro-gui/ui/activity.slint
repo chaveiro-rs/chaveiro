@@ -313,11 +313,6 @@ component ActivityList inherits VerticalLayout {
         : @tr("{} of {} records", App.activity-visible, App.activity-total);
 
     changed search-requests => {
-        if (UiState.pending-text != "") {
-            search.text = search.text + UiState.pending-text;
-            UiState.pending-text = "";
-            Actions.activity-search(search.text);
-        }
         search.focus();
         search.select-all();
     }
@@ -328,6 +323,8 @@ component ActivityList inherits VerticalLayout {
     }
     init => {
         search.focus();
+        // After the search the model kept, as in the vault: Slint clamps the offsets.
+        search.set-selection-offsets(1000000, 1000000);
     }
 
     HorizontalLayout {
@@ -339,6 +336,9 @@ component ActivityList inherits VerticalLayout {
 
         search := LineEdit {
             horizontal-stretch: 1;
+            // The text lives in the model: this box is built anew with the section, and has
+            // to show what still filters the list.
+            text <=> App.activity-search-text;
             placeholder-text: @tr("Search keys, items, programs, hosts   Ctrl+F");
             accessible-label: @tr("Search the activity");
             edited(text) => {

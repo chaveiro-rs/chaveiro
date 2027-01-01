@@ -415,6 +415,7 @@ impl ActivityLog {
             screen,
             problem: self.problem.clone().unwrap_or_default(),
             filter: self.filter,
+            search: self.query.clone(),
             total: self.entries.len(),
             refused: refused_count,
             visible: self.visible.len(),

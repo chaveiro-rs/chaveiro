@@ -11,13 +11,13 @@
 // one-line input saves, Escape cancels (or withdraws while the dialog is up), and arrows
 // pick in a list of choices.
 
-import { ComboBox, ScrollView, TextEdit } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, ItemField } from "globals.slint";
 import { Setting } from "policy.slint";
 import { FlatButton, Icons } from "widgets.slint";
 import { FormFooter, SecretLine } from "login.slint";
-import { CustomFields, FormHeading } from "form.slint";
+import { CustomFields, FormHeading, HeldText } from "form.slint";
 
 // One field: a heading when it opens a group, its label, its input, and the hint of its
 // check.
@@ -52,10 +52,10 @@ component ItemFieldLine inherits VerticalLayout {
 
         if root.field.multiline: HorizontalLayout {
             spacing: Theme.gap-tight;
-            TextEdit {
+            HeldText {
                 horizontal-stretch: 1;
                 height: 96px;
-                text: root.field.value;
+                held: root.field.value;
                 enabled: root.enabled;
                 placeholder-text: root.field.placeholder;
                 wrap: word-wrap;
@@ -86,7 +86,7 @@ component ItemFieldLine inherits VerticalLayout {
         }
 
         if root.field.choices.length == 0 && !root.field.multiline: SecretLine {
-            text: root.field.value;
+            held: root.field.value;
             placeholder: root.field.placeholder;
             label: root.field.label;
             hidden: root.field.secret;
