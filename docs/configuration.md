@@ -507,6 +507,8 @@ What the entries are to the agent:
   none of them: each is listed by name, and nothing in it is read, filled, signed with,
   exported or changed. Duplicate it in a KeePass program, which gives the copy a UUID of its
   own, and delete the original there. A single entry without a UUID is read and not changed.
+- A group without a UUID of its own is listed and not changed, and nothing is put in it. It
+  goes with a group above it that is moved or removed.
 - An entry with a `chaveiro.type` string of `card` or `identity` is a card or an
   identity, its fields in strings named as
   [the command line lists them](command-line.md#a-keepass-database). An entry that is

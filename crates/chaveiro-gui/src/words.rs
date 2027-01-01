@@ -498,6 +498,7 @@ pub fn reason_words(reason: &str) -> String {
         "ssh-private-key" => tr!("A private key is not released this way"),
         "unknown-item" => tr!("No such item"),
         "ambiguous-item" => tr!("More than one item has that name"),
+        "unreadable-item" => tr!("The item has no id of its own in the database"),
         "unknown-field" => tr!("No such field"),
         "field-absent" => tr!("The item has no value there"),
         "not-asked" => tr!("Needs an approval in the agent's dialog"),
@@ -792,6 +793,7 @@ fn move_failure_words(
         | "named-by-entry"
         | "invalid-folder"
         | "ambiguous-folder"
+        | "unreadable-item"
         | "changed-while-asked"
         | "move-in-progress"
         | "no-vault" => (
@@ -1039,7 +1041,8 @@ pub fn write_failure_words(kind: WriteKind, error: &DaemonError) -> (Tone, Strin
         ),
         // An item written into a folder of the account (a save or a new key that names one):
         // two folders share the name, so nothing was written and the message says how many.
-        (_, Some("ambiguous-folder")) => (
+        // An item whose id another has: the message says what to do in a KeePass program.
+        (_, Some("ambiguous-folder" | "unreadable-item")) => (
             Tone::Caution,
             tr!(
                 "{not_done}: nothing changed.\n{message}",
@@ -1941,6 +1944,7 @@ mod tests {
             "ssh-private-key",
             "unknown-item",
             "ambiguous-item",
+            "unreadable-item",
             "unknown-field",
             "field-absent",
             "not-asked",
@@ -2513,6 +2517,7 @@ mod tests {
             "ssh-private-key",
             "unknown-item",
             "ambiguous-item",
+            "unreadable-item",
             "unknown-field",
             "field-absent",
             "not-asked",

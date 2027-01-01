@@ -1380,6 +1380,8 @@ pub struct FolderListing {
     pub items: usize,
     /// It is in the trash, or is the trash.
     pub trashed: bool,
+    /// Why it is not changed and receives nothing, in `expected | received` words.
+    pub change_refusal: Option<String>,
 }
 
 /// What a removal would take, by the ids the vault gave: see
@@ -6261,6 +6263,7 @@ pub(crate) mod tests {
                     path: vec![name.clone()],
                     items: items.iter().filter(|item| item.folder.as_ref() == Some(name)).count(),
                     trashed: false,
+                    change_refusal: None,
                 })
                 .collect())
         }

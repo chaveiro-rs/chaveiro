@@ -920,3 +920,87 @@ fn a_folder_is_made_in_the_group_named_and_at_the_top_level() {
         assert!(paths.iter().any(|path| path == made), "({made}): received {paths:?}");
     }
 }
+
+/// Regression: of two folders with one id a write named by one's path changed the other, and
+/// a folder without an id was left out of the list and of what the dialog counted.
+#[test]
+fn a_folder_without_an_id_of_its_own_is_listed_and_refused_before_the_dialog() {
+    let writer = Kdbx4Writer::new();
+    let login = |byte: u8, name: &str| vec![TestEntry::login(byte, name, "ana", "pw")];
+    let groups = vec![
+        group(WORK_UUID, "Work", login(21, "one"), Vec::new()),
+        group(
+            WORK_UUID,
+            "Old",
+            login(22, "two"),
+            vec![group([15; 16], "Sub", login(23, "three"), vec![])],
+        ),
+        group(
+            HOME_UUID,
+            "Home",
+            login(24, "four"),
+            vec![group([0; 16], "Nil", login(25, "five"), vec![])],
+        ),
+        group([16; 16], "Plain", Vec::new(), Vec::new()),
+    ];
+    let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries: Vec::new(), groups };
+    let xml = database_xml("Written", None, &root, &mut writer.protector());
+    let bytes = writer.write(&CompositeKey::new(Some(WRITTEN_PASSWORD), None).unwrap(), &xml);
+    let running =
+        FolderDaemon::start_with("folders-shared-id", "", true, &bytes, &[DialogAnswer::Approve]);
+
+    let listed_now = match running.call(&Request::VaultFolders { prompt: false }) {
+        Response::VaultFolders { folders } => folders,
+        other => panic!("(list): expected the folders | received: {other:?}"),
+    };
+    assert_eq!(
+        listed(&listed_now),
+        [
+            ("Work", 1, false),
+            ("Old", 2, false),
+            ("Old/Sub", 1, false),
+            ("Home", 2, false),
+            ("Home/Nil", 1, false),
+            ("Plain", 0, false),
+        ],
+        "(list): expected every folder, and each item counted under its own"
+    );
+    let create = Request::VaultFolderCreate { name: "New".into(), parent: Some("Old".into()) };
+    for (what, request) in [
+        ("rename", rename("Old", "Newer")),
+        ("rename the first", rename("Work", "Newer")),
+        ("move", move_to("Old", Some("Plain"))),
+        ("move into", move_to("Plain", Some("Old"))),
+        ("remove", Request::VaultFolderRemove { folder: "Old".into() }),
+        ("remove without an id", Request::VaultFolderRemove { folder: "Home/Nil".into() }),
+        ("create in", create),
+    ] {
+        let (reason, message) = refusal_reason(running.call(&request), ErrorCode::Failed);
+        assert_eq!(reason, "invalid-folder", "({what}): received: {message}");
+        assert!(message.contains("identifier (UUID) of its own"), "({what}): {message}");
+    }
+    assert!(running.dialog.shown().is_empty(), "(dialog): expected none");
+    assert_eq!(fs::read(&running.database).unwrap(), bytes, "(file): expected it untouched");
+
+    // An item is not put in such a folder, and a folder write by the id alone is refused.
+    let mut account = running.file();
+    for folder in ["Old", "Work/New"] {
+        let refused = VaultWriting::folder(&account, folder);
+        assert!(
+            matches!(&refused, Err(WriteError::Refused(reason)) if reason.contains("of its own")),
+            "(item into {folder}): expected a refusal | received: {refused:?}"
+        );
+    }
+    let id = "0a".repeat(16);
+    let write = crate::vault::FolderWrite::Remove { id: &id };
+    let refused = VaultWriting::start_folder_write(&mut account, write).map(|_| ());
+    assert!(
+        matches!(&refused, Err(WriteError::Refused(reason)) if reason.contains("of its own")),
+        "(removal by id): expected a refusal | received: {refused:?}"
+    );
+
+    // It goes with the folder above it, and the dialog counts what it holds.
+    let above = Request::VaultFolderRemove { folder: "Home".into() };
+    assert_eq!(written_folder(running.call(&above)).items, 2, "(remove the folder above)");
+    assert_eq!(only_question(&running.dialog).action, prompt::Action::DeleteFolder { items: 2 });
+}
