@@ -721,8 +721,10 @@ fn key_derivation_below_the_minimum_needs_the_setting_and_above_the_maximum_neve
     match &refused {
         VaultError::Unavailable(reason) => assert!(
             reason.starts_with("(AES-KDF rounds): expected at least 60000 | received: 2;")
-                && reason.contains("accept_weak_kdf = true"),
-            "(unlock): expected the shortfall and the setting named | received: {reason}"
+                && reason.contains("accept_weak_kdf = true")
+                // Any vault may be the weak one, not only the one under [vault].
+                && !reason.contains("[vault]"),
+            "(unlock): expected the shortfall, the setting and no fixed table | received: {reason}"
         ),
         other => panic!("(unlock): expected a refusal | received: {other:?}"),
     }
