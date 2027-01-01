@@ -70,6 +70,35 @@ pub use quick_unlock::{QuickUnlockSystem, VaultKeyQuickUnlock, WindowsHelloSyste
 pub use touch_id::TouchIdSystem;
 pub use tpm_pin::TpmPinSystem;
 
+/// Declares a type that one half of an operation hands to the other: the account's own
+/// types, which this module does not know. What is inside is never printed.
+macro_rules! account_handoff {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        pub struct $name(Box<dyn Any + Send>);
+
+        impl $name {
+            /// Wraps what an account's own half returned.
+            #[must_use]
+            pub fn new<T: Any + Send>(inner: T) -> Self {
+                Self(Box::new(inner))
+            }
+
+            /// What is inside, when it is a `T`.
+            #[must_use]
+            pub fn into_inner<T: Any>(self) -> Option<T> {
+                self.0.downcast().ok().map(|inner| *inner)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    };
+}
+
 /// Why the private key of an SSH key item is never read out of the vault.
 pub(crate) const PRIVATE_KEY_REFUSAL: &str = "(vault field): expected a field other than the \
     SSH private key | received: the private key; it stays in the agent and is used through \
@@ -461,29 +490,10 @@ pub enum QuickUnlockFailure {
     },
 }
 
-/// What a quick unlock or an enrolment hands from its first half to its last: the
-/// account's own types, which this module does not know, as [`FetchedVault`] does for a
-/// sync. Holds secrets and is wiped when dropped.
-pub struct QuickUnlockHandoff(Box<dyn Any + Send>);
-
-impl QuickUnlockHandoff {
-    /// Wraps what an account's own half returned.
-    #[must_use]
-    pub fn new<T: Any + Send>(handoff: T) -> Self {
-        Self(Box::new(handoff))
-    }
-
-    /// What is inside, when it is a `T`.
-    #[must_use]
-    pub fn into_inner<T: Any>(self) -> Option<T> {
-        self.0.downcast().ok().map(|handoff| *handoff)
-    }
-}
-
-impl fmt::Debug for QuickUnlockHandoff {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QuickUnlockHandoff").finish_non_exhaustive()
-    }
+account_handoff! {
+    /// What a quick unlock or an enrolment hands from its first half to its last, as
+    /// [`FetchedVault`] does for a sync. Holds secrets and is wiped when dropped.
+    QuickUnlockHandoff
 }
 
 /// The half of a quick unlock that asks the provider for the key and opens the envelope
@@ -536,28 +546,10 @@ impl fmt::Debug for QuickUnlockEnrolment {
 /// password. Runs without the account.
 pub type PasswordDerive = Box<dyn FnOnce(&str) -> DerivedPassword + Send>;
 
-/// What a [`PasswordDerive`] made, on its way back to the account it came from. It holds
-/// key material, wiped when this is dropped, applied or not.
-pub struct DerivedPassword(Box<dyn Any + Send>);
-
-impl DerivedPassword {
-    /// Wraps what an account's own derivation returned.
-    #[must_use]
-    pub fn new<T: Any + Send>(derived: T) -> Self {
-        Self(Box::new(derived))
-    }
-
-    /// What is inside, when it is a `T`.
-    #[must_use]
-    pub fn into_inner<T: Any>(self) -> Option<T> {
-        self.0.downcast().ok().map(|derived| *derived)
-    }
-}
-
-impl fmt::Debug for DerivedPassword {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DerivedPassword").finish_non_exhaustive()
-    }
+account_handoff! {
+    /// What a [`PasswordDerive`] made, on its way back to the account it came from. It holds
+    /// key material, wiped when this is dropped, applied or not.
+    DerivedPassword
 }
 
 /// The half of [`VaultAccount::start_derived_key`] that derives from the master
@@ -1007,52 +999,16 @@ impl fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
-/// What the network half of a sync brought back. Only the account that started the sync
-/// knows what is inside.
-pub struct FetchedVault(Box<dyn Any + Send>);
-
-impl FetchedVault {
-    /// Wraps what an account's own fetch returned.
-    #[must_use]
-    pub fn new<T: Any + Send>(fetched: T) -> Self {
-        Self(Box::new(fetched))
-    }
-
-    /// What is inside, when it is a `T`.
-    #[must_use]
-    pub fn into_inner<T: Any>(self) -> Option<T> {
-        self.0.downcast().ok().map(|fetched| *fetched)
-    }
+account_handoff! {
+    /// What the network half of a sync brought back. Only the account that started the sync
+    /// knows what is inside.
+    FetchedVault
 }
 
-impl fmt::Debug for FetchedVault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FetchedVault").finish_non_exhaustive()
-    }
-}
-
-/// What the network half of a login brought back, unlocked with the master password but
-/// not applied. Only the account that started the login knows what is inside.
-pub struct FetchedLogin(Box<dyn Any + Send>);
-
-impl FetchedLogin {
-    /// Wraps what an account's own login returned.
-    #[must_use]
-    pub fn new<T: Any + Send>(fetched: T) -> Self {
-        Self(Box::new(fetched))
-    }
-
-    /// What is inside, when it is a `T`.
-    #[must_use]
-    pub fn into_inner<T: Any>(self) -> Option<T> {
-        self.0.downcast().ok().map(|fetched| *fetched)
-    }
-}
-
-impl fmt::Debug for FetchedLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FetchedLogin").finish_non_exhaustive()
-    }
+account_handoff! {
+    /// What the network half of a login brought back, unlocked with the master password but
+    /// not applied. Only the account that started the login knows what is inside.
+    FetchedLogin
 }
 
 /// The part of a login that runs without the account: the network calls and the key
@@ -1157,6 +1113,13 @@ pub enum WriteError {
     Unavailable(String),
 }
 
+impl WriteError {
+    /// What a write, or a question about one, gets from a locked vault. `what` was asked for.
+    fn not_unlocked(what: &str) -> Self {
+        Self::NotUnlocked(format!("({what}): expected an unlocked vault | received: locked"))
+    }
+}
+
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1174,28 +1137,10 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// What the network half of a write brought back: the server's answer and the sync after
-/// it. Only the account that started the write knows what is inside.
-pub struct SentWrite(Box<dyn Any + Send>);
-
-impl SentWrite {
-    /// Wraps what an account's own send returned.
-    #[must_use]
-    pub fn new<T: Any + Send>(sent: T) -> Self {
-        Self(Box::new(sent))
-    }
-
-    /// What is inside, when it is a `T`.
-    #[must_use]
-    pub fn into_inner<T: Any>(self) -> Option<T> {
-        self.0.downcast().ok().map(|sent| *sent)
-    }
-}
-
-impl fmt::Debug for SentWrite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SentWrite").finish_non_exhaustive()
-    }
+account_handoff! {
+    /// What the network half of a write brought back: the server's answer and the sync after
+    /// it. Only the account that started the write knows what is inside.
+    SentWrite
 }
 
 /// The network half of a write, from [`VaultWriting::start_write`]. It runs without the

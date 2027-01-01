@@ -37,11 +37,7 @@ use crate::vault::{
 
 impl VaultKeyChanging for KeePassAccount {
     fn start_key_change(&mut self, change: &MasterKeyChange<'_>) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(master key): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("master key")?;
         if let Some(reason) = read_only_reason(&self.location.database) {
             return Err(WriteError::Refused(reason));
         }

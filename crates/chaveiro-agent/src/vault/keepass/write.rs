@@ -71,22 +71,14 @@ use crate::vault::{
 
 impl VaultWriting for KeePassAccount {
     fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault folders")?;
         let editable =
             unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
         Ok(folder_listings(&editable.groups))
     }
 
     fn start_folder_write(&mut self, write: FolderWrite<'_>) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault folders")?;
         let editable =
             unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
         // Drawn here, so that the write made again on a newer file makes the same group.
@@ -103,11 +95,7 @@ impl VaultWriting for KeePassAccount {
     }
 
     fn editable_item(&self, item_id: &str) -> Result<EditableItem, VaultError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(VaultError::Unavailable(
-                "(vault item): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked("vault item")?;
         let (item_type, entry) = unlocked.entries.typed_entry(item_id)?;
         let entry = &entry;
         match item_type {
@@ -128,11 +116,7 @@ impl VaultWriting for KeePassAccount {
     /// the file, which is opened for it (decrypted and parsed, no key derived): the read
     /// keeps no history. Only a move asks, once.
     fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(VaultError::Unavailable(
-                "(vault item): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked("vault item")?;
         let (attachments, tags) = unlocked.entries.attachments_and_tags(item_id)?;
         let uuid =
             uuid_of_id(item_id).map_err(|error| VaultError::Unavailable(error.to_string()))?;
@@ -159,11 +143,7 @@ impl VaultWriting for KeePassAccount {
     }
 
     fn extras_of(&self, item_ids: &[&str]) -> Result<Vec<ItemExtras>, VaultError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(VaultError::Unavailable(
-                "(vault items): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked("vault items")?;
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(VaultError::Unavailable)?;
         let history = editor.history_counts();
@@ -190,11 +170,7 @@ impl VaultWriting for KeePassAccount {
     /// groups as read, and refuses a URI with a match type, which an entry has no place for:
     /// the mapping keeps the address alone.
     fn check_create(&self, write: VaultWrite<'_>) -> Result<(), WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault write")?;
         let editable =
             unlocked.editable.as_ref().map_err(|reason| WriteError::Refused(reason.clone()))?;
         if let VaultWrite::CreateLogin(login)
@@ -216,11 +192,7 @@ impl VaultWriting for KeePassAccount {
     /// The strings of the entry the create would add that hold `{REF:`: KeePass would show
     /// another entry's value in their place.
     fn field_references_in(&self, write: VaultWrite<'_>) -> Result<Vec<String>, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault write")?;
         let (planned, _) = plan(&unlocked.entries, write)?;
         Ok(match &planned.change {
             Change::Add(entry) => entry
@@ -298,21 +270,13 @@ impl VaultWriting for KeePassAccount {
     /// Every item is planned against the entries as read, and the whole list is applied
     /// before the one save.
     fn start_import(&mut self, items: &[ImportedItem]) -> Result<WriteSend, WriteError> {
-        if self.unlocked.is_none() {
-            return Err(WriteError::NotUnlocked(
-                "(vault import): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        self.unlocked_to_write("vault import")?;
         let planned = items.iter().map(plan_import).collect::<Result<Vec<_>, WriteError>>()?;
         self.start_planned(planned, String::new())
     }
 
     fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault write")?;
         let (planned, item_id) = plan(&unlocked.entries, write)?;
         self.start_planned(vec![planned], item_id)
     }
@@ -348,11 +312,7 @@ impl VaultWriting for KeePassAccount {
 
 impl VaultDatabaseWriting for KeePassAccount {
     fn start_empty_trash(&mut self) -> Result<WriteSend, WriteError> {
-        if self.unlocked.is_none() {
-            return Err(WriteError::NotUnlocked(
-                "(vault trash): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        }
+        self.unlocked_to_write("vault trash")?;
         // The bin is looked up in whichever file the write lands in, so nothing of it is
         // planned here: the editor empties the bin it finds, and refuses when another
         // program changed what is in it since the file was read.
@@ -367,11 +327,7 @@ impl VaultDatabaseWriting for KeePassAccount {
         deletion: Deletion<'_>,
         key: &[u8; 32],
     ) -> Result<[u8; 32], WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault write")?;
         // Refused as a write of such a database is.
         if let Err(reason) = &unlocked.editable {
             return Err(WriteError::Refused(reason.clone()));
@@ -393,11 +349,7 @@ impl VaultDatabaseWriting for KeePassAccount {
     /// are compared in place and only their names come out. The open editor is wiped when
     /// it is dropped at the end of the call.
     fn history(&self, item_id: &str) -> Result<Vec<HistoryVersion>, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault history): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault history")?;
         let uuid = uuid_of_id(item_id)?;
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
@@ -413,11 +365,7 @@ impl VaultDatabaseWriting for KeePassAccount {
     }
 
     fn start_history_write(&mut self, write: HistoryWrite<'_>) -> Result<WriteSend, WriteError> {
-        if self.unlocked.is_none() {
-            return Err(WriteError::NotUnlocked(
-                "(vault history): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        }
+        self.unlocked_to_write("vault history")?;
         let (id, change) = match write {
             HistoryWrite::Restore { id, index } => {
                 (id, Change::RestoreHistory { uuid: uuid_of_id(id)?, index })
@@ -432,22 +380,14 @@ impl VaultDatabaseWriting for KeePassAccount {
     }
 
     fn database_settings(&self) -> Result<DatabaseSettings, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(database settings): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("database settings")?;
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
         settings_of(&editor)
     }
 
     fn start_settings_write(&mut self, write: SettingsWrite<'_>) -> Result<WriteSend, WriteError> {
-        if self.unlocked.is_none() {
-            return Err(WriteError::NotUnlocked(
-                "(database settings): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        }
+        self.unlocked_to_write("database settings")?;
         let edit = settings_edit_of(write)?;
         // Applied to the file as it is when the write lands, and replayed over another
         // program's save by the editor's rule: a setting they changed to something else is
@@ -467,11 +407,7 @@ impl KeePassAccount {
         planned: Vec<Planned>,
         item_id: String,
     ) -> Result<WriteSend, WriteError> {
-        let Some(unlocked) = &self.unlocked else {
-            return Err(WriteError::NotUnlocked(
-                "(vault write): expected an unlocked vault | received: locked".to_owned(),
-            ));
-        };
+        let unlocked = self.unlocked_to_write("vault write")?;
         // The file may have been made read-only since the controls were offered.
         if let Some(reason) = read_only_reason(&self.location.database) {
             return Err(WriteError::Refused(reason));
@@ -550,7 +486,8 @@ impl SaveJob {
 
         let to_save = if unchanged {
             let changes = changes_of(&self.planned, &base.groups()).map_err(edit_failure)?;
-            match apply_all(&mut base, &changes, &self.context).map_err(edit_failure)? {
+            let applied = apply_all(&changes, |change| base.apply(change, &self.context));
+            match applied.map_err(edit_failure)? {
                 Applied::Changed => base,
                 // The change set what the entries already hold.
                 Applied::Unchanged => return Ok(Landed { opened: None, notice: None }),
@@ -595,8 +532,9 @@ impl SaveJob {
             .map_err(unreadable)?;
         // The folder is looked up again in the newer file: a group another program made
         // meanwhile is used rather than made twice.
-        let replayed = changes_of(&self.planned, &theirs.groups())
-            .and_then(|changes| apply_all_over(&mut theirs, base, &changes, &self.context));
+        let replayed = changes_of(&self.planned, &theirs.groups()).and_then(|changes| {
+            apply_all(&changes, |change| theirs.apply_over(base, change, &self.context))
+        });
         match replayed {
             Ok(Applied::Changed) => Ok(Replayed::Merged(theirs)),
             Ok(Applied::Unchanged) => {
@@ -955,33 +893,15 @@ fn is_empty_edit(edit: &EntryEdit) -> bool {
         && edit.earlier_passwords.is_empty()
 }
 
-/// Applies `changes` in turn; changed when any of them changed something.
+/// Hands `changes` to `apply` in turn; changed when any of them changed something. The
+/// caller drops the editor on an error, so a list half applied is never saved.
 fn apply_all(
-    editor: &mut Editor,
     changes: &[Change],
-    context: &Context,
+    mut apply: impl FnMut(&Change) -> Result<Applied, EditError>,
 ) -> Result<Applied, EditError> {
     let mut applied = Applied::Unchanged;
     for change in changes {
-        if editor.apply(change, context)? == Applied::Changed {
-            applied = Applied::Changed;
-        }
-    }
-    Ok(applied)
-}
-
-/// [`apply_all`] over a file another program saved after `base`, as
-/// [`Editor::apply_over`] replays one change. The caller drops `editor` on an error, so a
-/// change half made is never saved.
-fn apply_all_over(
-    editor: &mut Editor,
-    base: &Editor,
-    changes: &[Change],
-    context: &Context,
-) -> Result<Applied, EditError> {
-    let mut applied = Applied::Unchanged;
-    for change in changes {
-        if editor.apply_over(base, change, context)? == Applied::Changed {
+        if apply(change)? == Applied::Changed {
             applied = Applied::Changed;
         }
     }
@@ -1060,7 +980,8 @@ pub(super) fn add_items(editor: &mut Editor, items: &[ImportedItem]) -> Result<(
         spare_uuid: random_uuid().map_err(|error| error.to_string())?,
     };
     let changes = changes_of(&planned, &editor.groups()).map_err(|error| error.to_string())?;
-    apply_all(editor, &changes, &context).map_err(|error| error.to_string())?;
+    apply_all(&changes, |change| editor.apply(change, &context))
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -1076,11 +997,9 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
     Ok(match write {
         VaultWrite::UpdateLogin { id, item }
         | VaultWrite::UpdateLoginWithEarlierPassword { id, item, .. } => {
-            let (item_type, entry) = editable(entries, id)?;
-            let entry = &entry;
-            expect_type(id, item_type, ItemType::Login)?;
-            let old = login_of(entry);
-            let mut edit = login_edit(entry, &old, item)?;
+            let entry = editable(entries, id, ItemType::Login)?;
+            let old = login_of(&entry);
+            let mut edit = login_edit(&entry, &old, item)?;
             // A password the entry never held: one history item of its own.
             if let VaultWrite::UpdateLoginWithEarlierPassword { earlier_password, .. } = write
                 && !earlier_password.is_empty()
@@ -1090,40 +1009,29 @@ fn plan(entries: &ReadEntries, write: VaultWrite<'_>) -> Result<(Planned, String
             edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::UpdateNote { id, item } => {
-            let (item_type, entry) = editable(entries, id)?;
-            let entry = &entry;
-            expect_type(id, item_type, ItemType::SecureNote)?;
-            let old = note_of(entry);
-            let edit = note_edit(&old, item)?;
-            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+            let old = note_of(&editable(entries, id, ItemType::SecureNote)?);
+            edited(id, note_edit(&old, item)?, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::UpdateCard { id, item } => {
-            let (item_type, entry) = editable(entries, id)?;
-            let entry = &entry;
-            expect_type(id, item_type, ItemType::Card)?;
-            let old = card_of(entry);
-            let edit = card_edit(&old, item)?;
-            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+            let old = card_of(&editable(entries, id, ItemType::Card)?);
+            edited(id, card_edit(&old, item)?, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::UpdateIdentity { id, item } => {
-            let (item_type, entry) = editable(entries, id)?;
-            let entry = &entry;
-            expect_type(id, item_type, ItemType::Identity)?;
-            let old = identity_of(entry);
-            let edit = identity_edit(&old, item)?;
-            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+            let old = identity_of(&editable(entries, id, ItemType::Identity)?);
+            edited(
+                id,
+                identity_edit(&old, item)?,
+                old.folder_id.as_deref(),
+                item.folder_id.as_deref(),
+            )?
         }
         // The title, the notes and the custom strings (the `chaveiro.*` policy among them),
         // as for a note: the edit names strings only, so the key attachment, the
         // `KeeAgent.settings` attachment and the password that may be the key's passphrase
         // are left exactly as they are.
         VaultWrite::UpdateSshKey { id, item } => {
-            let (item_type, entry) = editable(entries, id)?;
-            let entry = &entry;
-            expect_type(id, item_type, ItemType::SshKey)?;
-            let old = note_of(entry);
-            let edit = note_edit(&old, item)?;
-            edited(id, edit, old.folder_id.as_deref(), item.folder_id.as_deref())?
+            let old = note_of(&editable(entries, id, ItemType::SshKey)?);
+            edited(id, note_edit(&old, item)?, old.folder_id.as_deref(), item.folder_id.as_deref())?
         }
         VaultWrite::Trash { id } => only(Change::Remove { uuid: uuid_of_id(id)? }, id),
         VaultWrite::Restore { id } => only(Change::Restore { uuid: uuid_of_id(id)? }, id),
@@ -1372,12 +1280,13 @@ fn plan_folder(
     Ok(Planned { change, place: None })
 }
 
-/// Entry `id`, its strings opened for this write, and the type it lists as, when it may be
-/// changed: it is in the database and outside the recycle bin.
+/// Entry `id`, its strings opened for this write, when it may be changed as an item of type
+/// `wanted`: it is in the database, outside the recycle bin, and listed as one.
 fn editable(
     entries: &ReadEntries,
     id: &str,
-) -> Result<(ItemType, chaveiro_kdbx::Entry), WriteError> {
+    wanted: ItemType,
+) -> Result<chaveiro_kdbx::Entry, WriteError> {
     let (item_type, entry) = entries.typed_entry(id).map_err(|error| {
         // The daemon adds what to run next to an item that is missing; one whose values do
         // not open (the vault locked meanwhile) is not missing.
@@ -1394,16 +1303,13 @@ fn editable(
                 .to_owned(),
         ));
     }
-    Ok((item_type, entry))
-}
-
-fn expect_type(id: &str, found: ItemType, wanted: ItemType) -> Result<(), WriteError> {
-    if found == wanted {
-        return Ok(());
+    if item_type != wanted {
+        return Err(WriteError::Refused(format!(
+            "(vault item {id}): expected {wanted:?} content | received: the entry is a \
+             {item_type:?}"
+        )));
     }
-    Err(WriteError::Refused(format!(
-        "(vault item {id}): expected {wanted:?} content | received: the entry is a {found:?}"
-    )))
+    Ok(entry)
 }
 
 /// The part of an entry that [`Difference`] names, as the protocol words it.

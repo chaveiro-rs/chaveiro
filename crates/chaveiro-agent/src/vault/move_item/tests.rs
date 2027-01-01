@@ -1112,6 +1112,30 @@ fn an_item_that_changes_while_the_dialog_is_open_is_not_moved() {
 }
 
 #[test]
+fn a_difference_is_named_by_its_part_the_items_own_before_the_common_ones() {
+    type Case = (&'static str, fn(&mut LoginItem));
+    let cases: [Case; 7] = [
+        ("the URIs differs", |login| {
+            login.uris.clear();
+            login.name.clear();
+        }),
+        ("the name differs", |login| login.name.clear()),
+        ("the notes differs", |login| login.notes = None),
+        ("the custom fields differs", |login| login.fields.clear()),
+        ("the favorite mark differs", |login| login.favorite = true),
+        ("the folder differs", |login| login.folder_id = Some("work".into())),
+        ("", |_| {}),
+    ];
+    for (expected, change) in cases {
+        let mut changed = github();
+        change(&mut changed);
+        let found =
+            super::differing_part(&EditableItem::Login(github()), &EditableItem::Login(changed));
+        assert_eq!(found.err().unwrap_or_default(), expected);
+    }
+}
+
+#[test]
 fn a_copy_that_loses_a_secret_or_its_totp_does_not_read_back() {
     /// A label, what the server changes in the copy, and the part the error names.
     type Case = (&'static str, fn(&mut EditableItem), &'static str);
