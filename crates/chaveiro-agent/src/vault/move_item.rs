@@ -1059,7 +1059,8 @@ fn prepare_merge(
     let merge::Merged { item: merged, earlier_password, changed, discarded, replaced } = merged;
     // A vault that keeps the old values of an edit (a KeePass entry's history) loses none;
     // one that does not, loses the secret the pick overwrites, which the dialog must say.
-    let replaced = if target.service.edit_keeps_old_values() { Vec::new() } else { replaced };
+    let kept = target.service.edit_keeps_old_values(&into.id);
+    let replaced = if kept { Vec::new() } else { replaced };
     let merge = Merge { before, merged, earlier_password, revision };
     check_target_holds(route, merge.write(&into.id), |error| {
         Refusal::new(

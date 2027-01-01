@@ -835,6 +835,7 @@ impl Editor {
         if self.is_in_bin(&now) && !base.is_in_bin(&read) {
             return Err(group_binned_since(uuid));
         }
+        self.check_bin_setting_against(base)?;
         // A delete for good takes what is in the group with it: only what the user saw.
         if self.remove_deletes_for_good() {
             let (Some(was), Some(is)) = (base.element_at(&read), self.element_at(&now)) else {

@@ -1847,12 +1847,12 @@ pub trait VaultWriting {
         false
     }
 
-    /// Whether an edit of an item leaves the value it overwrites in the item's history, so
+    /// Whether an edit of item `id` leaves the value it overwrites in the item's history, so
     /// that a merge which replaces a card number, a TOTP secret or the like does not lose
-    /// the old one: a KeePass database whose history is not turned off. `false` is the
-    /// default, for a vault that keeps only a login's password history; the dialog then
-    /// says that the old value is replaced and not kept.
-    fn edit_keeps_old_values(&self) -> bool {
+    /// the old one: a KeePass database whose history limits leave room for the entry.
+    /// `false` is the default, for a vault that keeps only a login's password history; the
+    /// dialog then says that the old value is replaced and not kept.
+    fn edit_keeps_old_values(&self, _id: &str) -> bool {
         false
     }
 
@@ -3639,10 +3639,10 @@ impl VaultService {
             .deletion_digest(deletion, key)
     }
 
-    /// Whether an edit leaves the old value in the item's history, as
+    /// Whether an edit of item `id` leaves the old value in the item's history, as
     /// [`VaultWriting::edit_keeps_old_values`]. `false` for a vault that is not written.
-    pub fn edit_keeps_old_values(&self) -> bool {
-        writing(self.account().as_mut()).is_ok_and(|writer| writer.edit_keeps_old_values())
+    pub fn edit_keeps_old_values(&self, id: &str) -> bool {
+        writing(self.account().as_mut()).is_ok_and(|writer| writer.edit_keeps_old_values(id))
     }
 
     /// The folders of the unlocked vault, as [`VaultWriting::folders`].
