@@ -504,6 +504,55 @@ fn only_a_device_used_before_warns_when_the_baseline_is_missing() {
     );
 }
 
+/// A device used before whose baseline is not there takes no prompter from the file, and the
+/// baseline its next unlock records names none either: the start after that would trust it.
+/// A file that names nothing to check a baseline with gets no exception, or removing the
+/// vault and the passphrases from it would be the way to get its own program to ask.
+#[test]
+fn without_a_baseline_only_a_first_run_takes_the_prompter_of_the_file() {
+    const BUNDLED: &str = "the dialog in use is the bundled chaveiro-prompt";
+    let config = config_of("[agent]\nprompter = \"~/dialog\"\n");
+    let audit = Arc::new(CollectedAudit::default());
+    let key = || mac_key("vault:https://v", 3);
+    let start = |can_authenticate, used_before| {
+        let file = Arc::new(MemoryBaselineFile::default());
+        let baseline = baseline_over(&file, &audit, &config, can_authenticate);
+        baseline.begin(&config, &[], used_before, BTreeSet::new(), None);
+        let says_bundled = baseline.report().detail.contains(BUNDLED);
+        (baseline.prompter_trusted(), says_bundled, file, baseline)
+    };
+    let mut received = Vec::new();
+    for (can_authenticate, used_before) in
+        [(true, false), (true, true), (false, false), (false, true)]
+    {
+        let (trusted, says_bundled, file, baseline) = start(can_authenticate, used_before);
+        // The unlock that records the baseline, and the start after it.
+        let trusted_next = can_authenticate.then(|| {
+            assert_eq!(baseline.offer(key()), Offer::Recorded, "(first unlock)");
+            let detail = baseline.report().detail;
+            assert_eq!(
+                detail.contains(BUNDLED) && detail.contains("`chaveiro reload` asks about"),
+                used_before,
+                "(status after the first unlock, used before: {used_before}): received: {detail}"
+            );
+            let next = baseline_over(&file, &audit, &config, true);
+            assert_eq!(next.offer(key()), Offer::Verified, "(next start)");
+            next.prompter_trusted()
+        });
+        received.push((can_authenticate, used_before, trusted, says_bundled, trusted_next));
+    }
+    assert_eq!(
+        received,
+        [
+            (true, false, true, false, Some(true)),
+            (true, true, false, true, Some(false)),
+            (false, false, true, false, None),
+            (false, true, false, true, None),
+        ],
+        "(can authenticate, used before | prompter trusted, said to be bundled, trusted next)"
+    );
+}
+
 #[test]
 fn a_source_reads_as_its_server_and_account_or_its_database() {
     assert_eq!(

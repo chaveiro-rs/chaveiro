@@ -1370,8 +1370,9 @@ impl ConfigBaseline {
     /// on the device shows an earlier run (`used_before`). With no baseline to hold the file
     /// to, takes what the file says as what is in force, to be recorded at the first
     /// unlock. Without a trace of an earlier run that is a first run; with one, the
-    /// baseline went missing, and the prompter the file names is not believed. With a
-    /// baseline, or one that cannot be read or used, nothing else changes.
+    /// baseline went missing, or the file names nothing to check one with any more, and the
+    /// prompter it names is not believed. With a baseline, or one that cannot be read or
+    /// used, nothing else changes.
     pub(crate) fn begin(
         &self,
         config: &Config,
@@ -1383,13 +1384,18 @@ impl ConfigBaseline {
         let mut inner = self.inner();
         inner.expected_keys = Some(expected_keys);
         inner.checking_vault = checking_vault;
+        if matches!(inner.standing, Standing::NoBaseline | Standing::NothingToVerifyWith)
+            && used_before
+        {
+            inner.approved_prompter = None;
+        }
         if inner.standing == Standing::NoBaseline {
-            inner.floor = Some(Approved::of(config, entries));
+            let mut approved = Approved::of(config, entries);
+            // Recorded as approved, the file's would be believed at the next start.
+            approved.agent.prompter.clone_from(&inner.approved_prompter);
+            inner.floor = Some(approved);
             inner.unwritten = true;
             inner.first_run = !used_before;
-            if used_before {
-                inner.approved_prompter = None;
-            }
         }
     }
 
@@ -1872,10 +1878,18 @@ impl ConfigBaseline {
                 sentence
             }
         };
+        // The same where no unlock to come makes the file's own program the dialog.
+        let with_bundled = |sentence: Explanation| {
+            if bundled {
+                Explanation::BundledDialogInUse { sentence: Box::new(sentence) }
+            } else {
+                sentence
+            }
+        };
         let (verified, why, wrong) = match &inner.standing {
-            Standing::NoBaseline => (false, Explanation::BaselineMissing, false),
+            Standing::NoBaseline => (false, with_bundled(Explanation::BaselineMissing), false),
             Standing::NothingToVerifyWith => {
-                (false, Explanation::BaselineNothingToVerifyWith, false)
+                (false, with_bundled(Explanation::BaselineNothingToVerifyWith), false)
             }
             Standing::NoKeyForBaseline => {
                 (false, with_dialog(Explanation::BaselineWithoutKey), true)
@@ -1903,8 +1917,8 @@ impl ConfigBaseline {
             // The MAC binds no generation, so "the last baseline this device kept" is as much
             // as it can say: see the module docs on replay.
             Standing::Verified => (true, with_dialog(Explanation::BaselineVerified), false),
-            Standing::Recorded => (false, Explanation::BaselineRecorded, false),
-            Standing::Unrecorded => (false, Explanation::BaselineUnrecorded, false),
+            Standing::Recorded => (false, with_bundled(Explanation::BaselineRecorded), false),
+            Standing::Unrecorded => (false, with_bundled(Explanation::BaselineUnrecorded), false),
             Standing::Refused(summary) => {
                 let sentence = Explanation::BaselineRefused { summary: summary.clone() };
                 (true, with_dialog(sentence), true)
