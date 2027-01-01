@@ -23,6 +23,7 @@
 
 use std::fmt;
 
+use chaveiro_core::policy_change::PolicySetting;
 use chaveiro_i18n::tr;
 use chaveiro_proto::{
     SecretText, VaultCard, VaultCardChanges, VaultFieldKind, VaultIdentity, VaultIdentityChanges,
@@ -409,10 +410,6 @@ const SSH_KEY_FIELDS: [FieldSpec; 9] = [
     heading(NOTES, "Notes"),
 ];
 
-/// The settings of the policy an SSH key item carries, as each field's key names them.
-const SSH_KEY_SETTINGS: [&str; 8] =
-    ["gate", "retain", "max_retain", "origins", "relock_on", "prompt", "burst", "sign_session"];
-
 /// The policy fields `item` carries, by their `chaveiro.*` names in lower case, as the
 /// agent's reader matches them.
 fn carried_policy(item: &VaultItem) -> Vec<String> {
@@ -423,7 +420,10 @@ fn carried_policy(item: &VaultItem) -> Vec<String> {
         .filter_map(|field| {
             let name = field.name.trim().to_ascii_lowercase();
             let setting = name.strip_prefix("chaveiro.")?.trim();
-            SSH_KEY_SETTINGS.contains(&setting).then(|| format!("chaveiro.{setting}"))
+            PolicySetting::ALL
+                .iter()
+                .any(|known| known.as_str() == setting)
+                .then(|| format!("chaveiro.{setting}"))
         })
         .collect()
 }
@@ -970,7 +970,7 @@ impl ItemEditor {
     fn policy_changes(&self) -> (VaultSshKeyPolicy, Vec<String>) {
         let mut policy = VaultSshKeyPolicy::default();
         let mut reset = Vec::new();
-        for setting in SSH_KEY_SETTINGS {
+        for setting in PolicySetting::ALL.map(PolicySetting::as_str) {
             let Some(value) = self.text_of(setting) else { continue };
             if value.is_empty() {
                 reset.push(setting.to_owned());
