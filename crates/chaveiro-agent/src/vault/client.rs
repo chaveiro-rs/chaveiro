@@ -101,7 +101,9 @@ fn store_error(error: &std::io::Error) -> TokenStoreError {
 
 impl TokenStore for CredentialTokenStore {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, TokenStoreError> {
-        let mut stored = Zeroizing::new(Vec::new());
+        // Sized for the longest token: a buffer that grew would free the parts it held
+        // unwiped.
+        let mut stored = Zeroizing::new(Vec::with_capacity(MAX_TOKEN_PARTS * MAX_SECRET_LENGTH));
         for part in 0..MAX_TOKEN_PARTS {
             let found = self
                 .credentials
@@ -1214,6 +1216,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::ScratchDirectory;
+    use crate::test_support::freed_memory::unwiped_copies_freed;
 
     #[test]
     fn a_protected_ssh_key_signs_only_with_the_master_password() {
@@ -1474,6 +1477,44 @@ mod tests {
                 Some(value.as_slice()),
                 "(token of {length} bytes): expected it back unchanged"
             );
+        }
+    }
+
+    /// Regression: the buffer grew with each part and freed the ones before it unwiped.
+    #[test]
+    fn reading_a_token_of_several_parts_leaves_no_unwiped_copy() {
+        let scratch = Scratch::new("token-wiped");
+        let credentials = Box::new(InMemoryCredentialStore::default());
+        let tokens = CredentialTokenStore::new(credentials, &scratch.cache_directory());
+        let secret = b"the start of a session token";
+        let mut value = secret.to_vec();
+        value.resize(3 * MAX_SECRET_LENGTH, b'.');
+        tokens.set("session", &value).unwrap();
+
+        let freed = unwiped_copies_freed(secret, || {
+            assert!(tokens.get("session").unwrap().is_some(), "(session): expected it stored");
+        });
+
+        assert_eq!(freed, 0, "(token read): expected no unwiped copy freed | received: {freed}");
+    }
+
+    /// A credential store in memory, whose own reads leave no copy behind.
+    #[derive(Default)]
+    struct InMemoryCredentialStore(std::sync::Mutex<BTreeMap<String, Zeroizing<Vec<u8>>>>);
+
+    impl CredentialStore for InMemoryCredentialStore {
+        fn get(&self, name: &str) -> std::io::Result<Option<SecretBytes>> {
+            let held = self.0.lock().unwrap();
+            Ok(held.get(name).map(|secret| SecretBytes::new(secret.to_vec())))
+        }
+
+        fn set(&self, name: &str, secret: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().insert(name.to_owned(), Zeroizing::new(secret.to_vec()));
+            Ok(())
+        }
+
+        fn delete(&self, name: &str) -> std::io::Result<bool> {
+            Ok(self.0.lock().unwrap().remove(name).is_some())
         }
     }
 

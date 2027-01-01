@@ -16,6 +16,7 @@ use chaveiro_kdbx::test_support::{
 use chaveiro_ssh::key::{PublicKeyInfo, private_key_from_openssh_text};
 
 use super::*;
+use crate::test_support::freed_memory::unwiped_copies_freed;
 use crate::vault::VaultService;
 use crate::vault::tests::BlockingKdf;
 
@@ -852,6 +853,23 @@ fn a_key_file_opens_a_database_alone_or_with_the_password() {
         }
         other => panic!("(unlock): expected the key file named | received: {other:?}"),
     }
+}
+
+/// Regression: the key file was read into a buffer that grew and freed its start unwiped.
+#[test]
+fn reading_a_key_file_leaves_no_unwiped_copy() {
+    let scratch = Scratch::new("key-file-wiped");
+    let path = scratch.directory.join("random.key");
+    let secret = b"the first bytes of a key file";
+    let mut content = secret.to_vec();
+    content.resize(20_000, b'.');
+    fs::write(&path, &content).unwrap();
+
+    let freed = unwiped_copies_freed(secret, || {
+        assert_eq!(read_key_file(&path).unwrap().len(), content.len(), "(key file length)");
+    });
+
+    assert_eq!(freed, 0, "(key file): expected no unwiped copy freed | received: {freed}");
 }
 
 #[test]

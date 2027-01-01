@@ -56,7 +56,7 @@ use crate::vault::{
     DerivedPassword, FetchedVault, KeyDerive, NewerCopyWatch, PasswordDerive, PasswordFinishError,
     RevealedSecret, SyncError, VaultAccount, VaultDatabaseWriting, VaultError, VaultFetch,
     VaultItem, VaultKeyChanging, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync,
-    VaultWarning, VaultWriting, foreign_derivation,
+    VaultWarning, VaultWriting, foreign_derivation, read_wiped,
 };
 use chaveiro_vault::account::{QuickUnlockForget, TokenStore};
 use std::collections::BTreeMap;
@@ -984,11 +984,7 @@ fn read_key_file(key_file: &Path) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     if metadata.len() > MAX_KEY_FILE_BYTES {
         return Err(unavailable(format!("{} bytes", metadata.len())));
     }
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(MAX_KEY_FILE_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|error| unavailable(error.to_string()))?;
-    Ok(bytes)
+    read_wiped(file, metadata.len()).map_err(|error| unavailable(error.to_string()))
 }
 
 /// The key derivation of a database as the shared limits measure it.

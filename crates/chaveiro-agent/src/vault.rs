@@ -11,6 +11,8 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
+use std::io::{self, Read as _};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc};
@@ -3857,6 +3859,26 @@ pub(crate) fn database_subject(path: &str) -> proto::Subject {
     }
 }
 
+/// Reads `file`, whose size was `length` when it was checked against a limit, into one
+/// buffer wiped when dropped: one that grew would free what it held unwiped.
+///
+/// # Errors
+/// The read's own, and `InvalidData` for a file that grew since.
+fn read_wiped(file: fs::File, length: u64) -> io::Result<Zeroizing<Vec<u8>>> {
+    let invalid = |received| io::Error::new(io::ErrorKind::InvalidData, received);
+    // One byte more shows a file that grew.
+    let capacity = usize::try_from(length)
+        .ok()
+        .and_then(|length| length.checked_add(1))
+        .ok_or_else(|| invalid("a file larger than memory"))?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
+    file.take(capacity as u64).read_to_end(&mut bytes)?;
+    if bytes.len() == capacity {
+        return Err(invalid("a file that is still being written"));
+    }
+    Ok(bytes)
+}
+
 /// The fingerprint of `item`'s public key, when it has one that reads.
 fn fingerprint_of(item: &VaultSshKey) -> Option<String> {
     let line = item.public_key.as_deref()?;
@@ -5282,7 +5304,7 @@ pub(crate) mod tests {
     pub(crate) fn fixture(name: &str) -> String {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures").join(name);
-        std::fs::read_to_string(path).unwrap()
+        fs::read_to_string(path).unwrap()
     }
 
     impl FakeVaultAccount {
@@ -9155,6 +9177,18 @@ pub(crate) mod tests {
         // Both items are still served, under their own names made distinct.
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["deploy", "deploy (vault)"]);
+    }
+
+    #[test]
+    fn a_file_is_read_whole_and_one_that_grew_since_it_was_measured_is_refused() {
+        let scratch = crate::test_support::ScratchDirectory::created("read-wiped");
+        let path = scratch.path().join("secret");
+        fs::write(&path, b"eight by").unwrap();
+        let open = || fs::File::open(&path).unwrap();
+
+        assert_eq!(read_wiped(open(), 8).unwrap().as_slice(), b"eight by");
+        let grown = read_wiped(open(), 5).unwrap_err();
+        assert_eq!(grown.to_string(), "a file that is still being written", "(5 bytes measured)");
     }
 
     /// Regression: the restrictions of the second entry were dropped with a warning, while
