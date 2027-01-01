@@ -24,15 +24,12 @@ use chaveiro_platform::enclave_key::{
     CreatedEnclaveKey, EnclaveAccess, EnclaveFailure, EnclaveKeys,
 };
 use chaveiro_ssh_parse::SignFlags;
-use chaveiro_ssh_parse::wire::Writer;
 
 use crate::device::{
-    DeviceError, SigningSource, ecdsa_p256_public_key, ecdsa_signature_blob, verify_as_sshd_does,
+    DeviceError, SigningSource, ecdsa_integers_of_der, ecdsa_p256_public_key, ecdsa_p256_signature,
+    verify_as_sshd_does,
 };
 use crate::key::{KeyError, PublicKeyInfo};
-
-/// The algorithm name of the keys and signatures of this source.
-pub const ENCLAVE_ALGORITHM: &str = "ecdsa-sha2-nistp256";
 
 /// The most bytes of a wrapped blob that the configuration takes. The enclave's blobs are a few
 /// hundred bytes; anything much larger is not one.
@@ -123,40 +120,6 @@ pub fn create_enclave_key(
     Ok(CreatedEnclaveSshKey { blob: encode_blob(&blob), public })
 }
 
-/// The DER integer's value without its sign byte: `Err` for an empty or negative one.
-fn der_unsigned(integer: &[u8]) -> Result<&[u8], String> {
-    match integer {
-        [] => Err("an INTEGER of no bytes".to_owned()),
-        [first, ..] if first & 0x80 != 0 => Err("a negative INTEGER".to_owned()),
-        [0, rest @ ..] if !rest.is_empty() => Ok(rest),
-        all => Ok(all),
-    }
-}
-
-/// Reads one DER element of `tag` at the front of `input`: its content and what follows.
-fn der_element(input: &[u8], tag: u8) -> Result<(&[u8], &[u8]), String> {
-    let (&found, rest) = input.split_first().ok_or("nothing where a DER element should be")?;
-    if found != tag {
-        return Err(format!("tag {found:#04x} where {tag:#04x} should be"));
-    }
-    let (&first, rest) = rest.split_first().ok_or("a DER element without a length")?;
-    let (length, rest) = match first {
-        0..=0x7f => (usize::from(first), rest),
-        0x81 => {
-            let (&length, rest) = rest.split_first().ok_or("a DER length cut short")?;
-            if length < 0x80 {
-                return Err("a long-form length that fits the short form".to_owned());
-            }
-            (usize::from(length), rest)
-        }
-        other => return Err(format!("a DER length byte {other:#04x}, more than a signature has")),
-    };
-    if rest.len() < length {
-        return Err(format!("{length} bytes of content in {}", rest.len()));
-    }
-    Ok(rest.split_at(length))
-}
-
 /// The SSH signature, in wire encoding, of the enclave's DER signature `der`: the algorithm
 /// name, then `r` and `s` as two `mpint`s.
 ///
@@ -169,27 +132,12 @@ fn der_element(input: &[u8], tag: u8) -> Result<(&[u8], &[u8]), String> {
 ///
 /// [`DeviceError::Failed`] for bytes that are not exactly one such sequence.
 pub fn ssh_signature_from_der(der: &[u8]) -> Result<Vec<u8>, DeviceError> {
-    let bad = |what: String| {
+    let (r, s) = ecdsa_integers_of_der(der).map_err(|what| {
         DeviceError::Failed(format!(
             "(Secure Enclave signature): expected a DER SEQUENCE of two positive INTEGERs | received: {what}"
         ))
-    };
-    let (sequence, trailing) = der_element(der, 0x30).map_err(&bad)?;
-    if !trailing.is_empty() {
-        return Err(bad(format!("{} bytes after the sequence", trailing.len())));
-    }
-    let (r, rest) = der_element(sequence, 0x02).map_err(&bad)?;
-    let (s, rest) = der_element(rest, 0x02).map_err(&bad)?;
-    if !rest.is_empty() {
-        return Err(bad(format!("{} bytes after s", rest.len())));
-    }
-    let r = der_unsigned(r).map_err(|reason| bad(format!("r is {reason}")))?;
-    let s = der_unsigned(s).map_err(|reason| bad(format!("s is {reason}")))?;
-    let mut signature = Vec::new();
-    Writer::new(&mut signature)
-        .string(ENCLAVE_ALGORITHM.as_bytes())
-        .string(&ecdsa_signature_blob(r, s));
-    Ok(signature)
+    })?;
+    Ok(ecdsa_p256_signature(r, s))
 }
 
 /// A key of the Secure Enclave served through [`EnclaveKeys`].

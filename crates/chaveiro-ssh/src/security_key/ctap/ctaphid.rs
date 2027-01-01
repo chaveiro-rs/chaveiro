@@ -552,8 +552,8 @@ impl<'d> Channel<'d> {
     }
 
     /// The channel the device gave.
-    #[must_use]
-    pub const fn id(&self) -> u32 {
+    #[cfg(test)]
+    pub(crate) const fn id(&self) -> u32 {
         self.id
     }
 
