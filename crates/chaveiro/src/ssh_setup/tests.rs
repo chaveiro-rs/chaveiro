@@ -198,6 +198,48 @@ fn undo_leaves_what_the_user_changed_since() {
     assert!(!fs::read_to_string(home.ssh_config()).unwrap().contains("chaveiro"));
 }
 
+/// Git's settings read as unset without git, so the undo took them for the user's own,
+/// forgot what was there before and left git pointing at chaveiro.
+#[test]
+fn undo_without_git_puts_the_rest_back_and_keeps_the_git_values_for_later() {
+    let home = Home::new("ssh-setup-undo-no-git");
+    let environment = FakeUserEnvironment::holding("before");
+    home.set_git("user.signingkey", "ABCD");
+    let targets = home.targets(Some(&environment));
+    applied(&wanted(Some("ssh-ed25519 AAAA work")), &targets);
+    let without_git = Targets { git: None, ..home.targets(Some(&environment)) };
+    let mut previews = Vec::new();
+    let mut agree = |preview: &str| {
+        previews.push(preview.to_owned());
+        Ok(true)
+    };
+
+    let first = run_undo(&without_git, &mut agree).unwrap();
+    // Nothing but git's settings is left, so there is nothing to ask.
+    let second = run_undo(&without_git, &mut agree).unwrap();
+    let kept = targets.records().unwrap();
+    let last = run_undo(&targets, &mut agree).unwrap();
+
+    assert_eq!(fs::read_to_string(home.ssh_config()).unwrap(), "");
+    assert_eq!(environment.auth_sock().map(|value| value.text), Some("before".into()));
+    for (run, said) in [("first", &first), ("second", &second)] {
+        assert!(
+            said.contains("git user.signingkey")
+                && said.contains("needs git in PATH")
+                && said.contains("`chaveiro ssh setup --undo` again"),
+            "({run} undo without git): expected what is left and why | received: {said}"
+        );
+    }
+    assert!(
+        kept.len() == 4 && kept.iter().all(|record| matches!(record.setting, Setting::Git(_))),
+        "(state file): expected the records of the 4 git settings | received: {kept:?}"
+    );
+    assert_eq!(last, "The old values are back.\n");
+    assert_eq!(previews.len(), 2, "(undo): expected the first and last to ask | {previews:?}");
+    assert_eq!(home.git_values("user.signingkey"), ["ABCD"]);
+    assert!(!targets.state_file.exists(), "(state file): expected it gone once all is back");
+}
+
 #[test]
 fn undo_after_a_second_run_that_failed_puts_the_old_values_back() {
     let home = Home::new("ssh-setup-half-way");
