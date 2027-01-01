@@ -5,7 +5,10 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::OsStr;
+use std::fmt;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
@@ -20,15 +23,46 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-/// `text` as a NUL-terminated UTF-16 string.
-pub(crate) fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
+/// `text` as a NUL-terminated UTF-16 string. A path keeps units that are not valid text,
+/// which a file name may hold. The vector has its room from the start, because one that
+/// grows leaves what it held in freed memory, and the text may be a PIN.
+pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    let text = text.as_ref();
+    // No text has more UTF-16 units than it has bytes.
+    let mut units = Vec::with_capacity(text.len() + 1);
+    units.extend(text.encode_wide());
+    units.push(0);
+    units
 }
+
+/// A system call that failed, with the code the system gave. An `io::Error` that names the
+/// call has no code of its own: [`system_code`] finds it here.
+#[derive(Debug)]
+struct FailedCall {
+    call: String,
+    error: io::Error,
+}
+
+impl fmt::Display for FailedCall {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "({}): expected success | received: {}", self.call, self.error)
+    }
+}
+
+impl std::error::Error for FailedCall {}
 
 /// The last OS error, prefixed with the call that failed.
 pub(crate) fn last_error(call: &str) -> io::Error {
     let error = io::Error::last_os_error();
-    io::Error::new(error.kind(), format!("({call}): expected success | received: {error}"))
+    io::Error::new(error.kind(), FailedCall { call: call.to_owned(), error })
+}
+
+/// The system's code for `error`, whether it is a plain system error or one of
+/// [`last_error`].
+pub(crate) fn system_code(error: &io::Error) -> Option<i32> {
+    error.raw_os_error().or_else(|| {
+        error.get_ref()?.downcast_ref::<FailedCall>().and_then(|call| call.error.raw_os_error())
+    })
 }
 
 /// A buffer from the system's local heap, freed on drop.
@@ -290,6 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn an_error_that_names_its_call_keeps_the_system_code() {
+        // SAFETY: closes no handle: null is never one, and the call says so.
+        let closed = unsafe { windows_sys::Win32::Foundation::CloseHandle(ptr::null_mut()) };
+        let error = last_error("CloseHandle");
+        assert_eq!(closed, 0, "(CloseHandle of null): expected a failure");
+        let plain = io::Error::from_raw_os_error(6);
+        assert_eq!(system_code(&error), Some(6), "(invalid handle): received {error:?}");
+        assert_eq!(system_code(&plain), Some(6), "(plain system error)");
+        assert_eq!(system_code(&io::Error::other("no code")), None, "(no system error)");
+        assert_eq!(
+            error.to_string(),
+            format!("(CloseHandle): expected success | received: {plain}")
+        );
+        assert_eq!(error.kind(), plain.kind());
+    }
+
+    #[test]
     fn a_system_library_gives_its_exports_and_names_a_missing_one() {
         type ProcessId = unsafe extern "system" fn() -> u32;
         let module = load_system_library("kernel32.dll").unwrap();
@@ -304,6 +355,16 @@ mod tests {
     fn a_library_that_is_not_in_system32_is_not_loaded() {
         let loaded = load_system_library("chaveiro-no-such-library.dll");
         assert!(loaded.is_err(), "(load): expected a refusal | received: {loaded:?}");
+    }
+
+    /// Regression: the vector grew while the text went in, and left parts of a PIN behind.
+    #[test]
+    fn a_wide_string_never_grows_while_it_is_made() {
+        for text in ["7".repeat(100), "\u{f1}".repeat(100), "\u{1f511}".repeat(100)] {
+            let room = text.len() + 1;
+            let received = wide(&text).capacity();
+            assert_eq!(received, room, "(capacity for {} bytes of text)", text.len());
+        }
     }
 
     #[test]

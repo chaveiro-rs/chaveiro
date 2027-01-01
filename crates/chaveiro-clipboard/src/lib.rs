@@ -217,6 +217,27 @@ fn put_sensitive(clipboard: &mut arboard::Clipboard, text: &str) -> Result<(), a
     clipboard.set_text(text)
 }
 
+/// The result of a copy, after taking back what a failed copy of a secret left on the
+/// clipboard. arboard on Windows writes the text first and the formats that keep it out of
+/// the history after it, so a failure of those leaves the secret there without them, and
+/// nobody to clear it: the caller only learns that the copy failed. `changed` says whether
+/// the clipboard changed during the copy; when it did not, it still holds what the user had
+/// on it, which stays. So it does when another program kept the clipboard open and nothing
+/// was written: the change is that program's.
+fn emptied_after_a_failed_copy(
+    written: Result<(), arboard::Error>,
+    changed: bool,
+    empty: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let Err(error) = written else { return Ok(()) };
+    let failure = format!("(clipboard): expected to copy | received: {error}");
+    let wrote = changed && !matches!(error, arboard::Error::ClipboardOccupied);
+    if wrote && let Err(stuck) = empty() {
+        return Err(format!("{failure}; the secret may still be on the clipboard: {stuck}"));
+    }
+    Err(failure)
+}
+
 impl SecretClipboard for SystemClipboard {
     fn ready(&mut self) -> Result<(), String> {
         self.open().map(|_| ())
@@ -224,11 +245,13 @@ impl SecretClipboard for SystemClipboard {
 
     fn put(&mut self, text: &str, sensitive: bool) -> Result<ClipboardMark, String> {
         let digest = self.digest(text);
+        let before = sequence_number();
         let clipboard = self.open()?;
         let written =
             if sensitive { put_sensitive(clipboard, text) } else { clipboard.set_text(text) };
         self.wrote();
-        written.map_err(|error| format!("(clipboard): expected to copy | received: {error}"))?;
+        let changed = sensitive && sequence_number() != before;
+        emptied_after_a_failed_copy(written, changed, || self.clear())?;
         Ok(ClipboardMark { sequence: sequence_number(), digest })
     }
 
@@ -449,6 +472,43 @@ impl SecretClipboard for FakeClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: when the formats that keep a secret out of the history could not be
+    /// written, the copy failed with the secret left on the clipboard for good.
+    #[test]
+    fn a_failed_copy_of_a_secret_takes_back_what_it_wrote_and_nothing_else() {
+        let failed = || Err(arboard::Error::Unknown { description: "no marker".to_owned() });
+        let failure = |result: Result<(), String>| result.unwrap_err();
+        let copy_error = "(clipboard): expected to copy | received: Unknown error while interacting with the clipboard: no marker";
+        let mut clipboard = FakeClipboard::default();
+        clipboard.copied_elsewhere("hunter2");
+
+        let untouched = emptied_after_a_failed_copy(failed(), false, || clipboard.clear());
+        assert_eq!(failure(untouched), copy_error, "(nothing written)");
+        let copied = emptied_after_a_failed_copy(Ok(()), true, || clipboard.clear());
+        assert_eq!(copied, Ok(()), "(copy that worked)");
+        // Regression: a change another program made while it kept the clipboard open was
+        // taken for the copy's own, and cleared.
+        let occupied = Err(arboard::Error::ClipboardOccupied);
+        let occupied = emptied_after_a_failed_copy(occupied, true, || clipboard.clear());
+        assert!(occupied.is_err(), "(clipboard held by another program): expected an error");
+        assert_eq!(
+            clipboard.text.as_deref(),
+            Some("hunter2"),
+            "(all three): expected it left alone"
+        );
+
+        let half_done = emptied_after_a_failed_copy(failed(), true, || clipboard.clear());
+        assert_eq!(failure(half_done), copy_error, "(half done): expected the first failure");
+        assert_eq!(clipboard.text, None, "(half done): expected the secret gone");
+
+        let stuck = emptied_after_a_failed_copy(failed(), true, || Err("busy".to_owned()));
+        assert_eq!(
+            failure(stuck),
+            format!("{copy_error}; the secret may still be on the clipboard: busy"),
+            "(half done, and not emptied)"
+        );
+    }
 
     fn copied_secret(clipboard: &mut FakeClipboard, watch: &mut ClipboardWatch, start: Instant) {
         let mark = clipboard.put("hunter2", true).unwrap();

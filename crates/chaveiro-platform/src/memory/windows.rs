@@ -395,10 +395,8 @@ pub(crate) fn restrict_process_and_threads(descriptor: &SecurityDescriptor) -> i
 /// earlier sweep or inherited from the default list: the user's normal list grants
 /// WRITE_DAC, the restricted one does not.
 fn restrict_threads(descriptor: &SecurityDescriptor) -> io::Result<()> {
-    // `apply` names the call in its error, which keeps the kind but not the system's code.
     walk_threads_or_fall_back(
         next_own_thread,
-        // `apply` names the call in its error, which keeps the kind but not the code.
         |thread: &OwnedHandle| match descriptor.apply("a thread", thread.as_raw_handle()) {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
             applied => applied,

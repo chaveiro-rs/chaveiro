@@ -168,7 +168,7 @@ mod imp {
     /// The owner, group and access list of `path`, as the system holds them. The buffer is
     /// made of `u64` for the alignment a descriptor needs.
     fn security_descriptor_of(path: &Path) -> io::Result<Vec<u64>> {
-        let name = wide(&path.to_string_lossy());
+        let name = wide(path);
         let requested =
             OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let mut needed = 0_u32;
@@ -275,6 +275,23 @@ mod tests {
             "(directory 0500): expected no write access"
         );
         assert!(user_can_read(sandbox.path()).unwrap(), "(directory 0500): expected read access");
+    }
+
+    /// Regression: the name was made valid text first, and then named no file.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_is_not_valid_text_is_found() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let sandbox = ScratchDirectory::created("install-access-surrogate");
+        // An unpaired surrogate, which NTFS takes in a name.
+        let file = sandbox.path().join(std::ffi::OsString::from_wide(&[0x0061, 0xD800]));
+        fs::write(&file, b"content").unwrap();
+        let writable = user_can_write(&file);
+        assert!(
+            matches!(writable, Ok(true)),
+            "(name with an unpaired surrogate): expected Ok(true) | received: {writable:?}"
+        );
     }
 
     #[cfg(windows)]

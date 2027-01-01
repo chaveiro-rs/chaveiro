@@ -78,7 +78,7 @@ impl SystemLog for EventLog {
             Severity::Info => EVENTLOG_INFORMATION_TYPE,
             Severity::Warning => EVENTLOG_WARNING_TYPE,
         };
-        let text = wide(&text_of(entry));
+        let text = wide(text_of(entry));
         let strings = [text.as_ptr()];
         // SAFETY: the source is open, `strings` holds one pointer to a NUL-terminated string
         // that outlives the call, and the other pointers may be null.

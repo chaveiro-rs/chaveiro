@@ -564,7 +564,7 @@ fn hook_and_watch(
     (protected_thread, protected_marker): (u32, &Path),
 ) -> Result<(bool, bool), HookRefused> {
     let library_path = library.to_path_buf();
-    let library = wide(&library.display().to_string());
+    let library = wide(library);
     // SAFETY: the path is NUL-terminated; the probe does nothing in this process, which
     // does not have the marker variable.
     let module: HMODULE = unsafe { LoadLibraryW(library.as_ptr()) };
