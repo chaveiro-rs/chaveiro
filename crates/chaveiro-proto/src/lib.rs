@@ -100,9 +100,9 @@
 mod terminal_detail;
 
 pub use chaveiro_core::explanation::Explanation;
-/// Where a key is stored and what a Secure Enclave key asks of the person are written the
-/// same way on both channels: one definition each, the prompt contract's.
-pub use chaveiro_prompt_proto::{EnclaveAccess as SshEnclaveAccess, KeySource as SshKeySource};
+/// What a Secure Enclave key asks of the person is written the same way on both channels:
+/// one definition, the prompt contract's.
+pub use chaveiro_prompt_proto::EnclaveAccess as SshEnclaveAccess;
 pub use chaveiro_prompt_proto::{ItemPart, Rejection};
 /// The part of an item a merge names and the reason an answer was refused travel as the
 /// prompt contract has them: values with no secret, for a client to word.
@@ -122,8 +122,8 @@ pub use chaveiro_core::audit::{
 };
 // Every line is decoded through it: `serde_json::from_slice` would leave the text of a
 // secret with an escape in a buffer it frees unwiped.
-use chaveiro_prompt_proto::wiped_json;
 use chaveiro_prompt_proto::wiped_line::{self, LineLimit};
+use chaveiro_prompt_proto::{KeySource, wiped_json};
 // A client that shows records reads their `time` back with the function the daemon writes
 // it with.
 pub use chaveiro_core::timestamp::{
@@ -2304,10 +2304,12 @@ pub enum VaultLoginMethod {
 pub enum VaultState {
     /// No account on this device: a login comes first.
     LoggedOut,
-    /// The master password.
-    Locked,
     /// Nothing more.
     Unlocked,
+    /// The master password. A state this build does not know, from a newer daemon, reads as
+    /// this one: the client takes nothing for readable, and the daemon says what is missing.
+    #[serde(other)]
+    Locked,
 }
 
 /// How many characters of an item id a list shows. [`Request::VaultGet`] takes an id
@@ -3958,41 +3960,13 @@ pub struct KeepassKeyChanged {
 /// A secret value on its way between the daemon and a client: a password, a code, a card
 /// number, a passphrase typed in the client's terminal.
 ///
-/// The buffer is wiped when the value is dropped, and `Debug` never prints it. The JSON
-/// line it travels in is wiped by the framing of this crate, and so is the read buffer of
-/// [`Client`] and [`WipingBufReader`]. A secret without escapes is copied straight from the
-/// wiped line into this value. One with an escape (`\"`, `\\`, `\uXXXX`) is decoded into a
-/// buffer wiped once this value has its copy; a message that is a tagged enum holds the text
-/// in a `String` until its variant is known, and that `String` moves into this value.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SecretText(String);
-
-impl SecretText {
-    /// Wraps `value`.
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
-    }
-
-    /// The secret text.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Drop for SecretText {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl fmt::Debug for SecretText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretText(<redacted>)")
-    }
-}
+/// The JSON line it travels in is wiped by the framing of this crate, and so is the read
+/// buffer of [`Client`] and [`WipingBufReader`]. A secret without escapes is copied straight
+/// from the wiped line into this value. One with an escape (`\"`, `\\`, `\uXXXX`) is decoded
+/// into a buffer wiped once this value has its copy; a message that is a tagged enum holds
+/// the text in a `String` until its variant is known, and that `String` moves into this
+/// value.
+pub use chaveiro_prompt_proto::Secret as SecretText;
 
 /// Something that does not work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4167,6 +4141,49 @@ pub struct SshKeyPolicyEdit {
     pub blocked: Option<String>,
 }
 
+/// Where the private half of an SSH key lives.
+///
+/// The prompt contract's [`KeySource`] with room for one a newer daemon names: a prompter
+/// that does not know the source has to deny, and a client has every other key to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SshKeySource {
+    /// An encrypted file on this device.
+    File,
+    /// An item in the vault.
+    Vault,
+    /// A FIDO security key.
+    SecurityKey,
+    /// The machine's TPM.
+    Tpm,
+    /// This Mac's Secure Enclave.
+    SecureEnclave,
+    /// A source from a newer daemon that this build does not know.
+    #[serde(other)]
+    Other,
+}
+
+impl SshKeySource {
+    /// Whether a device signs for the key, so that nothing is unlocked or kept in the
+    /// daemon.
+    #[must_use]
+    pub const fn is_device(self) -> bool {
+        matches!(self, Self::SecurityKey | Self::Tpm | Self::SecureEnclave)
+    }
+}
+
+impl From<KeySource> for SshKeySource {
+    fn from(source: KeySource) -> Self {
+        match source {
+            KeySource::File => Self::File,
+            KeySource::Vault => Self::Vault,
+            KeySource::SecurityKey => Self::SecurityKey,
+            KeySource::Tpm => Self::Tpm,
+            KeySource::SecureEnclave => Self::SecureEnclave,
+        }
+    }
+}
+
 /// Whether a key is decrypted in the daemon's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -4183,6 +4200,9 @@ pub enum SshKeyState {
     /// Kept by a device, such as a security key, that signs when asked: nothing is
     /// decrypted, so there is nothing to unlock or lock.
     OnDevice,
+    /// A state from a newer daemon that this build does not know.
+    #[serde(other)]
+    Other,
 }
 
 /// A key's policy, each value written as the configuration file writes it.
@@ -6126,7 +6146,7 @@ mod tests {
         assert_eq!(field.value.expose(), "492039");
         let printed = format!("{field:?}");
         assert!(!printed.contains("492039"), "received: {printed}");
-        assert!(printed.contains("value: SecretText(<redacted>)"), "received: {printed}");
+        assert!(printed.contains("value: Secret(<redacted>)"), "received: {printed}");
     }
 
     fn api_key_login(accept_kdf_change: bool) -> Request {
@@ -8356,6 +8376,35 @@ mod tests {
         let json = serde_json::to_string(&security_key).unwrap();
         assert!(json.contains(r#""source":"security-key""#), "received: {json}");
         assert_eq!(serde_json::from_str::<SshKey>(&json).unwrap(), security_key);
+    }
+
+    /// One key of a source or a state made after this build took every key, or the whole
+    /// status, away from an older client.
+    #[test]
+    fn a_source_or_a_state_of_a_newer_daemon_leaves_the_rest_of_the_answer_readable() {
+        let known = sample_key();
+        let newer =
+            SshKey { source: SshKeySource::Other, state: SshKeyState::Other, ..sample_key() };
+        let line = serde_json::to_string(&Response::SshKeys { keys: vec![known.clone()] });
+        let line = line.unwrap().replace(
+            "[{",
+            &format!(
+                "[{},{{",
+                serde_json::to_string(&newer)
+                    .unwrap()
+                    .replace(r#""source":"other""#, r#""source":"smart-card""#)
+                    .replace(r#""state":"other""#, r#""state":"removed","reader":"usb""#)
+            ),
+        );
+        assert!(line.contains("smart-card") && line.contains("removed"), "received: {line}");
+        let read: Response = serde_json::from_str(&line).unwrap();
+        assert_eq!(read, Response::SshKeys { keys: vec![newer, known] });
+
+        assert_eq!(
+            serde_json::from_str::<VaultState>(r#""paused""#).unwrap(),
+            VaultState::Locked,
+            "(state of a newer daemon): expected it not to read as unlocked"
+        );
     }
 
     #[test]

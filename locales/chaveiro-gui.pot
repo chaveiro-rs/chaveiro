@@ -2627,6 +2627,10 @@ msgid "Signs on its device"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "Unknown state"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "One click per use"
 msgstr ""
 

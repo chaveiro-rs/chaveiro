@@ -1461,6 +1461,10 @@ msgctxt "key state"
 msgid "on device"
 msgstr "no dispositivo"
 
+msgctxt "key state"
+msgid "unknown"
+msgstr "desconhecido"
+
 msgctxt "certificate"
 msgid "unusable"
 msgstr "inutilizável"

@@ -944,7 +944,7 @@ pub(crate) fn ssh_key(status: &KeyStatus, policy_edit: SshKeyPolicyEdit) -> SshK
         algorithm: status.public.algorithm.clone(),
         // A key the agent serves has a blob that decoded once already.
         public_key: status.public.authorized_keys_line(&status.name).unwrap_or_default(),
-        source: status.kind,
+        source: status.kind.into(),
         state: match status.state {
             KeyState::Locked => SshKeyState::Locked,
             KeyState::Unlocked { remaining } => SshKeyState::Unlocked {
