@@ -256,6 +256,8 @@ pub enum Explanation {
         /// The source in use, `None` when there was no vault at start.
         then: Option<String>,
     },
+    /// The file has another value for a setting the daemon reads at start only.
+    SettingReadAtStart,
 
     /// A reason this program does not know, from a newer agent.
     #[serde(other)]
@@ -411,6 +413,10 @@ impl Explanation {
                 now.as_deref().unwrap_or("no vault"),
                 then.as_deref().unwrap_or("no vault")
             ),
+            Self::SettingReadAtStart => {
+                "changed; the daemon keeps the value it started with until it is restarted"
+                    .to_owned()
+            }
             // Only a client reads this, and it has the agent's sentence.
             Self::Unknown => String::new(),
         }

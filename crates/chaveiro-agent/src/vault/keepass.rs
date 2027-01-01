@@ -1023,7 +1023,8 @@ fn accepted_cost(header: &Header, accept_weak_kdf: bool) -> Result<KdfCost, Stri
         return Err(format!(
             "{shortfall}; a key derived this cheaply is easy to guess: raise it in the \
              database's security settings with your KeePass client, or set `accept_weak_kdf = \
-             true` in this vault's table of the configuration to open it as it is"
+             true` in this vault's table of the configuration and restart the agent to open it \
+             as it is"
         ));
     }
     Ok(cost)

@@ -2702,6 +2702,9 @@ msgstr "nenhum cofre"
 msgid "changed to {now}; the daemon keeps {then} until it is restarted"
 msgstr "mudou para {now}; o daemon mantém {then} até ser reiniciado"
 
+msgid "changed; the daemon keeps the value it started with until it is restarted"
+msgstr "mudou; o daemon mantém o valor com que iniciou até ser reiniciado"
+
 msgid "URL"
 msgstr "URL"
 

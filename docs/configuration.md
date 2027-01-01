@@ -478,8 +478,8 @@ fields above work as for an account.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `path` | required | The database: a KDBX 4 or KDBX 3.1 file. `~` is your home directory. After changing it, restart the agent. |
-| `key_file` | none | The key file of the database, when it has one. A database opened by a key file alone takes an empty answer in the password dialog. |
-| `accept_weak_kdf` | `false` | Open a database whose key derivation is below the minimum: fewer than 60000 rounds of AES-KDF, or Argon2 over less than 1 MiB. |
+| `key_file` | none | The key file of the database, when it has one. A database opened by a key file alone takes an empty answer in the password dialog. After changing it, restart the agent. |
+| `accept_weak_kdf` | `false` | Open a database whose key derivation is below the minimum: fewer than 60000 rounds of AES-KDF, or Argon2 over less than 1 MiB. After changing it, restart the agent. |
 | `backups` | `10` | How many copies of the database from before a change to keep, up to 1000. `0` makes none. After changing it, restart the agent. |
 
 The agent copies the database, as it is on disk, before the first save after an unlock, again
@@ -745,8 +745,9 @@ its default leaves the file. The page can change:
   `quick_unlock_after_restart` and, on a Mac, `quick_unlock_login_password`.
 
 The rest is changed here only, `openssh_pipe` among it. `prompter` names a program that answers
-the agent's questions, and a vault's `kind`, `server`, `path`, `email`, `key_file` and
-`accept_weak_kdf` are read when the agent starts.
+the agent's questions, and a vault's `kind`, `server`, `path`, `email`, `key_file`,
+`accept_weak_kdf` and `backups` are read when the agent starts. A reload that finds one of them
+changed, `email` aside, reports it as a problem until then.
 
 A change that loosens anything (a longer `lock_after`, an event taken out of `relock_on`, a
 weaker `cli_gate`, and the rest of those listed under

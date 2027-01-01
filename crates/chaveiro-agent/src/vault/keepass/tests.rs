@@ -723,6 +723,8 @@ fn key_derivation_below_the_minimum_needs_the_setting_and_above_the_maximum_neve
         VaultError::Unavailable(reason) => assert!(
             reason.starts_with("(AES-KDF rounds): expected at least 60000 | received: 2;")
                 && reason.contains("accept_weak_kdf = true")
+                // The setting is read at start: a reload alone changes nothing.
+                && reason.contains("restart the agent")
                 // Any vault may be the weak one, not only the one under [vault].
                 && !reason.contains("[vault]"),
             "(unlock): expected the shortfall, the setting and no fixed table | received: {reason}"

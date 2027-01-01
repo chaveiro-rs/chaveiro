@@ -3559,6 +3559,10 @@ msgstr ""
 msgid "changed to {now}; the daemon keeps {then} until it is restarted"
 msgstr ""
 
+#: shared/window-and-cli/explanation.rs
+msgid "changed; the daemon keeps the value it started with until it is restarted"
+msgstr ""
+
 #: shared/window-and-cli/history_field.rs
 msgid "URL"
 msgstr ""

@@ -338,6 +338,42 @@ fn a_vault_changed_in_the_file_is_reported_under_its_table() {
     );
 }
 
+/// The other settings of a database are read at start too: a reload that changed one and
+/// said nothing left the user with the refusal they had just followed.
+#[test]
+fn a_keepass_setting_changed_in_the_file_is_reported_until_a_restart() {
+    let sandbox = Sandbox::new("vaults-keepass-settings", TWO_VAULTS);
+    let daemon = start_two(&sandbox, &ScriptedDialog::default());
+    let reported = |work: &str| -> Vec<(String, String)> {
+        let text = TWO_VAULTS.replace("path = \"~/work.kdbx\"\n", work);
+        daemon
+            .state()
+            .fixed_at_start_problems(&text.parse().unwrap())
+            .into_iter()
+            .map(|problem| (problem.name, problem.message))
+            .collect()
+    };
+    let waits = |setting: &str| {
+        let message = "changed; the daemon keeps the value it started with until it is restarted";
+        (format!("vaults.work.{setting}"), message.to_owned())
+    };
+    assert_eq!(
+        reported(
+            "path = \"~/work.kdbx\"\nkey_file = \"~/work.keyx\"\naccept_weak_kdf = true\n\
+             backups = 3\n"
+        ),
+        [waits("key_file"), waits("accept_weak_kdf"), waits("backups")]
+    );
+    // The defaults written out change nothing.
+    assert_eq!(reported("path = \"~/work.kdbx\"\naccept_weak_kdf = false\nbackups = 10\n"), []);
+    // Another database is the one change to report: its settings are its own.
+    let moved: Vec<String> = reported("path = \"~/other.kdbx\"\naccept_weak_kdf = true\n")
+        .into_iter()
+        .map(|(setting, _)| setting)
+        .collect();
+    assert_eq!(moved, ["vaults.work.path"]);
+}
+
 /// #208: a vault the file drops is named by the table and the setting it had at start:
 /// `vault.server` for a `[vault]` table, whatever tables the file has now. Naming the
 /// table from the file as it is now said `vaults.default.server`.
