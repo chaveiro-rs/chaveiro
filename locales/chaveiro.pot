@@ -775,1446 +775,1446 @@ msgstr ""
 msgid "Quick unlock opens the vault with {mechanism}.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/audit_log.rs
+msgid "The audit log is empty.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "TIME"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "RESULT"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "WHAT"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs crates/chaveiro/src/render/vault_access.rs
+msgctxt "column title"
+msgid "KEY"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "FOR"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "FROM"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "HOW"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgctxt "column title"
+msgid "BY"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgid "{purpose} at {host}"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgid "{purpose} for {program}"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgid "\nno-prompter: no dialog could open. A key file: `chaveiro ssh unlock <key>` asks for the passphrase in a terminal; a key with gate = \"none\" then signs unattended. A key of the vault: `chaveiro vault unlock` asks for the master password in a terminal; a key whose item says `chaveiro.gate` = `none` then signs unattended.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/audit_log.rs
+msgid "The audit log was changed after it was written: its hash chain breaks in {count} place."
+msgid_plural "The audit log was changed after it was written: its hash chain breaks in {count} places."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent does not start at login. Enable it with `chaveiro autostart enable`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent is registered for {program}, but macOS has not allowed it to start at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent starts at login from {program}, not from {agent}.\nRun `chaveiro autostart enable` to start this one instead.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent starts at login ({program}).\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent starts at login, and is running now.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent starts at login, but it has not answered yet. `chaveiro status` shows whether it started.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent is registered and starts at your next login. There is no login session to start it in now.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent is registered, but macOS needs your approval before it starts at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` to check.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "{bundle} may hold a login item of its own, which this command cannot see.\nCheck System Settings > General > Login Items, or run `{command} autostart` instead.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "{bundle} may already register its own login item, and this adds a LaunchAgent beside it.\nTo keep one, run `{command} autostart enable` instead and `chaveiro autostart disable` here.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "A login item registered by {bundle} stays: this command cannot remove it.\nSwitch it off in System Settings > General > Login Items, or run `{command} autostart disable`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent no longer starts at login. A running agent keeps running until `chaveiro stop`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/autostart.rs
+msgid "The agent did not start at login; nothing changed.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "The agent already has a vault. For it to serve this one too, give each a table of its own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these lines and restart the agent:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Created the KeePass database {path} ({key_derivation}).\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "no limit"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "off"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "on, in {group}"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "on, the folder is made on the first delete"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Database"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Format"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Name"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Description"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Cipher"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Compression"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Key derivation"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Recycle bin"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Versions kept"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "History size"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Changed {settings} of {path}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Changed the master password of {path}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Changed the key file of {path}; the master password stays.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "It opens without a key file now.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Set key_file = {key_file} in the configuration, in the table of this database, before the agent next starts: it opens the database with the old key file until then.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Remove key_file from the table of this database in the configuration before the agent next starts.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Quick unlock is off: it held the old key. `{command}` turns it on again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "The vault is locked: `{command}` opens it with the new key.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/keepass.rs
+msgid "It also opens with the key file {key_file}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "the agent is not running (nothing listens on {control}).\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "Start it with `chaveiro-agent`, or with `systemctl --user start chaveiro-agent` once `chaveiro autostart enable` has installed its service.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "If it stops at once, its errors are in {log_file} and in `journalctl --user -u chaveiro-agent`. `chaveiro-agent --check` validates the configuration without starting it."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "Start it with `chaveiro-agent`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "If it stops at once, its errors are in {log_file}. `chaveiro-agent --check` validates the configuration without starting it."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "\n{name} is set in this shell ({value}), so this looked for the agent started with it. Unset it to reach an agent started without."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "`[agent] openssh_pipe` is on: the agent also serves the pipe Windows OpenSSH reads by default, which needs no IdentityAgent (`chaveiro status` says when another program holds it)."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "To sign from WSL ({names}), install the listener there:"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "Add to ~/.ssh/config, above any other Host block:"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "ssh-add and other programs that only read the environment ignore IdentityAgent. For them:"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "setx only reaches terminals opened after it: open a new one."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "Git for Windows ships its own ssh and ssh-keygen, which cannot open a pipe. Make git use the Windows ones:"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "To sign git commits with a key the agent serves:"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "with one line of `chaveiro ssh keys --public` instead of the example. `git commit -S` then signs with the agent."
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
+msgstr ""
+
+#: crates/chaveiro/src/render/setup.rs
+msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "The agent serves it now. Its public key:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it, and the agent serves it then. Its public key:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "`chaveiro status` says why"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "The agent does not serve it: {why}. Its public key:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Each signature asks for Touch ID or the login password.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Added to {file}:\n\n{entry}"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "The agent serves {name}, {fingerprint}."
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "The agent serves it once it starts."
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Removed the entry {name} from the configuration. The key file {path} stays.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "NAME"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "TYPE"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "column title"
+msgid "STATE"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "column title"
+msgid "GATE"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "column title"
+msgid "RETAIN"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "column title"
+msgid "ORIGINS"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "column title"
+msgid "SIGN SESSION"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "column title"
+msgid "CERTIFICATE"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "no passphrase"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "key state"
+msgid "locked"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "unlocked {time}"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "key state"
+msgid "unlocked"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "key state"
+msgid "on device"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "key state"
+msgid "unknown"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgctxt "certificate"
+msgid "unusable"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "any user"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "no end"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "{who} until {end}"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "{who} expired {end}"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "{who} from {start}"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "No SSH keys are served. Add a key file with `chaveiro ssh add <file>`."
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "`chaveiro status` shows where the file is."
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "No SSH keys are served: the agent reported {count} problem loading the configured keys. `chaveiro status` shows it.\n"
+msgid_plural "No SSH keys are served: the agent reported {count} problems loading the configured keys. `chaveiro status` shows them.\n"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `{command}`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `{command}`.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `{command}` says why.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "{key} was already locked.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Locked {key}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "No key was unlocked.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Locked {count} key.\n"
+msgid_plural "Locked {count} keys.\n"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "{key} was already unlocked, for {time} more.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "{key} was already unlocked, until it is locked.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "The passphrase of {key} was right, but the dialog chose to keep it for no time: it is locked again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Unlocked {key} for {time}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/ssh_keys.rs
+msgid "Unlocked {key} until it is locked.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
 msgctxt "machine setting state"
 msgid "on"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "machine setting state"
 msgid "off"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "machine setting state"
 msgid "unknown"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "machine"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "(notes: the agent runs the same either way)"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "problems"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{agent} {version} · pid {pid} · up {uptime}\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "none served"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{served} served, all locked"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{served} served, {unlocked} unlocked"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "(no dialog can open: signatures that need an approval are refused; `chaveiro ssh unlock <key>` (a key file) or `chaveiro vault unlock` (a key of the vault) asks in this terminal, and a key with gate = \"none\" then signs unattended)"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "update"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{version} is available: `chaveiro update check` says how to install it"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "keys"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "vault"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "secrets"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "agent"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "wsl"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "listener"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "config"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "baseline"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "prompter"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "hardened"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "sealed"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgctxt "row label"
 msgid "helpers"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "signing without asking (`chaveiro ssh lock` ends it):"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "  {key}: \"{namespace}\" files for {program} (pid {pid}, {origin}), {time} left\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: within one release, so it still works; update the older one"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "run `chaveiro wsl install` to update it"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "update chaveiro-agent on Windows"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{place} runs chaveiro-wsl {version}, the agent is {agent}: more than one release apart, so its connections are refused; {update}"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{place} runs a chaveiro-wsl that reports the version {version}, which cannot be read, the agent is {agent}: it works, but check which program it is; update it"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{place} runs a chaveiro-wsl that reports no version, the agent is {agent}: it works, but is from before the version check; update it"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "{account} at {server}"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "no lock timer"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "locks after {time} unused"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "no lock events"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "locks on {events}"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "quick unlock on"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "quick unlock off"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
 msgid "installed; restart needed: `chaveiro stop`, then start `chaveiro-agent` again"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/status.rs
+msgid "The window is open already; the agent brought it forward.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "The agent opened its window.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "no (other programs of yours can read the agent's memory)"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "{count} measure in effect"
+msgid_plural "{count} measures in effect"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "no, only pinned (the key that seals unlocked secrets is in the agent's memory)"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "yes, under {backend}"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "readable by your programs (open to attach to until they harden themselves)"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "not readable by your programs (started non-dumpable)"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "Configuration reloaded: no keys served.\n{problems}"
+msgstr ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "Configuration reloaded: {count} key served.\n{problems}"
+msgid_plural "Configuration reloaded: {count} keys served.\n{problems}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/status.rs
+msgid "Requests from WSL were refused in the last day by keys that do not allow it: {keys}."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Merged {item} into the item {to_id} of the vault {to}."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Moved {item} to the vault {to} ({to_id})."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "The original is in the trash of {from} ({from_id})."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "The server has it, but this device does not show it yet: {problem}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "`{sync_command}` brings what changed in {vault}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "The file is protected with a password.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Vault {vault}: an import would add:\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "new folders: {folders}"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Left out, as the vault has them already ({count}): {names}. --duplicates adds them as well."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Wrote {count} item of the vault {vault} to {file}.\n"
+msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "The file is not encrypted: delete it once you have used it."
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Imported {count} item into the vault {vault}.\n"
+msgid_plural "Imported {count} items into the vault {vault}.\n"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "Not carried, {what} ({count}): {names}"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid ", and {more} more"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "logins"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "secure notes"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "cards"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "identities"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "SSH keys"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "attachments"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "passkeys"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs crates/chaveiro/src/terminal_detail.rs
+msgid "password history"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "the master password re-prompt"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "linked custom fields"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "checkbox fields, kept as text"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "the favorite mark"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "URI match types"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "organization ownership"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "items in the trash"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "items of an unsupported type"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "CSV columns"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "items holding a field reference"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "items the vault does not take"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "SSH key settings looser than the default"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "items of an organization"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "items with the id of another item"
+msgstr ""
+
+#: crates/chaveiro/src/render/transfer.rs
+msgid "something a newer agent names"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "vault state"
 msgid "unavailable"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "vault state"
 msgid "logged out"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "vault state"
 msgid "locked"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "vault state"
 msgid "unlocked"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "no SSH keys"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "{count} SSH key"
 msgid_plural "{count} SSH keys"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "no SSH keys served"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "{count} SSH key served"
 msgid_plural "{count} SSH keys served"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "state"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "source"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "account"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "login"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "why"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "ssh keys"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "synced"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "{age} ago"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "the keyring was not in use when the agent started, so its stored login was not read; unlock the keyring and restart the agent, or log in again"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "the server wants a new login before it syncs again"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "sync"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "failed: {problem}"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "read"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "reload"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "warning"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "vault"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "The vault is already unlocked.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Vault unlocked: {account}, {keys} at hand.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Logged in as {account}: the vault is unlocked, {keys} at hand.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Already logged in as {account}.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Already logged in as {account}. The vault is locked; `{command}` opens it.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "quick unlock state"
 msgid "off"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "quick unlock state"
 msgid "on, unusable"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "quick unlock state"
 msgid "on"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "expires"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "in {time}; then it is off until turned on"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "password"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "needed once since the agent started"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "max age"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "login password"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "row label"
 msgid "here"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "{mechanism} is ready"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "quick unlock"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "setting value"
 msgid "on"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgctxt "setting value"
 msgid "off"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "on: the Mac's login password also unlocks the vault"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "off: fingerprints only"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "set to {setting}, but the key held is {key}; turn quick unlock on again to apply it"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Quick unlock is on: the vault unlocks with {mechanism}. It turns off in {time}; turn it on again with the master password.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Quick unlock is off and its {mechanism} key is deleted.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent already has a vault. For it to serve this one too, give each a table of its own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these lines and restart the agent:\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Created the KeePass database {path} ({key_derivation}).\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "no limit"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "on"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "off"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "on, in {group}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "on, the folder is made on the first delete"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Database"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Format"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Name"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Description"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Cipher"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Compression"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Key derivation"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Recycle bin"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Versions kept"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "History size"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Changed {settings} of {path}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Changed the master password of {path}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Changed the key file of {path}; the master password stays.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "It opens without a key file now.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Set key_file = {key_file} in the configuration, in the table of this database, before the agent next starts: it opens the database with the old key file until then.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Remove key_file from the table of this database in the configuration before the agent next starts.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Quick unlock is off: it held the old key. `{command}` turns it on again.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The vault is locked: `{command}` opens it with the new key.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "It also opens with the key file {key_file}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Vault synced: {keys} at hand.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Approved the vault {vault}, which reads {source}.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "The baseline of the configuration names them now.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
 msgid "Trusted until the agent stops: the baseline of the configuration does not name every one of them, and `chaveiro reload` on a device with a dialog approves the rest.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "Saved the new {kind} {item} ({short_id})."
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "No browser is paired with the vault.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "Saved the changes to {item} ({short_id})."
+#: crates/chaveiro/src/render/vault_access.rs
+msgctxt "column title"
+msgid "BROWSER"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "Deleted {item} ({short_id}) for good; it cannot be restored."
+#: crates/chaveiro/src/render/vault_access.rs
+msgctxt "column title"
+msgid "PAIRED"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "Moved {item} ({short_id}) to the trash; `{restore_command}` brings it back."
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "The vault is locked, so this list is not checked yet.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "Brought {item} ({short_id}) back from the trash."
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid " Its password was generated: `{get_command}` prints it."
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid " Its password was generated: run `{sync_command}`, then `{get_command}` prints it."
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "email and master password"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "personal API key, kept to renew the session"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "another method"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "The vault is unavailable: there is nothing to lock.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "No account is logged in: there is nothing to lock.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_access.rs
+msgid "The vault is locked.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
 msgid "The recycle bin holds no folders.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_read.rs
 msgid "The database has no folders.\n"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_read.rs
 msgctxt "column title"
 msgid "FOLDER"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_read.rs
 msgctxt "column title"
 msgid "ITEMS"
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "{item} has no earlier versions.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "VERSION"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "SAVED"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "DIFFERS IN"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "nothing: it equals the item"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "login"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "note"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "card"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "identity"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "ssh key"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "bank account"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "licence"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "passport"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "item type"
+msgid "other"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "No item of the vault matches \"{search}\".\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "The vault has no items.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "No item in the trash matches \"{search}\".\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "The trash is empty.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "SUBTITLE"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgctxt "column title"
+msgid "ID"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_read.rs
+msgid "{kind} (protected)"
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid "Saved the new {kind} {item} ({short_id})."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid "Saved the changes to {item} ({short_id})."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid "Deleted {item} ({short_id}) for good; it cannot be restored."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid "Moved {item} ({short_id}) to the trash; `{restore_command}` brings it back."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid "Brought {item} ({short_id}) back from the trash."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid " Its password was generated: `{get_command}` prints it."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
+msgid " Its password was generated: run `{sync_command}`, then `{get_command}` prints it."
+msgstr ""
+
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Made the folder {folder}."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
 msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Renamed the folder {folder} to {now_at}."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Moved the folder {folder} to {now_at}."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Deleted the folder {folder} and its {count} item for good; it cannot be restored."
 msgid_plural "Deleted the folder {folder} and its {count} items for good; it cannot be restored."
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Moved the folder {folder} and its {count} item to the recycle bin; `{restore_command}` brings it back."
 msgid_plural "Moved the folder {folder} and its {count} items to the recycle bin; `{restore_command}` brings it back."
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
-msgid "{item} has no earlier versions.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "VERSION"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "SAVED"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "DIFFERS IN"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "nothing: it equals the item"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Restored version {number} of {item}. The item as it was is now version {versions}, so restoring that one undoes this."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Deleted version {number} of {item} for good; {versions} earlier version remains."
 msgid_plural "Deleted version {number} of {item} for good; {versions} earlier versions remain."
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Deleted the {count} earlier version of {item} for good."
 msgid_plural "Deleted the {count} earlier versions of {item} for good."
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "{count} item"
 msgid_plural "{count} items"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "{count} folder"
 msgid_plural "{count} folders"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Deleted {items} from the trash for good; nothing can restore them."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
 msgstr ""
 
-#: crates/chaveiro/src/render.rs
+#: crates/chaveiro/src/render/vault_write.rs
 msgid "{count} item that cannot be deleted from here stays in the trash."
 msgid_plural "{count} items that cannot be deleted from here stay in the trash."
 msgstr[0] ""
 msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Merged {item} into the item {to_id} of the vault {to}."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Moved {item} to the vault {to} ({to_id})."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The original is in the trash of {from} ({from_id})."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The server has it, but this device does not show it yet: {problem}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "`{sync_command}` brings what changed in {vault}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The file is protected with a password.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Vault {vault}: an import would add:\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "new folders: {folders}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Left out, as the vault has them already ({count}): {names}. --duplicates adds them as well."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Wrote {count} item of the vault {vault} to {file}.\n"
-msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The file is not encrypted: delete it once you have used it."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Imported {count} item into the vault {vault}.\n"
-msgid_plural "Imported {count} items into the vault {vault}.\n"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Not carried, {what} ({count}): {names}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid ", and {more} more"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "logins"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "secure notes"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "cards"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "identities"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "SSH keys"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "attachments"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "passkeys"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs crates/chaveiro/src/terminal_detail.rs
-msgid "password history"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "the master password re-prompt"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "linked custom fields"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "checkbox fields, kept as text"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "the favorite mark"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "URI match types"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "organization ownership"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "items in the trash"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "items of an unsupported type"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "CSV columns"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "items holding a field reference"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "items the vault does not take"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "SSH key settings looser than the default"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "items of an organization"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "items with the id of another item"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "something a newer agent names"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent serves it now. Its public key:\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it, and the agent serves it then. Its public key:\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "`chaveiro status` says why"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent does not serve it: {why}. Its public key:\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Each signature asks for Touch ID or the login password.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Added to {file}:\n\n{entry}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent serves {name}, {fingerprint}."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent serves it once it starts."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Removed the entry {name} from the configuration. The key file {path} stays.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No browser is paired with the vault.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "BROWSER"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "PAIRED"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "KEY"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The vault is locked, so this list is not checked yet.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "email and master password"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "personal API key, kept to renew the session"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "another method"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The window is open already; the agent brought it forward.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent opened its window.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The vault is unavailable: there is nothing to lock.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No account is logged in: there is nothing to lock.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The vault is locked.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "login"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "note"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "card"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "identity"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "ssh key"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "bank account"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "licence"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "passport"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "item type"
-msgid "other"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No item of the vault matches \"{search}\".\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The vault has no items.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No item in the trash matches \"{search}\".\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The trash is empty.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "NAME"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "TYPE"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "SUBTITLE"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "ID"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{kind} (protected)"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "no (other programs of yours can read the agent's memory)"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{count} measure in effect"
-msgid_plural "{count} measures in effect"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "no, only pinned (the key that seals unlocked secrets is in the agent's memory)"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "yes, under {backend}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "readable by your programs (open to attach to until they harden themselves)"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "not readable by your programs (started non-dumpable)"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "STATE"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "GATE"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "RETAIN"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "ORIGINS"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "SIGN SESSION"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "CERTIFICATE"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "no passphrase"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "key state"
-msgid "locked"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "unlocked {time}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "key state"
-msgid "unlocked"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "key state"
-msgid "on device"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "key state"
-msgid "unknown"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "certificate"
-msgid "unusable"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "any user"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "no end"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{who} until {end}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{who} expired {end}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{who} from {start}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served. Add a key file with `chaveiro ssh add <file>`."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "`chaveiro status` shows where the file is."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served: the agent reported {count} problem loading the configured keys. `chaveiro status` shows it.\n"
-msgid_plural "No SSH keys are served: the agent reported {count} problems loading the configured keys. `chaveiro status` shows them.\n"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `{command}`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `{command}`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `{command}` says why.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The audit log is empty.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "TIME"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "RESULT"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "WHAT"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "FOR"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "FROM"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "HOW"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgctxt "column title"
-msgid "BY"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{purpose} at {host}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{purpose} for {program}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "\nno-prompter: no dialog could open. A key file: `chaveiro ssh unlock <key>` asks for the passphrase in a terminal; a key with gate = \"none\" then signs unattended. A key of the vault: `chaveiro vault unlock` asks for the master password in a terminal; a key whose item says `chaveiro.gate` = `none` then signs unattended.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The audit log was changed after it was written: its hash chain breaks in {count} place."
-msgid_plural "The audit log was changed after it was written: its hash chain breaks in {count} places."
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{key} was already locked.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Locked {key}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "No key was unlocked.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Locked {count} key.\n"
-msgid_plural "Locked {count} keys.\n"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{key} was already unlocked, for {time} more.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{key} was already unlocked, until it is locked.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The passphrase of {key} was right, but the dialog chose to keep it for no time: it is locked again.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Unlocked {key} for {time}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Unlocked {key} until it is locked.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Configuration reloaded: no keys served.\n{problems}"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Configuration reloaded: {count} key served.\n{problems}"
-msgid_plural "Configuration reloaded: {count} keys served.\n{problems}"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent does not start at login. Enable it with `chaveiro autostart enable`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent is registered for {program}, but macOS has not allowed it to start at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` again.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent starts at login from {program}, not from {agent}.\nRun `chaveiro autostart enable` to start this one instead.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent starts at login ({program}).\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent starts at login, and is running now.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent starts at login, but it has not answered yet. `chaveiro status` shows whether it started.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent is registered and starts at your next login. There is no login session to start it in now.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent is registered, but macOS needs your approval before it starts at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` to check.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{bundle} may hold a login item of its own, which this command cannot see.\nCheck System Settings > General > Login Items, or run `{command} autostart` instead.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "{bundle} may already register its own login item, and this adds a LaunchAgent beside it.\nTo keep one, run `{command} autostart enable` instead and `chaveiro autostart disable` here.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "A login item registered by {bundle} stays: this command cannot remove it.\nSwitch it off in System Settings > General > Login Items, or run `{command} autostart disable`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent no longer starts at login. A running agent keeps running until `chaveiro stop`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "The agent did not start at login; nothing changed.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "the agent is not running (nothing listens on {control}).\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Start it with `chaveiro-agent`, or with `systemctl --user start chaveiro-agent` once `chaveiro autostart enable` has installed its service.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "If it stops at once, its errors are in {log_file} and in `journalctl --user -u chaveiro-agent`. `chaveiro-agent --check` validates the configuration without starting it."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Start it with `chaveiro-agent`.\n"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "If it stops at once, its errors are in {log_file}. `chaveiro-agent --check` validates the configuration without starting it."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "\n{name} is set in this shell ({value}), so this looked for the agent started with it. Unset it to reach an agent started without."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "`[agent] openssh_pipe` is on: the agent also serves the pipe Windows OpenSSH reads by default, which needs no IdentityAgent (`chaveiro status` says when another program holds it)."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "To sign from WSL ({names}), install the listener there:"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Requests from WSL were refused in the last day by keys that do not allow it: {keys}."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Add to ~/.ssh/config, above any other Host block:"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "ssh-add and other programs that only read the environment ignore IdentityAgent. For them:"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "setx only reaches terminals opened after it: open a new one."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Git for Windows ships its own ssh and ssh-keygen, which cannot open a pipe. Make git use the Windows ones:"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "To sign git commits with a key the agent serves:"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "with one line of `chaveiro ssh keys --public` instead of the example. `git commit -S` then signs with the agent."
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
-msgstr ""
-
-#: crates/chaveiro/src/render.rs
-msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it.\n"
 msgstr ""
 
 #: crates/chaveiro/src/run/agent.rs

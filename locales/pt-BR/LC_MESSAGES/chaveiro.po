@@ -584,6 +584,423 @@ msgstr "Ativar o desbloqueio rápido? [s/N] "
 msgid "Quick unlock opens the vault with {mechanism}.\n"
 msgstr "O desbloqueio rápido abre o cofre com o {mechanism}.\n"
 
+msgid "The audit log is empty.\n"
+msgstr "O registro de auditoria está vazio.\n"
+
+msgctxt "column title"
+msgid "TIME"
+msgstr "HORA"
+
+msgctxt "column title"
+msgid "RESULT"
+msgstr "RESULTADO"
+
+msgctxt "column title"
+msgid "WHAT"
+msgstr "AÇÃO"
+
+msgctxt "column title"
+msgid "KEY"
+msgstr "CHAVE"
+
+msgctxt "column title"
+msgid "FOR"
+msgstr "PARA"
+
+msgctxt "column title"
+msgid "FROM"
+msgstr "DE"
+
+msgctxt "column title"
+msgid "HOW"
+msgstr "COMO"
+
+msgctxt "column title"
+msgid "BY"
+msgstr "POR"
+
+msgid "{purpose} at {host}"
+msgstr "{purpose} em {host}"
+
+msgid "{purpose} for {program}"
+msgstr "{purpose} para {program}"
+
+msgid "\nno-prompter: no dialog could open. A key file: `chaveiro ssh unlock <key>` asks for the passphrase in a terminal; a key with gate = \"none\" then signs unattended. A key of the vault: `chaveiro vault unlock` asks for the master password in a terminal; a key whose item says `chaveiro.gate` = `none` then signs unattended.\n"
+msgstr "\nno-prompter: nenhum diálogo pôde abrir. Uma chave em arquivo: `chaveiro ssh unlock <key>` pede a frase secreta em um terminal; uma chave com gate = \"none\" então assina sem supervisão. Uma chave do cofre: `chaveiro vault unlock` pede a senha mestra em um terminal; uma chave cujo item diz `chaveiro.gate` = `none` então assina sem supervisão.\n"
+
+msgid "The audit log was changed after it was written: its hash chain breaks in {count} place."
+msgid_plural "The audit log was changed after it was written: its hash chain breaks in {count} places."
+msgstr[0] "O registro de auditoria foi alterado depois de escrito: a cadeia de hashes dele se rompe em {count} ponto."
+msgstr[1] "O registro de auditoria foi alterado depois de escrito: a cadeia de hashes dele se rompe em {count} pontos."
+
+msgid "The agent does not start at login. Enable it with `chaveiro autostart enable`.\n"
+msgstr "O agente não inicia no login. Ative com `chaveiro autostart enable`.\n"
+
+msgid "The agent is registered for {program}, but macOS has not allowed it to start at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` again.\n"
+msgstr "O agente está registrado para {program}, mas o macOS não permitiu que ele inicie no login.\nPermita o Chaveiro em Ajustes do Sistema > Geral > Itens de Início e execute `chaveiro autostart` de novo.\n"
+
+msgid "The agent starts at login from {program}, not from {agent}.\nRun `chaveiro autostart enable` to start this one instead.\n"
+msgstr "O agente inicia no login a partir de {program}, e não de {agent}.\nExecute `chaveiro autostart enable` para iniciar este.\n"
+
+msgid "The agent starts at login ({program}).\n"
+msgstr "O agente inicia no login ({program}).\n"
+
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n"
+msgstr "O agente está registrado para iniciar no login a partir de {program}, mas esse programa não existe mais, então nada inicia no login.\nExecute `chaveiro autostart enable` para registrar {agent}, ou `chaveiro autostart disable` para remover o registro.\n"
+
+msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n"
+msgstr "O agente está registrado para iniciar no login a partir de {program}, mas esse programa não existe mais, então nada inicia no login.\nInstale o chaveiro de novo e execute `chaveiro autostart enable`, ou execute `chaveiro autostart disable` para remover o registro.\n"
+
+msgid "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n"
+msgstr "O registro anterior apontava para {program}, que não existe mais. Agora ele inicia {agent}.\n"
+
+msgid "The agent starts at login, and is running now.\n"
+msgstr "O agente inicia no login e está em execução agora.\n"
+
+msgid "The agent starts at login, but it has not answered yet. `chaveiro status` shows whether it started.\n"
+msgstr "O agente inicia no login, mas ainda não respondeu. `chaveiro status` mostra se ele iniciou.\n"
+
+msgid "The agent is registered and starts at your next login. There is no login session to start it in now.\n"
+msgstr "O agente está registrado e inicia no seu próximo login. Não há sessão de login para iniciá-lo agora.\n"
+
+msgid "The agent is registered, but macOS needs your approval before it starts at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` to check.\n"
+msgstr "O agente está registrado, mas o macOS precisa da sua aprovação para ele iniciar no login.\nPermita o Chaveiro em Ajustes do Sistema > Geral > Itens de Início e execute `chaveiro autostart` para conferir.\n"
+
+msgid "{bundle} may hold a login item of its own, which this command cannot see.\nCheck System Settings > General > Login Items, or run `{command} autostart` instead.\n"
+msgstr "O {bundle} pode ter um item de início próprio, que este comando não enxerga.\nConfira em Ajustes do Sistema > Geral > Itens de Início, ou execute `{command} autostart`.\n"
+
+msgid "{bundle} may already register its own login item, and this adds a LaunchAgent beside it.\nTo keep one, run `{command} autostart enable` instead and `chaveiro autostart disable` here.\n"
+msgstr "O {bundle} já pode registrar um item de início próprio, e isto adiciona um LaunchAgent ao lado dele.\nPara manter só um, execute `{command} autostart enable` e, aqui, `chaveiro autostart disable`.\n"
+
+msgid "A login item registered by {bundle} stays: this command cannot remove it.\nSwitch it off in System Settings > General > Login Items, or run `{command} autostart disable`.\n"
+msgstr "O item de início registrado pelo {bundle} continua: este comando não consegue removê-lo.\nDesative-o em Ajustes do Sistema > Geral > Itens de Início, ou execute `{command} autostart disable`.\n"
+
+msgid "The agent no longer starts at login. A running agent keeps running until `chaveiro stop`.\n"
+msgstr "O agente não inicia mais no login. Um agente em execução continua até `chaveiro stop`.\n"
+
+msgid "The agent did not start at login; nothing changed.\n"
+msgstr "O agente não iniciava no login; nada mudou.\n"
+
+msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
+msgstr "Para o agente servi-lo, ponha estas linhas na configuração e reinicie o agente:\n"
+
+msgid "The agent already has a vault. For it to serve this one too, give each a table of its own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these lines and restart the agent:\n"
+msgstr "O agente já tem um cofre. Para ele servir este também, dê a cada um uma tabela própria: renomeie `[vault]`, se a configuração o tiver, para `[vaults.default]`, acrescente estas linhas e reinicie o agente:\n"
+
+msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
+msgstr "Adicionado a {path} como cofre. Desbloqueie com `chaveiro vault unlock`.\n"
+
+msgid "Created the KeePass database {path} ({key_derivation}).\n"
+msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
+
+msgid "no limit"
+msgstr "sem limite"
+
+msgid "on"
+msgstr "ligada"
+
+msgid "off"
+msgstr "desligada"
+
+msgid "on, in {group}"
+msgstr "ligada, em {group}"
+
+msgid "on, the folder is made on the first delete"
+msgstr "ligada, a pasta é criada no primeiro apagar"
+
+msgid "Database"
+msgstr "Banco de dados"
+
+msgid "Format"
+msgstr "Formato"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Description"
+msgstr "Descrição"
+
+msgid "Cipher"
+msgstr "Cifra"
+
+msgid "Compression"
+msgstr "Compressão"
+
+msgid "Key derivation"
+msgstr "Derivação de chave"
+
+msgid "Recycle bin"
+msgstr "Lixeira"
+
+msgid "Versions kept"
+msgstr "Versões guardadas"
+
+msgid "History size"
+msgstr "Tamanho do histórico"
+
+msgid "Changed {settings} of {path}.\n"
+msgstr "Alterado {settings} de {path}.\n"
+
+msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
+msgstr "Um limite menor apaga as versões mais antigas de um item na próxima vez que ele for salvo.\n"
+
+msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
+msgstr "O que a lixeira antiga guardava continua na pasta dela, que agora é uma pasta comum.\n"
+
+msgid "Changed the master password of {path}.\n"
+msgstr "Senha mestra de {path} trocada.\n"
+
+msgid "Changed the key file of {path}; the master password stays.\n"
+msgstr "Arquivo de chave de {path} trocado; a senha mestra continua a mesma.\n"
+
+msgid "It opens without a key file now.\n"
+msgstr "Agora ele abre sem arquivo de chave.\n"
+
+msgid "Set key_file = {key_file} in the configuration, in the table of this database, before the agent next starts: it opens the database with the old key file until then.\n"
+msgstr "Defina key_file = {key_file} na configuração, na tabela deste banco de dados, antes que o agente inicie de novo: até lá ele abre o banco de dados com o arquivo de chave antigo.\n"
+
+msgid "Remove key_file from the table of this database in the configuration before the agent next starts.\n"
+msgstr "Tire key_file da tabela deste banco de dados na configuração antes que o agente inicie de novo.\n"
+
+msgid "Quick unlock is off: it held the old key. `{command}` turns it on again.\n"
+msgstr "Desbloqueio rápido desativado: ele guardava a chave antiga. `{command}` o ativa de novo.\n"
+
+msgid "The vault is locked: `{command}` opens it with the new key.\n"
+msgstr "O cofre está bloqueado: `{command}` o abre com a nova chave.\n"
+
+msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
+msgstr "As cópias do banco de dados de antes ainda abrem com a chave antiga. Apague-as se outra pessoa puder ter essa chave: {directory}\n"
+
+msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
+msgstr "Arquivo de chave {key_file} criado. Guarde uma cópia em lugar seguro: sem ele o banco de dados não abre.\n"
+
+msgid "It also opens with the key file {key_file}.\n"
+msgstr "Ele também abre com o arquivo de chave {key_file}.\n"
+
+msgid "the agent is not running (nothing listens on {control}).\n"
+msgstr "o agente não está em execução (nada escuta em {control}).\n"
+
+msgid "Start it with `chaveiro-agent`, or with `systemctl --user start chaveiro-agent` once `chaveiro autostart enable` has installed its service.\n"
+msgstr "Inicie-o com `chaveiro-agent` ou com `systemctl --user start chaveiro-agent`, depois que `chaveiro autostart enable` tiver instalado o serviço dele.\n"
+
+msgid "If it stops at once, its errors are in {log_file} and in `journalctl --user -u chaveiro-agent`. `chaveiro-agent --check` validates the configuration without starting it."
+msgstr "Se ele parar logo, os erros estão em {log_file} e em `journalctl --user -u chaveiro-agent`. `chaveiro-agent --check` valida a configuração sem iniciá-lo."
+
+msgid "Start it with `chaveiro-agent`.\n"
+msgstr "Inicie-o com `chaveiro-agent`.\n"
+
+msgid "If it stops at once, its errors are in {log_file}. `chaveiro-agent --check` validates the configuration without starting it."
+msgstr "Se ele parar logo, os erros estão em {log_file}. `chaveiro-agent --check` valida a configuração sem iniciá-lo."
+
+msgid "\n{name} is set in this shell ({value}), so this looked for the agent started with it. Unset it to reach an agent started without."
+msgstr "\n{name} está definida neste shell ({value}), então a busca procurou o agente iniciado com ela. Remova-a para alcançar um agente iniciado sem ela."
+
+msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
+msgstr "Permita em cada chave com `origins = [\"local\", \"wsl\"]` em [keys.<name>] na configuração e `chaveiro reload`, ou com um campo `chaveiro.origins` contendo `local,wsl` no item do cofre."
+
+msgid "`[agent] openssh_pipe` is on: the agent also serves the pipe Windows OpenSSH reads by default, which needs no IdentityAgent (`chaveiro status` says when another program holds it)."
+msgstr "`[agent] openssh_pipe` está ligado: o agente também serve o pipe que o OpenSSH do Windows lê por padrão, que dispensa IdentityAgent (`chaveiro status` avisa quando outro programa o ocupa)."
+
+msgid "To sign from WSL ({names}), install the listener there:"
+msgstr "Para assinar a partir do WSL ({names}), instale lá o listener:"
+
+msgid "Add to ~/.ssh/config, above any other Host block:"
+msgstr "Adicione a ~/.ssh/config, acima de qualquer outro bloco Host:"
+
+msgid "ssh-add and other programs that only read the environment ignore IdentityAgent. For them:"
+msgstr "O ssh-add e outros programas que só leem o ambiente ignoram IdentityAgent. Para eles:"
+
+msgid "setx only reaches terminals opened after it: open a new one."
+msgstr "O setx só vale para terminais abertos depois dele: abra um novo."
+
+msgid "Git for Windows ships its own ssh and ssh-keygen, which cannot open a pipe. Make git use the Windows ones:"
+msgstr "O Git para Windows traz o próprio ssh e ssh-keygen, que não conseguem abrir um pipe. Faça o git usar os do Windows:"
+
+msgid "To sign git commits with a key the agent serves:"
+msgstr "Para assinar commits do git com uma chave que o agente serve:"
+
+msgid "with one line of `chaveiro ssh keys --public` instead of the example. `git commit -S` then signs with the agent."
+msgstr "com uma linha de `chaveiro ssh keys --public` no lugar do exemplo. `git commit -S` então assina com o agente."
+
+msgid "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
+msgstr "Para verificar commits assinados, liste cada assinante em um arquivo, uma linha `<email> <chave pública>` para cada um, e indique o arquivo:"
+
+msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
+msgstr "Depois, com SSH_AUTH_SOCK definida, `ssh-add -l` lista as chaves que o agente serve.\n"
+
+msgid "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n"
+msgstr "Nova chave {algorithm} salva: {item} ({short_id}), {fingerprint}.\n"
+
+msgid "The agent serves it now. Its public key:\n"
+msgstr "O agente a serve agora. A chave pública dela:\n"
+
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it, and the agent serves it then. Its public key:\n"
+msgstr "O servidor já a tem, mas este dispositivo ainda não a mostra: {problem}. `{sync_command}` a traz, e o agente a serve então. A chave pública dela:\n"
+
+msgid "`chaveiro status` says why"
+msgstr "`chaveiro status` diz por quê"
+
+msgid "The agent does not serve it: {why}. Its public key:\n"
+msgstr "O agente não a serve: {why}. A chave pública dela:\n"
+
+msgid "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n"
+msgstr "Criada a chave {algorithm} {name} no TPM, {fingerprint}. Ela não sai do TPM.\n"
+
+msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
+msgstr "Cada assinatura pede o PIN no diálogo do chaveiro.\n"
+
+msgid "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n"
+msgstr "Criada a chave {algorithm} {name} no Secure Enclave, {fingerprint}. Ela não pode sair do chip.\n"
+
+msgid "Each signature asks for Touch ID or the login password.\n"
+msgstr "Cada assinatura pede Touch ID ou a senha de login.\n"
+
+msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
+msgstr "Cada assinatura pede só o Touch ID, e cadastrar outro dedo torna a chave inutilizável.\n"
+
+msgid "Added to {file}:\n\n{entry}"
+msgstr "Adicionado a {file}:\n\n{entry}"
+
+msgid "The agent serves {name}, {fingerprint}."
+msgstr "O agente serve {name}, {fingerprint}."
+
+msgid "The agent serves it once it starts."
+msgstr "O agente passa a servi-la quando iniciar."
+
+msgid "Removed the entry {name} from the configuration. The key file {path} stays.\n"
+msgstr "A entrada {name} foi removida da configuração. O arquivo de chave {path} continua.\n"
+
+msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
+msgstr "Removida a chave Secure Enclave {name}, {fingerprint}. A chave protegida estava na entrada, então não pode ser criada de novo, e um servidor que lista a chave pública deixa de aceitá-la.\n"
+
+msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
+msgstr "Excluída a chave TPM {name}, {fingerprint}. Um servidor que lista a chave pública dela deixa de aceitá-la.\n"
+
+msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
+msgstr "Entrada {name} removida, {fingerprint}. O TPM guarda outra chave com o nome {kept}, então ela foi deixada no TPM.\n"
+
+msgctxt "column title"
+msgid "NAME"
+msgstr "NOME"
+
+msgctxt "column title"
+msgid "TYPE"
+msgstr "TIPO"
+
+msgctxt "column title"
+msgid "STATE"
+msgstr "ESTADO"
+
+msgctxt "column title"
+msgid "GATE"
+msgstr "CONTROLE"
+
+msgctxt "column title"
+msgid "RETAIN"
+msgstr "MANTER"
+
+msgctxt "column title"
+msgid "ORIGINS"
+msgstr "ORIGENS"
+
+msgctxt "column title"
+msgid "SIGN SESSION"
+msgstr "SESSÃO"
+
+msgctxt "column title"
+msgid "CERTIFICATE"
+msgstr "CERTIFICADO"
+
+msgid "no passphrase"
+msgstr "sem frase secreta"
+
+msgctxt "key state"
+msgid "locked"
+msgstr "bloqueada"
+
+msgid "unlocked {time}"
+msgstr "desbloqueada {time}"
+
+msgctxt "key state"
+msgid "unlocked"
+msgstr "desbloqueada"
+
+msgctxt "key state"
+msgid "on device"
+msgstr "no dispositivo"
+
+msgctxt "key state"
+msgid "unknown"
+msgstr "desconhecido"
+
+msgctxt "certificate"
+msgid "unusable"
+msgstr "inutilizável"
+
+msgid "any user"
+msgstr "qualquer usuário"
+
+msgid "no end"
+msgstr "sem fim"
+
+msgid "{who} until {end}"
+msgstr "{who} até {end}"
+
+msgid "{who} expired {end}"
+msgstr "{who} expirou {end}"
+
+msgid "{who} from {start}"
+msgstr "{who} a partir de {start}"
+
+msgid "No SSH keys are served. Add a key file with `chaveiro ssh add <file>`."
+msgstr "Nenhuma chave SSH é servida. Adicione um arquivo de chave com `chaveiro ssh add <file>`."
+
+msgid "`chaveiro status` shows where the file is."
+msgstr "`chaveiro status` mostra onde o arquivo está."
+
+msgid "No SSH keys are served: the agent reported {count} problem loading the configured keys. `chaveiro status` shows it.\n"
+msgid_plural "No SSH keys are served: the agent reported {count} problems loading the configured keys. `chaveiro status` shows them.\n"
+msgstr[0] "Nenhuma chave SSH é servida: o agente relatou {count} problema ao carregar as chaves configuradas. `chaveiro status` o mostra.\n"
+msgstr[1] "Nenhuma chave SSH é servida: o agente relatou {count} problemas ao carregar as chaves configuradas. `chaveiro status` os mostra.\n"
+
+msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `{command}`.\n"
+msgstr "Nenhuma chave SSH é servida ainda: o cofre está bloqueado, e as chaves dele aparecem quando for desbloqueado. Execute `{command}`.\n"
+
+msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `{command}`.\n"
+msgstr "Nenhuma chave SSH é servida ainda: ninguém entrou no cofre, e as chaves dele aparecem depois do login. Execute `{command}`.\n"
+
+msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `{command}` says why.\n"
+msgstr "Nenhuma chave SSH é servida ainda: o cofre está indisponível, e as chaves dele aparecem quando o agente puder lê-lo. `{command}` diz por quê.\n"
+
+msgid "{key} was already locked.\n"
+msgstr "{key} já estava bloqueada.\n"
+
+msgid "Locked {key}.\n"
+msgstr "Chave bloqueada: {key}.\n"
+
+msgid "No key was unlocked.\n"
+msgstr "Nenhuma chave estava desbloqueada.\n"
+
+msgid "Locked {count} key.\n"
+msgid_plural "Locked {count} keys.\n"
+msgstr[0] "{count} chave bloqueada.\n"
+msgstr[1] "{count} chaves bloqueadas.\n"
+
+msgid "{key} was already unlocked, for {time} more.\n"
+msgstr "{key} já estava desbloqueada, por mais {time}.\n"
+
+msgid "{key} was already unlocked, until it is locked.\n"
+msgstr "{key} já estava desbloqueada, até ser bloqueada.\n"
+
+msgid "The passphrase of {key} was right, but the dialog chose to keep it for no time: it is locked again.\n"
+msgstr "A frase secreta de {key} estava certa, mas o diálogo escolheu mantê-la por tempo nenhum: a chave voltou a ficar bloqueada.\n"
+
+msgid "Unlocked {key} for {time}.\n"
+msgstr "{key} desbloqueada por {time}.\n"
+
+msgid "Unlocked {key} until it is locked.\n"
+msgstr "{key} desbloqueada até ser bloqueada.\n"
+
 msgctxt "machine setting state"
 msgid "on"
 msgstr "ligado"
@@ -722,6 +1139,161 @@ msgstr "desbloqueio rápido desativado"
 
 msgid "installed; restart needed: `chaveiro stop`, then start `chaveiro-agent` again"
 msgstr "instalada; reinício necessário: `chaveiro stop` e, depois, inicie `chaveiro-agent` de novo"
+
+msgid "The window is open already; the agent brought it forward.\n"
+msgstr "A janela já está aberta; o agente a trouxe para a frente.\n"
+
+msgid "The agent opened its window.\n"
+msgstr "O agente abriu a própria janela.\n"
+
+msgid "no (other programs of yours can read the agent's memory)"
+msgstr "não (outros programas seus podem ler a memória do agente)"
+
+msgid "{count} measure in effect"
+msgid_plural "{count} measures in effect"
+msgstr[0] "{count} medida em vigor"
+msgstr[1] "{count} medidas em vigor"
+
+msgid "no, only pinned (the key that seals unlocked secrets is in the agent's memory)"
+msgstr "não, só fixados na RAM (a chave que sela os segredos desbloqueados está na memória do agente)"
+
+msgid "yes, under {backend}"
+msgstr "sim, com {backend}"
+
+msgid "readable by your programs (open to attach to until they harden themselves)"
+msgstr "legíveis pelos seus programas (um programa pode se anexar a eles até que se protejam)"
+
+msgid "not readable by your programs (started non-dumpable)"
+msgstr "não legíveis pelos seus programas (iniciados sem permitir despejo de memória)"
+
+msgid "Configuration reloaded: no keys served.\n{problems}"
+msgstr "Configuração recarregada: nenhuma chave servida.\n{problems}"
+
+msgid "Configuration reloaded: {count} key served.\n{problems}"
+msgid_plural "Configuration reloaded: {count} keys served.\n{problems}"
+msgstr[0] "Configuração recarregada: {count} chave servida.\n{problems}"
+msgstr[1] "Configuração recarregada: {count} chaves servidas.\n{problems}"
+
+msgid "Requests from WSL were refused in the last day by keys that do not allow it: {keys}."
+msgstr "Pedidos vindos do WSL foram recusados no último dia por chaves que não o permitem: {keys}."
+
+msgid "Merged {item} into the item {to_id} of the vault {to}."
+msgstr "{item} mesclado no item {to_id} do cofre {to}."
+
+msgid "Moved {item} to the vault {to} ({to_id})."
+msgstr "{item} movido para o cofre {to} ({to_id})."
+
+msgid "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin."
+msgstr "O original em {from} ({from_id}) foi apagado de vez: esse banco de dados não tem lixeira."
+
+msgid "The original is in the trash of {from} ({from_id})."
+msgstr "O original está na lixeira de {from} ({from_id})."
+
+msgid "The server has it, but this device does not show it yet: {problem}.\n"
+msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}.\n"
+
+msgid "`{sync_command}` brings what changed in {vault}.\n"
+msgstr "`{sync_command}` traz o que mudou em {vault}.\n"
+
+msgid "The file is protected with a password.\n"
+msgstr "O arquivo é protegido por senha.\n"
+
+msgid "Vault {vault}: an import would add:\n"
+msgstr "Cofre {vault}: a importação adicionaria:\n"
+
+msgid "new folders: {folders}"
+msgstr "pastas novas: {folders}"
+
+msgid "Left out, as the vault has them already ({count}): {names}. --duplicates adds them as well."
+msgstr "De fora, porque o cofre já os tem ({count}): {names}. --duplicates adiciona também estes."
+
+msgid "Wrote {count} item of the vault {vault} to {file}.\n"
+msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
+msgstr[0] "{count} item do cofre {vault} gravado em {file}.\n"
+msgstr[1] "{count} itens do cofre {vault} gravados em {file}.\n"
+
+msgid "The file is not encrypted: delete it once you have used it."
+msgstr "O arquivo não é cifrado: apague-o depois de usar."
+
+msgid "Imported {count} item into the vault {vault}.\n"
+msgid_plural "Imported {count} items into the vault {vault}.\n"
+msgstr[0] "{count} item importado para o cofre {vault}.\n"
+msgstr[1] "{count} itens importados para o cofre {vault}.\n"
+
+msgid "Not carried, {what} ({count}): {names}"
+msgstr "Não levado, {what} ({count}): {names}"
+
+msgid ", and {more} more"
+msgstr ", e mais {more}"
+
+msgid "logins"
+msgstr "logins"
+
+msgid "secure notes"
+msgstr "notas seguras"
+
+msgid "cards"
+msgstr "cartões"
+
+msgid "identities"
+msgstr "identidades"
+
+msgid "SSH keys"
+msgstr "Chaves SSH"
+
+msgid "attachments"
+msgstr "anexos"
+
+msgid "passkeys"
+msgstr "passkeys"
+
+msgid "password history"
+msgstr "histórico de senhas"
+
+msgid "the master password re-prompt"
+msgstr "o novo pedido da senha mestra"
+
+msgid "linked custom fields"
+msgstr "campos personalizados vinculados"
+
+msgid "checkbox fields, kept as text"
+msgstr "campos de caixa de seleção, mantidos como texto"
+
+msgid "the favorite mark"
+msgstr "a marca de favorito"
+
+msgid "URI match types"
+msgstr "tipos de correspondência de URI"
+
+msgid "organization ownership"
+msgstr "a posse pela organização"
+
+msgid "items in the trash"
+msgstr "itens na lixeira"
+
+msgid "items of an unsupported type"
+msgstr "itens de um tipo sem suporte"
+
+msgid "CSV columns"
+msgstr "colunas do CSV"
+
+msgid "items holding a field reference"
+msgstr "itens com referência de campo"
+
+msgid "items the vault does not take"
+msgstr "itens que o cofre não aceita"
+
+msgid "SSH key settings looser than the default"
+msgstr "configurações de chave SSH mais permissivas que o padrão"
+
+msgid "items of an organization"
+msgstr "itens de uma organização"
+
+msgid "items with the id of another item"
+msgstr "itens com o id de outro item"
+
+msgid "something a newer agent names"
+msgstr "algo que um agente mais novo nomeia"
 
 msgctxt "vault state"
 msgid "unavailable"
@@ -896,105 +1468,6 @@ msgstr "Desbloqueio rápido ativado: o cofre desbloqueia com o {mechanism}. Ele 
 msgid "Quick unlock is off and its {mechanism} key is deleted.\n"
 msgstr "Desbloqueio rápido desativado e a chave dele no {mechanism} foi excluída.\n"
 
-msgid "For the agent to serve it, put these lines in the configuration and restart the agent:\n"
-msgstr "Para o agente servi-lo, ponha estas linhas na configuração e reinicie o agente:\n"
-
-msgid "The agent already has a vault. For it to serve this one too, give each a table of its own: rename `[vault]`, if the configuration has it, to `[vaults.default]`, add these lines and restart the agent:\n"
-msgstr "O agente já tem um cofre. Para ele servir este também, dê a cada um uma tabela própria: renomeie `[vault]`, se a configuração o tiver, para `[vaults.default]`, acrescente estas linhas e reinicie o agente:\n"
-
-msgid "Added it to {path} as the vault. Unlock it with `chaveiro vault unlock`.\n"
-msgstr "Adicionado a {path} como cofre. Desbloqueie com `chaveiro vault unlock`.\n"
-
-msgid "Created the KeePass database {path} ({key_derivation}).\n"
-msgstr "Banco de dados KeePass {path} criado ({key_derivation}).\n"
-
-msgid "no limit"
-msgstr "sem limite"
-
-msgid "on"
-msgstr "ligada"
-
-msgid "off"
-msgstr "desligada"
-
-msgid "on, in {group}"
-msgstr "ligada, em {group}"
-
-msgid "on, the folder is made on the first delete"
-msgstr "ligada, a pasta é criada no primeiro apagar"
-
-msgid "Database"
-msgstr "Banco de dados"
-
-msgid "Format"
-msgstr "Formato"
-
-msgid "Name"
-msgstr "Nome"
-
-msgid "Description"
-msgstr "Descrição"
-
-msgid "Cipher"
-msgstr "Cifra"
-
-msgid "Compression"
-msgstr "Compressão"
-
-msgid "Key derivation"
-msgstr "Derivação de chave"
-
-msgid "Recycle bin"
-msgstr "Lixeira"
-
-msgid "Versions kept"
-msgstr "Versões guardadas"
-
-msgid "History size"
-msgstr "Tamanho do histórico"
-
-msgid "Changed {settings} of {path}.\n"
-msgstr "Alterado {settings} de {path}.\n"
-
-msgid "A lower limit deletes the older versions of an item the next time it is saved.\n"
-msgstr "Um limite menor apaga as versões mais antigas de um item na próxima vez que ele for salvo.\n"
-
-msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
-msgstr "O que a lixeira antiga guardava continua na pasta dela, que agora é uma pasta comum.\n"
-
-msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it.\n"
-msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `{sync_command}` o traz.\n"
-
-msgid "Changed the master password of {path}.\n"
-msgstr "Senha mestra de {path} trocada.\n"
-
-msgid "Changed the key file of {path}; the master password stays.\n"
-msgstr "Arquivo de chave de {path} trocado; a senha mestra continua a mesma.\n"
-
-msgid "It opens without a key file now.\n"
-msgstr "Agora ele abre sem arquivo de chave.\n"
-
-msgid "Set key_file = {key_file} in the configuration, in the table of this database, before the agent next starts: it opens the database with the old key file until then.\n"
-msgstr "Defina key_file = {key_file} na configuração, na tabela deste banco de dados, antes que o agente inicie de novo: até lá ele abre o banco de dados com o arquivo de chave antigo.\n"
-
-msgid "Remove key_file from the table of this database in the configuration before the agent next starts.\n"
-msgstr "Tire key_file da tabela deste banco de dados na configuração antes que o agente inicie de novo.\n"
-
-msgid "Quick unlock is off: it held the old key. `{command}` turns it on again.\n"
-msgstr "Desbloqueio rápido desativado: ele guardava a chave antiga. `{command}` o ativa de novo.\n"
-
-msgid "The vault is locked: `{command}` opens it with the new key.\n"
-msgstr "O cofre está bloqueado: `{command}` o abre com a nova chave.\n"
-
-msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
-msgstr "As cópias do banco de dados de antes ainda abrem com a chave antiga. Apague-as se outra pessoa puder ter essa chave: {directory}\n"
-
-msgid "Made the key file {key_file}. Keep a copy somewhere safe: without it the database does not open.\n"
-msgstr "Arquivo de chave {key_file} criado. Guarde uma cópia em lugar seguro: sem ele o banco de dados não abre.\n"
-
-msgid "It also opens with the key file {key_file}.\n"
-msgstr "Ele também abre com o arquivo de chave {key_file}.\n"
-
 msgid "Vault synced: {keys} at hand.\n"
 msgstr "Cofre sincronizado: {keys} à mão.\n"
 
@@ -1007,26 +1480,43 @@ msgstr "A referência da configuração agora os cita.\n"
 msgid "Trusted until the agent stops: the baseline of the configuration does not name every one of them, and `chaveiro reload` on a device with a dialog approves the rest.\n"
 msgstr "Confiável até o agente parar: a referência da configuração não cita todos eles, e `chaveiro reload` em um dispositivo com diálogo aprova o restante.\n"
 
-msgid "Saved the new {kind} {item} ({short_id})."
-msgstr "Novo item salvo ({kind}): {item} ({short_id})."
+msgid "No browser is paired with the vault.\n"
+msgstr "Nenhum navegador está pareado com o cofre.\n"
 
-msgid "Saved the changes to {item} ({short_id})."
-msgstr "Alterações em {item} ({short_id}) salvas."
+msgctxt "column title"
+msgid "BROWSER"
+msgstr "NAVEGADOR"
 
-msgid "Deleted {item} ({short_id}) for good; it cannot be restored."
-msgstr "Apagado de vez: {item} ({short_id}); não pode ser restaurado."
+msgctxt "column title"
+msgid "PAIRED"
+msgstr "PAREADO"
 
-msgid "Moved {item} ({short_id}) to the trash; `{restore_command}` brings it back."
-msgstr "Movido para a lixeira: {item} ({short_id}); `{restore_command}` o restaura."
+msgid "The vault is locked, so this list is not checked yet.\n"
+msgstr "O cofre está bloqueado, então esta lista ainda não foi verificada.\n"
 
-msgid "Brought {item} ({short_id}) back from the trash."
-msgstr "Restaurado da lixeira: {item} ({short_id})."
+msgid "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n"
+msgstr "{name} revogado. A extensão dele não recebe nada do cofre até você pareá-lo de novo.\n"
 
-msgid " Its password was generated: `{get_command}` prints it."
-msgstr " A senha foi gerada: `{get_command}` a imprime."
+msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
+msgstr "Sessão encerrada: a cópia offline da conta, a sessão e a chave de API não estão mais neste dispositivo.\n"
 
-msgid " Its password was generated: run `{sync_command}`, then `{get_command}` prints it."
-msgstr " A senha foi gerada: execute `{sync_command}`; depois `{get_command}` a imprime."
+msgid "email and master password"
+msgstr "e-mail e senha mestra"
+
+msgid "personal API key, kept to renew the session"
+msgstr "chave de API pessoal, mantida para renovar a sessão"
+
+msgid "another method"
+msgstr "outro método"
+
+msgid "The vault is unavailable: there is nothing to lock.\n"
+msgstr "O cofre está indisponível: não há nada para bloquear.\n"
+
+msgid "No account is logged in: there is nothing to lock.\n"
+msgstr "Nenhuma conta com sessão iniciada: não há nada para bloquear.\n"
+
+msgid "The vault is locked.\n"
+msgstr "O cofre está bloqueado.\n"
 
 msgid "The recycle bin holds no folders.\n"
 msgstr "A lixeira não guarda nenhuma pasta.\n"
@@ -1041,33 +1531,6 @@ msgstr "PASTA"
 msgctxt "column title"
 msgid "ITEMS"
 msgstr "ITENS"
-
-msgid "Made the folder {folder}."
-msgstr "Pasta {folder} criada."
-
-msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
-msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
-msgstr[0] "Pasta {folder} apagada; o {count} item dela foi mantido, fora de qualquer pasta."
-msgstr[1] "Pasta {folder} apagada; os {count} itens dela foram mantidos, fora de qualquer pasta."
-
-msgid "Renamed the folder {folder} to {now_at}."
-msgstr "Pasta {folder} renomeada para {now_at}."
-
-msgid "Moved the folder {folder} to {now_at}."
-msgstr "Pasta {folder} movida para {now_at}."
-
-msgid "Deleted the folder {folder} and its {count} item for good; it cannot be restored."
-msgid_plural "Deleted the folder {folder} and its {count} items for good; it cannot be restored."
-msgstr[0] "Pasta {folder} e {count} item dela apagados de vez; não dá para restaurar."
-msgstr[1] "Pasta {folder} e {count} itens dela apagados de vez; não dá para restaurar."
-
-msgid "Moved the folder {folder} and its {count} item to the recycle bin; `{restore_command}` brings it back."
-msgid_plural "Moved the folder {folder} and its {count} items to the recycle bin; `{restore_command}` brings it back."
-msgstr[0] "Pasta {folder} e {count} item dela movidos para a lixeira; `{restore_command}` os traz de volta."
-msgstr[1] "Pasta {folder} e {count} itens dela movidos para a lixeira; `{restore_command}` os traz de volta."
-
-msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
-msgstr "Pasta {folder} restaurada da lixeira; agora está em {now_at}."
 
 msgid "{item} has no earlier versions.\n"
 msgstr "{item} não tem versões anteriores.\n"
@@ -1086,257 +1549,6 @@ msgstr "DIFERE EM"
 
 msgid "nothing: it equals the item"
 msgstr "nada: é idêntica ao item"
-
-msgid "Restored version {number} of {item}. The item as it was is now version {versions}, so restoring that one undoes this."
-msgstr "Versão {number} de {item} restaurada. O item como estava agora é a versão {versions}; restaurá-la desfaz isto."
-
-msgid "Deleted version {number} of {item} for good; {versions} earlier version remains."
-msgid_plural "Deleted version {number} of {item} for good; {versions} earlier versions remain."
-msgstr[0] "Versão {number} de {item} excluída de vez; resta {versions} versão anterior."
-msgstr[1] "Versão {number} de {item} excluída de vez; restam {versions} versões anteriores."
-
-msgid "Deleted the {count} earlier version of {item} for good."
-msgid_plural "Deleted the {count} earlier versions of {item} for good."
-msgstr[0] "Excluída de vez a {count} versão anterior de {item}."
-msgstr[1] "Excluídas de vez as {count} versões anteriores de {item}."
-
-msgid "{count} item"
-msgid_plural "{count} items"
-msgstr[0] "{count} item"
-msgstr[1] "{count} itens"
-
-msgid "{count} folder"
-msgid_plural "{count} folders"
-msgstr[0] "{count} pasta"
-msgstr[1] "{count} pastas"
-
-msgid "Deleted {items} from the trash for good; nothing can restore them."
-msgstr "{items} excluídos da lixeira em definitivo; nada os restaura."
-
-msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
-msgstr "Lixeira esvaziada. Excluído de vez: {items} e {folders}; nada pode restaurá-los."
-
-msgid "{count} item that cannot be deleted from here stays in the trash."
-msgid_plural "{count} items that cannot be deleted from here stay in the trash."
-msgstr[0] "{count} item que não pode ser excluído daqui continua na lixeira."
-msgstr[1] "{count} itens que não podem ser excluídos daqui continuam na lixeira."
-
-msgid "Merged {item} into the item {to_id} of the vault {to}."
-msgstr "{item} mesclado no item {to_id} do cofre {to}."
-
-msgid "Moved {item} to the vault {to} ({to_id})."
-msgstr "{item} movido para o cofre {to} ({to_id})."
-
-msgid "The original in {from} ({from_id}) is deleted for good: that database has no recycle bin."
-msgstr "O original em {from} ({from_id}) foi apagado de vez: esse banco de dados não tem lixeira."
-
-msgid "The original is in the trash of {from} ({from_id})."
-msgstr "O original está na lixeira de {from} ({from_id})."
-
-msgid "The server has it, but this device does not show it yet: {problem}.\n"
-msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}.\n"
-
-msgid "`{sync_command}` brings what changed in {vault}.\n"
-msgstr "`{sync_command}` traz o que mudou em {vault}.\n"
-
-msgid "The file is protected with a password.\n"
-msgstr "O arquivo é protegido por senha.\n"
-
-msgid "Vault {vault}: an import would add:\n"
-msgstr "Cofre {vault}: a importação adicionaria:\n"
-
-msgid "new folders: {folders}"
-msgstr "pastas novas: {folders}"
-
-msgid "Left out, as the vault has them already ({count}): {names}. --duplicates adds them as well."
-msgstr "De fora, porque o cofre já os tem ({count}): {names}. --duplicates adiciona também estes."
-
-msgid "Wrote {count} item of the vault {vault} to {file}.\n"
-msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
-msgstr[0] "{count} item do cofre {vault} gravado em {file}.\n"
-msgstr[1] "{count} itens do cofre {vault} gravados em {file}.\n"
-
-msgid "The file is not encrypted: delete it once you have used it."
-msgstr "O arquivo não é cifrado: apague-o depois de usar."
-
-msgid "Imported {count} item into the vault {vault}.\n"
-msgid_plural "Imported {count} items into the vault {vault}.\n"
-msgstr[0] "{count} item importado para o cofre {vault}.\n"
-msgstr[1] "{count} itens importados para o cofre {vault}.\n"
-
-msgid "Not carried, {what} ({count}): {names}"
-msgstr "Não levado, {what} ({count}): {names}"
-
-msgid ", and {more} more"
-msgstr ", e mais {more}"
-
-msgid "logins"
-msgstr "logins"
-
-msgid "secure notes"
-msgstr "notas seguras"
-
-msgid "cards"
-msgstr "cartões"
-
-msgid "identities"
-msgstr "identidades"
-
-msgid "SSH keys"
-msgstr "Chaves SSH"
-
-msgid "attachments"
-msgstr "anexos"
-
-msgid "passkeys"
-msgstr "passkeys"
-
-msgid "password history"
-msgstr "histórico de senhas"
-
-msgid "the master password re-prompt"
-msgstr "o novo pedido da senha mestra"
-
-msgid "linked custom fields"
-msgstr "campos personalizados vinculados"
-
-msgid "checkbox fields, kept as text"
-msgstr "campos de caixa de seleção, mantidos como texto"
-
-msgid "the favorite mark"
-msgstr "a marca de favorito"
-
-msgid "URI match types"
-msgstr "tipos de correspondência de URI"
-
-msgid "organization ownership"
-msgstr "a posse pela organização"
-
-msgid "items in the trash"
-msgstr "itens na lixeira"
-
-msgid "items of an unsupported type"
-msgstr "itens de um tipo sem suporte"
-
-msgid "CSV columns"
-msgstr "colunas do CSV"
-
-msgid "items holding a field reference"
-msgstr "itens com referência de campo"
-
-msgid "items the vault does not take"
-msgstr "itens que o cofre não aceita"
-
-msgid "SSH key settings looser than the default"
-msgstr "configurações de chave SSH mais permissivas que o padrão"
-
-msgid "items of an organization"
-msgstr "itens de uma organização"
-
-msgid "items with the id of another item"
-msgstr "itens com o id de outro item"
-
-msgid "something a newer agent names"
-msgstr "algo que um agente mais novo nomeia"
-
-msgid "Saved the new {algorithm} key {item} ({short_id}), {fingerprint}.\n"
-msgstr "Nova chave {algorithm} salva: {item} ({short_id}), {fingerprint}.\n"
-
-msgid "The agent serves it now. Its public key:\n"
-msgstr "O agente a serve agora. A chave pública dela:\n"
-
-msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it, and the agent serves it then. Its public key:\n"
-msgstr "O servidor já a tem, mas este dispositivo ainda não a mostra: {problem}. `{sync_command}` a traz, e o agente a serve então. A chave pública dela:\n"
-
-msgid "`chaveiro status` says why"
-msgstr "`chaveiro status` diz por quê"
-
-msgid "The agent does not serve it: {why}. Its public key:\n"
-msgstr "O agente não a serve: {why}. A chave pública dela:\n"
-
-msgid "Made the {algorithm} key {name} in the TPM, {fingerprint}. It cannot leave the TPM.\n"
-msgstr "Criada a chave {algorithm} {name} no TPM, {fingerprint}. Ela não sai do TPM.\n"
-
-msgid "Each signature asks for its PIN in the chaveiro dialog.\n"
-msgstr "Cada assinatura pede o PIN no diálogo do chaveiro.\n"
-
-msgid "Made the {algorithm} key {name} in the Secure Enclave, {fingerprint}. It cannot leave the chip.\n"
-msgstr "Criada a chave {algorithm} {name} no Secure Enclave, {fingerprint}. Ela não pode sair do chip.\n"
-
-msgid "Each signature asks for Touch ID or the login password.\n"
-msgstr "Cada assinatura pede Touch ID ou a senha de login.\n"
-
-msgid "Each signature asks for Touch ID only, and enrolling another finger makes the key unusable.\n"
-msgstr "Cada assinatura pede só o Touch ID, e cadastrar outro dedo torna a chave inutilizável.\n"
-
-msgid "Added to {file}:\n\n{entry}"
-msgstr "Adicionado a {file}:\n\n{entry}"
-
-msgid "The agent serves {name}, {fingerprint}."
-msgstr "O agente serve {name}, {fingerprint}."
-
-msgid "The agent serves it once it starts."
-msgstr "O agente passa a servi-la quando iniciar."
-
-msgid "Removed the entry {name} from the configuration. The key file {path} stays.\n"
-msgstr "A entrada {name} foi removida da configuração. O arquivo de chave {path} continua.\n"
-
-msgid "Removed the Secure Enclave key {name}, {fingerprint}. The wrapped key was in its entry, so it cannot be made again, and a server that lists its public key no longer lets it in.\n"
-msgstr "Removida a chave Secure Enclave {name}, {fingerprint}. A chave protegida estava na entrada, então não pode ser criada de novo, e um servidor que lista a chave pública deixa de aceitá-la.\n"
-
-msgid "No browser is paired with the vault.\n"
-msgstr "Nenhum navegador está pareado com o cofre.\n"
-
-msgctxt "column title"
-msgid "BROWSER"
-msgstr "NAVEGADOR"
-
-msgctxt "column title"
-msgid "PAIRED"
-msgstr "PAREADO"
-
-msgctxt "column title"
-msgid "KEY"
-msgstr "CHAVE"
-
-msgid "The vault is locked, so this list is not checked yet.\n"
-msgstr "O cofre está bloqueado, então esta lista ainda não foi verificada.\n"
-
-msgid "Revoked {name}. Its extension gets nothing from the vault until you pair it again.\n"
-msgstr "{name} revogado. A extensão dele não recebe nada do cofre até você pareá-lo de novo.\n"
-
-msgid "Deleted the TPM key {name}, {fingerprint}. A server that lists its public key no longer lets it in.\n"
-msgstr "Excluída a chave TPM {name}, {fingerprint}. Um servidor que lista a chave pública dela deixa de aceitá-la.\n"
-
-msgid "Removed the entry {name}, {fingerprint}. The TPM holds another key under the name {kept}, so it was left in the TPM.\n"
-msgstr "Entrada {name} removida, {fingerprint}. O TPM guarda outra chave com o nome {kept}, então ela foi deixada no TPM.\n"
-
-msgid "Logged out: the account's offline copy, session and API key are off this device.\n"
-msgstr "Sessão encerrada: a cópia offline da conta, a sessão e a chave de API não estão mais neste dispositivo.\n"
-
-msgid "email and master password"
-msgstr "e-mail e senha mestra"
-
-msgid "personal API key, kept to renew the session"
-msgstr "chave de API pessoal, mantida para renovar a sessão"
-
-msgid "another method"
-msgstr "outro método"
-
-msgid "The window is open already; the agent brought it forward.\n"
-msgstr "A janela já está aberta; o agente a trouxe para a frente.\n"
-
-msgid "The agent opened its window.\n"
-msgstr "O agente abriu a própria janela.\n"
-
-msgid "The vault is unavailable: there is nothing to lock.\n"
-msgstr "O cofre está indisponível: não há nada para bloquear.\n"
-
-msgid "No account is logged in: there is nothing to lock.\n"
-msgstr "Nenhuma conta com sessão iniciada: não há nada para bloquear.\n"
-
-msgid "The vault is locked.\n"
-msgstr "O cofre está bloqueado.\n"
 
 msgctxt "item type"
 msgid "login"
@@ -1387,14 +1599,6 @@ msgid "The trash is empty.\n"
 msgstr "A lixeira está vazia.\n"
 
 msgctxt "column title"
-msgid "NAME"
-msgstr "NOME"
-
-msgctxt "column title"
-msgid "TYPE"
-msgstr "TIPO"
-
-msgctxt "column title"
 msgid "SUBTITLE"
 msgstr "SUBTÍTULO"
 
@@ -1405,294 +1609,90 @@ msgstr "ID"
 msgid "{kind} (protected)"
 msgstr "{kind} (protegido)"
 
-msgid "no (other programs of yours can read the agent's memory)"
-msgstr "não (outros programas seus podem ler a memória do agente)"
+msgid "Saved the new {kind} {item} ({short_id})."
+msgstr "Novo item salvo ({kind}): {item} ({short_id})."
 
-msgid "{count} measure in effect"
-msgid_plural "{count} measures in effect"
-msgstr[0] "{count} medida em vigor"
-msgstr[1] "{count} medidas em vigor"
+msgid "Saved the changes to {item} ({short_id})."
+msgstr "Alterações em {item} ({short_id}) salvas."
 
-msgid "no, only pinned (the key that seals unlocked secrets is in the agent's memory)"
-msgstr "não, só fixados na RAM (a chave que sela os segredos desbloqueados está na memória do agente)"
+msgid "Deleted {item} ({short_id}) for good; it cannot be restored."
+msgstr "Apagado de vez: {item} ({short_id}); não pode ser restaurado."
 
-msgid "yes, under {backend}"
-msgstr "sim, com {backend}"
+msgid "Moved {item} ({short_id}) to the trash; `{restore_command}` brings it back."
+msgstr "Movido para a lixeira: {item} ({short_id}); `{restore_command}` o restaura."
 
-msgid "readable by your programs (open to attach to until they harden themselves)"
-msgstr "legíveis pelos seus programas (um programa pode se anexar a eles até que se protejam)"
+msgid "Brought {item} ({short_id}) back from the trash."
+msgstr "Restaurado da lixeira: {item} ({short_id})."
 
-msgid "not readable by your programs (started non-dumpable)"
-msgstr "não legíveis pelos seus programas (iniciados sem permitir despejo de memória)"
+msgid " Its password was generated: `{get_command}` prints it."
+msgstr " A senha foi gerada: `{get_command}` a imprime."
 
-msgctxt "column title"
-msgid "STATE"
-msgstr "ESTADO"
+msgid " Its password was generated: run `{sync_command}`, then `{get_command}` prints it."
+msgstr " A senha foi gerada: execute `{sync_command}`; depois `{get_command}` a imprime."
 
-msgctxt "column title"
-msgid "GATE"
-msgstr "CONTROLE"
+msgid "Made the folder {folder}."
+msgstr "Pasta {folder} criada."
 
-msgctxt "column title"
-msgid "RETAIN"
-msgstr "MANTER"
+msgid "Deleted the folder {folder}; its {count} item is kept, in no folder."
+msgid_plural "Deleted the folder {folder}; its {count} items are kept, in no folder."
+msgstr[0] "Pasta {folder} apagada; o {count} item dela foi mantido, fora de qualquer pasta."
+msgstr[1] "Pasta {folder} apagada; os {count} itens dela foram mantidos, fora de qualquer pasta."
 
-msgctxt "column title"
-msgid "ORIGINS"
-msgstr "ORIGENS"
+msgid "Renamed the folder {folder} to {now_at}."
+msgstr "Pasta {folder} renomeada para {now_at}."
 
-msgctxt "column title"
-msgid "SIGN SESSION"
-msgstr "SESSÃO"
+msgid "Moved the folder {folder} to {now_at}."
+msgstr "Pasta {folder} movida para {now_at}."
 
-msgctxt "column title"
-msgid "CERTIFICATE"
-msgstr "CERTIFICADO"
+msgid "Deleted the folder {folder} and its {count} item for good; it cannot be restored."
+msgid_plural "Deleted the folder {folder} and its {count} items for good; it cannot be restored."
+msgstr[0] "Pasta {folder} e {count} item dela apagados de vez; não dá para restaurar."
+msgstr[1] "Pasta {folder} e {count} itens dela apagados de vez; não dá para restaurar."
 
-msgid "no passphrase"
-msgstr "sem frase secreta"
+msgid "Moved the folder {folder} and its {count} item to the recycle bin; `{restore_command}` brings it back."
+msgid_plural "Moved the folder {folder} and its {count} items to the recycle bin; `{restore_command}` brings it back."
+msgstr[0] "Pasta {folder} e {count} item dela movidos para a lixeira; `{restore_command}` os traz de volta."
+msgstr[1] "Pasta {folder} e {count} itens dela movidos para a lixeira; `{restore_command}` os traz de volta."
 
-msgctxt "key state"
-msgid "locked"
-msgstr "bloqueada"
+msgid "Brought the folder {folder} back from the recycle bin; it is now {now_at}."
+msgstr "Pasta {folder} restaurada da lixeira; agora está em {now_at}."
 
-msgid "unlocked {time}"
-msgstr "desbloqueada {time}"
+msgid "Restored version {number} of {item}. The item as it was is now version {versions}, so restoring that one undoes this."
+msgstr "Versão {number} de {item} restaurada. O item como estava agora é a versão {versions}; restaurá-la desfaz isto."
 
-msgctxt "key state"
-msgid "unlocked"
-msgstr "desbloqueada"
+msgid "Deleted version {number} of {item} for good; {versions} earlier version remains."
+msgid_plural "Deleted version {number} of {item} for good; {versions} earlier versions remain."
+msgstr[0] "Versão {number} de {item} excluída de vez; resta {versions} versão anterior."
+msgstr[1] "Versão {number} de {item} excluída de vez; restam {versions} versões anteriores."
 
-msgctxt "key state"
-msgid "on device"
-msgstr "no dispositivo"
+msgid "Deleted the {count} earlier version of {item} for good."
+msgid_plural "Deleted the {count} earlier versions of {item} for good."
+msgstr[0] "Excluída de vez a {count} versão anterior de {item}."
+msgstr[1] "Excluídas de vez as {count} versões anteriores de {item}."
 
-msgctxt "key state"
-msgid "unknown"
-msgstr "desconhecido"
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} item"
+msgstr[1] "{count} itens"
 
-msgctxt "certificate"
-msgid "unusable"
-msgstr "inutilizável"
+msgid "{count} folder"
+msgid_plural "{count} folders"
+msgstr[0] "{count} pasta"
+msgstr[1] "{count} pastas"
 
-msgid "any user"
-msgstr "qualquer usuário"
+msgid "Deleted {items} from the trash for good; nothing can restore them."
+msgstr "{items} excluídos da lixeira em definitivo; nada os restaura."
 
-msgid "no end"
-msgstr "sem fim"
+msgid "Emptied the recycle bin: deleted {items} and {folders} for good; nothing can restore them."
+msgstr "Lixeira esvaziada. Excluído de vez: {items} e {folders}; nada pode restaurá-los."
 
-msgid "{who} until {end}"
-msgstr "{who} até {end}"
+msgid "{count} item that cannot be deleted from here stays in the trash."
+msgid_plural "{count} items that cannot be deleted from here stay in the trash."
+msgstr[0] "{count} item que não pode ser excluído daqui continua na lixeira."
+msgstr[1] "{count} itens que não podem ser excluídos daqui continuam na lixeira."
 
-msgid "{who} expired {end}"
-msgstr "{who} expirou {end}"
-
-msgid "{who} from {start}"
-msgstr "{who} a partir de {start}"
-
-msgid "No SSH keys are served. Add a key file with `chaveiro ssh add <file>`."
-msgstr "Nenhuma chave SSH é servida. Adicione um arquivo de chave com `chaveiro ssh add <file>`."
-
-msgid "`chaveiro status` shows where the file is."
-msgstr "`chaveiro status` mostra onde o arquivo está."
-
-msgid "No SSH keys are served: the agent reported {count} problem loading the configured keys. `chaveiro status` shows it.\n"
-msgid_plural "No SSH keys are served: the agent reported {count} problems loading the configured keys. `chaveiro status` shows them.\n"
-msgstr[0] "Nenhuma chave SSH é servida: o agente relatou {count} problema ao carregar as chaves configuradas. `chaveiro status` o mostra.\n"
-msgstr[1] "Nenhuma chave SSH é servida: o agente relatou {count} problemas ao carregar as chaves configuradas. `chaveiro status` os mostra.\n"
-
-msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `{command}`.\n"
-msgstr "Nenhuma chave SSH é servida ainda: o cofre está bloqueado, e as chaves dele aparecem quando for desbloqueado. Execute `{command}`.\n"
-
-msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `{command}`.\n"
-msgstr "Nenhuma chave SSH é servida ainda: ninguém entrou no cofre, e as chaves dele aparecem depois do login. Execute `{command}`.\n"
-
-msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `{command}` says why.\n"
-msgstr "Nenhuma chave SSH é servida ainda: o cofre está indisponível, e as chaves dele aparecem quando o agente puder lê-lo. `{command}` diz por quê.\n"
-
-msgid "The audit log is empty.\n"
-msgstr "O registro de auditoria está vazio.\n"
-
-msgctxt "column title"
-msgid "TIME"
-msgstr "HORA"
-
-msgctxt "column title"
-msgid "RESULT"
-msgstr "RESULTADO"
-
-msgctxt "column title"
-msgid "WHAT"
-msgstr "AÇÃO"
-
-msgctxt "column title"
-msgid "FOR"
-msgstr "PARA"
-
-msgctxt "column title"
-msgid "FROM"
-msgstr "DE"
-
-msgctxt "column title"
-msgid "HOW"
-msgstr "COMO"
-
-msgctxt "column title"
-msgid "BY"
-msgstr "POR"
-
-msgid "{purpose} at {host}"
-msgstr "{purpose} em {host}"
-
-msgid "{purpose} for {program}"
-msgstr "{purpose} para {program}"
-
-msgid "\nno-prompter: no dialog could open. A key file: `chaveiro ssh unlock <key>` asks for the passphrase in a terminal; a key with gate = \"none\" then signs unattended. A key of the vault: `chaveiro vault unlock` asks for the master password in a terminal; a key whose item says `chaveiro.gate` = `none` then signs unattended.\n"
-msgstr "\nno-prompter: nenhum diálogo pôde abrir. Uma chave em arquivo: `chaveiro ssh unlock <key>` pede a frase secreta em um terminal; uma chave com gate = \"none\" então assina sem supervisão. Uma chave do cofre: `chaveiro vault unlock` pede a senha mestra em um terminal; uma chave cujo item diz `chaveiro.gate` = `none` então assina sem supervisão.\n"
-
-msgid "The audit log was changed after it was written: its hash chain breaks in {count} place."
-msgid_plural "The audit log was changed after it was written: its hash chain breaks in {count} places."
-msgstr[0] "O registro de auditoria foi alterado depois de escrito: a cadeia de hashes dele se rompe em {count} ponto."
-msgstr[1] "O registro de auditoria foi alterado depois de escrito: a cadeia de hashes dele se rompe em {count} pontos."
-
-msgid "{key} was already locked.\n"
-msgstr "{key} já estava bloqueada.\n"
-
-msgid "Locked {key}.\n"
-msgstr "Chave bloqueada: {key}.\n"
-
-msgid "No key was unlocked.\n"
-msgstr "Nenhuma chave estava desbloqueada.\n"
-
-msgid "Locked {count} key.\n"
-msgid_plural "Locked {count} keys.\n"
-msgstr[0] "{count} chave bloqueada.\n"
-msgstr[1] "{count} chaves bloqueadas.\n"
-
-msgid "{key} was already unlocked, for {time} more.\n"
-msgstr "{key} já estava desbloqueada, por mais {time}.\n"
-
-msgid "{key} was already unlocked, until it is locked.\n"
-msgstr "{key} já estava desbloqueada, até ser bloqueada.\n"
-
-msgid "The passphrase of {key} was right, but the dialog chose to keep it for no time: it is locked again.\n"
-msgstr "A frase secreta de {key} estava certa, mas o diálogo escolheu mantê-la por tempo nenhum: a chave voltou a ficar bloqueada.\n"
-
-msgid "Unlocked {key} for {time}.\n"
-msgstr "{key} desbloqueada por {time}.\n"
-
-msgid "Unlocked {key} until it is locked.\n"
-msgstr "{key} desbloqueada até ser bloqueada.\n"
-
-msgid "Configuration reloaded: no keys served.\n{problems}"
-msgstr "Configuração recarregada: nenhuma chave servida.\n{problems}"
-
-msgid "Configuration reloaded: {count} key served.\n{problems}"
-msgid_plural "Configuration reloaded: {count} keys served.\n{problems}"
-msgstr[0] "Configuração recarregada: {count} chave servida.\n{problems}"
-msgstr[1] "Configuração recarregada: {count} chaves servidas.\n{problems}"
-
-msgid "The agent does not start at login. Enable it with `chaveiro autostart enable`.\n"
-msgstr "O agente não inicia no login. Ative com `chaveiro autostart enable`.\n"
-
-msgid "The agent is registered for {program}, but macOS has not allowed it to start at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` again.\n"
-msgstr "O agente está registrado para {program}, mas o macOS não permitiu que ele inicie no login.\nPermita o Chaveiro em Ajustes do Sistema > Geral > Itens de Início e execute `chaveiro autostart` de novo.\n"
-
-msgid "The agent starts at login from {program}, not from {agent}.\nRun `chaveiro autostart enable` to start this one instead.\n"
-msgstr "O agente inicia no login a partir de {program}, e não de {agent}.\nExecute `chaveiro autostart enable` para iniciar este.\n"
-
-msgid "The agent starts at login ({program}).\n"
-msgstr "O agente inicia no login ({program}).\n"
-
-msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nRun `chaveiro autostart enable` to register {agent} instead, or `chaveiro autostart disable` to remove the registration.\n"
-msgstr "O agente está registrado para iniciar no login a partir de {program}, mas esse programa não existe mais, então nada inicia no login.\nExecute `chaveiro autostart enable` para registrar {agent}, ou `chaveiro autostart disable` para remover o registro.\n"
-
-msgid "The agent is registered to start at login from {program}, but that program no longer exists, so nothing starts at login.\nInstall chaveiro again and run `chaveiro autostart enable`, or run `chaveiro autostart disable` to remove the registration.\n"
-msgstr "O agente está registrado para iniciar no login a partir de {program}, mas esse programa não existe mais, então nada inicia no login.\nInstale o chaveiro de novo e execute `chaveiro autostart enable`, ou execute `chaveiro autostart disable` para remover o registro.\n"
-
-msgid "The earlier registration named {program}, which no longer exists. It now starts {agent}.\n"
-msgstr "O registro anterior apontava para {program}, que não existe mais. Agora ele inicia {agent}.\n"
-
-msgid "The agent starts at login, and is running now.\n"
-msgstr "O agente inicia no login e está em execução agora.\n"
-
-msgid "The agent starts at login, but it has not answered yet. `chaveiro status` shows whether it started.\n"
-msgstr "O agente inicia no login, mas ainda não respondeu. `chaveiro status` mostra se ele iniciou.\n"
-
-msgid "The agent is registered and starts at your next login. There is no login session to start it in now.\n"
-msgstr "O agente está registrado e inicia no seu próximo login. Não há sessão de login para iniciá-lo agora.\n"
-
-msgid "The agent is registered, but macOS needs your approval before it starts at login.\nAllow Chaveiro in System Settings > General > Login Items, then run `chaveiro autostart` to check.\n"
-msgstr "O agente está registrado, mas o macOS precisa da sua aprovação para ele iniciar no login.\nPermita o Chaveiro em Ajustes do Sistema > Geral > Itens de Início e execute `chaveiro autostart` para conferir.\n"
-
-msgid "{bundle} may hold a login item of its own, which this command cannot see.\nCheck System Settings > General > Login Items, or run `{command} autostart` instead.\n"
-msgstr "O {bundle} pode ter um item de início próprio, que este comando não enxerga.\nConfira em Ajustes do Sistema > Geral > Itens de Início, ou execute `{command} autostart`.\n"
-
-msgid "{bundle} may already register its own login item, and this adds a LaunchAgent beside it.\nTo keep one, run `{command} autostart enable` instead and `chaveiro autostart disable` here.\n"
-msgstr "O {bundle} já pode registrar um item de início próprio, e isto adiciona um LaunchAgent ao lado dele.\nPara manter só um, execute `{command} autostart enable` e, aqui, `chaveiro autostart disable`.\n"
-
-msgid "A login item registered by {bundle} stays: this command cannot remove it.\nSwitch it off in System Settings > General > Login Items, or run `{command} autostart disable`.\n"
-msgstr "O item de início registrado pelo {bundle} continua: este comando não consegue removê-lo.\nDesative-o em Ajustes do Sistema > Geral > Itens de Início, ou execute `{command} autostart disable`.\n"
-
-msgid "The agent no longer starts at login. A running agent keeps running until `chaveiro stop`.\n"
-msgstr "O agente não inicia mais no login. Um agente em execução continua até `chaveiro stop`.\n"
-
-msgid "The agent did not start at login; nothing changed.\n"
-msgstr "O agente não iniciava no login; nada mudou.\n"
-
-msgid "the agent is not running (nothing listens on {control}).\n"
-msgstr "o agente não está em execução (nada escuta em {control}).\n"
-
-msgid "Start it with `chaveiro-agent`, or with `systemctl --user start chaveiro-agent` once `chaveiro autostart enable` has installed its service.\n"
-msgstr "Inicie-o com `chaveiro-agent` ou com `systemctl --user start chaveiro-agent`, depois que `chaveiro autostart enable` tiver instalado o serviço dele.\n"
-
-msgid "If it stops at once, its errors are in {log_file} and in `journalctl --user -u chaveiro-agent`. `chaveiro-agent --check` validates the configuration without starting it."
-msgstr "Se ele parar logo, os erros estão em {log_file} e em `journalctl --user -u chaveiro-agent`. `chaveiro-agent --check` valida a configuração sem iniciá-lo."
-
-msgid "Start it with `chaveiro-agent`.\n"
-msgstr "Inicie-o com `chaveiro-agent`.\n"
-
-msgid "If it stops at once, its errors are in {log_file}. `chaveiro-agent --check` validates the configuration without starting it."
-msgstr "Se ele parar logo, os erros estão em {log_file}. `chaveiro-agent --check` valida a configuração sem iniciá-lo."
-
-msgid "\n{name} is set in this shell ({value}), so this looked for the agent started with it. Unset it to reach an agent started without."
-msgstr "\n{name} está definida neste shell ({value}), então a busca procurou o agente iniciado com ela. Remova-a para alcançar um agente iniciado sem ela."
-
-msgid "Allow it for each key with `origins = [\"local\", \"wsl\"]` under [keys.<name>] in the configuration and `chaveiro reload`, or with a `chaveiro.origins` field holding `local,wsl` on a vault item."
-msgstr "Permita em cada chave com `origins = [\"local\", \"wsl\"]` em [keys.<name>] na configuração e `chaveiro reload`, ou com um campo `chaveiro.origins` contendo `local,wsl` no item do cofre."
-
-msgid "`[agent] openssh_pipe` is on: the agent also serves the pipe Windows OpenSSH reads by default, which needs no IdentityAgent (`chaveiro status` says when another program holds it)."
-msgstr "`[agent] openssh_pipe` está ligado: o agente também serve o pipe que o OpenSSH do Windows lê por padrão, que dispensa IdentityAgent (`chaveiro status` avisa quando outro programa o ocupa)."
-
-msgid "To sign from WSL ({names}), install the listener there:"
-msgstr "Para assinar a partir do WSL ({names}), instale lá o listener:"
-
-msgid "Requests from WSL were refused in the last day by keys that do not allow it: {keys}."
-msgstr "Pedidos vindos do WSL foram recusados no último dia por chaves que não o permitem: {keys}."
-
-msgid "Add to ~/.ssh/config, above any other Host block:"
-msgstr "Adicione a ~/.ssh/config, acima de qualquer outro bloco Host:"
-
-msgid "ssh-add and other programs that only read the environment ignore IdentityAgent. For them:"
-msgstr "O ssh-add e outros programas que só leem o ambiente ignoram IdentityAgent. Para eles:"
-
-msgid "setx only reaches terminals opened after it: open a new one."
-msgstr "O setx só vale para terminais abertos depois dele: abra um novo."
-
-msgid "Git for Windows ships its own ssh and ssh-keygen, which cannot open a pipe. Make git use the Windows ones:"
-msgstr "O Git para Windows traz o próprio ssh e ssh-keygen, que não conseguem abrir um pipe. Faça o git usar os do Windows:"
-
-msgid "To sign git commits with a key the agent serves:"
-msgstr "Para assinar commits do git com uma chave que o agente serve:"
-
-msgid "with one line of `chaveiro ssh keys --public` instead of the example. `git commit -S` then signs with the agent."
-msgstr "com uma linha de `chaveiro ssh keys --public` no lugar do exemplo. `git commit -S` então assina com o agente."
-
-msgid "To verify signed commits, list each signer in a file, one line of `<email> <public key>` each, and name it:"
-msgstr "Para verificar commits assinados, liste cada assinante em um arquivo, uma linha `<email> <chave pública>` para cada um, e indique o arquivo:"
-
-msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
-msgstr "Depois, com SSH_AUTH_SOCK definida, `ssh-add -l` lista as chaves que o agente serve.\n"
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it.\n"
+msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `{sync_command}` o traz.\n"
 
 msgid "If the edit loosens a key or a setting, approve it in the chaveiro dialog."
 msgstr "Se a edição afrouxar uma chave ou uma configuração, aprove no diálogo do chaveiro."
