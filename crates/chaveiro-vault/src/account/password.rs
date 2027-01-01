@@ -116,7 +116,8 @@ where
     /// # Errors
     /// [`CryptoError::WrongPassword`](crate::crypto::CryptoError::WrongPassword) for a
     /// wrong password; [`AccountError::WrongState`] unless locked; [`AccountError::Cache`]
-    /// when the cache became unusable, which also logs the account out with the reason.
+    /// when the cache became unusable, which also logs the account out with the reason, or
+    /// failed to read, which does not.
     pub fn unlock(&mut self, password: &str) -> Result<Report, AccountError> {
         let derived = self.start_unlock()?.derive(password);
         self.finish_unlock(derived)
@@ -127,7 +128,8 @@ where
     ///
     /// # Errors
     /// [`AccountError::WrongState`] unless locked; [`AccountError::Cache`] when the cache
-    /// became unusable, which also logs the account out with the reason.
+    /// became unusable, which also logs the account out with the reason, or failed to read,
+    /// which does not.
     pub fn start_unlock(&mut self) -> Result<UnlockTicket, AccountError> {
         let cached = self.load_locked_cache("unlock")?;
         Ok(UnlockTicket { generation: self.generation, cached })
