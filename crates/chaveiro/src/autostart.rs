@@ -182,23 +182,13 @@ mod tests {
 
     use super::*;
 
-    /// The files a test says exist, standing in for the file system.
-    struct FakeFiles(Vec<PathBuf>);
-
-    impl FakeFiles {
-        fn exists(&self, path: &Path) -> bool {
-            self.0.iter().any(|file| file == path)
-        }
-    }
-
     #[test]
     fn status_names_a_registered_program_that_is_gone() {
         let gone = PathBuf::from(r"C:\Program Files\chaveiro\chaveiro-agent.exe");
         let here = PathBuf::from(r"D:\tools\chaveiro-agent.exe");
-        let files = FakeFiles(vec![here.clone()]);
         let registered = AutostartState::Registered { program: gone.clone() };
 
-        let text = status_text(&registered, Some(&here), |path| files.exists(path));
+        let text = status_text(&registered, Some(&here), |path| path == here);
         assert_eq!(
             text,
             render::autostart_program_missing(&gone, Some(&here)),
@@ -207,12 +197,12 @@ mod tests {
 
         let present = AutostartState::Registered { program: here.clone() };
         assert_eq!(
-            status_text(&present, Some(&here), |path| files.exists(path)),
+            status_text(&present, Some(&here), |path| path == here),
             render::autostart_status(&present, Some(&here)),
             "(status of a registration whose program exists): expected the usual report"
         );
         assert_eq!(
-            status_text(&AutostartState::NotRegistered, Some(&here), |path| files.exists(path)),
+            status_text(&AutostartState::NotRegistered, Some(&here), |path| path == here),
             render::autostart_status(&AutostartState::NotRegistered, Some(&here)),
             "(status with nothing registered): expected the usual report"
         );
@@ -222,11 +212,10 @@ mod tests {
     fn enable_notes_only_a_replaced_registration_whose_program_was_gone() {
         let gone = PathBuf::from(r"C:\Program Files\chaveiro\chaveiro-agent.exe");
         let here = PathBuf::from(r"D:\tools\chaveiro-agent.exe");
-        let files = FakeFiles(vec![here.clone()]);
 
         let note =
             replaced_note(&AutostartState::Registered { program: gone.clone() }, &here, |path| {
-                files.exists(path)
+                path == here
             });
         assert_eq!(note, Some(render::autostart_replaced_missing_program(&gone, &here)));
 
@@ -234,7 +223,7 @@ mod tests {
             [AutostartState::NotRegistered, AutostartState::Registered { program: here.clone() }]
         {
             assert_eq!(
-                replaced_note(&earlier, &here, |path| files.exists(path)),
+                replaced_note(&earlier, &here, |path| path == here),
                 None,
                 "(note for the replaced registration {earlier:?}): expected none, its program exists or there was none"
             );

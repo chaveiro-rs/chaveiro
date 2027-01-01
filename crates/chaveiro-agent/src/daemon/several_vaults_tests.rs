@@ -4,7 +4,6 @@
 //! wrong password, a timer or a session event of one vault leaves the others as they are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::thread;
 
 use chaveiro_core::policy::KeyPolicy;
@@ -13,7 +12,9 @@ use chaveiro_ssh::agent::Requester;
 
 use super::tests::{Sandbox, config_with_key, listed_keys, sign_a_file_with};
 use super::*;
-use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller, start_with, wait_until};
+use crate::test_support::{
+    DialogAnswer, ScriptedDialog, audit_lines, client_caller, start_with, wait_until,
+};
 use crate::vault::VaultSshKey;
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
 
@@ -64,14 +65,6 @@ fn call(daemon: &Daemon, vault: Option<&str>, request: &Request) -> Response {
 
 fn named<'a>(daemon: &'a Daemon, name: &str) -> &'a OpenVault {
     daemon.state().vault_for(Some(name)).unwrap()
-}
-
-fn audit_lines(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
 }
 
 #[test]

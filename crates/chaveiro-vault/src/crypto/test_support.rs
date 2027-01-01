@@ -18,6 +18,21 @@ use super::test_vectors::v2;
 use super::unlock::{UnlockedAccount, WrappedAccountKeys, unlock_with_user_key};
 use super::{ContentFormat, EncString};
 
+/// The bytes `text` spells in hexadecimal digits, with any white space between them.
+pub(crate) fn unhex(text: &str) -> Vec<u8> {
+    let digits: Vec<u32> = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| {
+            c.to_digit(16)
+                .unwrap_or_else(|| panic!("(hex {text:?}): expected digits | received: {c:?}"))
+        })
+        .collect();
+    let (pairs, rest) = digits.as_chunks();
+    assert!(rest.is_empty(), "(hex {text:?}): expected an even number of digits");
+    pairs.iter().map(|[high, low]| u8::try_from(high * 16 + low).unwrap()).collect()
+}
+
 /// An ML-DSA-44 signing key built from a fixed seed, writing what the SDK writes: the
 /// wrapped COSE_Key and signed objects. Signatures are deterministic, so every run makes
 /// the same bytes.

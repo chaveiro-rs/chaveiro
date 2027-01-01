@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -61,15 +60,7 @@ impl BaselineFile for Arc<MemoryBaselineFile> {
 /// A key file directory: the encrypted fixture key, readable by its owner only.
 fn key_directory(label: &str) -> ScratchDirectory {
     let directory = ScratchDirectory::created(label);
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures/id_ed25519");
-    let copy = directory.path().join("id_ed25519");
-    fs::copy(fixture, &copy).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    copy_key_fixture("id_ed25519", directory.path());
     directory
 }
 
@@ -1923,18 +1914,10 @@ fn keys_with_no_secret_and_no_vault_are_served_as_today_and_the_status_warns() {
     let sandbox = Sandbox::new(
         "baseline-no-secret",
         &format!(
-            "{HEADER}[keys.plain]\npath = \"~/id_plain\"\nallow_unencrypted = true\ngate = \"none\"\n"
+            "{HEADER}[keys.plain]\npath = \"~/id_ed25519_plain\"\nallow_unencrypted = true\ngate = \"none\"\n"
         ),
     );
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../chaveiro-ssh/tests/fixtures/id_ed25519_plain");
-    let copy = sandbox.options.home.join("id_plain");
-    fs::copy(fixture, &copy).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    copy_key_fixture("id_ed25519_plain", &sandbox.options.home);
     let daemon = start(&sandbox, &ScriptedDialog::default());
 
     let standing = status_of(&daemon).configuration.expect("(status): expected the standing");

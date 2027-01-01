@@ -169,42 +169,33 @@ mod tests {
         }
     }
 
-    /// The files a test says exist, standing in for the file system.
-    struct FakeFiles(Vec<PathBuf>);
-
-    impl FakeFiles {
-        fn exists(&self, path: &Path) -> bool {
-            self.0.iter().any(|file| file == path)
-        }
-    }
-
     #[test]
     fn an_unquoted_value_with_arguments_names_the_program_not_the_whole_text() {
-        let present = FakeFiles(vec![PathBuf::from(r"C:\Tools\chaveiro-agent.exe")]);
-        let spaced = FakeFiles(vec![PathBuf::from(r"C:\Program Files\chaveiro\agent.exe")]);
-        let none = FakeFiles(Vec::new());
+        // The one file that exists, if any.
+        let present = Some(Path::new(r"C:\Tools\chaveiro-agent.exe"));
+        let spaced = Some(Path::new(r"C:\Program Files\chaveiro\agent.exe"));
         let cases = [
             // The program exists: the text up to the space where it ends.
-            (&present, r"C:\Tools\chaveiro-agent.exe --x", r"C:\Tools\chaveiro-agent.exe"),
+            (present, r"C:\Tools\chaveiro-agent.exe --x", r"C:\Tools\chaveiro-agent.exe"),
             // A path with spaces, as CreateProcess reads it, with and without arguments.
             (
-                &spaced,
+                spaced,
                 r"C:\Program Files\chaveiro\agent.exe",
                 r"C:\Program Files\chaveiro\agent.exe",
             ),
             (
-                &spaced,
+                spaced,
                 r"C:\Program Files\chaveiro\agent.exe /y",
                 r"C:\Program Files\chaveiro\agent.exe",
             ),
             // The program is gone: still named by its path, not with its arguments.
-            (&none, r"C:\Tools\chaveiro-agent.exe --x", r"C:\Tools\chaveiro-agent.exe"),
-            (&none, r"C:\Tools\chaveiro-agent.exe /x --y", r"C:\Tools\chaveiro-agent.exe"),
-            (&none, r"C:\Program Files\chaveiro\agent.exe", r"C:\Program Files\chaveiro\agent.exe"),
+            (None, r"C:\Tools\chaveiro-agent.exe --x", r"C:\Tools\chaveiro-agent.exe"),
+            (None, r"C:\Tools\chaveiro-agent.exe /x --y", r"C:\Tools\chaveiro-agent.exe"),
+            (None, r"C:\Program Files\chaveiro\agent.exe", r"C:\Program Files\chaveiro\agent.exe"),
         ];
-        for (files, command, expected) in cases {
+        for (file, command, expected) in cases {
             assert_eq!(
-                program_in_command(command, |path| files.exists(path)),
+                program_in_command(command, |path| file == Some(path)),
                 PathBuf::from(expected),
                 "(program in {command:?}): expected {expected}"
             );

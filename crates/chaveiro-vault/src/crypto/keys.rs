@@ -613,6 +613,7 @@ mod tests {
     use super::*;
     use crate::crypto::encoding::b64_decode;
     use crate::crypto::test_rng::ScriptedRng;
+    use crate::crypto::test_support::unhex;
     use crate::crypto::test_vectors::v2;
 
     #[test]
@@ -700,12 +701,7 @@ mod tests {
             ),
         ];
         for (input, expected) in cases {
-            let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-            let bytes: Vec<u8> = (0..clean.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).unwrap())
-                .collect();
-            let error = SymmetricKey::from_cose_key(&bytes).unwrap_err();
+            let error = SymmetricKey::from_cose_key(&unhex(&input)).unwrap_err();
             assert_eq!(error.to_string(), expected, "input {input}");
         }
     }

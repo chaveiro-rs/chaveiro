@@ -309,20 +309,13 @@ pub(super) fn describe(value: Option<&Value<'_>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(text: &str) -> Vec<u8> {
-        let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        (0..clean.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).unwrap())
-            .collect()
-    }
+    use crate::crypto::test_support::unhex;
 
     #[test]
     fn decodes_the_types_cose_uses() {
         // {1: 4, 2: h'0102', 3: -70010, 4: [3, 4], -1: "a", "k": null, "t": true}
         let input =
-            hex("a7 01 04 02 42 0102 03 3a 00011179 04 82 03 04 20 61 61 61 6b f6 61 74 f5");
+            unhex("a7 01 04 02 42 0102 03 3a 00011179 04 82 03 04 20 61 61 61 6b f6 61 74 f5");
         let value = decode("test", &input).unwrap();
         let entries = value.as_map("test").unwrap();
         assert_eq!(Value::map_get_int(entries, 1), Some(&Value::Int(4)));
@@ -340,7 +333,7 @@ mod tests {
     #[test]
     fn text_keys_are_looked_up_by_value() {
         // {"version": "1", 1: "x"}
-        let input = hex("a2 67 76657273696f6e 61 31 01 61 78");
+        let input = unhex("a2 67 76657273696f6e 61 31 01 61 78");
         let value = decode("t", &input).unwrap();
         let entries = value.as_map("t").unwrap();
         assert_eq!(Value::map_get_text(entries, "version"), Some(&Value::Text("1")));
@@ -350,13 +343,16 @@ mod tests {
 
     #[test]
     fn decodes_the_integer_extremes() {
-        assert_eq!(decode("t", &hex("1b ffffffffffffffff")).unwrap(), Value::Int(u64::MAX.into()));
         assert_eq!(
-            decode("t", &hex("3b ffffffffffffffff")).unwrap(),
+            decode("t", &unhex("1b ffffffffffffffff")).unwrap(),
+            Value::Int(u64::MAX.into())
+        );
+        assert_eq!(
+            decode("t", &unhex("3b ffffffffffffffff")).unwrap(),
             Value::Int(-1 - i128::from(u64::MAX))
         );
         // Not the shortest form, still accepted.
-        assert_eq!(decode("t", &hex("18 05")).unwrap(), Value::Int(5));
+        assert_eq!(decode("t", &unhex("18 05")).unwrap(), Value::Int(5));
     }
 
     #[test]
@@ -370,7 +366,7 @@ mod tests {
         write::text(&mut out, "ct");
         write::array(&mut out, 1);
         write::int(&mut out, i64::MIN);
-        assert_eq!(&out[..8], hex("a3 01 3a 00011179 20").as_slice());
+        assert_eq!(&out[..8], unhex("a3 01 3a 00011179 20").as_slice());
         let value = decode("t", &out).unwrap();
         let entries = value.as_map("t").unwrap();
         assert_eq!(Value::map_get_int(entries, 1), Some(&Value::Int(-70010)));
@@ -416,7 +412,7 @@ mod tests {
             ("too deep", &deep_array, "expected nesting of at most 16 levels"),
         ];
         for (name, input, expected) in cases {
-            let error = match decode("fuzz", &hex(input)) {
+            let error = match decode("fuzz", &unhex(input)) {
                 Ok(value) => panic!("{name}: expected an error | received: {value:?}"),
                 Err(error) => error.to_string(),
             };
@@ -467,7 +463,7 @@ mod tests {
     /// cleanly.
     #[test]
     fn mutated_inputs_never_panic() {
-        let valid = hex(
+        let valid = unhex(
             "a5 01 04 02 50 00112233445566778899aabbccddeeff 03 3a 00011179 04 84 03 04 05 06 20 58 20 0000000000000000000000000000000000000000000000000000000000000000",
         );
         for end in 0..valid.len() {

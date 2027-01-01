@@ -19,7 +19,8 @@ use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 use super::tests::{KEEPASS_VAULT_SECTION, Sandbox};
 use super::*;
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, client_caller, start_with, start_with_account, stop, wait_until,
+    DialogAnswer, ScriptedDialog, audit_lines_with, client_caller, start_with, start_with_account,
+    stop, wait_until,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 use crate::vault::{KeyFileChange, MasterKeyChange};
@@ -72,12 +73,7 @@ fn unlock(daemon: &Daemon, vault: Option<&str>) {
 /// The records whose reason is an unapproved source: first unlocks, refused API key
 /// logins, refused syncs.
 fn unapproved_source_records(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains(&format!(r#""reason":"{UNAPPROVED_SOURCE_REASON}""#)))
-        .map(str::to_owned)
-        .collect()
+    audit_lines_with(sandbox, &format!(r#""reason":"{UNAPPROVED_SOURCE_REASON}""#))
 }
 
 /// The records of the first unlock of an unapproved source.
@@ -1296,17 +1292,14 @@ fn nothing_goes_to_the_server_of_an_unchecked_source() {
         "(vault-sync): expected refused for the source | received: {synced:?}"
     );
     wait_until("the refusal recorded", || {
-        fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default().lines().any(
-            |line| {
-                line.contains(r#""action":"sync","outcome":"refused""#)
-                    && line.contains(r#""reason":"unapproved-source""#)
-            },
-        )
+        audit_lines_with(&sandbox, r#""action":"sync","outcome":"refused""#)
+            .iter()
+            .any(|line| line.contains(r#""reason":"unapproved-source""#))
     });
     // #323 and the review of #339, P2: the record names the server as it is reached, whole,
     // where a dialog cuts it.
-    let audit = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
-    let refusal = audit.lines().find(|line| line.contains(r#""action":"sync""#)).unwrap_or("");
+    let syncs = audit_lines_with(&sandbox, r#""action":"sync""#);
+    let refusal = syncs.first().map_or("", String::as_str);
     let whole = LONG_SERVER.trim_start_matches("https://");
     assert!(
         refusal.contains(&format!(r#""subject":"{whole}""#))
@@ -1459,12 +1452,7 @@ fn refusal_reason(answer: &Response) -> String {
 
 /// The records of approvals of vault sources.
 fn approval_records(sandbox: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sandbox.options.paths.audit_log())
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.contains("approve vault sources"))
-        .map(str::to_owned)
-        .collect()
+    audit_lines_with(sandbox, "approve vault sources")
 }
 
 /// Unlocks the default vault at a terminal and waits until the baseline it verifies has

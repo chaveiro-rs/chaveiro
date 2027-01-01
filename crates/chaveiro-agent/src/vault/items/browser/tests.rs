@@ -13,7 +13,9 @@ use super::*;
 use crate::control::respond;
 use crate::daemon::tests::{Sandbox, VAULT_SECTION, config_with_key};
 use crate::daemon::{Daemon, Replacements, StopReason};
-use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller, expect_error};
+use crate::test_support::{
+    DialogAnswer, ScriptedDialog, client_caller, expect_error, last_audit_record,
+};
 use crate::vault::tests::{FakeVaultAccount, FakeVaultServer, MASTER_PASSWORD, login_item};
 
 const PAGE: &str = "https://github.example.com/login?token=secret-in-the-address";
@@ -135,11 +137,6 @@ fn plain(daemon: &Daemon, request: &Request) -> Response {
     respond(daemon.state(), request, &client_caller(&requester))
 }
 
-fn last_audit_line(sandbox: &Sandbox) -> String {
-    let log = fs::read_to_string(sandbox.options.paths.audit_log()).unwrap_or_default();
-    log.lines().last().unwrap_or_default().to_owned()
-}
-
 #[test]
 fn a_paired_browser_lists_the_logins_of_the_page_and_fills_the_one_picked() {
     let sandbox = sandbox("browser-fill");
@@ -178,7 +175,7 @@ fn a_paired_browser_lists_the_logins_of_the_page_and_fills_the_one_picked() {
             until_locked: true
         }
     );
-    let line = last_audit_line(&sandbox);
+    let line = last_audit_record(&sandbox);
     assert!(
         line.contains(r#""action":"reveal""#)
             && line.contains(&format!("password on {SITE} in Firefox"))
@@ -209,7 +206,7 @@ fn a_fill_is_allowed_again_for_that_login_site_and_profile_until_the_vault_locks
     let again = FakeBrowser::connected(7);
     password_of(again.fill(&daemon, &format!("{SITE}/settings"), "item-2"));
     assert_eq!(dialog.shown().len(), 3, "(second fill): expected no dialog");
-    assert!(last_audit_line(&sandbox).contains(r#""approval":"until-locked""#));
+    assert!(last_audit_record(&sandbox).contains(r#""approval":"until-locked""#));
 
     // Another host of the same domain is another site.
     let elsewhere = browser.fill(&daemon, "https://gist.example.com/", "item-2");
@@ -290,12 +287,12 @@ fn an_item_of_another_site_is_refused_as_one_that_is_not_there() {
     for refusal in &refusals {
         expect_error(refusal, ErrorCode::Failed, NO_LOGIN_REASON);
     }
-    assert!(last_audit_line(&sandbox).contains(r#""outcome":"refused""#));
+    assert!(last_audit_record(&sandbox).contains(r#""outcome":"refused""#));
     let settings = browser.fill(&daemon, "about:blank", "item-2");
     expect_error(&settings, ErrorCode::Failed, "not-a-web-page");
     let secret = browser.fill(&daemon, "data:text/plain,a-sign-in-token", "item-2");
     expect_error(&secret, ErrorCode::Failed, "not-a-web-page");
-    let record = last_audit_line(&sandbox);
+    let record = last_audit_record(&sandbox);
     for part in [r#""outcome":"refused""#, r#""reason":"not-a-web-page""#, "SHA256:"] {
         assert!(record.contains(part), "(record): expected {part} | received: {record}");
     }
@@ -447,7 +444,7 @@ fn every_refused_fill_is_recorded_with_the_site_and_the_browser() {
     paired(&daemon);
     let stranger = FakeBrowser::connected(9);
     stranger.fill(&daemon, PAGE, "item-2");
-    let line = last_audit_line(&sandbox);
+    let line = last_audit_record(&sandbox);
     for part in [r#""outcome":"refused""#, BROWSER_NOT_PAIRED_REASON, SITE, "in SHA256:", "item-2"]
     {
         assert!(line.contains(part), "({part}): expected it in the record | received: {line}");
@@ -455,7 +452,7 @@ fn every_refused_fill_is_recorded_with_the_site_and_the_browser() {
     let forged = BrowserProof { signature: String::new(), ..stranger.proof(&daemon) };
     let item = "x".repeat(10_000);
     stranger.call(&daemon, &Request::BrowserFill { proof: forged, page: PAGE.into(), item });
-    let line = last_audit_line(&sandbox);
+    let line = last_audit_record(&sandbox);
     assert!(line.contains("bad-proof") && line.len() < 1_000, "received: {line}");
 }
 
@@ -569,7 +566,7 @@ fn a_denied_pairing_pairs_nobody() {
     let browser = FakeBrowser::connected(7);
     expect_error(&browser.pair(&daemon, "Firefox"), ErrorCode::NotApproved, "user-denied");
     assert!(!sandbox.options.paths.browser_pairings().exists());
-    let line = last_audit_line(&sandbox);
+    let line = last_audit_record(&sandbox);
     assert!(
         line.contains(r#""action":"policy""#) && line.contains(r#""outcome":"denied""#),
         "received: {line}"
