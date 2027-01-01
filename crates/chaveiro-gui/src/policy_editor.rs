@@ -346,9 +346,11 @@ impl PolicyEditor {
         match self.source {
             SshKeySource::File => vec!["none", "confirm", "passphrase"],
             SshKeySource::Vault => vec!["none", "confirm", "master"],
-            SshKeySource::SecurityKey | SshKeySource::Tpm | SshKeySource::SecureEnclave => {
-                Gate::SECURITY_KEY.map(Gate::as_str).to_vec()
-            }
+            // A source of a newer agent gets the gates every source has.
+            SshKeySource::SecurityKey
+            | SshKeySource::Tpm
+            | SshKeySource::SecureEnclave
+            | SshKeySource::Other => Gate::SECURITY_KEY.map(Gate::as_str).to_vec(),
         }
     }
 

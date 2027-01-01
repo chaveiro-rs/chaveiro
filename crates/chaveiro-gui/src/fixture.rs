@@ -1111,7 +1111,8 @@ impl FixtureDaemon {
                 SshKeySource::File
                 | SshKeySource::SecurityKey
                 | SshKeySource::Tpm
-                | SshKeySource::SecureEnclave,
+                | SshKeySource::SecureEnclave
+                | SshKeySource::Other,
             ) => "confirm",
         };
         self.answer_dialog();

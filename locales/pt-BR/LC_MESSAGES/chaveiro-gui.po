@@ -1996,6 +1996,9 @@ msgstr "Desbloqueada"
 msgid "Signs on its device"
 msgstr "Assina no próprio dispositivo"
 
+msgid "Unknown state"
+msgstr "Estado desconhecido"
+
 msgid "One click per use"
 msgstr "Um clique por uso"
 
