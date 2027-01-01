@@ -335,7 +335,8 @@ impl Stream {
         Ok(process_id)
     }
 
-    pub(super) fn peer_has_hung_up(&self) -> bool {
+    /// How many bytes wait to be read, without reading them.
+    fn peek(&self) -> io::Result<u32> {
         let mut available = 0_u32;
         // SAFETY: the handle is an open pipe; no data is copied out, only the count of
         // waiting bytes is written.
@@ -349,28 +350,21 @@ impl Stream {
                 ptr::null_mut(),
             )
         };
-        ok == 0
-            && matches!(
-                io::Error::last_os_error().raw_os_error().map(i32::cast_unsigned),
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(available) }
+    }
+
+    pub(super) fn peer_has_hung_up(&self) -> bool {
+        self.peek().is_err_and(|error| {
+            matches!(
+                error.raw_os_error().map(i32::cast_unsigned),
                 Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
             )
+        })
     }
 
     pub(super) fn input_waiting(&self) -> bool {
-        let mut available = 0_u32;
-        // SAFETY: as in `peer_has_hung_up`: only the count of waiting bytes is written.
-        let ok = unsafe {
-            PeekNamedPipe(
-                self.pipe.as_raw_handle(),
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                &raw mut available,
-                ptr::null_mut(),
-            )
-        };
         // A pipe that cannot be peeked is closed or broken, and a read says which at once.
-        ok == 0 || available > 0
+        self.peek().map_or(true, |available| available > 0)
     }
 }
 

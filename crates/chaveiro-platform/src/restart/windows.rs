@@ -274,36 +274,13 @@ fn overlapped_io(
         // SAFETY: both handles are open with SYNCHRONIZE.
         let woken = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
         if woken == WAIT_OBJECT_0 + 1 {
-            // SAFETY: `overlapped` names the operation just started on `pipe`; the result
-            // is waited for below, so `overlapped` and the buffer outlive it.
-            unsafe { CancelIoEx(pipe.as_raw_handle(), &raw const overlapped) };
-            let mut ignored = 0_u32;
-            // SAFETY: as above; waits for the cancelled operation to finish.
-            unsafe {
-                GetOverlappedResult(
-                    pipe.as_raw_handle(),
-                    &raw const overlapped,
-                    &raw mut ignored,
-                    1,
-                )
-            };
+            cancel_and_drain(pipe, &overlapped);
             return Ok(None);
         }
         if woken != WAIT_OBJECT_0 {
             // The wait failed, so the operation may still run: cancel and drain it first.
             let error = last_error("WaitForMultipleObjects");
-            // SAFETY: as above.
-            unsafe { CancelIoEx(pipe.as_raw_handle(), &raw const overlapped) };
-            let mut ignored = 0_u32;
-            // SAFETY: as above.
-            unsafe {
-                GetOverlappedResult(
-                    pipe.as_raw_handle(),
-                    &raw const overlapped,
-                    &raw mut ignored,
-                    1,
-                )
-            };
+            cancel_and_drain(pipe, &overlapped);
             return Err(error);
         }
     }
@@ -316,6 +293,17 @@ fn overlapped_io(
         return Err(last_error("GetOverlappedResult"));
     }
     Ok(Some(transferred))
+}
+
+/// Cancels the operation on `pipe` that `overlapped` names and waits for it to finish, so
+/// that the system no longer writes to `overlapped` or to the operation's buffer.
+fn cancel_and_drain(pipe: &OwnedHandle, overlapped: &OVERLAPPED) {
+    // SAFETY: `overlapped` names an operation started on `pipe`, and outlives it: the wait
+    // below ends with the operation.
+    unsafe { CancelIoEx(pipe.as_raw_handle(), overlapped) };
+    let mut ignored = 0_u32;
+    // SAFETY: as above; `ignored` is writable.
+    unsafe { GetOverlappedResult(pipe.as_raw_handle(), overlapped, &raw mut ignored, 1) };
 }
 
 /// The process id of the client connected to the server end `pipe`.

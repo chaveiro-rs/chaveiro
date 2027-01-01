@@ -34,16 +34,12 @@ pub use self::windows::CurrentUserRegistry;
 
 #[cfg(windows)]
 mod windows {
-    // The registry is a C interface.
-    #![allow(unsafe_code)]
-
     use std::io;
 
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyW};
+    use windows_sys::Win32::System::Registry::REG_SZ;
 
     use super::UserRegistry;
-    use crate::user_environment::{EnvironmentValue, RegistryEnvironment, UserEnvironment as _};
+    use crate::registry;
 
     /// The name a key's default value has.
     const DEFAULT_VALUE: &str = "";
@@ -54,26 +50,16 @@ mod windows {
 
     impl UserRegistry for CurrentUserRegistry {
         fn read(&self, key: &str) -> io::Result<Option<String>> {
-            Ok(RegistryEnvironment::under(key).get(DEFAULT_VALUE)?.map(|value| value.text))
+            let value = registry::read_text(key, DEFAULT_VALUE, registry::AS_STORED)?;
+            Ok(value.map(|(text, _kind)| text))
         }
 
         fn write(&self, key: &str, value: &str) -> io::Result<()> {
-            let value = EnvironmentValue { text: value.to_owned(), expands: false };
-            RegistryEnvironment::under(key).set(DEFAULT_VALUE, &value)
+            registry::write_text(key, DEFAULT_VALUE, value, REG_SZ)
         }
 
         fn remove(&self, key: &str) -> io::Result<()> {
-            let subkey: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
-            // SAFETY: `subkey` is NUL-terminated.
-            let code = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, subkey.as_ptr()) };
-            if matches!(code, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) {
-                return Ok(());
-            }
-            let error = io::Error::from_raw_os_error(code.cast_signed());
-            Err(io::Error::new(
-                error.kind(),
-                format!("(RegDeleteKeyW): expected success | received: {error}"),
-            ))
+            registry::remove_key(key).map(drop)
         }
     }
 
