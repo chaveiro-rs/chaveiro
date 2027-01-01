@@ -66,6 +66,7 @@ if [[ "$identity" != - ]]; then
     entitlements=$(mktemp)
     trap 'rm -f "$entitlements"' EXIT
     # A team identifier is ten letters and digits, so it needs no escaping in the pattern.
+    # shellcheck disable=SC2016 # The entitlements hold $(TeamID) as text.
     sed 's|\$(TeamID)|'"$APPLE_TEAM_ID"'|g' "$here/chaveiro.entitlements" > "$entitlements"
     plutil -lint "$entitlements" > /dev/null
     sign_options+=(--entitlements "$entitlements")
