@@ -615,7 +615,8 @@ Some copies remain out of reach:
     below, and the agent checks this at start with a real seal and open.
   - Where one of these checks fails, and on other systems, the session keys are pinned
     and wiped like any other secret but kept in the clear in the agent's memory: whoever
-    can read that memory can open what they seal. `chaveiro status` names the backend on
+    can read that memory can open what they seal. The stack is wiped after each operation
+    here too. `chaveiro status` names the backend on
     its `sealed` row and lists the fallback as a problem, with the reason;
     `chaveiro-agent --check` gives the reason on its `Memory:` line.
   - After each request, and after each rebuild of the key list that a vault unlock, sync
