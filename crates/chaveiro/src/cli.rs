@@ -2989,11 +2989,12 @@ pub fn parse_invocation(
                 move_to = Some(name);
             }
             Long("into") => {
-                let folder = option_value(&mut parser, "--into", "a folder's path")?;
+                let folder = option_value(&mut parser, "--into", "a folder's path or an item")?;
                 if folder.trim_matches('/').is_empty() {
                     return Err("(--into): expected the path of the folder the folder goes \
-                                into, such as Work | received: an empty path; --top-level moves \
-                                it out of every folder"
+                                into, such as Work, or the item vault move merges into | \
+                                received: an empty name; vault folder move --top-level moves a \
+                                folder out of every folder"
                         .to_owned());
                 }
                 move_into = Some(folder);
@@ -3073,7 +3074,12 @@ pub fn parse_invocation(
                 })?;
                 keep_for = Some(keep_for_time(&value.to_string_lossy())?);
             }
-            Value(word) => words.push(word.to_string_lossy().into_owned()),
+            // Read lossily, a path would name another file. The word is not quoted back: it
+            // may be a secret.
+            Value(word) => words.push(word.into_string().map_err(|_| {
+                "(argument): expected text | received: a word that is not UTF-8, not shown here"
+                    .to_owned()
+            })?),
             Short(_) | Long(_) => {
                 return Err(format!(
                     "(option): expected --json | --vault <name> | --public | --lines <n> | --channel <stable | beta> | --for <time> | --accept-kdf-change | --api-key | --sso | --force | --ansi-code-page | --trash | --in-notes | --yes | --copy | --show | --output <file> | --key-file <file> | --no-key-file | --keep-password | --save | --source <vault | tpm | secure-enclave> | --pin | --access <presence | biometry> | --allow-unencrypted | --apply | --undo | --signing-key <name> | --version | --help, or one of vault add, edit and generate, or ssh new and import (see --help) | received: {}",
@@ -3424,7 +3430,9 @@ pub fn parse_invocation(
     // `--keep`, `--key-file`, `--channel`, the settings and the write options, so one
     // still held was given to another command.
     let misplaced: [Option<(&str, &str)>; 36] = [
-        move_into.is_some().then_some(("--into", "vault folder create or vault folder move")),
+        move_into
+            .is_some()
+            .then_some(("--into", "vault folder create, vault folder move or vault move")),
         top_level.then_some(("--top-level", "vault folder move")),
         transfer.given(),
         move_to.is_some().then_some(("--to", "vault move")),
@@ -4009,6 +4017,25 @@ mod tests {
             "(vault logout): expected nothing after it | received: 1 more argument; options that \
              carry a value take it as --option=value"
         );
+    }
+
+    #[test]
+    fn a_word_that_is_not_utf8_is_refused_and_not_shown() {
+        #[cfg(unix)]
+        let path: OsString = std::os::unix::ffi::OsStringExt::from_vec(b"backup\xff.json".into());
+        #[cfg(windows)]
+        let path: OsString = {
+            let units: Vec<u16> = "backup".encode_utf16().chain([0xd800]).collect();
+            std::os::windows::ffi::OsStringExt::from_wide(&units)
+        };
+        for command in ["vault export", "vault import", "vault keepass create"] {
+            let words = command.split(' ').map(OsString::from).chain([path.clone()]);
+            assert_eq!(
+                parse(words).unwrap_err(),
+                "(argument): expected text | received: a word that is not UTF-8, not shown here",
+                "({command})"
+            );
+        }
     }
 
     /// A secret given where an option's value was meant to go never reaches an error, in
@@ -5100,8 +5127,13 @@ mod tests {
             ),
             (
                 "vault folder move Servers --into /",
-                "(--into): expected the path of the folder the folder goes into, such as Work | \
-                 received: an empty path; --top-level moves it out of every folder",
+                "(--into): expected the path of the folder the folder goes into, such as Work, or \
+                 the item vault move merges into | received: an empty name; vault folder move \
+                 --top-level moves a folder out of every folder",
+            ),
+            (
+                "vault folder create Racks --into",
+                "(--into): expected a folder's path or an item after it | received: nothing",
             ),
             (
                 "vault folder rename Work",
@@ -5126,8 +5158,8 @@ mod tests {
             ),
             (
                 "vault rm GitHub --into Home",
-                "(--into): expected it with vault folder create or vault folder move | received: \
-                 it with vault rm",
+                "(--into): expected it with vault folder create, vault folder move or vault move \
+                 | received: it with vault rm",
             ),
             (
                 "vault folder remove Home --top-level",

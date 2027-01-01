@@ -1616,7 +1616,7 @@ fn import_into_vault<S: Read + Write + Sync>(
         if let Request::VaultImport { dry_run, .. } = &mut preview {
             *dry_run = true;
         }
-        match client.call(&preview)? {
+        match send(client, &preview, None)? {
             Response::VaultImport(report) if !report.needs_password => {
                 // Nothing to create: the answer is the report, and nothing is asked.
                 if report.counts.items() == 0 {
@@ -6343,6 +6343,16 @@ mod tests {
         );
         assert!(nothing.unwrap().contains("Vault default"));
         assert_eq!(sent_for_nothing.lines().count(), 2, "{sent_for_nothing}");
+
+        let unknown = Response::Error(ControlError::new(
+            ErrorCode::UnknownRequest,
+            "(request): expected a request this daemon knows | received: \"vault-import\"",
+        ));
+        let (older, ..) = converse_write(&command, &[unlocked(), unknown]);
+        assert!(
+            matches!(older, Err(Failure::OlderAgent(_))),
+            "(preview of an older agent): expected OlderAgent | received: {older:?}"
+        );
     }
 
     #[test]
