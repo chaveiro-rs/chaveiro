@@ -215,7 +215,7 @@ fn a_move_from_aes_kdf_to_cheap_argon2_asks_for_the_master_password_and_keeps_th
 #[test]
 fn a_loosened_key_derivation_asks_for_the_master_password_and_writes_on_the_right_one() {
     let running = FolderDaemon::start(
-        "settings-loosen",
+        "keepass-settings-loosen",
         on_argon2(),
         &[DialogAnswer::Secret(WRITTEN_PASSWORD)],
     );
@@ -379,7 +379,7 @@ fn a_request_that_changes_nothing_is_refused_before_the_dialog() {
 
 #[test]
 fn a_value_out_of_range_is_refused_before_the_dialog_naming_the_value_and_the_range() {
-    let running = FolderDaemon::start("settings-invalid", on_argon2(), &[]);
+    let running = FolderDaemon::start("keepass-settings-invalid", on_argon2(), &[]);
     let before = fs::read(&running.database).unwrap();
     let kdf = |changes: KeepassSettingsChanges| changes;
 
