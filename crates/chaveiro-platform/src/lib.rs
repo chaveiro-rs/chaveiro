@@ -94,6 +94,8 @@ pub mod hidraw;
 pub mod install_access;
 pub mod iohid;
 pub mod ipc;
+#[cfg(all(test, unix))]
+mod killed_on_drop;
 pub mod local_time;
 pub mod machine_settings;
 pub mod memory;

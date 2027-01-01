@@ -3,10 +3,10 @@
 //! The few CoreFoundation calls the macOS code of this crate shares.
 //!
 //! No crate wraps them; the surface is a handful of functions and constants. [`Owned`]
-//! releases what a `Create` or `Copy` call returned and [`string_from_str`] makes a
-//! `CFString`. For the Secure Enclave code, [`dictionary`] and [`data`] build the arguments of
-//! the Security framework's calls, and [`CfFailure`] says which step failed and why, for each
-//! caller to word in its own terms.
+//! releases what a `Create` or `Copy` call returned, [`string_from_str`] makes a `CFString`
+//! and [`text_of`] reads one. [`dictionary`], [`number`], [`data`] and [`SecretData`] build
+//! the arguments of the frameworks' calls, and [`CfFailure`] says which step failed and why,
+//! for each caller to word in its own terms.
 
 #![allow(unsafe_code)]
 
@@ -40,6 +40,7 @@ pub(crate) struct CFDictionaryCallBacks {
 unsafe extern "C" {
     pub(crate) static kCFTypeDictionaryKeyCallBacks: CFDictionaryCallBacks;
     pub(crate) static kCFTypeDictionaryValueCallBacks: CFDictionaryCallBacks;
+    pub(crate) static kCFBooleanTrue: CFTypeRef;
     pub(crate) static kCFBooleanFalse: CFTypeRef;
 
     pub(crate) fn CFRelease(object: CFTypeRef);
@@ -108,6 +109,16 @@ impl fmt::Display for CfFailure {
 
 impl std::error::Error for CfFailure {}
 
+impl CfFailure {
+    /// The same failure as an error of `caller`, for code that is not the Secure Enclave's.
+    pub(crate) fn in_call_of(self, caller: &str) -> io::Error {
+        io::Error::other(format!(
+            "({caller}): expected to {} | received: {}",
+            self.step, self.detail
+        ))
+    }
+}
+
 /// A CoreFoundation object this code owns one reference to, released on drop. Neither `Send`
 /// nor `Sync`: what it holds may belong to one thread, as the run loop objects do.
 pub(crate) struct Owned(pub(crate) CFTypeRef);
@@ -164,6 +175,32 @@ pub(crate) fn string_from_str(text: &str) -> io::Result<Owned> {
     Owned::from_call(created, "CFStringCreateWithBytes")
 }
 
+/// The text of `string`, a `CFString` or an `NSString`, which are the same object, or `None`
+/// for null or text over 1 KiB.
+///
+/// # Safety
+///
+/// `string` is null or a live string.
+pub(crate) unsafe fn text_of(string: CFStringRef) -> Option<String> {
+    if string.is_null() {
+        return None;
+    }
+    let mut buffer = [0 as c_char; 1024];
+    // SAFETY: `string` is live, as the caller promises, and `buffer` is writable for its
+    // full size; on success the function wrote a NUL-terminated string within it.
+    let written = unsafe {
+        CFStringGetCString(
+            string,
+            buffer.as_mut_ptr(),
+            buffer.len() as CFIndex,
+            CF_STRING_ENCODING_UTF8,
+        )
+    };
+    // SAFETY: the call above NUL-terminated the buffer.
+    (written != 0)
+        .then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
+}
+
 /// The code and the text of `error`, a `CFError` the caller owns, which this releases.
 /// Null: the call gave no reason, and there is no code.
 fn describe_error(error: CFErrorRef) -> (Option<CFIndex>, String) {
@@ -179,23 +216,9 @@ fn describe_error(error: CFErrorRef) -> (Option<CFIndex>, String) {
         "no description".to_owned()
     } else {
         let description = Owned(description);
-        let mut buffer = [0 as c_char; 512];
-        // SAFETY: `description` is a valid CFString and `buffer` is writable for its full
-        // size; on success the function wrote a NUL-terminated string within it.
-        let written = unsafe {
-            CFStringGetCString(
-                description.0,
-                buffer.as_mut_ptr(),
-                buffer.len() as CFIndex,
-                CF_STRING_ENCODING_UTF8,
-            )
-        };
-        if written == 0 {
-            "a description longer than 512 bytes".to_owned()
-        } else {
-            // SAFETY: the call above NUL-terminated the buffer.
-            unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned()
-        }
+        // SAFETY: `description` is a live CFString.
+        unsafe { text_of(description.0) }
+            .unwrap_or_else(|| "a description longer than 1 KiB".to_owned())
     };
     (Some(code), format!("error {code}: {text}"))
 }
@@ -217,7 +240,7 @@ pub(crate) fn dictionary(entries: &[(CFTypeRef, CFTypeRef)]) -> Result<Owned, Cf
             &raw const kCFTypeDictionaryValueCallBacks,
         )
     };
-    Owned::new(created, "build the key's attributes", ptr::null())
+    Owned::new(created, "build a dictionary", ptr::null())
 }
 
 /// A `CFData` copy of `bytes`, which are not secret.
@@ -302,21 +325,28 @@ mod tests {
 
     #[test]
     fn a_string_holds_the_whole_text() {
-        let made = string_from_str("chaveiro-\u{f1}").unwrap();
-        let mut buffer = [0 as c_char; 32];
-        // SAFETY: `made` is a live CFString and `buffer` is writable for its full size.
-        let written = unsafe {
-            CFStringGetCString(
-                made.0,
-                buffer.as_mut_ptr(),
-                buffer.len() as CFIndex,
-                CF_STRING_ENCODING_UTF8,
-            )
-        };
-        assert_ne!(written, 0);
-        // SAFETY: the call above NUL-terminated the buffer.
-        let read = unsafe { CStr::from_ptr(buffer.as_ptr()) };
-        assert_eq!(read.to_bytes(), "chaveiro-\u{f1}".as_bytes());
+        let text = "chaveiro-\u{f1}";
+        let made = string_from_str(text).unwrap();
+        // SAFETY: `made` is a live CFString.
+        assert_eq!(unsafe { text_of(made.0) }.as_deref(), Some(text));
+    }
+
+    #[test]
+    fn no_string_and_text_over_the_limit_have_no_text() {
+        // SAFETY: null is allowed.
+        assert_eq!(unsafe { text_of(ptr::null()) }, None, "(null)");
+        let long = string_from_str(&"x".repeat(1024)).unwrap();
+        // SAFETY: `long` is a live CFString.
+        assert_eq!(unsafe { text_of(long.0) }, None, "(1024 bytes and a NUL)");
+    }
+
+    #[test]
+    fn a_failure_is_worded_for_its_caller() {
+        let refused = Owned::new(ptr::null(), "build a dictionary", ptr::null()).map(drop);
+        assert_eq!(
+            refused.unwrap_err().in_call_of("Keychain").to_string(),
+            "(Keychain): expected to build a dictionary | received: no error from the system"
+        );
     }
 
     #[test]
