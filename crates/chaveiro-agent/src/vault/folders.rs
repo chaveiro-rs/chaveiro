@@ -23,15 +23,14 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultFolder, VaultFolderWritten, VaultKind};
 use chaveiro_vault::model::ItemType;
 
-use super::commands::{logged_out, open_vault, unlock};
+use super::commands::{open_unlocked_vault, open_vault};
 use super::items::{Refusal, shown_name};
 use super::write::{
     Recheck, SeenDeletion, Target, WriteRecords, approve_about, check_deletes_as_shown,
     check_keepass, check_unlocked, write_approved,
 };
 use super::{
-    Deletion, FOLDER_CHANGES, FolderListing, FolderWrite, PlannedWrite, VaultSshKey, VaultState,
-    selects,
+    Deletion, FOLDER_CHANGES, FolderListing, FolderWrite, PlannedWrite, VaultSshKey, selects,
 };
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
@@ -90,24 +89,7 @@ pub(crate) fn list(
     caller: &Caller<'_>,
     prompt: bool,
 ) -> Result<Vec<VaultFolder>, ControlError> {
-    let vault = open_vault(state, caller)?;
-    match vault.service.state() {
-        VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list its folders")),
-        VaultState::Locked { .. } if !prompt => {
-            return Err(ControlError::new(
-                ErrorCode::VaultLocked,
-                format!(
-                    "(vault {}): expected an unlocked vault to list its folders without asking \
-                     | received: locked",
-                    vault.source
-                ),
-            ));
-        }
-        VaultState::Locked { .. } => {
-            unlock(state, caller)?;
-        }
-        VaultState::Unlocked { .. } => {}
-    }
+    let vault = open_unlocked_vault(state, caller, prompt, "list its folders", None)?;
     let listings = vault
         .service
         .folders()

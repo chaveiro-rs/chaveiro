@@ -42,7 +42,7 @@ use chaveiro_proto::{
     VaultNewItem, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
     VaultSshKeyCreated, VaultSshKeyPolicy, VaultWritten,
 };
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_ssh::key::{PublicKeyInfo, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey, NewKeyAlgorithm};
 use chaveiro_vault::account::system_rng;
@@ -57,7 +57,7 @@ use zeroize::Zeroizing;
 use super::collections;
 use super::commands::{
     audit_outcome_of, judge_master_password, keyring_advice, logged_out, not_answered,
-    not_for_this_vault, open_vault, vault_event,
+    not_for_this_vault, open_vault, record_question, vault_event,
 };
 use super::items::{Refusal, find_item, may_be_named, shown_name};
 use super::{
@@ -1820,7 +1820,7 @@ impl WriteRecords<'_> {
     /// Records a write refused before the dialog; returns the error the client gets.
     pub(super) fn refused(self, target: &Target, refusal: Refusal) -> ControlError {
         self.record(AuditOutcome::Refused, Some(refusal.reason), None, target);
-        refusal.error.with_reason(refusal.reason)
+        refusal.into_error()
     }
 
     /// [`WriteRecords::refused`], for a write the user had approved with `approval`.
@@ -1831,7 +1831,7 @@ impl WriteRecords<'_> {
         refusal: Refusal,
     ) -> ControlError {
         self.record(AuditOutcome::Refused, Some(refusal.reason), Some(approval), target);
-        refusal.error.with_reason(refusal.reason)
+        refusal.into_error()
     }
 
     /// Records an approved write that did not go through for `reason`; returns `error` with
@@ -1878,15 +1878,10 @@ impl WriteRecords<'_> {
         })
     }
 
-    /// Records a question that `outcome` ended without the answer the write needs. `approval`
-    /// is what the user had approved it with before, when this was not the first question.
-    pub(super) fn unanswered(
-        self,
-        target: &Target,
-        approval: Option<&str>,
-        outcome: &QuestionOutcome,
-    ) {
-        self.record(audit_outcome_of(outcome), outcome.audit_reason(), approval, target);
+    /// Records a second question, after the one the user approved the write with (`approval`),
+    /// that `outcome` ended without the answer the write needs.
+    pub(super) fn unanswered(self, target: &Target, approval: &str, outcome: &QuestionOutcome) {
+        self.record(audit_outcome_of(outcome), outcome.audit_reason(), Some(approval), target);
     }
 
     /// Records an approved write that went through.
@@ -2721,23 +2716,13 @@ pub(super) fn approve_about(
     {
         (ask, approval) = (prompt::Ask::MasterPassword, "master-password");
     }
-    let question = Question {
-        burst_seconds: None,
+    let question = caller.question(
         ask,
         subject,
         action,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault
-            .service
-            .unapproved_source()
-            .filter(|_| ask == prompt::Ask::MasterPassword),
-    };
+        state.vault_name_for_dialog(vault),
+        vault.service.unapproved_source().filter(|_| ask == prompt::Ask::MasterPassword),
+    );
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             match ask {
@@ -2748,9 +2733,7 @@ pub(super) fn approve_about(
     if outcome == QuestionOutcome::Accepted {
         return Ok(approval);
     }
-    if outcome.is_worth_recording() {
-        WriteRecords { state, caller }.unanswered(target, None, &outcome);
-    }
+    record_question(state, &outcome, |outcome| write_event(caller, outcome, target));
     let wanted_answer =
         if ask == prompt::Ask::Confirm { "an approval" } else { "the master password" };
     let asker = state.agent.prompter_with(caller.terminal);

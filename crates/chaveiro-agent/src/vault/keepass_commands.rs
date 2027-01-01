@@ -15,12 +15,12 @@ use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, Wri
 use chaveiro_platform::safe_replace::SystemSteps;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, KeepassCreated, KeepassKeyChanged, SourceOperation};
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use zeroize::Zeroizing;
 
 use super::commands::{
-    audit_outcome_of, caller_event, judge_master_password, logged_out, not_answered,
-    not_for_this_vault, open_vault,
+    caller_event, judge_master_password, logged_out, not_answered, not_for_this_vault, open_vault,
+    record_question,
 };
 use super::keepass::{
     NewDatabaseFile, check_key_file, check_key_file_for, check_new_database, create_database,
@@ -69,26 +69,19 @@ pub(crate) fn create(
     let new = NewDatabaseFile { path: Path::new(path), key_file: key_file.map(Path::new) };
     check_new_database(&new).map_err(|reason| refused(OPERATION, &reason))?;
     let key_file_new = new.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
-    let question = Question {
-        burst_seconds: None,
-        ask: prompt::Ask::NewPassword,
-        subject: crate::vault::database_subject(path),
-        action: prompt::Action::CreateDatabase {
+    let question = caller.question(
+        prompt::Ask::NewPassword,
+        crate::vault::database_subject(path),
+        prompt::Action::CreateDatabase {
             key_file: key_file.map(str::to_owned),
             key_file_new,
             key_derivation: new_database_key_derivation(),
         },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
+        None,
         // The file a vault reads whose source the user has not approved: the new password
         // would protect a database someone else chose.
-        unapproved_source: state.unapproved_source_of_database(Path::new(path)),
-    };
+        state.unapproved_source_of_database(Path::new(path)),
+    );
     let mut created = None;
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
@@ -119,17 +112,9 @@ pub(crate) fn create(
             })
         }
         _ => {
-            if outcome.is_worth_recording() {
-                state.audit.record(AuditEvent {
-                    reason: outcome.audit_reason().map(str::to_owned),
-                    ..database_event(
-                        audit_outcome_of(&outcome),
-                        path,
-                        WritePurpose::CreateDatabase,
-                        caller,
-                    )
-                });
-            }
+            record_question(state, &outcome, |outcome| {
+                database_event(outcome, path, WritePurpose::CreateDatabase, caller)
+            });
             let asker = state.agent.prompter_with(caller.terminal);
             Err(not_answered(OPERATION, "a new master password", outcome, asker))
         }
@@ -199,37 +184,24 @@ pub(crate) fn change_key(
     }
     let path = vault.source.clone();
     let key_file_new = request.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
-    let question = |ask| Question {
-        burst_seconds: None,
-        ask,
-        subject: crate::vault::database_subject(&path),
-        action: prompt::Action::ChangeMasterKey {
-            new_password: !request.keep_password,
-            key_file: request.key_file.map(str::to_owned),
-            key_file_new,
-            remove_key_file: request.remove_key_file,
-        },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault.service.unapproved_source(),
+    let question = |ask| {
+        caller.question(
+            ask,
+            crate::vault::database_subject(&path),
+            prompt::Action::ChangeMasterKey {
+                new_password: !request.keep_password,
+                key_file: request.key_file.map(str::to_owned),
+                key_file_new,
+                remove_key_file: request.remove_key_file,
+            },
+            state.vault_name_for_dialog(vault),
+            vault.service.unapproved_source(),
+        )
     };
     let not_approved = |outcome: QuestionOutcome, wanted: &str| {
-        if outcome.is_worth_recording() {
-            state.audit.record(AuditEvent {
-                reason: outcome.audit_reason().map(str::to_owned),
-                ..database_event(
-                    audit_outcome_of(&outcome),
-                    &path,
-                    WritePurpose::ChangeMasterKey,
-                    caller,
-                )
-            });
-        }
+        record_question(state, &outcome, |outcome| {
+            database_event(outcome, &path, WritePurpose::ChangeMasterKey, caller)
+        });
         let asker = state.agent.prompter_with(caller.terminal);
         not_answered(OPERATION, wanted, outcome, asker)
     };

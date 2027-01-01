@@ -28,7 +28,7 @@ use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use zeroize::Zeroizing;
 
 use super::commands::{
-    audit_outcome_of, not_answered, not_for_this_vault, open_vault, record_lock_applied_by_login,
+    not_answered, not_for_this_vault, open_vault, record_lock_applied_by_login, record_question,
     status_of, vault_event,
 };
 use super::sso_callback::{CallbackError, CallbackListener};
@@ -138,13 +138,10 @@ fn finish_login(
     ended: Ended,
 ) -> Result<VaultStatus, ControlError> {
     let accepted = ended.outcome == QuestionOutcome::Accepted;
-    if ended.outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            reason: ended.outcome.audit_reason().map(str::to_owned),
-            approval: accepted.then(|| ended.approval.to_owned()),
-            ..vault_event(AuditAction::Login, audit_outcome_of(&ended.outcome), email, caller)
-        });
-    }
+    record_question(state, &ended.outcome, |outcome| AuditEvent {
+        approval: accepted.then(|| ended.approval.to_owned()),
+        ..vault_event(AuditAction::Login, outcome, email, caller)
+    });
     record_lock_applied_by_login(state, vault);
     // A login that failed late may have replaced what the device holds all the same.
     state.rebuild_keys();
@@ -174,18 +171,14 @@ fn converse(
                code_source: Option<prompt::CodeSource>,
                judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement| {
         let question = Question {
-            burst_seconds: None,
-            ask,
-            subject: vault.dialog_subject(email),
-            action: prompt::Action::Login,
-            origin: prompt::Origin::Local,
-            process: caller.requester.process.clone(),
-            asker: caller.asker(),
             code_source,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: state.vault_name_for_dialog(vault),
-            unapproved_source: vault.service.unapproved_source(),
+            ..caller.question(
+                ask,
+                vault.dialog_subject(email),
+                prompt::Action::Login,
+                state.vault_name_for_dialog(vault),
+                vault.service.unapproved_source(),
+            )
         };
         state.agent.ask_question(question, caller.terminal, caller.hung_up, judge)
     };
@@ -449,16 +442,7 @@ pub(crate) fn login_with_api_key(
                 ),
                 other => (format!("(vault login): {other}"), "unavailable"),
             };
-            // Before the server names the account, the record names the one the device
-            // knows of, if any: never the key.
-            let account =
-                held_account(vault).or_else(|| state.vault_email(&vault.name)).unwrap_or_default();
-            state.audit.record(AuditEvent {
-                reason: Some(reason.to_owned()),
-                subject: Some(account).filter(|account| !account.is_empty()),
-                ..vault_event(AuditAction::Login, AuditOutcome::Failed, "", caller)
-            });
-            return Err(ControlError::new(ErrorCode::Failed, message).with_reason(reason));
+            return Err(failed_before_dialog(state, vault, caller, reason, message));
         }
     };
     let approval = API_KEY_APPROVAL;
@@ -479,20 +463,13 @@ fn unlock_downloaded(
     let email = account_to_log_in(state, vault, Some(pending.email()))?;
 
     let kdf_changed = Cell::new(false);
-    let question = Question {
-        burst_seconds: None,
-        ask: prompt::Ask::MasterPassword,
-        subject: vault.dialog_subject(&email),
-        action: prompt::Action::Login,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault.service.unapproved_source(),
-    };
+    let question = caller.question(
+        prompt::Ask::MasterPassword,
+        vault.dialog_subject(&email),
+        prompt::Action::Login,
+        state.vault_name_for_dialog(vault),
+        vault.service.unapproved_source(),
+    );
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             let attempt = typed(response, false);
@@ -693,18 +670,14 @@ pub(crate) fn login_with_sso(
                code_source: Option<prompt::CodeSource>,
                judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement| {
         let question = Question {
-            ask,
-            burst_seconds: None,
-            subject: vault.dialog_subject(&known_account(state, vault)),
-            action: prompt::Action::Login,
-            origin: prompt::Origin::Local,
-            process: caller.requester.process.clone(),
-            asker: caller.asker(),
             code_source,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: state.vault_name_for_dialog(vault),
-            unapproved_source: vault.service.unapproved_source(),
+            ..caller.question(
+                ask,
+                vault.dialog_subject(&known_account(state, vault)),
+                prompt::Action::Login,
+                state.vault_name_for_dialog(vault),
+                vault.service.unapproved_source(),
+            )
         };
         state.agent.ask_question(question, caller.terminal, caller.hung_up, judge)
     };

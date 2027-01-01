@@ -23,10 +23,10 @@ use chaveiro_core::audit::WritePurpose;
 use chaveiro_core::kdf::{Argon2Variant, KdfCost, KdfLimits};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ControlError, ErrorCode, KeepassSettings, KeepassSettingsChanged, KeepassSettingsChanges,
+    ControlError, KeepassSettings, KeepassSettingsChanged, KeepassSettingsChanges,
 };
 
-use super::commands::{logged_out, open_vault, unlock};
+use super::commands::{open_unlocked_vault, open_vault};
 use super::folders::{ambiguous, changeable, name_matches};
 use super::items::Refusal;
 use super::write::{
@@ -34,7 +34,7 @@ use super::write::{
 };
 use super::{
     BinFolder, DATABASE_SETTINGS, DatabaseSettings, FolderListing, PlannedWrite, SettingsWrite,
-    VaultState, WriteError,
+    WriteError,
 };
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -588,24 +588,7 @@ pub(crate) fn show(
 ) -> Result<KeepassSettings, ControlError> {
     let vault = open_vault(state, caller)?;
     check_keepass(vault, OPERATION, &DATABASE_SETTINGS).map_err(Refusal::into_error)?;
-    match vault.service.state() {
-        VaultState::LoggedOut { .. } => return Err(logged_out(vault, "show the settings")),
-        VaultState::Locked { .. } if !prompt => {
-            return Err(ControlError::new(
-                ErrorCode::VaultLocked,
-                format!(
-                    "(vault {}): expected an unlocked vault to show the settings without \
-                     asking | received: locked",
-                    vault.source
-                ),
-            )
-            .with_reason("vault-locked"));
-        }
-        VaultState::Locked { .. } => {
-            unlock(state, caller)?;
-        }
-        VaultState::Unlocked { .. } => {}
-    }
+    open_unlocked_vault(state, caller, prompt, "show the settings", Some("vault-locked"))?;
     let settings = current_settings(vault).map_err(Refusal::into_error)?;
     Ok(settings_answer(vault, &settings))
 }
