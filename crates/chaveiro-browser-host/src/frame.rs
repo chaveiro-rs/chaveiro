@@ -10,8 +10,9 @@ use chaveiro_prompt_proto::wiped_line;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-/// The longest message taken from the browser. The agent reads at most 64 KiB, and the
-/// longest a page's address may be is far below this.
+/// The longest message taken from the browser. The agent reads at most 64 KiB. A page's
+/// address can be longer than this, so the extension measures a message before it sends it
+/// (`LONGEST_MESSAGE` in extension/src/background/host-session.js).
 pub const MAX_INCOMING_LENGTH: usize = 32 * 1024;
 
 /// The longest message a browser takes from a host; it ends the host over a longer one.

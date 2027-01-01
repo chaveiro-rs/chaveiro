@@ -9,6 +9,13 @@ export const OLDEST_PROTOCOL = 1;
 export const NEWEST_PROTOCOL = 1;
 
 /**
+ * The longest message the host takes, in bytes: `MAX_INCOMING_LENGTH` in
+ * crates/chaveiro-browser-host/src/frame.rs. It ends over a longer one, without saying
+ * which request that was.
+ */
+export const LONGEST_MESSAGE = 32 * 1024;
+
+/**
  * The agent's reasons the popup has its own words for. Any other refusal is worded by its
  * code.
  */
@@ -106,9 +113,16 @@ export class HostSession {
   async #ask(request, expected) {
     if (this.#ended) throw this.#ended;
     const id = ++this.#lastId;
+    const message = { id, ...request };
+    // Only the address of the page can make a request this long.
+    const length = new TextEncoder().encode(JSON.stringify(message)).length;
+    if (length > LONGEST_MESSAGE) {
+      const detail = `(message): expected at most ${LONGEST_MESSAGE} bytes | received: ${length}`;
+      throw new Failure("address-too-long", detail);
+    }
     const answer = await new Promise((answered, failed) => {
       this.#waiting.set(id, { answered, failed });
-      this.#port.postMessage({ id, ...request });
+      this.#port.postMessage(message);
     });
     if (answer.response === "error") {
       const code = KNOWN_REASONS.has(answer.reason) ? answer.reason : answer.code;
@@ -129,6 +143,8 @@ export class HostSession {
       );
       return this.prove((await this.#ask({ request: "challenge" }, "challenge")).challenge);
     })();
+    // A failure is not kept: the next request tries again on the same port.
+    this.#proof.catch(() => (this.#proof = undefined));
     return this.#proof;
   }
 
