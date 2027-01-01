@@ -831,6 +831,32 @@ fn an_unusable_cache_takes_the_envelope_with_it() {
     assert_eq!(stored_proof(&harness), None);
 }
 
+/// Regression: one failed read of the cache deleted the envelope and its record.
+#[test]
+fn a_cache_that_fails_to_read_once_keeps_the_envelope() {
+    for by_password in [false, true] {
+        let harness = Harness::new(if by_password { "qu-unread-pw" } else { "qu-unread" });
+        let provider = FakeQuickUnlockProvider::new();
+        let mut account = enrolled(&harness, &provider);
+        let restore = make_unreadable(&harness, "index.json");
+        let error = if by_password {
+            account.unlock(PASSWORD).unwrap_err()
+        } else {
+            account.quick_unlock(&provider, &limits(), &context()).unwrap_err()
+        };
+        assert!(
+            matches!(error, AccountError::Cache { .. }),
+            "(by password: {by_password}): expected a cache error | received: {error}"
+        );
+        assert!(
+            stored_entry(&harness).is_some() && stored_proof(&harness).is_some(),
+            "(by password: {by_password}): expected the envelope and its record kept"
+        );
+        restore();
+        account.quick_unlock(&provider, &limits(), &context()).unwrap();
+    }
+}
+
 /// A password unlock restarts the age limit; the envelope of an account that is opened
 /// with the password every week does not run out.
 #[test]

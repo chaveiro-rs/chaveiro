@@ -721,8 +721,9 @@ where
     /// login.
     ///
     /// # Errors
-    /// [`AccountError::Cache`] when the directory cannot be created or the device id not
-    /// written.
+    /// [`AccountError::Cache`] when the directory cannot be created, the device id not
+    /// written, or a file that is there not read: it may hold a login, so that is no
+    /// logged-out account.
     pub fn open(
         transport: T,
         server: ServerUrl,
@@ -742,6 +743,8 @@ where
         let state = match cache.load() {
             Err(CacheProblem::Empty) => State::LoggedOut { reason: None },
             Err(CacheProblem::Unusable(reason)) => State::LoggedOut { reason: Some(reason) },
+            // A login may well be there, so this does not open as logged out.
+            Err(CacheProblem::Unreadable(detail)) => return Err(AccountError::Cache { detail }),
             Ok((index, _)) if index.server != server.as_str() => State::LoggedOut {
                 reason: Some(format!(
                     "(cache server): expected {} | received: {}",
@@ -1115,7 +1118,8 @@ where
     }
 
     /// Reads the cache of a locked account for an unlock by `operation`. A cache that is
-    /// gone or unusable logs the account out, with the reason.
+    /// gone or unusable logs the account out, with the reason; one that only failed to read
+    /// leaves it locked, to try again.
     fn load_locked_cache(
         &mut self,
         operation: &'static str,
@@ -1138,6 +1142,7 @@ where
                 self.set_state(State::LoggedOut { reason: Some(reason.clone()) });
                 Err(AccountError::Cache { detail: reason })
             }
+            Err(CacheProblem::Unreadable(detail)) => Err(AccountError::Cache { detail }),
         }
     }
 
