@@ -28,6 +28,9 @@ const FIELDS: [(&str, &[&str]); 10] = [
     ("reprompt", &["reprompt"]),
 ];
 
+/// The address a LastPass export gives a secure note, which has none.
+const LASTPASS_NOTE: &str = "http://sn";
+
 type Row = Vec<Zeroizing<String>>;
 
 /// The rows of `text` with their numbers from 1, quoted as RFC 4180 writes them. A blank
@@ -179,11 +182,22 @@ fn mapping(
             *slot = Some(found);
         }
     }
-    for (field, (_, usual)) in FIELDS.iter().enumerate() {
+    // A column mapped to another field fills its usual one too, or its values would be left out
+    // of that field and of the report. A secret is not copied, and a type says what a row is,
+    // which a column that stands for something else does not.
+    let fields_of: Vec<(Option<usize>, &str)> =
+        mapped.iter().copied().zip(FIELDS.iter().map(|(name, _)| *name)).collect();
+    let fills_once = |column: usize, usual_field: &str| {
+        fields_of.iter().any(|(mapped, field)| {
+            *mapped == Some(column)
+                && (usual_field == "type" || ["password", "totp"].contains(field))
+        })
+    };
+    for (field, (name, usual)) in FIELDS.iter().enumerate() {
         let found = usual
             .iter()
             .find_map(|header| position(header))
-            .filter(|column| !mapped.contains(&Some(*column)));
+            .filter(|column| !fills_once(*column, name));
         if let Some(slot) = mapped.get_mut(field) {
             *slot = slot.or(found);
         }
@@ -233,7 +247,10 @@ pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedF
         let cell = |field: &str| row.get(column(field)?).filter(|cell| !cell.is_empty());
         let text = |field: &str| cell(field).map(|value| value.to_string());
         let secret = |field: &str| cell(field).cloned();
-        let addresses = match text("uri") {
+        let signs_in = ["username", "password", "totp"].iter().any(|f| cell(f).is_some());
+        let address = text("uri").filter(|address| signs_in || address != LASTPASS_NOTE);
+        let login = signs_in || address.is_some();
+        let addresses = match address {
             Some(joined) if joins_addresses => joined_addresses(&joined),
             address => address.into_iter().collect(),
         };
@@ -241,12 +258,11 @@ pub(crate) fn parse(text: &str, columns: &[VaultImportColumn]) -> Result<ParsedF
         let folder = text("folder");
         let favorite = text("favorite").is_some_and(|value| is_yes(&value));
         let reprompt = text("reprompt").is_some_and(|value| is_yes(&value));
-        let login = ["username", "password", "uri", "totp"].iter().any(|f| cell(f).is_some());
         let kind = text("type").map(|kind| kind.trim().to_ascii_lowercase());
         let note = match kind.as_deref() {
-            Some("note" | "securenote" | "secure note") => true,
+            // A note has no place for a user name, a password or an address.
+            None | Some("note" | "securenote" | "secure note") => !login,
             Some("login") => false,
-            None => !login,
             Some(_) => {
                 parsed.skipped.push((name, TransferLoss::UnsupportedType));
                 continue;
@@ -453,6 +469,100 @@ mod tests {
 
         assert_eq!(login(&parsed, 0).password.as_deref().map(String::as_str), Some("new"));
         assert_eq!(parsed.columns, ["Password"]);
+    }
+
+    /// Regression: the address of every login was lost without a word when its column was
+    /// mapped to the name.
+    #[test]
+    fn a_mapped_column_still_fills_its_usual_field() {
+        let columns = [VaultImportColumn { field: "name".into(), header: "url".into() }];
+        let parsed =
+            parse("url,username,password\nhttps://a.example,ana,hunter2\n", &columns).unwrap();
+
+        let item = login(&parsed, 0);
+        assert_eq!(item.name, "https://a.example");
+        assert_eq!(
+            item.uris,
+            [LoginUri::new("https://a.example")],
+            "(uris of a login named by url)"
+        );
+        assert!(parsed.columns.is_empty(), "(columns left out): received {:?}", parsed.columns);
+    }
+
+    /// A type column mapped elsewhere would skip every row whose cell names no type, and a
+    /// secret's column would show the secret in the field its header stands for.
+    #[test]
+    fn a_mapped_column_fills_no_type_and_no_second_field_with_a_secret() {
+        let column = |field: &str, header: &str| VaultImportColumn {
+            field: field.into(),
+            header: header.into(),
+        };
+        let parsed =
+            parse("name,login,type\nMail,ana,Work\n", &[column("folder", "type")]).unwrap();
+        assert_eq!(parsed.skipped, [], "(folder=type): expected no row skipped");
+        assert_eq!(parsed.items[0].item.folder.as_deref(), Some("Work"), "(folder=type)");
+
+        for field in ["password", "totp"] {
+            let text = "name,login,notes\nMail,ana,JBSWY3DP\n";
+            let parsed = parse(text, &[column(field, "notes")]).unwrap();
+            let item = login(&parsed, 0);
+            let secret = if field == "password" { &item.password } else { &item.totp };
+            assert_eq!(secret.as_deref().map(String::as_str), Some("JBSWY3DP"), "({field}=notes)");
+            assert!(item.notes.is_none(), "({field}=notes): expected no copy in the notes");
+        }
+    }
+
+    /// Regression: the user name, password and address of a row typed as a note were
+    /// dropped, and the report did not say so.
+    #[test]
+    fn a_row_typed_as_a_note_that_holds_a_login_is_a_login() {
+        let parsed = parse(
+            "name,type,url,username,password,notes\n\
+             Door,note,,,,code\n\
+             Mail,note,https://a.example,ana,hunter2,x\n\
+             Site,secure note,https://b.example,,,\n",
+            &[],
+        )
+        .unwrap();
+
+        assert!(matches!(parsed.items[0].item.content, ItemContent::Item(EditableItem::Note(_))));
+        let mail = login(&parsed, 1);
+        assert_eq!(mail.username.as_deref(), Some("ana"));
+        assert_eq!(mail.password.as_deref().map(String::as_str), Some("hunter2"));
+        assert_eq!(mail.uris, [LoginUri::new("https://a.example")]);
+        assert_eq!(login(&parsed, 2).uris, [LoginUri::new("https://b.example")]);
+    }
+
+    #[test]
+    fn no_header_is_usual_for_two_fields() {
+        let mut headers: Vec<&str> =
+            FIELDS.iter().flat_map(|(_, usual)| usual.iter().copied()).collect();
+        headers.sort_unstable();
+        let repeated: Vec<&[&str]> = headers.windows(2).filter(|pair| pair[0] == pair[1]).collect();
+        assert!(
+            repeated.is_empty(),
+            "(usual headers): expected each once | received: {repeated:?}"
+        );
+    }
+
+    /// Regression: a LastPass note became a login for the host `sn`.
+    #[test]
+    fn a_lastpass_note_is_a_note_and_an_address_with_a_login_is_not() {
+        let parsed = parse(
+            "url,username,password,totp,extra,name,grouping,fav\n\
+             http://sn,,,,door code,WiFi,Home,0\n\
+             http://sn,ana,hunter2,,,Intranet,,0\n",
+            &[],
+        )
+        .unwrap();
+
+        let ItemContent::Item(EditableItem::Note(note)) = &parsed.items[0].item.content else {
+            panic!("(LastPass note): expected a note | received: {:?}", parsed.items[0]);
+        };
+        assert_eq!(note.name, "WiFi");
+        assert_eq!(note.notes.as_deref().map(String::as_str), Some("door code"));
+        assert_eq!(parsed.items[0].item.folder.as_deref(), Some("Home"));
+        assert_eq!(login(&parsed, 1).uris, [LoginUri::new("http://sn")], "(login on host sn)");
     }
 
     #[test]
