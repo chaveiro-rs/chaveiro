@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 const CALL_LIMIT_MS = 20_000;
+/** A browser that was never started before took over 20 s on a busy CI machine. */
+const START_LIMIT_MS = 60_000;
 
 interface Waiting {
   /** The Chromium session the call is for. */
@@ -34,7 +36,7 @@ export class ControlSocket {
         socket.onerror = () => resolve(false);
       });
       return open && new ControlSocket(socket);
-    });
+    }, START_LIMIT_MS);
   }
 
   async call(method: string, params: object = {}, sessionId?: string): Promise<any> {
@@ -59,12 +61,13 @@ export class ControlSocket {
   }
 }
 
-/** Asks `probe` until it gives something, for twenty seconds. */
+/** Asks `probe` until it gives something, for twenty seconds unless told otherwise. */
 export async function until<Result>(
   expected: string,
   probe: () => Promise<Result | false | undefined | null> | Result | false | undefined | null,
+  limitMs = 20_000,
 ): Promise<Result> {
-  const end = Date.now() + 20_000;
+  const end = Date.now() + limitMs;
   let last: unknown = "nothing";
   while (Date.now() < end) {
     try {
@@ -75,5 +78,5 @@ export async function until<Result>(
     }
     await Bun.sleep(50);
   }
-  throw new Error(`(wait): expected ${expected} within 20 s | received: ${last}`);
+  throw new Error(`(wait): expected ${expected} within ${limitMs / 1000} s | received: ${last}`);
 }

@@ -37,8 +37,9 @@ export async function startFirefox(home: string, env: Record<string, string>): P
     },
   );
   const socket = await ControlSocket.open(async () => {
-    const listening = /WebDriver BiDi listening on (\S+)/.exec(readFileSync(log, "utf8"));
-    if (!listening) throw new Error("no address in Firefox's log yet");
+    const logged = readFileSync(log, "utf8");
+    const listening = /WebDriver BiDi listening on (\S+)/.exec(logged);
+    if (!listening) throw new Error(`no address in Firefox's log yet: ${logged.slice(-2000)}`);
     return `${listening[1]}/session`;
   });
   await socket.call("session.new", { capabilities: {} });
