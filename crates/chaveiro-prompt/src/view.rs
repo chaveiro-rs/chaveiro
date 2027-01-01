@@ -22,7 +22,7 @@ use chaveiro_prompt_proto::{
     TransferLeft, TransferLoss, UnapprovedVaultSource,
 };
 
-use crate::policy_terms::{origin_rule_words, relock_event_words};
+use crate::policy_terms::{burst_words, origin_list_words, prompt_mode_words, relock_list_words};
 
 /// The picture next to the headline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1844,7 +1844,6 @@ fn decline_label(action: &Action) -> &'static str {
     }
 }
 
-/// The line that opens the changes of one key of a reload: its name and where it lives.
 /// The most lines a save shows for its values; the rest is counted on one more line.
 const MAX_CHANGE_LINES: usize = 6;
 /// The most characters of a URI shown; a longer one loses its middle.
@@ -1972,6 +1971,7 @@ fn elide_middle(text: &str, max: usize) -> String {
     format!("{start}\u{2026}{end}")
 }
 
+/// The line that opens the changes of one key of a reload: its name and where it lives.
 fn reloaded_key_fact(key: &KeyPolicyChanges) -> Fact {
     let name = &key.name;
     let value = match (&key.source, key.added) {
@@ -2153,15 +2153,6 @@ fn setting_label(setting: &str) -> Option<&'static str> {
 /// A value of a policy setting, as the configuration writes it, in words. A value the
 /// dialog does not know is shown as it came.
 fn policy_value_words(setting: &str, value: &str) -> String {
-    let list = |value: &str| -> Vec<String> {
-        value
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .split(", ")
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
     match (setting, value) {
         ("gate" | "vault.cli_gate", "none") => tr!("no approval").into(),
         ("gate" | "vault.cli_gate", "confirm") => tr!("one click per use").into(),
@@ -2202,23 +2193,10 @@ fn policy_value_words(setting: &str, value: &str) -> String {
         ("agent.prompter", "the bundled dialog") => tr!("the bundled dialog").into(),
         // A path the file wrote, as the agent sends it.
         ("agent.prompter" | "vault", location) => without_disguises(location),
-        ("relock_on" | "vault.relock_on", events) => {
-            let events = list(events);
-            if events.is_empty() {
-                tr!("nothing").into()
-            } else {
-                events.iter().map(|event| relock_event_words(event)).collect::<Vec<_>>().join(", ")
-            }
-        }
-        ("origins", origins) => list(origins)
-            .iter()
-            .map(|origin| origin_rule_words(origin))
-            .collect::<Vec<_>>()
-            .join(", "),
-        ("prompt", "gui-only") => tr!("dialog only").into(),
-        ("prompt", "any") => tr!("dialog or terminal").into(),
-        ("burst", "true") => tr!("offered").into(),
-        ("burst", "false") => tr!("not offered").into(),
+        ("relock_on" | "vault.relock_on", events) => relock_list_words(events),
+        ("origins", origins) => origin_list_words(origins),
+        ("prompt", mode) => prompt_mode_words(mode),
+        ("burst", offered) => burst_words(offered),
         ("agent.allow_screen_capture", "true") => tr!("allowed").into(),
         ("agent.allow_screen_capture", "false") => tr!("blocked").into(),
         ("window.auto_type", "true") => tr!("offered").into(),
@@ -2502,7 +2480,7 @@ fn certificate_line(key_id: &str, principals: &str, until: &str) -> String {
 /// `text` cut to `max` columns with an ellipsis in place of its end. A wide character that
 /// does not fit is left out, so the result is never wider than `max`, except for the
 /// ellipsis alone when `max` is 0.
-fn elide_end(text: &str, max: usize) -> String {
+pub(crate) fn elide_end(text: &str, max: usize) -> String {
     if width_of(text) <= max {
         return text.to_owned();
     }
@@ -7104,6 +7082,7 @@ mod tests {
         assert_eq!(elide_end("abcdefg", 6), "abcde\u{2026}");
         // A wide character that does not fit is left out.
         assert_eq!(elide_end("ab鍵cd", 4), "ab\u{2026}");
+        assert_eq!(elide_end("ab鍵cd", 5), "ab鍵\u{2026}");
         assert_eq!(elide_end("abc", 0), "\u{2026}");
     }
 
@@ -7382,7 +7361,7 @@ mod tests {
         let sentence = |language| {
             speaking(language, || {
                 ["screen-lock", "suspend", "logout", "tilt-the-laptop"]
-                    .map(relock_event_words)
+                    .map(crate::policy_terms::relock_event_words)
                     .join(", ")
             })
         };
