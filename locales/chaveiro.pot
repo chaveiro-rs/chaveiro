@@ -75,604 +75,604 @@ msgstr ""
 msgid "The browsers are as they were before.\n"
 msgstr ""
 
-#: crates/chaveiro/src/cli.rs
-msgid "chaveiro: talk to the chaveiro agent"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Usage: chaveiro <command> [options]"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Commands:"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Whether the vault unlocks with {mechanism}, and why not"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Stop it and delete the {mechanism} key"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How the agent is doing: endpoints, keys, problems"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The SSH keys with their state and policy"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The same as ssh keys"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Lock one SSH key, or all of them"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Unlock an SSH key now and keep it as its policy allows; the\nagent asks for the passphrase"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Make a new Ed25519 key in the vault, approved in the agent's\ndialog, and serve it now. RSA and ECDSA keys are imported instead"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Save an OpenSSH private key file in the vault and serve it now.\nAn encrypted file is decrypted here, its passphrase typed without\necho; the vault keeps the key under its own encryption"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Make an ECDSA P-256 key in the computer's TPM (Windows, Linux), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\nthe agent's dialog, and serve it now. The key cannot leave the\nchip; each signature asks for Touch ID or the login password, or\nwith --access biometry for Touch ID alone"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Serve a key file by writing its entry into the configuration,\nwith --name, --gate, --retain and --origins. A file without a\npassphrase needs --allow-unencrypted"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Delete a TPM key from the TPM, approved in the agent's dialog, or\nremove the entry of a Secure Enclave key or a key file"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How to point ssh at the agent"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Write those settings, after showing them and asking once;\n--signing-key <name> picks the key git signs with and --yes\ndoes not ask"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Put back what ssh setup --apply replaced"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How the vault is doing: account, state, keys"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The same as vault"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Unlock the vault; the agent asks for the master password"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Lock the vault and every key it holds"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Bring the vault from the server now"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Approve a changed vault source at this terminal, on a device\nwith no dialog; asks for the master password of the vault that\nchecked the configuration baseline"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash. With --in-notes, the search reads notes\nand text fields too, and asks as vault get does"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print one field of an item: password unless named. A secret\nfield is printed to a pipe or a file, and to a terminal only\nwith --show; --copy puts it on the clipboard instead"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Start a program with vault fields in its environment; the agent\nnames the program and every field, and asks once. --env repeats,\nand --env-file reads NAME=<item>/<field> lines from a file"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Save a file attached to an item to --output, as vault get releases a\nsecret; an existing file needs --force"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Change the fields given and keep the rest; asks as vault add.\nAn item other than a login needs its --type"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Move an item to the trash"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Add the items of a Bitwarden JSON export or a CSV file, approved\nonce; --dry-run only shows what it would add. Items the vault has\nalready are left out"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Write the items to a new file: a protected Bitwarden JSON export\nor a new KeePass database. The agent asks for the master password"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back. With --into, merge it\ninto an item there instead"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Bring an item back from the trash; asks as vault add"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The folders of the vault and how many items each holds; with\n--trash, the folders in a KeePass database's recycle bin"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Make a folder, inside another of a KeePass database with\n--into <folder>; the agent asks first"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Rename a folder; the agent asks first. A folder is named by\nits path, such as Work/Servers, or its id"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Move a folder into another with --into <folder>, or to the top\nlevel with --top-level; the agent asks first"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Remove a folder; the agent asks first. A Bitwarden account keeps\nits items; a KeePass database takes them to the recycle bin, or\ndeletes them where it has none"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Bring a folder back from the recycle bin; the agent asks first"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Delete everything in the trash for good; the agent asks first, saying\nhow much goes. An organization's items stay"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Delete a trashed item of a Bitwarden account for good; the agent\nasks first"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffers in; never their values"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Release a password an item of a server vault had before, as vault get\nreleases one; takes --copy and --show"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Bring an earlier version back; the item as it is now goes into its\nhistory, and the agent asks first"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Delete one earlier version, or all of them, for good; the agent asks\nfirst"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print a new random password; needs no agent"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Log in on this device; the agent asks for the master password"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Log in with the account's personal API key, typed here or given\nas two lines on standard input; no second step is asked, the\nmaster password still is"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Log in with single sign-on: the agent opens your web browser,\nthen asks for the master password. The official server\nneeds the organization's identifier"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Remove the account, its session and API key from this device"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Make a new KeePass database (KDBX 4, Argon2id). The agent asks\nfor its master password, twice; --key-file adds a key file,\nmade now if it does not exist"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Change the master key of the KeePass database the agent serves.\nThe agent asks for the current password, then the new one\ntwice unless --keep-password; quick unlock turns off"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Show the KeePass database's key derivation, cipher, compression,\nname, description, recycle bin and history limits. With an\noption below, change them: the agent asks first, and for the\nmaster password when the key derivation gets cheaper to guess"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The browser profiles paired with the vault, whose extension may\nfill logins"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "End the pairing of a browser profile, by the name you gave it"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Which of your browsers can start chaveiro for the extension"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Register chaveiro with them, for your user only, after showing\nthe changes and asking once; --yes does not ask"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Take back what browser setup --apply did"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Open the agent's password manager window, or bring it forward"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The latest entries of the audit log"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Read the configuration and the keys again"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Lock every key and stop the agent"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The same, and end the agent's process if it does not answer\nwithin 5s, or is still running 10s after it said it stops"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Whether the agent starts at login"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Start the agent at login, and now"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Stop starting it at login (a running agent keeps running)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Put the listener of this release into a WSL distribution, the\ndefault one unless named, and start it (Windows only)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How that listener is doing"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Stop it and remove it"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Look for a newer release in the signed feed"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Check, then download the newer release of this install, verified\nagainst the signed manifest, without installing it"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Install the downloaded release: check it again, stop the agent,\nreplace the programs, start the agent again, which comes up locked"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print this help"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, folder rename, move, remove and restore, trash\nempty, ssh new and ssh import write to the file. The agent reads it again by itself when it\nchanges, and a save that meets another program's save keeps both or says why it\ncannot."
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Options:"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print machine-readable JSON, with one of these commands:\n{commands}"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The vault the command acts on, by its name in the configuration;\nwithout it, the vault called default, or the only one. vault lock\nwithout it locks every vault"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Search the notes and the custom fields shown as text too (vault\nlist <search>)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The folder a folder goes into (vault folder create and move), or\nthe item of the other vault a moved item merges into (vault move)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "What a merge keeps of a field the two items hold differently: source,\ntarget or both; repeats, one per field (vault move --into)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "What vault import reads: bitwarden-json or csv; by default what\nthe file's extension says"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The CSV column a field comes from, when its header is not the\nusual one; repeats, one per field (vault import)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Import also the items the vault has already (vault import)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Export a Bitwarden JSON file that anyone who can read it can read\nevery secret of (vault export)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Show what an import would add and write nothing (vault import)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Move the folder to the top level, out of any folder (vault folder move)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Put the field on the clipboard, out of its history where the\nsystem allows, instead of printing it; the command then waits\nand takes it off after clipboard_clear (vault get)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print a secret field although standard output is a terminal,\nwhere it stays in the scrollback (vault get)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Where ssh new makes the key: vault (the default), tpm, an ECDSA\nP-256 key made in the TPM, or secure-enclave, one made in this\nMac's Secure Enclave. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "What each signature of a secure-enclave key asks: presence (the\ndefault), Touch ID or the login password; or biometry, Touch ID\nalone, with the fingers enrolled when the key was made"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Fields of the login (vault add, vault edit). --uri repeats; in\nan edit it replaces the list, and an empty value clears a field.\n--notes goes with every type, and with ssh new and ssh import;\nin vault add and vault edit, --notes alone, or followed by\nanother option, is typed here without echo"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Fields of the card (--type card)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The card number and security code, typed here without echo\n(--type card)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "A field of the identity; repeats (--type identity). The fields:\ntitle, first-name, middle-name, last-name, address1, address2,\naddress3, city, state, postal-code, country, company, email,\nphone, ssn, username, passport-number, license-number. ssn,\npassport-number and license-number take no value: named alone,\nthey are typed here without echo"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The TOTP secret, base32 or an otpauth:// URI, typed here without\necho (vault add, vault edit)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "A custom field, shown or hidden; repeats (vault add, vault edit).\nThe value of a hidden field is typed here without echo; in an\nedit a field keeps its kind. The value of --field shows in the\nprocess list"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Remove a custom field (vault edit)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The custom fields in their new order, one option per field,\neach once, new ones included (vault edit)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Rename the item (vault edit), or name the new key (ssh import;\ndefault: the key's comment, else the file name)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Mark the item as a favorite, or not (vault add, vault edit;\n--favorite also ssh new, ssh import)\n--field, --hidden-field, --remove-field, --field-order, --name\nand the favorite flags go with every type"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Put the item in a folder, or in none (vault add, vault edit,\nssh new, ssh import; --no-folder vault edit only). For a\nKeePass database the folder is a group path such as\nWork/Servers, its missing groups made. With vault list, list\nthe items of that folder and those under it, or with\n--no-folder those in none"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "With --collection, save the new item in an organization\ninstead of your own vault (vault add); a name or an id"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "A collection of --organization for the new item, one option\neach (vault add); everybody with access to it sees the item"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Type a new password (vault edit; vault add asks unless told\notherwise)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Read the password from the first line of standard input\n(vault add, vault edit)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Read every secret the command would have typed here from\nstandard input instead, one name=value per line: password,\ntotp, notes, number, code, hidden-field <name>, identity <field>\n(vault add, vault edit)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Make the password, to rules such as 32,no-symbols,avoid-ambiguous\n(vault add, vault edit)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Password rules (vault generate, --generate); by default 20\ncharacters of all four classes"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print the public keys as authorized_keys lines (ssh keys)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import,\nvault edit --type ssh-key); a list is comma-separated"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Remove the chaveiro.* field of a policy setting, such as gate or\nmax-retain, so the key takes the default; repeats or takes a\ncomma-separated list (vault edit --type ssh-key)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The key file the database opens with, besides the password;\nmade now when it does not exist (vault keepass create,\nchange-key)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Add the new database to the configuration as the vault, when\nit names none; the agent's dialog asks first (vault keepass\ncreate)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Open the database with the password alone from now on\n(vault keepass change-key)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Keep the master password and change the key file only\n(vault keepass change-key)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The database's description (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "aes256, chacha20 or twofish (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "gzip or none (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "argon2id, argon2d or aes-kdf (vault keepass settings). Moving to\na cheaper function, or lowering a number below, asks for the\nmaster password"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Argon2 memory, 1 to 1024 MiB; 64 is MiB, 1536KiB is KiB\n(vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Argon2 passes, 1 to 1024; memory times passes is at most\n32768 MiB (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Argon2 lanes, 1 to 64 (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "AES-KDF rounds, 60000 to 1000000000 (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Start from the KeePassXC defaults: Argon2id, 64 MiB, 10\npasses, 2 lanes (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Whether deleting moves an item to the recycle bin (vault\nkeepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The folder that is the recycle bin from now on, as vault\nfolder list shows it. What the old bin holds stays there, out\nof the bin (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How many earlier versions an entry keeps, 0 to 100000, or\nnone (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How many MiB of earlier versions an entry keeps, 0 to 1024,\nor none (vault keepass settings)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "How many log entries to show (log; default 20)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Look in this channel and not the one in config.toml, whose\n[update] table is then not read (update check)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Keep the key unlocked this long at most: 15m, 8h, session\n(ssh unlock; default: as its policy says)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Log in although the server offers weaker key derivation\nsettings than this device knows (vault login)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Log in with a personal API key instead of the email (vault login)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Log in with single sign-on in the web browser (vault login)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "End the agent's process if it does not stop when asked (stop),\nor overwrite a file (vault attachment get)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "The file to write (vault attachment get)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print in the Windows ANSI code page, which the installer's log\nreads, instead of UTF-8 (stop --force)"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
-msgid "Print the version"
-msgstr ""
-
-#: crates/chaveiro/src/cli.rs
+#: crates/chaveiro/src/cli/command.rs
 msgid "Social security number for {item}: "
 msgstr ""
 
-#: crates/chaveiro/src/cli.rs
+#: crates/chaveiro/src/cli/command.rs
 msgid "Passport number for {item}: "
 msgstr ""
 
-#: crates/chaveiro/src/cli.rs
+#: crates/chaveiro/src/cli/command.rs
 msgid "License number for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage/tests.rs crates/chaveiro/src/cli/usage.rs
+msgid "Commands:"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage/tests.rs crates/chaveiro/src/cli/usage.rs
+msgid "Options:"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "chaveiro: talk to the chaveiro agent"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Usage: chaveiro <command> [options]"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Whether the vault unlocks with {mechanism}, and why not"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Unlock the vault with {mechanism} from now on; it turns off at\nquick_unlock_max_age. Says what that gives up and asks first;\nthe agent then asks for the master password"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Stop it and delete the {mechanism} key"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How the agent is doing: endpoints, keys, problems"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The SSH keys with their state and policy"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The same as ssh keys"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Lock one SSH key, or all of them"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Unlock an SSH key now and keep it as its policy allows; the\nagent asks for the passphrase"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Make a new Ed25519 key in the vault, approved in the agent's\ndialog, and serve it now. RSA and ECDSA keys are imported instead"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Save an OpenSSH private key file in the vault and serve it now.\nAn encrypted file is decrypted here, its passphrase typed without\necho; the vault keeps the key under its own encryption"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Make an ECDSA P-256 key in the computer's TPM (Windows, Linux), approved\nin the agent's dialog, and serve it now. The key cannot leave the\nTPM; with --pin, each signature asks for a PIN typed in the dialog"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Make an ECDSA P-256 key in this Mac's Secure Enclave, approved in\nthe agent's dialog, and serve it now. The key cannot leave the\nchip; each signature asks for Touch ID or the login password, or\nwith --access biometry for Touch ID alone"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Serve a key file by writing its entry into the configuration,\nwith --name, --gate, --retain and --origins. A file without a\npassphrase needs --allow-unencrypted"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Delete a TPM key from the TPM, approved in the agent's dialog, or\nremove the entry of a Secure Enclave key or a key file"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How to point ssh at the agent"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Write those settings, after showing them and asking once;\n--signing-key <name> picks the key git signs with and --yes\ndoes not ask"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Put back what ssh setup --apply replaced"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How the vault is doing: account, state, keys"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The same as vault"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Unlock the vault; the agent asks for the master password"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Lock the vault and every key it holds"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Bring the vault from the server now"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Approve a changed vault source at this terminal, on a device\nwith no dialog; asks for the master password of the vault that\nchecked the configuration baseline"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The items of the vault, without their secrets; with --trash,\nthe items in the trash. With --in-notes, the search reads notes\nand text fields too, and asks as vault get does"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print one field of an item: password unless named. A secret\nfield is printed to a pipe or a file, and to a terminal only\nwith --show; --copy puts it on the clipboard instead"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Start a program with vault fields in its environment; the agent\nnames the program and every field, and asks once. --env repeats,\nand --env-file reads NAME=<item>/<field> lines from a file"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Save a file attached to an item to --output, as vault get releases a\nsecret; an existing file needs --force"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Save a new login; the agent asks you to approve it. The password\nis typed here without echo, unless read by --secrets-stdin or\n--password-stdin, or made by --generate. With --type, a secure\nnote, card or identity"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Change the fields given and keep the rest; asks as vault add.\nAn item other than a login needs its --type"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Move an item to the trash"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Add the items of a Bitwarden JSON export or a CSV file, approved\nonce; --dry-run only shows what it would add. Items the vault has\nalready are left out"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Write the items to a new file: a protected Bitwarden JSON export\nor a new KeePass database. The agent asks for the master password"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Move an item to another vault, approved once; the original goes\nto its vault's trash once the copy reads back. With --into, merge it\ninto an item there instead"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Bring an item back from the trash; asks as vault add"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The folders of the vault and how many items each holds; with\n--trash, the folders in a KeePass database's recycle bin"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Make a folder, inside another of a KeePass database with\n--into <folder>; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Rename a folder; the agent asks first. A folder is named by\nits path, such as Work/Servers, or its id"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Move a folder into another with --into <folder>, or to the top\nlevel with --top-level; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Remove a folder; the agent asks first. A Bitwarden account keeps\nits items; a KeePass database takes them to the recycle bin, or\ndeletes them where it has none"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Bring a folder back from the recycle bin; the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Delete everything in the trash for good; the agent asks first, saying\nhow much goes. An organization's items stay"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Delete a trashed item of a Bitwarden account for good; the agent\nasks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "List the earlier versions of a KeePass entry, with the fields each\ndiffers in; never their values"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Release a password an item of a server vault had before, as vault get\nreleases one; takes --copy and --show"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Bring an earlier version back; the item as it is now goes into its\nhistory, and the agent asks first"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Delete one earlier version, or all of them, for good; the agent asks\nfirst"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print a new random password; needs no agent"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Log in on this device; the agent asks for the master password"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Log in with the account's personal API key, typed here or given\nas two lines on standard input; no second step is asked, the\nmaster password still is"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Log in with single sign-on: the agent opens your web browser,\nthen asks for the master password. The official server\nneeds the organization's identifier"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Remove the account, its session and API key from this device"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Make a new KeePass database (KDBX 4, Argon2id). The agent asks\nfor its master password, twice; --key-file adds a key file,\nmade now if it does not exist"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Change the master key of the KeePass database the agent serves.\nThe agent asks for the current password, then the new one\ntwice unless --keep-password; quick unlock turns off"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Show the KeePass database's key derivation, cipher, compression,\nname, description, recycle bin and history limits. With an\noption below, change them: the agent asks first, and for the\nmaster password when the key derivation gets cheaper to guess"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Git's credential helper: get hands Git the login that matches the\naddress; store and erase do nothing"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The browser profiles paired with the vault, whose extension may\nfill logins"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "End the pairing of a browser profile, by the name you gave it"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Which of your browsers can start chaveiro for the extension"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Register chaveiro with them, for your user only, after showing\nthe changes and asking once; --yes does not ask"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Take back what browser setup --apply did"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Open the agent's password manager window, or bring it forward"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The latest entries of the audit log"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Read the configuration and the keys again"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Lock every key and stop the agent"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The same, and end the agent's process if it does not answer\nwithin 5s, or is still running 10s after it said it stops"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Whether the agent starts at login"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Start the agent at login, and now"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Stop starting it at login (a running agent keeps running)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Put the listener of this release into a WSL distribution, the\ndefault one unless named, and start it (Windows only)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How that listener is doing"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Stop it and remove it"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Look for a newer release in the signed feed"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Check, then download the newer release of this install, verified\nagainst the signed manifest, without installing it"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Install the downloaded release: check it again, stop the agent,\nreplace the programs, start the agent again, which comes up locked"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print this help"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The agent asks in its dialog. With no graphical session it asks in this terminal\ninstead, for a passphrase, the master password or a login code."
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "A KeePass database has no account to log in to, so vault login and logout do not\napply. vault add, edit, rm, restore, folder rename, move, remove and restore, trash\nempty, ssh new and ssh import write to the file. The agent reads it again by itself when it\nchanges, and a save that meets another program's save keeps both or says why it\ncannot."
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print machine-readable JSON, with one of these commands:\n{commands}"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The vault the command acts on, by its name in the configuration;\nwithout it, the vault called default, or the only one. vault lock\nwithout it locks every vault"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Turn quick unlock on without asking here (vault quick-unlock\nenable); the agent's dialog still asks. Install the update without\nasking first (update apply)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "List the items in the trash (vault list), or the folders in the\nrecycle bin (vault folder list)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Search the notes and the custom fields shown as text too (vault\nlist <search>)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The folder a folder goes into (vault folder create and move), or\nthe item of the other vault a moved item merges into (vault move)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "What a merge keeps of a field the two items hold differently: source,\ntarget or both; repeats, one per field (vault move --into)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "What vault import reads: bitwarden-json or csv; by default what\nthe file's extension says"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The CSV column a field comes from, when its header is not the\nusual one; repeats, one per field (vault import)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Import also the items the vault has already (vault import)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Export a Bitwarden JSON file that anyone who can read it can read\nevery secret of (vault export)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Show what an import would add and write nothing (vault import)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Move the folder to the top level, out of any folder (vault folder move)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Put the field on the clipboard, out of its history where the\nsystem allows, instead of printing it; the command then waits\nand takes it off after clipboard_clear (vault get)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print a secret field although standard output is a terminal,\nwhere it stays in the scrollback (vault get)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "What vault add saves or vault edit changes: login (the default),\nnote, card or identity; vault edit also ssh-key, for the name,\nnotes, folder and policy of a key in a KeePass database. For\nssh new, the type of the key"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Where ssh new makes the key: vault (the default), tpm, an ECDSA\nP-256 key made in the TPM, or secure-enclave, one made in this\nMac's Secure Enclave. --pin, with tpm, asks for a PIN typed\nin the agent's dialog, and again at each signature"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "What each signature of a secure-enclave key asks: presence (the\ndefault), Touch ID or the login password; or biometry, Touch ID\nalone, with the fingers enrolled when the key was made"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Fields of the login (vault add, vault edit). --uri repeats; in\nan edit it replaces the list, and an empty value clears a field.\n--notes goes with every type, and with ssh new and ssh import;\nin vault add and vault edit, --notes alone, or followed by\nanother option, is typed here without echo"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Fields of the card (--type card)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The card number and security code, typed here without echo\n(--type card)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "A field of the identity; repeats (--type identity). The fields:\ntitle, first-name, middle-name, last-name, address1, address2,\naddress3, city, state, postal-code, country, company, email,\nphone, ssn, username, passport-number, license-number. ssn,\npassport-number and license-number take no value: named alone,\nthey are typed here without echo"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The TOTP secret, base32 or an otpauth:// URI, typed here without\necho (vault add, vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "A custom field, shown or hidden; repeats (vault add, vault edit).\nThe value of a hidden field is typed here without echo; in an\nedit a field keeps its kind. The value of --field shows in the\nprocess list"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Remove a custom field (vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The custom fields in their new order, one option per field,\neach once, new ones included (vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Rename the item (vault edit), or name the new key (ssh import;\ndefault: the key's comment, else the file name)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Mark the item as a favorite, or not (vault add, vault edit;\n--favorite also ssh new, ssh import)\n--field, --hidden-field, --remove-field, --field-order, --name\nand the favorite flags go with every type"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Put the item in a folder, or in none (vault add, vault edit,\nssh new, ssh import; --no-folder vault edit only). For a\nKeePass database the folder is a group path such as\nWork/Servers, its missing groups made. With vault list, list\nthe items of that folder and those under it, or with\n--no-folder those in none"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "With --collection, save the new item in an organization\ninstead of your own vault (vault add); a name or an id"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "A collection of --organization for the new item, one option\neach (vault add); everybody with access to it sees the item"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Type a new password (vault edit; vault add asks unless told\notherwise)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Read the password from the first line of standard input\n(vault add, vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Read every secret the command would have typed here from\nstandard input instead, one name=value per line: password,\ntotp, notes, number, code, hidden-field <name>, identity <field>\n(vault add, vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Make the password, to rules such as 32,no-symbols,avoid-ambiguous\n(vault add, vault edit)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Password rules (vault generate, --generate); by default 20\ncharacters of all four classes"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print the public keys as authorized_keys lines (ssh keys)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The key's policy, saved in its item as chaveiro.* fields and\nread as the configuration reads them (ssh new, ssh import,\nvault edit --type ssh-key); a list is comma-separated"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Remove the chaveiro.* field of a policy setting, such as gate or\nmax-retain, so the key takes the default; repeats or takes a\ncomma-separated list (vault edit --type ssh-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The key file the database opens with, besides the password;\nmade now when it does not exist (vault keepass create,\nchange-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Add the new database to the configuration as the vault, when\nit names none; the agent's dialog asks first (vault keepass\ncreate)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Open the database with the password alone from now on\n(vault keepass change-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Keep the master password and change the key file only\n(vault keepass change-key)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The database's description (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "aes256, chacha20 or twofish (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "gzip or none (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "argon2id, argon2d or aes-kdf (vault keepass settings). Moving to\na cheaper function, or lowering a number below, asks for the\nmaster password"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Argon2 memory, 1 to 1024 MiB; 64 is MiB, 1536KiB is KiB\n(vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Argon2 passes, 1 to 1024; memory times passes is at most\n32768 MiB (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Argon2 lanes, 1 to 64 (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "AES-KDF rounds, 60000 to 1000000000 (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Start from the KeePassXC defaults: Argon2id, 64 MiB, 10\npasses, 2 lanes (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Whether deleting moves an item to the recycle bin (vault\nkeepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The folder that is the recycle bin from now on, as vault\nfolder list shows it. What the old bin holds stays there, out\nof the bin (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How many earlier versions an entry keeps, 0 to 100000, or\nnone (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How many MiB of earlier versions an entry keeps, 0 to 1024,\nor none (vault keepass settings)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "How many log entries to show (log; default 20)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Look in this channel and not the one in config.toml, whose\n[update] table is then not read (update check)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Keep the key unlocked this long at most: 15m, 8h, session\n(ssh unlock; default: as its policy says)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Log in although the server offers weaker key derivation\nsettings than this device knows (vault login)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Log in with a personal API key instead of the email (vault login)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Log in with single sign-on in the web browser (vault login)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "End the agent's process if it does not stop when asked (stop),\nor overwrite a file (vault attachment get)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "The file to write (vault attachment get)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print in the Windows ANSI code page, which the installer's log\nreads, instead of UTF-8 (stop --force)"
+msgstr ""
+
+#: crates/chaveiro/src/cli/usage.rs
+msgid "Print the version"
 msgstr ""
 
 #: crates/chaveiro/src/copy.rs
