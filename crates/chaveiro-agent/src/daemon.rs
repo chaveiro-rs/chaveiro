@@ -436,6 +436,11 @@ pub(crate) struct DaemonState {
     /// A key verified the baseline, and the file is not compared with it yet: see
     /// [`DaemonState::offer_baseline_key`].
     baseline_file_unchecked: AtomicBool,
+    /// Held from the moment the vault's key for the baseline is derived until the baseline
+    /// took it: a key derived before a master key change and offered after it would seal the
+    /// baseline with a key that opens nothing. Taken after the configuration lock and before
+    /// [`DaemonState::source_approvals`].
+    baseline_offers: Mutex<()>,
     /// Whether a suspend waits for the session event's lock, read from the session monitor
     /// the [`Daemon`] owns. Unset when the monitor did not start.
     pub(crate) suspend_wait: OnceLock<SuspendWaitReader>,
@@ -444,6 +449,14 @@ pub(crate) struct DaemonState {
     pub(crate) moves_in_progress: Mutex<Vec<(String, String)>>,
     /// The browser profiles paired with each vault, and what each may fill unasked.
     pub(crate) browser_pairings: BrowserPairings,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs on its thread between deriving a key for the baseline and offering
+    /// it, once.
+    static BEFORE_BASELINE_OFFER: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// What a key list is built to do with the baseline.
@@ -878,9 +891,12 @@ impl DaemonState {
     /// which is the one that compares the file with a baseline just verified: that may open
     /// a dialog, which no unlock waits for.
     fn offer_baseline_key(&self, key: MacKey) {
-        // A vault key sent before a master key change and read after it: the baseline is
-        // sealed with the new key already, and must not go back to one that opens nothing.
-        if !self.vault_key_for_baseline().is_some_and(|current| key.is_replaced_by(&current)) {
+        if key.is_vault() {
+            // Derived again, not taken from the channel: a master key change may have
+            // replaced the key since it was sent. Of a vault locked meanwhile there is
+            // nothing to offer; the unlock that sent the key offered it already.
+            drop(self.offer_current_vault_key());
+        } else {
             self.check_baseline_with(key);
         }
         if self.baseline_file_unchecked.swap(false, Ordering::SeqCst) {
@@ -893,6 +909,10 @@ impl DaemonState {
         // The unlock that gives the key went through the warning, if any: the baseline it
         // writes records that vault.
         self.follow_source_approvals();
+        #[cfg(test)]
+        if let Some(event) = BEFORE_BASELINE_OFFER.take() {
+            event();
+        }
         let offered = self.baseline.offer(key);
         // A baseline that failed its MAC vouches for no source any more.
         self.follow_source_approvals();
@@ -1162,8 +1182,7 @@ impl DaemonState {
     /// unlock answers after its key list is built, and a request sent on that answer must
     /// find the source approved, or a sync or a write right after an unlock is refused.
     fn offer_vault_key_to_baseline(&self) {
-        if let Some(offered) = self.vault_key_for_baseline() {
-            self.check_baseline_with(offered.duplicate());
+        if let Some(offered) = self.offer_current_vault_key() {
             // HMAC ran under the key on this thread.
             chaveiro_core::secret::scrub_stack();
             // That thread compares the file with what was just verified, and offers the key
@@ -1173,9 +1192,21 @@ impl DaemonState {
         }
     }
 
+    /// Lets the key the unlocked vault derives now authenticate the baseline, and returns
+    /// it. `None`, with nothing offered, when the vault is locked or derives none.
+    fn offer_current_vault_key(&self) -> Option<MacKey> {
+        let _derived_and_offered =
+            self.baseline_offers.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = self.vault_key_for_baseline()?;
+        self.check_baseline_with(key.duplicate());
+        Some(key)
+    }
+
     /// Hands the baseline the key of the vault's new master key, and waits until it is
     /// sealed again with it: a restart right after must find it trusted.
     pub(crate) fn reseal_baseline_after_key_change(&self) {
+        let _derived_and_offered =
+            self.baseline_offers.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(offered) = self.vault_key_for_baseline() {
             self.baseline.offer(offered);
         }
@@ -2334,6 +2365,7 @@ impl Daemon {
             baseline,
             baseline_keys: Mutex::new(baseline_keys),
             baseline_file_unchecked: AtomicBool::new(false),
+            baseline_offers: Mutex::new(()),
             suspend_wait: OnceLock::new(),
             myself: OnceLock::new(),
             moves_in_progress: Mutex::new(Vec::new()),
