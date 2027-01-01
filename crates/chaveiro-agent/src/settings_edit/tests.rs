@@ -241,6 +241,29 @@ fn a_file_changed_while_the_dialog_is_open_is_not_written_nor_recorded_as_allowe
     );
 }
 
+#[test]
+fn a_file_that_cannot_be_read_again_after_the_dialog_is_not_called_edited() {
+    let sandbox = Sandbox::new("settings-unreadable-during", &config_with(""));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start(&sandbox, &dialog);
+    let path = sandbox.options.config_file.clone();
+    // A directory in the file's place: there, and no file to read.
+    dialog.while_open(move || {
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+    });
+
+    let error = refusal(set(&daemon, vec![text("vault.lock_after", "1h")]));
+
+    assert_eq!(error.reason.as_deref(), Some("config-unreadable"), "received: {error:?}");
+    let record = only_record(&sandbox);
+    assert!(
+        record.contains(r#""outcome":"refused""#)
+            && record.contains(r#""reason":"config-unreadable""#),
+        "(audit): expected the change recorded as refused, config-unreadable | received: {record}"
+    );
+}
+
 fn failing_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::other("(rename): expected success | received: injected failure"))
 }

@@ -94,6 +94,23 @@ struct HubState {
     undelivered: Option<(ProcessIdentity, Event)>,
 }
 
+impl HubState {
+    /// Hands `event` to the subscribers `wanted` picks, and drops those of them that are
+    /// gone or behind; returns whether one took it.
+    fn hand_to(&mut self, event: &Event, wanted: impl Fn(&Subscriber) -> bool) -> bool {
+        let mut delivered = false;
+        self.subscribers.retain(|subscriber| {
+            if !wanted(subscriber) {
+                return true;
+            }
+            let sent = subscriber.events.try_send(event.clone()).is_ok();
+            delivered |= sent;
+            sent
+        });
+        delivered
+    }
+}
+
 /// Hands every event to every subscriber.
 #[derive(Debug, Default)]
 pub(crate) struct EventHub {
@@ -172,32 +189,18 @@ impl EventHub {
 
     /// Hands `event` to every subscriber, and drops the ones that are gone or behind.
     pub(crate) fn publish(&self, event: &Event) {
-        self.publish_to(event, |_| true);
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).hand_to(event, |_| true);
     }
 
     /// Hands `event` to the subscriptions of the daemon's window, the process `window`.
     /// A window that has not subscribed yet hears it as it does.
     pub(crate) fn publish_to_window(&self, event: &Event, window: ProcessIdentity) {
-        let delivered = self.publish_to(event, |subscriber| subscriber.window == Some(window));
-        if !delivered {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // Under one lock: a window that subscribed between the two steps would find nothing
+        // waiting, and the event would be kept behind it.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.hand_to(event, |subscriber| subscriber.window == Some(window)) {
             state.undelivered = Some((window, event.clone()));
         }
-    }
-
-    /// Hands `event` to the subscribers `wanted` picks; returns whether one took it.
-    fn publish_to(&self, event: &Event, wanted: impl Fn(&Subscriber) -> bool) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut delivered = false;
-        state.subscribers.retain(|subscriber| {
-            if !wanted(subscriber) {
-                return true;
-            }
-            let sent = subscriber.events.try_send(event.clone()).is_ok();
-            delivered |= sent;
-            sent
-        });
-        delivered
     }
 
     /// Ends every subscription of the window process `window`, which the daemon no longer
