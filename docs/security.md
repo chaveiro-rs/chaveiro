@@ -1612,6 +1612,12 @@ chain is all there is. A system log that stops taking entries is reported once, 
 stop a signature. The entries hold what the audit line holds: names, reasons, hosts and
 hashes, never a secret.
 
+**A file that fails.** When the file does not take a line, on a full disk for example, the
+system log still gets its copy, and a line written in part is cut off again. A log that
+cannot be rotated, because another program holds it open or something is in the way, keeps
+every record and grows past its limit until it can be. The agent reports both in its own log
+and goes on signing.
+
 What this covers: a program of yours that edits or deletes lines of the file is found by the
 chain, and the entries it removed are still in the system log. What it does not cover:
 
