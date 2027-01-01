@@ -368,7 +368,7 @@ pub(crate) fn set_settings(
         }
     }
     // The text approved and written is what is loaded, not the file read again.
-    state.load_edited(rewrite.config.clone(), Some(rewrite.text));
+    state.load_compared(rewrite.config.clone(), Some(rewrite.text));
     // Last, once the file and the settings in force say the new value: the dialog this opens
     // reads them.
     match_keys_to_settings(state, caller, &in_effect, &rewrite.config);

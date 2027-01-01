@@ -1303,10 +1303,13 @@ impl ConfigBaseline {
 
     /// Holds each key file of `entries` to the policy the baseline records for it, or, for
     /// a key it does not know, to what an entry that sets nothing but its path gets.
-    pub(crate) fn hold_back_entries(&self, entries: &mut [KeyEntry]) {
+    pub(crate) fn hold_back_entries<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a mut KeyEntry>,
+    ) {
         let inner = self.inner();
         let Some(floor) = &inner.floor else { return };
-        for entry in entries.iter_mut().filter(|entry| entry.kind.policy_is_in_file()) {
+        for entry in entries.into_iter().filter(|entry| entry.kind.policy_is_in_file()) {
             let approved = floor.policy_for(&entry.public.fingerprint, &entry.name);
             entry.policy = stricter_policy(&approved, &entry.policy);
         }

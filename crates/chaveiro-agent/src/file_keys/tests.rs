@@ -167,3 +167,39 @@ fn removing_a_key_file_removes_its_entry_and_keeps_the_file() {
     assert!(sandbox.key_file().is_file(), "(key file): expected it kept");
     assert!(daemon.state().agent.statuses().is_empty());
 }
+
+/// A key the file loosens while its key file is away loads only once the file is back. An
+/// edit of another entry, which asks about that entry alone or nothing at all, must not
+/// serve it as the file says.
+#[test]
+fn removing_an_entry_does_not_loosen_a_key_whose_file_came_back() {
+    let sandbox = Sandbox::new(
+        "ssh-rm-key-came-back",
+        &format!(
+            "{PLAIN_CONFIG}[keys.spare]\npath = \"~/id_ed25519\"\n\n[keys.loosened]\n\
+             path = \"~/id_ed25519_plain\"\nallow_unencrypted = true\ngate = \"none\"\n"
+        ),
+    );
+    let dialog = ScriptedDialog::answering(&[]);
+    let daemon = start(&sandbox, &dialog);
+    let served = || -> Vec<(String, String)> {
+        let keys = daemon.state().agent.statuses();
+        keys.iter().map(|key| (key.name.clone(), key.policy.gate.to_string())).collect()
+    };
+    assert_eq!(
+        served(),
+        [("spare".to_owned(), "confirm".to_owned())],
+        "(start with a key file away): expected the other key alone"
+    );
+    copy_key_fixture("id_ed25519_plain", &sandbox.options.home);
+
+    let response = ask(&daemon, &Request::SshTpmDelete { name: "spare".into() });
+
+    assert!(matches!(response, Response::SshEntryRemoved { .. }), "received: {response:?}");
+    assert_eq!(
+        served(),
+        [("loosened".to_owned(), "confirm".to_owned())],
+        "(key whose file came back): expected the gate of a key nobody approved, not the file's"
+    );
+    assert!(dialog.shown().is_empty(), "(dialog): expected none");
+}

@@ -222,7 +222,7 @@ fn make(
     let written = add_tpm_entry(text, name, &key_name, &line)
         .map_err(|error| undo(rewrite_refused(error)))?;
     loaded.replace(&written, "the configuration written").map_err(&undo)?;
-    load_written(state, &loaded.path, &written)?;
+    load_written(state, &loaded.path, &written, Some(&created.public.fingerprint))?;
     served_after(state, &created.public.fingerprint, "it was made")
 }
 
@@ -320,7 +320,7 @@ fn remove(
             ),
         )
     })?;
-    load_written(state, path, &without)?;
+    load_written(state, path, &without, None)?;
     Ok((public.fingerprint, key_stays.then_some(key_name)))
 }
 
