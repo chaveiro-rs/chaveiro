@@ -107,7 +107,7 @@ offered against their attempt limit, so put the ones you use most first.
 | --- | --- | --- |
 | `prompt_timeout` | `90s` | How long a dialog, or a question in the terminal, waits before it denies. Between `5s` and `110s`: `sshd` gives a login 120 s. A Windows Hello prompt holds it, for two minutes more at most, and for an SSH login only until 110 s in all, so the login still ends within those 120 s. |
 | `burst` | `30s` | How long "allow this process" lasts, in the dialog of a key and of a [vault field](command-line.md#items). At most `5m`. |
-| `prompter` | the bundled `chaveiro-prompt` | A program to run instead. It has to speak the [prompter contract](../crates/chaveiro-prompt-proto/README.md). Read at start only. Once the agent keeps a [record of what you approved](security.md#restarting), a program is used only after an unlock has checked that the record names it; until then the bundled dialog asks. A reload that names a program you did not approve asks first. |
+| `prompter` | the bundled `chaveiro-prompt` | A program to run instead: an absolute path, or one starting with `~/`. It has to speak the [prompter contract](../crates/chaveiro-prompt-proto/README.md). Read at start only. Once the agent keeps a [record of what you approved](security.md#restarting), a program is used only after an unlock has checked that the record names it; until then the bundled dialog asks. A reload that names a program you did not approve asks first. |
 | `language` | the system's | The language of the approval dialog, the window and the command line: `en` or `pt-BR`. Applies to the next dialog or window the agent starts; see [Language](#language). |
 | `allow_screen_capture` | `false` | Whether screenshots, screen recording and screen sharing may show the approval dialog and the window. Off, Windows and macOS leave both out of every capture: Windows 10 version 2004 and later show what is behind them, older versions show black, and macOS shows nothing. Linux has no way to ask for this and captures them either way. Turn it on to share your screen while you use them, or to report a bug with a screenshot. Turning it on [asks you first](security.md#restarting). Applies to the next dialog or window the agent starts. |
 | `openssh_pipe` | `false` | Windows only: also serve `\\.\pipe\openssh-ssh-agent`, the pipe of OpenSSH's agent, for programs that read neither `SSH_AUTH_SOCK` nor `IdentityAgent`. Same access list, same policies, same audit log. If another agent holds the name (the Windows `ssh-agent` service, a password manager), chaveiro keeps serving its own pipe, and `chaveiro status` names the program as a problem: stop that agent, then run `chaveiro reload`. With `CHAVEIRO_PIPE_PREFIX` set the name is `<prefix>-openssh-ssh-agent`, so a second instance never takes the real one. Applied by a reload. Accepted on other systems, where it does nothing. [Why it asks no approval](security.md#the-agent-process). |
@@ -137,14 +137,14 @@ The name is yours: it is what the dialog, `chaveiro ssh keys` and the audit log 
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `path` | required | An OpenSSH private key file. `~/` is your home directory. |
+| `path` | required | An OpenSSH private key file: an absolute path, or one starting with `~/`, your home directory. |
 | `gate` | `confirm` | What every signature requires: `none`, `confirm` (one click) or `passphrase` (typed again every time). |
 | `retain` | by gate | How long the decrypted key stays in memory after the passphrase: `never`, a duration, or `session` (until the agent stops, which happens at logout). |
 | `max_retain` | `retain` | The longest time the dialog may offer. The dialog lets you pick less, never more. |
 | `relock_on` | `["screen-lock", "suspend", "logout"]` | Events that lock the key again: `screen-lock`, `suspend`, `logout`. Left out, the key locks on all three (on macOS, on `screen-lock` and `suspend`); `relock_on = []` keeps it unlocked through them, and a reload that turns an event off is asked first. On Windows, `screen-lock` also covers a Remote Desktop disconnect and switching to another user. On macOS, `screen-lock` also covers switching to another user or to the login window; a plain screen lock is seen through an undocumented system notification, so a macOS update could break it. There is no `logout` event on macOS. |
 | `origins` | `["local"]` | Where requests may come from. See below. |
 | `burst` | `true` for `confirm` | Whether the dialog offers "allow this process for 30 s". |
-| `sign_session` | `off` | The longest [signing session](#signing-sessions) the dialog of a file signature offers: `off` or a duration up to `8h`. Only with `gate = "confirm"`. |
+| `sign_session` | `off` | The longest [signing session](#signing-sessions) the dialog of a file signature offers: `off` or a duration up to `8h`. Only with `gate = "confirm"`: it has no effect with `none`, which asks nothing, and a duration is refused with `passphrase`. |
 | `prompt` | `any` | Where the passphrase may be typed. `any`: the dialog, or the terminal of [`chaveiro ssh unlock`](command-line.md#unlocking-a-key-ahead) when no dialog can open. `gui-only`: the dialog only, and a request is refused when no graphical session can show it. |
 | `allow_unencrypted` | `false` | Load a key file that has no passphrase. Logged as a warning; cannot be combined with `gate = "passphrase"`. |
 | `certificate` | `<path>-cert.pub` | The SSH user certificate of the key: an absolute path, or one starting with `~/`. Without it the agent uses `<path>-cert.pub` beside the key file, if that exists. See [Certificates](#certificates). A vault key takes none here. |
@@ -177,7 +177,7 @@ origins = ["local"]
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `path` | required | The `id_ed25519_sk` or `id_ecdsa_sk` file. `~/` is your home directory. |
+| `path` | required | The `id_ed25519_sk` or `id_ecdsa_sk` file: an absolute path, or one starting with `~/`, your home directory. |
 | `gate` | `confirm` | `none` or `confirm`. The device asks for its own touch, and its PIN or biometric check when the key was made with `verify-required`, whatever the gate. `passphrase` and `master` are refused: the key has neither. |
 | `origins`, `burst`, `prompt` | as for a key file | |
 
