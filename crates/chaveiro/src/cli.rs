@@ -1588,38 +1588,22 @@ pub struct KeyFileToAdd {
     pub allow_unencrypted: bool,
 }
 
-/// `ssh setup` with `--apply`, `--undo` or neither.
-fn ssh_setup_command(
-    apply: bool,
-    undo: bool,
-    yes: bool,
-    signing_key: Option<String>,
+/// What `ssh setup` or `browser setup` does: `on_apply` with `--apply`, `on_undo` with
+/// `--undo`, `shown` with neither.
+fn setup_command(
+    (apply, undo, yes): (bool, bool, bool),
+    on_apply: Command,
+    on_undo: Command,
+    shown: Command,
 ) -> Result<Command, String> {
     match (apply, undo) {
         (true, true) => Err("(--apply, --undo): expected one of them | received: both".to_owned()),
-        (true, false) => Ok(Command::SshSetupApply { yes, signing_key }),
-        (false, _) if signing_key.is_some() => {
-            Err("(--signing-key): expected it with ssh setup --apply | received: it without"
-                .to_owned())
-        }
-        (false, true) => Ok(Command::SshSetupUndo { yes }),
+        (true, false) => Ok(on_apply),
+        (false, true) => Ok(on_undo),
         (false, false) if yes => {
             Err("(--yes): expected it with --apply or --undo | received: it without".to_owned())
         }
-        (false, false) => Ok(Command::SshSetup),
-    }
-}
-
-/// `browser setup` with `--apply`, `--undo` or neither.
-fn browser_setup_command(apply: bool, undo: bool, yes: bool) -> Result<Command, String> {
-    match (apply, undo) {
-        (true, true) => Err("(--apply, --undo): expected one of them | received: both".to_owned()),
-        (true, false) => Ok(Command::BrowserSetupApply { yes }),
-        (false, true) => Ok(Command::BrowserSetupUndo { yes }),
-        (false, false) if yes => {
-            Err("(--yes): expected it with --apply or --undo | received: it without".to_owned())
-        }
-        (false, false) => Ok(Command::BrowserSetup),
+        (false, false) => Ok(shown),
     }
 }
 
@@ -1789,8 +1773,8 @@ struct TransferOptions {
 }
 
 impl TransferOptions {
-    /// The first option given and the commands it goes with, for one given to another.
-    fn given(&self) -> Option<(&'static str, &'static str)> {
+    /// Each option given and the commands it goes with.
+    fn given(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
         [
             (self.format.is_some(), "--format", "vault import or vault export"),
             (!self.columns.is_empty(), "--column", "vault import"),
@@ -1799,22 +1783,22 @@ impl TransferOptions {
             (self.unencrypted, "--unencrypted", "vault export"),
         ]
         .into_iter()
-        .find_map(|(given, option, command)| given.then_some((option, command)))
+        .filter_map(|(given, option, commands)| given.then_some((option, commands)))
+    }
+
+    /// Refuses the first option given that does not go with `command`.
+    fn refuse_others(&self, command: &str) -> Result<(), String> {
+        match self.given().find(|(_, commands)| !commands.contains(command)) {
+            Some((option, commands)) => Err(format!(
+                "({option}): expected it with {commands} | received: it with {command}"
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The command that exports to `file` as these options say.
     fn into_export(self, file: &str) -> Result<Command, String> {
-        for (given, option) in [
-            (!self.columns.is_empty(), "--column"),
-            (self.duplicates, "--duplicates"),
-            (self.dry_run, "--dry-run"),
-        ] {
-            if given {
-                return Err(format!(
-                    "({option}): expected it with vault import | received: it with vault export"
-                ));
-            }
-        }
+        self.refuse_others("vault export")?;
         let format = match (self.format.as_deref(), extension_of(file).as_deref()) {
             (Some("bitwarden-json"), _) | (None, Some("json")) => VaultExportFormat::BitwardenJson,
             (Some("keepass"), _) | (None, Some("kdbx")) => VaultExportFormat::Keepass,
@@ -1840,11 +1824,7 @@ impl TransferOptions {
 
     /// The command that imports `file` as these options say.
     fn into_import(self, file: &str) -> Result<Command, String> {
-        if self.unencrypted {
-            return Err("(--unencrypted): expected it with vault export | received: it with \
-                        vault import"
-                .to_owned());
-        }
+        self.refuse_others("vault import")?;
         let extension = extension_of(file);
         let format = match (self.format.as_deref(), extension.as_deref()) {
             (Some("bitwarden-json"), _) | (None, Some("json")) => VaultImportFormat::BitwardenJson,
@@ -2478,10 +2458,7 @@ fn other_item_command(
                 secrets_stdin,
             })
         }
-        _ => Err(format!(
-            "(--type): expected it with vault add, vault edit or ssh new | received: it with {}",
-            command_words(all_words).0
-        )),
+        _ => Err(command_error(all_words, None)),
     }
 }
 
@@ -2746,6 +2723,7 @@ fn ssh_key_edit_command(
 /// `ssh add <file>` with its options: the name, and the gate, retention and origins.
 fn add_command(
     file: String,
+    allow_unencrypted: bool,
     write: WriteOptions,
     key: SshKeyOptions,
     all_words: &[String],
@@ -2762,8 +2740,7 @@ fn add_command(
         gate: key.policy.gate,
         retain: key.policy.retain,
         origins: key.policy.origins.unwrap_or_default(),
-        // Set by the caller, which holds the flag.
-        allow_unencrypted: false,
+        allow_unencrypted,
     }))
 }
 
@@ -3131,13 +3108,18 @@ pub fn parse_invocation(
                 Command::SshEnclaveNew { name, access }
             }
         }
-        ["browser", "setup"] => browser_setup_command(apply, undo, yes)?,
+        ["browser", "setup"] => setup_command(
+            (apply, undo, yes),
+            Command::BrowserSetupApply { yes },
+            Command::BrowserSetupUndo { yes },
+            Command::BrowserSetup,
+        )?,
         ["browser", "list"] => Command::BrowserList,
         ["browser", "revoke", profile] => Command::BrowserRevoke { profile: (*profile).to_owned() },
         ["ssh", "rm", name] => Command::SshTpmRemove { name: (*name).to_owned() },
         ["ssh", "add", file] => {
-            let file = (*file).to_owned();
-            add_command(file, std::mem::take(&mut write), std::mem::take(&mut ssh_key), &words)?
+            let (write, key) = (std::mem::take(&mut write), std::mem::take(&mut ssh_key));
+            add_command((*file).to_owned(), allow_unencrypted, write, key, &words)?
         }
         ["ssh", "new" | "import", _] => ssh_key_command(
             std::mem::take(&mut write),
@@ -3145,7 +3127,18 @@ pub fn parse_invocation(
             &words_borrowed,
             &words,
         )?,
-        ["ssh", "setup"] => ssh_setup_command(apply, undo, yes, signing_key.take())?,
+        ["ssh", "setup"] if signing_key.is_some() && !apply => {
+            return Err(
+                "(--signing-key): expected it with ssh setup --apply | received: it without"
+                    .to_owned(),
+            );
+        }
+        ["ssh", "setup"] => setup_command(
+            (apply, undo, yes),
+            Command::SshSetupApply { yes, signing_key: signing_key.take() },
+            Command::SshSetupUndo { yes },
+            Command::SshSetup,
+        )?,
         ["vault"] | ["vault", "status"] => Command::VaultStatus,
         ["vault", "unlock"] => Command::VaultUnlock,
         ["vault", "lock"] => Command::VaultLock,
@@ -3392,11 +3385,6 @@ pub fn parse_invocation(
         }
     };
 
-    let command = match command {
-        Command::SshAdd(add) => Command::SshAdd(KeyFileToAdd { allow_unencrypted, ..add }),
-        other => other,
-    };
-
     let row = command.row();
     if json && !row.takes_json {
         let belongs_to = one_of(&commands_that(|row| row.takes_json));
@@ -3434,7 +3422,7 @@ pub fn parse_invocation(
             .is_some()
             .then_some(("--into", "vault folder create, vault folder move or vault move")),
         top_level.then_some(("--top-level", "vault folder move")),
-        transfer.given(),
+        transfer.given().next(),
         move_to.is_some().then_some(("--to", "vault move")),
         (!keeps.is_empty()).then_some(("--keep", "vault move")),
         key_file
@@ -4293,8 +4281,11 @@ mod tests {
     }
 
     #[test]
-    fn browser_setup_refuses_options_that_do_not_go_with_it() {
+    fn the_setup_commands_refuse_options_that_do_not_go_with_them() {
         for (line, expected) in [
+            ("ssh setup --yes", "(--yes): expected it with --apply or --undo"),
+            ("ssh setup --apply --undo", "(--apply, --undo): expected one of them"),
+            ("ssh setup --undo --signing-key work", "(--signing-key): expected it with ssh setup"),
             ("browser setup --yes", "(--yes): expected it with --apply or --undo"),
             ("browser setup --apply --undo", "(--apply, --undo): expected one of them"),
             ("browser setup --apply --signing-key work", "(--signing-key): expected it with ssh"),

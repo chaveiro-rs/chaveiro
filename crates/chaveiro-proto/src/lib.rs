@@ -1616,7 +1616,7 @@ pub enum ErrorCode {
 
 /// The [`DaemonStatus::sealing`] of a daemon that seals secrets under a key in its own
 /// memory: they are pinned, not sealed out of its reach.
-pub const SEALING_IN_PROCESS: &str = "in-process";
+pub use chaveiro_core::seal::IN_PROCESS_BACKEND as SEALING_IN_PROCESS;
 
 /// Answer to [`Request::Status`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
