@@ -2592,7 +2592,9 @@ not touch the network. In this order:
 5. It looks for the agent once more: one that came back by itself during the swap runs files
    that were replaced under it, so it is stopped and counts as one that was running. It
    starts the agent again, if one was running, and asks it: the update is reported as done
-   only when it answers with every key and vault locked. It then deletes the staged files.
+   only when it answers with every key and vault locked. The staged files are deleted either
+   way. When the agent does not answer, such as when the new version refuses your
+   configuration, the error names `agent.log` and `chaveiro-agent --check`.
 
 With `--json` it prints `state` (`applied`), `version`, `previous`, `kind`,
 `agent_restarted`, `publisher_checked` and `restart_required`. The last is true when Windows

@@ -46,18 +46,6 @@ pub fn is_certificate_setting(setting: &str) -> bool {
 /// to a clock reading; they become this cap. `session` is not a duration and stays allowed.
 const MAX_SYNCED_RETENTION: Retention = Retention::For(Duration::from_secs(30 * 24 * 3600));
 
-/// The settings a field can name, in the order the warning about an unknown one lists them.
-const SETTINGS: [PolicySetting; 8] = [
-    PolicySetting::Gate,
-    PolicySetting::Retain,
-    PolicySetting::MaxRetain,
-    PolicySetting::Origins,
-    PolicySetting::RelockOn,
-    PolicySetting::Prompt,
-    PolicySetting::Burst,
-    PolicySetting::SignSession,
-];
-
 /// What each setting falls back to when its field cannot be trusted: the strictest value
 /// its type has.
 fn strict_policy() -> KeyPolicy {
@@ -127,7 +115,9 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
         if is_certificate_setting(setting) {
             continue;
         }
-        let known = SETTINGS.into_iter().find(|known| known.as_str().eq_ignore_ascii_case(setting));
+        let known = PolicySetting::ALL
+            .into_iter()
+            .find(|known| known.as_str().eq_ignore_ascii_case(setting));
         if let Some(known) = known {
             let (_, of_setting) =
                 values.entry(known.as_str()).or_insert_with(|| (known, Vec::new()));
@@ -139,7 +129,7 @@ pub fn policy_from_fields(fields: &[(String, String)], damaged: bool) -> (KeyPol
             warnings.push(format!(
                 "({name:?}): expected one of {} | received: {setting:?}; every setting takes \
                  its strict value",
-                SETTINGS.map(PolicySetting::as_str).join(", ")
+                PolicySetting::ALL.map(PolicySetting::as_str).join(", ")
             ));
         }
     }
@@ -387,13 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn every_policy_setting_can_be_named_by_a_field() {
-        let missing: Vec<PolicySetting> =
-            PolicySetting::ALL.into_iter().filter(|setting| !SETTINGS.contains(setting)).collect();
-        assert!(missing.is_empty(), "(synced settings): expected every one | missing {missing:?}");
-    }
-
-    #[test]
     fn no_fields_give_the_vault_default() {
         let (policy, warnings) = policy_from_fields(&fields(&[("notes", "x")]), false);
         assert_eq!(policy, KeyPolicy::vault_default());
@@ -479,7 +462,7 @@ mod tests {
             assert_eq!(
                 warnings,
                 [format!(
-                    "({name:?}): expected one of gate, retain, max_retain, origins, relock_on, \
+                    "({name:?}): expected one of gate, retain, max_retain, relock_on, origins, \
                      prompt, burst, sign_session | received: {setting:?}; every setting takes its strict value"
                 )]
             );

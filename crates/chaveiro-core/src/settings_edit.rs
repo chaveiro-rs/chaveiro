@@ -24,7 +24,7 @@ use std::fmt;
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::config::{Config, ConfigErrors};
-use crate::config_edit::{parse_document, with_line_endings_of};
+use crate::config_edit::{append_table, in_place_of, parse_document, with_line_endings_of};
 
 /// Each setting this module writes, by the key its table gives it, with the kind of value it
 /// takes. A vault's settings are the same in `[vault]` and in each `[vaults.<name>]`.
@@ -256,17 +256,7 @@ pub fn add_first_vault(
     }
     let mut added = DocumentMut::new();
     added.insert("vault", Item::Table(table));
-    // Appended as text: inserted into the file's own document, the table would come before
-    // the comments that close the file, all of them in a file that holds nothing else.
-    let mut whole = text.to_owned();
-    if !whole.is_empty() {
-        if !whole.ends_with('\n') {
-            whole.push('\n');
-        }
-        whole.push('\n');
-    }
-    whole.push_str(&added.to_string());
-    let rewritten = with_line_endings_of(text, &whole);
+    let rewritten = append_table(text, &added.to_string());
     let config: Config = rewritten.parse().map_err(SettingsEditError::InvalidAfter)?;
     Ok(SettingsRewrite { text: rewritten, config })
 }
@@ -336,7 +326,7 @@ fn table_of<'d>(document: &'d mut DocumentMut, path: &str) -> Option<&'d mut dyn
 /// Sets `key` of `table` to `value`. A value already there is replaced in place and keeps
 /// the whitespace and comment around it; [`SettingValue::Default`] removes it.
 fn write_value(table: &mut dyn TableLike, key: &str, value: &SettingValue) {
-    let mut new = match value {
+    let new = match value {
         SettingValue::Text(text) => Value::from(text.as_str()),
         SettingValue::Flag(flag) => Value::from(*flag),
         SettingValue::Events(events) => {
@@ -348,10 +338,7 @@ fn write_value(table: &mut dyn TableLike, key: &str, value: &SettingValue) {
         }
     };
     match table.get_mut(key).and_then(Item::as_value_mut) {
-        Some(old) => {
-            *new.decor_mut() = old.decor().clone();
-            *old = new;
-        }
+        Some(old) => *old = in_place_of(old, &new),
         None => {
             table.insert(key, Item::Value(new));
         }

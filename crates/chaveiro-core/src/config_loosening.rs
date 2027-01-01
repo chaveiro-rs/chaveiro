@@ -1189,7 +1189,7 @@ mod tests {
     fn a_new_security_key_is_compared_as_a_key_file_is() {
         let policy_of = |extra: &str| -> KeyPolicy {
             let config: Config =
-                format!("[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n{extra}")
+                format!("[keys.fido]\nsource = \"security-key\"\npath = \"~/k\"\n{extra}")
                     .parse()
                     .unwrap();
             config.keys[0].source.own_policy().cloned().unwrap()

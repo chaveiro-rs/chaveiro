@@ -248,10 +248,8 @@ fn entry_document(
                     && let Some(old) = table.get("item").cloned()
                 {
                     table.remove("item");
-                    let mut id = Value::from(*item_id);
-                    if let Some(old) = old.as_value() {
-                        *id.decor_mut() = old.decor().clone();
-                    }
+                    let id = Value::from(*item_id);
+                    let id = old.as_value().map_or_else(|| id.clone(), |old| in_place_of(old, &id));
                     table.insert("item_id", Item::Value(id));
                 }
                 return Ok((document, existing.name.clone()));
@@ -398,22 +396,25 @@ fn add_new_entry(
     Ok(appended)
 }
 
-/// `text` with the table `[keys.<name>]` and `lines` appended, in the file's own line ending.
+/// `text` with the table `[keys.<name>]` and `lines` appended.
 fn append_entry(text: &str, name: &str, lines: &[String]) -> String {
-    let newline = if uses_crlf(text) { "\r\n" } else { "\n" };
-    let mut appended = text.to_owned();
-    if !appended.is_empty() && !appended.ends_with('\n') {
-        appended.push_str(newline);
+    append_table(text, &format!("[keys.{name}]\n{}\n", lines.join("\n")))
+}
+
+/// `text` with `table` after a blank line at its end, in the line endings of `text`.
+///
+/// Appended as text: inserted into the file's own document, a table would come before the
+/// comments that close the file, all of them in a file that holds nothing else.
+pub(crate) fn append_table(text: &str, table: &str) -> String {
+    let mut whole = text.to_owned();
+    if !whole.is_empty() {
+        if !whole.ends_with('\n') {
+            whole.push('\n');
+        }
+        whole.push('\n');
     }
-    if !appended.is_empty() {
-        appended.push_str(newline);
-    }
-    appended.push_str(&format!("[keys.{name}]{newline}"));
-    for line in lines {
-        appended.push_str(line);
-        appended.push_str(newline);
-    }
-    appended
+    whole.push_str(table);
+    with_line_endings_of(text, &whole)
 }
 
 /// `text` without the `[keys.<name>]` entry, the rest of the file as it is.
@@ -486,7 +487,7 @@ fn entry_table<'d>(document: &'d mut DocumentMut, entry: &str) -> Option<EntryTa
     Some(EntryTable { table: item.as_table_like_mut()?, inline })
 }
 
-/// An entry's table, and whether the file writes it inline: `{ path = "k" }`.
+/// An entry's table, and whether the file writes it inline: `{ path = "~/k" }`.
 struct EntryTable<'d> {
     table: &'d mut dyn TableLike,
     inline: bool,
@@ -510,10 +511,7 @@ fn write_setting(entry: &mut EntryTable<'_>, setting: PolicySetting, policy: &Ke
         PolicySetting::SignSession => Value::from(format_sign_session(policy.sign_session)),
     };
     match table.get_mut(setting.as_str()).and_then(Item::as_value_mut) {
-        Some(old) => {
-            *value.decor_mut() = old.decor().clone();
-            *old = value;
-        }
+        Some(old) => *old = in_place_of(old, &value),
         None => {
             if entry.inline {
                 // The space before the closing brace belongs to the last value: it moves to
@@ -530,6 +528,13 @@ fn write_setting(entry: &mut EntryTable<'_>, setting: PolicySetting, policy: &Ke
             table.insert(setting.as_str(), Item::Value(value));
         }
     }
+}
+
+/// `new` with the whitespace and the comment around `old`.
+pub(crate) fn in_place_of(old: &Value, new: &Value) -> Value {
+    let mut new = new.clone();
+    *new.decor_mut() = old.decor().clone();
+    new
 }
 
 /// The policy `config` gives the key of `entry`.
@@ -704,32 +709,32 @@ gate = "passphrase"
 
     #[test]
     fn a_list_is_replaced_whole_and_keeps_its_comment() {
-        let text = "[keys.k]\npath = \"k\"\norigins = [\"local\"] # where from\n";
+        let text = "[keys.k]\npath = \"~/k\"\norigins = [\"local\"] # where from\n";
         let received = edit_file_key(text, "k", |policy| {
             policy.origins = vec![OriginRule::Local, "forwarded:*.example.com".parse().unwrap()];
         });
         assert_text(
             "origins",
             &received,
-            "[keys.k]\npath = \"k\"\norigins = [\"local\", \"forwarded:*.example.com\"] # where from\n",
+            "[keys.k]\npath = \"~/k\"\norigins = [\"local\", \"forwarded:*.example.com\"] # where from\n",
         );
     }
 
     #[test]
     fn a_gate_that_moves_the_default_retention_writes_the_retention_too() {
         // `gate = "none"` alone would keep the key until logout: the edit asks for 8h.
-        let text = "[keys.k]\npath = \"k\"\n";
+        let text = "[keys.k]\npath = \"~/k\"\n";
         let received = edit_file_key(text, "k", |policy| policy.gate = Gate::None);
         assert_text(
             "profile default",
             &received,
-            "[keys.k]\npath = \"k\"\ngate = \"none\"\nretain = \"8h\"\nmax_retain = \"8h\"\nburst = true\n",
+            "[keys.k]\npath = \"~/k\"\ngate = \"none\"\nretain = \"8h\"\nmax_retain = \"8h\"\nburst = true\n",
         );
     }
 
     #[test]
     fn an_inline_table_is_edited_inline() {
-        let text = "[keys]\ngit = { path = \"g\", gate = \"confirm\" }  # inline\nother = { path = \"o\" }\n";
+        let text = "[keys]\ngit = { path = \"~/g\", gate = \"confirm\" }  # inline\nother = { path = \"~/o\" }\n";
         let received = edit_file_key(text, "git", |policy| {
             policy.gate = Gate::None;
             policy.retain = Retention::Session;
@@ -738,13 +743,13 @@ gate = "passphrase"
         assert_text(
             "inline",
             &received,
-            "[keys]\ngit = { path = \"g\", gate = \"none\", retain = \"session\", max_retain = \"session\", burst = true }  # inline\nother = { path = \"o\" }\n",
+            "[keys]\ngit = { path = \"~/g\", gate = \"none\", retain = \"session\", max_retain = \"session\", burst = true }  # inline\nother = { path = \"~/o\" }\n",
         );
     }
 
     #[test]
     fn dotted_keys_stay_dotted() {
-        let text = "[keys]\ngit.path = \"g\"\ngit.gate = \"confirm\" # dotted\n\n[vault]\nserver = \"https://v.example.com\"\n";
+        let text = "[keys]\ngit.path = \"~/g\"\ngit.gate = \"confirm\" # dotted\n\n[vault]\nserver = \"https://v.example.com\"\n";
         let received = edit_file_key(text, "git", |policy| {
             policy.gate = Gate::Passphrase;
             policy.retain = Retention::Never;
@@ -754,13 +759,13 @@ gate = "passphrase"
         assert_text(
             "dotted",
             &received,
-            "[keys]\ngit.path = \"g\"\ngit.gate = \"passphrase\" # dotted\ngit.retain = \"never\"\ngit.max_retain = \"never\"\ngit.burst = false\n\n[vault]\nserver = \"https://v.example.com\"\n",
+            "[keys]\ngit.path = \"~/g\"\ngit.gate = \"passphrase\" # dotted\ngit.retain = \"never\"\ngit.max_retain = \"never\"\ngit.burst = false\n\n[vault]\nserver = \"https://v.example.com\"\n",
         );
     }
 
     #[test]
     fn a_windows_file_keeps_its_crlf_line_endings_on_the_lines_it_gains() {
-        let text = "# Windows\r\n[keys.k]\r\npath = 'C:\\keys\\k'\r\ngate = \"confirm\"\r\n\r\n[keys.other]\r\npath = \"o\"\r\n";
+        let text = "# Windows\r\n[keys.k]\r\npath = '~\\keys\\k'\r\ngate = \"confirm\"\r\n\r\n[keys.other]\r\npath = \"~/o\"\r\n";
         let received = edit_file_key(text, "k", |policy| {
             policy.gate = Gate::None;
             policy.retain = Retention::Session;
@@ -769,7 +774,7 @@ gate = "passphrase"
         assert_text(
             "crlf",
             &received,
-            "# Windows\r\n[keys.k]\r\npath = 'C:\\keys\\k'\r\ngate = \"none\"\r\nretain = \"session\"\r\nmax_retain = \"session\"\r\nburst = true\r\n\r\n[keys.other]\r\npath = \"o\"\r\n",
+            "# Windows\r\n[keys.k]\r\npath = '~\\keys\\k'\r\ngate = \"none\"\r\nretain = \"session\"\r\nmax_retain = \"session\"\r\nburst = true\r\n\r\n[keys.other]\r\npath = \"~/o\"\r\n",
         );
     }
 
@@ -926,7 +931,7 @@ gate = "passphrase"
 
     #[test]
     fn a_result_the_configuration_refuses_is_not_returned() {
-        let text = "[keys.k]\npath = \"k\"\n";
+        let text = "[keys.k]\npath = \"~/k\"\n";
         let current = file_policy(text, "k");
         // A passphrase gate with a retention: the configuration refuses it.
         let requested = KeyPolicy { gate: Gate::Passphrase, ..current.clone() };
@@ -941,7 +946,7 @@ gate = "passphrase"
     #[test]
     fn a_file_that_does_not_load_is_not_edited() {
         let error = rewrite_policy(
-            "[keys.k]\npath = \"k\"\ngatee = 1\n",
+            "[keys.k]\npath = \"~/k\"\ngatee = 1\n",
             &EditedKey::File { name: "k" },
             &KeyPolicy::vault_default(),
             &KeyPolicy::vault_default(),
@@ -949,7 +954,7 @@ gate = "passphrase"
         .unwrap_err();
         assert!(matches!(error, PolicyEditError::InvalidBefore(_)), "received: {error}");
         let unknown = rewrite_policy(
-            "[keys.k]\npath = \"k\"\n",
+            "[keys.k]\npath = \"~/k\"\n",
             &EditedKey::File { name: "other" },
             &KeyPolicy::vault_default(),
             &KeyPolicy::vault_default(),
@@ -1001,7 +1006,7 @@ gate = "passphrase"
     #[test]
     fn a_file_entry_refuses_a_taken_name_and_a_setting_the_configuration_refuses() {
         let entry = NewFileEntry { path: "~/.ssh/a", ..NewFileEntry::default() };
-        let taken = add_file_entry("[keys.a]\npath = \"x\"\n", "a", &entry);
+        let taken = add_file_entry("[keys.a]\npath = \"~/x\"\n", "a", &entry);
         assert_eq!(taken, Err(PolicyEditError::EntryExists("a".into())));
         let wrong = NewFileEntry { gate: Some("sometimes"), ..entry };
         let refused = add_file_entry("", "a", &wrong);
@@ -1246,18 +1251,18 @@ gate = "passphrase"
 
     #[test]
     fn removing_an_entry_keeps_a_windows_file_crlf() {
-        let text = "[agent]\r\nprompt_timeout = \"60s\"\r\n\r\n[keys.a]\r\npath = \"a\"\r\n\r\n[keys.b]\r\npath = \"b\"\r\n";
+        let text = "[agent]\r\nprompt_timeout = \"60s\"\r\n\r\n[keys.a]\r\npath = \"~/a\"\r\n\r\n[keys.b]\r\npath = \"~/b\"\r\n";
         let received = remove_entry(text, "a").unwrap();
         assert_text(
             "crlf remove",
             &received,
-            "[agent]\r\nprompt_timeout = \"60s\"\r\n\r\n[keys.b]\r\npath = \"b\"\r\n",
+            "[agent]\r\nprompt_timeout = \"60s\"\r\n\r\n[keys.b]\r\npath = \"~/b\"\r\n",
         );
     }
 
     #[test]
     fn a_retention_ladder_value_round_trips_through_the_file() {
-        let text = "[keys.k]\npath = \"k\"\n";
+        let text = "[keys.k]\npath = \"~/k\"\n";
         let received = edit_file_key(text, "k", |policy| {
             policy.retain = Retention::For(Duration::from_secs(90 * 60));
             policy.max_retain = Retention::For(Duration::from_secs(90 * 60));

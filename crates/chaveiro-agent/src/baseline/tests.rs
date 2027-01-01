@@ -1034,12 +1034,13 @@ fn without_a_key_to_authenticate_with_and_no_baseline_the_file_is_served_as_it_s
 #[test]
 fn a_file_that_drops_every_secret_still_meets_the_stored_baseline_as_a_floor() {
     let directory = key_directory("baseline-dropped-secrets");
-    let approved_text = format!("[agent]\nprompter = \"/opt/dialog\"\n{}", work_key("passphrase"));
+    let approved_text = format!("[agent]\nprompter = \"~/opt/dialog\"\n{}", work_key("passphrase"));
     let file = recorded(&directory, &approved_text, mac_key("key-file:SHA256:work", 7));
     // The file at restart names no vault and its key has no passphrase to check against: what
     // the agent serves could never authenticate the baseline. It also loosens the key and
     // names another prompter.
-    let loosened = config_of(&format!("[agent]\nprompter = \"/tmp/theirs\"\n{}", work_key("none")));
+    let loosened =
+        config_of(&format!("[agent]\nprompter = \"~/tmp/theirs\"\n{}", work_key("none")));
     let baseline = baseline_over(&file, &Arc::new(CollectedAudit::default()), &loosened, false);
     let mut entries = entries_of(&directory, &loosened);
 
@@ -1243,7 +1244,7 @@ fn a_refusal_of_the_loosened_file_is_said_in_the_status_once_verified() {
 #[test]
 fn a_prompter_is_used_only_once_the_baseline_approves_it() {
     let directory = key_directory("baseline-prompter");
-    let first_run = config_of("[agent]\nprompter = \"/opt/dialog\"\n");
+    let first_run = config_of("[agent]\nprompter = \"~/opt/dialog\"\n");
     // No baseline: the file's prompter is used, as it was before the baseline.
     let none = baseline_over(
         &Arc::new(MemoryBaselineFile::default()),
@@ -1254,7 +1255,7 @@ fn a_prompter_is_used_only_once_the_baseline_approves_it() {
     assert!(none.prompter_trusted(), "(first run): expected the file's prompter");
 
     // A baseline that approved this prompter: trusted once it verifies, not before.
-    let approved_text = format!("[agent]\nprompter = \"/opt/dialog\"\n{}", work_key("confirm"));
+    let approved_text = format!("[agent]\nprompter = \"~/opt/dialog\"\n{}", work_key("confirm"));
     let file = recorded(&directory, &approved_text, mac_key("key-file:SHA256:work", 7));
     let same = baseline_over(&file, &Arc::new(CollectedAudit::default()), &first_run, true);
     assert!(!same.prompter_trusted(), "(before the unlock): expected the bundled dialog");
@@ -1262,22 +1263,22 @@ fn a_prompter_is_used_only_once_the_baseline_approves_it() {
     assert!(same.prompter_trusted(), "(after the unlock): expected the approved prompter");
 
     // A baseline that approved another one: never, until the user approves this one.
-    let swapped = config_of("[agent]\nprompter = \"/tmp/theirs\"\n");
+    let swapped = config_of("[agent]\nprompter = \"~/tmp/theirs\"\n");
     let next = baseline_over(&file, &Arc::new(CollectedAudit::default()), &swapped, true);
     next.offer(mac_key("key-file:SHA256:work", 7));
     assert!(!next.prompter_trusted(), "(swapped prompter): expected the bundled dialog");
-    assert_eq!(next.approved_prompter().as_deref(), Some("/opt/dialog"));
+    assert_eq!(next.approved_prompter().as_deref(), Some("~/opt/dialog"));
 }
 
 #[test]
 fn a_file_naming_a_prompter_the_baseline_does_not_is_a_loosening_and_naming_none_is_not() {
     let directory = key_directory("baseline-prompter-loosening");
-    let approved_text = format!("[agent]\nprompter = \"/opt/dialog\"\n{}", work_key("confirm"));
+    let approved_text = format!("[agent]\nprompter = \"~/opt/dialog\"\n{}", work_key("confirm"));
     let file = recorded(&directory, &approved_text, mac_key("key-file:SHA256:work", 7));
     let audit = Arc::new(CollectedAudit::default());
     let same = config_of(&approved_text);
     let swapped =
-        config_of(&format!("[agent]\nprompter = \"/tmp/theirs\"\n{}", work_key("confirm")));
+        config_of(&format!("[agent]\nprompter = \"~/tmp/theirs\"\n{}", work_key("confirm")));
     let bundled = config_of(&work_key("confirm"));
     let baseline = baseline_over(&file, &audit, &same, true);
 
@@ -1295,9 +1296,9 @@ fn a_file_naming_a_prompter_the_baseline_does_not_is_a_loosening_and_naming_none
 #[test]
 fn a_policy_edit_keeps_the_approved_prompter_where_a_reload_takes_the_one_named() {
     let directory = key_directory("baseline-edit-prompter");
-    let approved_text = format!("[agent]\nprompter = \"/opt/dialog\"\n{}", work_key("confirm"));
+    let approved_text = format!("[agent]\nprompter = \"~/opt/dialog\"\n{}", work_key("confirm"));
     let file = recorded(&directory, &approved_text, mac_key("key-file:SHA256:work", 7));
-    let swapped_text = format!("[agent]\nprompter = \"/tmp/theirs\"\n{}", work_key("passphrase"));
+    let swapped_text = format!("[agent]\nprompter = \"~/tmp/theirs\"\n{}", work_key("passphrase"));
     let swapped = config_of(&swapped_text);
     let baseline = baseline_over(&file, &Arc::new(CollectedAudit::default()), &swapped, true);
     assert_eq!(baseline.offer(mac_key("key-file:SHA256:work", 7)), Offer::Verified);
@@ -1306,13 +1307,13 @@ fn a_policy_edit_keeps_the_approved_prompter_where_a_reload_takes_the_one_named(
 
     assert_eq!(
         baseline.approved_prompter().as_deref(),
-        Some("/opt/dialog"),
+        Some("~/opt/dialog"),
         "(approved prompter after an edit): expected it unchanged"
     );
     assert!(!baseline.prompter_trusted(), "(prompter after an edit): expected it not trusted");
     let written = file.text().unwrap();
     assert!(
-        written.contains("/opt/dialog") && !written.contains("/tmp/theirs"),
+        written.contains("~/opt/dialog") && !written.contains("~/tmp/theirs"),
         "(baseline after an edit): expected the approved prompter alone | received: {written}"
     );
     assert!(
@@ -1324,7 +1325,10 @@ fn a_policy_edit_keeps_the_approved_prompter_where_a_reload_takes_the_one_named(
     baseline.adopt(&swapped, &entries_of(&directory, &swapped));
 
     assert!(baseline.prompter_trusted(), "(prompter after a reload): expected it approved");
-    assert!(file.text().unwrap().contains("/tmp/theirs"), "(baseline after a reload): expected it");
+    assert!(
+        file.text().unwrap().contains("~/tmp/theirs"),
+        "(baseline after a reload): expected it"
+    );
 }
 
 /// An approver that counts the questions it was asked.
@@ -1349,8 +1353,8 @@ impl Approver for CountingApprover {
 #[test]
 fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_names() {
     let directory = key_directory("baseline-prompter-routing");
-    let swapped = config_of("[agent]\nprompter = \"/tmp/theirs\"\n");
-    let approved_text = format!("[agent]\nprompter = \"/opt/dialog\"\n{}", work_key("confirm"));
+    let swapped = config_of("[agent]\nprompter = \"~/tmp/theirs\"\n");
+    let approved_text = format!("[agent]\nprompter = \"~/opt/dialog\"\n{}", work_key("confirm"));
     let file = recorded(&directory, &approved_text, mac_key("key-file:SHA256:work", 7));
     let baseline =
         Arc::new(baseline_over(&file, &Arc::new(CollectedAudit::default()), &swapped, true));
@@ -1733,7 +1737,7 @@ fn a_policy_edit_is_refused_while_the_file_holds_what_nobody_approved() {
 
 /// What a program of the user's writes to be asked nothing: its own prompter, nothing else
 /// changed.
-const SWAPPED_PROMPTER_CONFIG: &str = "[agent]\nprompter = \"/tmp/theirs\"\n";
+const SWAPPED_PROMPTER_CONFIG: &str = "[agent]\nprompter = \"~/tmp/theirs\"\n";
 
 /// The edit that tightens `work`: the one a program sends to get an approval it may then
 /// ride on.
@@ -1776,7 +1780,7 @@ fn a_swapped_prompter_holds_the_file_back_and_a_policy_edit_cannot_approve_it() 
     assert!(!second.state().baseline.prompter_trusted(), "(prompter): expected it not trusted");
     let written = baseline_text(&sandbox).unwrap();
     assert!(
-        !written.contains("/tmp/theirs"),
+        !written.contains("~/tmp/theirs"),
         "(baseline after the refused edit): expected the prompter absent | received: {written}"
     );
 }
@@ -1821,7 +1825,10 @@ fn the_first_unlock_asks_about_a_swapped_prompter_alone_and_a_refusal_keeps_it_o
         matches!(&response, Response::Error(error) if error.reason.as_deref() == Some("config-not-approved")),
         "(edit after the refusal): expected config-not-approved | received: {response:?}"
     );
-    assert!(!baseline_text(&sandbox).unwrap().contains("/tmp/theirs"), "(baseline): expected none");
+    assert!(
+        !baseline_text(&sandbox).unwrap().contains("~/tmp/theirs"),
+        "(baseline): expected none"
+    );
 }
 
 #[test]
@@ -1836,7 +1843,7 @@ fn an_approved_reload_is_what_approves_a_swapped_prompter() {
     wait_until("the prompter to be approved", || second.state().baseline.prompter_trusted());
 
     wait_until("the baseline to name the prompter", || {
-        baseline_text(&sandbox).is_some_and(|text| text.contains("/tmp/theirs"))
+        baseline_text(&sandbox).is_some_and(|text| text.contains("~/tmp/theirs"))
     });
 }
 
@@ -1954,7 +1961,7 @@ fn keys_with_no_secret_and_no_vault_are_served_as_today_and_the_status_warns() {
 /// Writes a baseline file for the sandbox's configuration that approved `approved_config`
 /// and was signed with a key nobody here holds, as what a previous run left.
 fn leave_a_baseline(sandbox: &Sandbox, approved_config: &str) {
-    let config = config_of(&approved_config.replace("{prompter}", "approved-prompter"));
+    let config = config_of(&approved_config.replace("{prompter}", "~/approved-prompter"));
     let entries =
         load_file_keys(&config, &sandbox.options.home, &sandbox.options.paths.state_dir).entries;
     let text = seal(&mac_key("key-file:SHA256:work", 7), &Approved::of(&config, &entries)).unwrap();
@@ -2003,7 +2010,7 @@ fn a_reload_that_names_a_prompter_nobody_approved_asks_first() {
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE)]);
     let daemon = start(&sandbox, &dialog);
     sandbox.write_config(&format!(
-        "[agent]\nprompter = \"/tmp/theirs\"\n{}",
+        "[agent]\nprompter = \"~/tmp/theirs\"\n{}",
         work_section("work", "confirm")
     ));
 
@@ -2020,7 +2027,7 @@ fn a_reload_that_names_a_prompter_nobody_approved_asks_first() {
         ["agent.prompter"],
         "(settings asked about): expected the prompter | received: {settings:?}"
     );
-    assert_eq!(daemon.state().baseline.approved_prompter().as_deref(), Some("/tmp/theirs"));
+    assert_eq!(daemon.state().baseline.approved_prompter().as_deref(), Some("~/tmp/theirs"));
 }
 
 #[test]
@@ -2433,8 +2440,9 @@ fn a_baseline_waiting_for_a_key_that_never_comes_is_a_problem() {
 /// cannot be read, the prompter the file names is not used.
 #[test]
 fn a_missing_or_garbled_baseline_does_not_approve_the_files_prompter() {
-    let config =
-        config_of("[agent]\nprompter = \"/tmp/other-prompter\"\n[vault]\nserver = \"https://v\"\n");
+    let config = config_of(
+        "[agent]\nprompter = \"~/tmp/other-prompter\"\n[vault]\nserver = \"https://v\"\n",
+    );
     let audit = Arc::new(CollectedAudit::default());
     let missing = baseline_over(&Arc::new(MemoryBaselineFile::default()), &audit, &config, true);
     missing.begin(&config, &[], true, BTreeSet::new(), None);

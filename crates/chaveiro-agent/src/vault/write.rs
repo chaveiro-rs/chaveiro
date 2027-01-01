@@ -814,14 +814,14 @@ fn check_ssh_key_policy(
     }
     let set: Vec<&str> = changes.policy.settings().into_iter().map(|(name, _)| name).collect();
     for asked in &changes.reset_policy {
-        let Some(setting) =
-            VaultSshKeyPolicy::SETTINGS.into_iter().find(|known| known.eq_ignore_ascii_case(asked))
+        let settings = CorePolicySetting::ALL.map(CorePolicySetting::as_str);
+        let Some(setting) = settings.into_iter().find(|known| known.eq_ignore_ascii_case(asked))
         else {
             return Err(Refusal::new(
                 "invalid-policy",
                 format!(
                     "({operation} policy reset): expected one of {} | received: {asked:?}",
-                    VaultSshKeyPolicy::SETTINGS.join(", ")
+                    settings.join(", ")
                 ),
             ));
         };

@@ -20,9 +20,9 @@ use toml::Spanned;
 use crate::duration::parse_duration;
 use crate::policy::{
     Gate, KeyPolicy, OriginRule, PolicyOverride, PromptMode, RelockEvent, Retention,
-    format_sign_session, parse_sign_session,
+    parse_sign_session,
 };
-use crate::policy_change::PolicySetting;
+use crate::policy_change::{PolicySetting, settings_at_odds};
 use crate::server_url_shape::{ServerUrlFault, split_server_url};
 use crate::shortcut::Shortcut;
 
@@ -242,7 +242,7 @@ pub enum VaultSource {
         /// Account email, to prefill the login.
         email: Option<String>,
     },
-    /// A KeePass database file, read and never written: `kind = "keepass"`.
+    /// A KeePass database file: `kind = "keepass"`.
     KeePass {
         /// The `.kdbx` file as written: an absolute path, or one starting with `~/`. See
         /// [`expand_home`].
@@ -576,26 +576,6 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
-/// Checks the `certificate` setting of a key file: an absolute path, or one that starts
-/// with `~` and so names a place under the home folder. A relative path would depend on the
-/// directory the agent was started from, which nobody chooses.
-fn certificate_location(location: &str) -> Result<(), String> {
-    file_location(location, "a certificate file").map(|_| ())
-}
-
-/// Checks the path of a file the configuration names: absolute, or under the home folder.
-fn file_location(location: &str, what: &str) -> Result<String, String> {
-    let starts_in_home =
-        location == "~" || location.starts_with("~/") || location.starts_with("~\\");
-    if location.is_empty() || (!starts_in_home && !Path::new(location).is_absolute()) {
-        return Err(format!(
-            "expected an absolute path to {what}, or one starting with ~/ | received: \
-             {location:?}"
-        ));
-    }
-    Ok(location.to_owned())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
@@ -688,6 +668,30 @@ impl Problems {
         self.0.push(ConfigError { location: location.into(), message: message.into() });
     }
 
+    /// `written`, the path of `what` at `location`, when it is absolute or under the home
+    /// folder. A relative one would depend on the directory the agent was started from,
+    /// which nobody chooses.
+    fn file_location(
+        &mut self,
+        location: impl Into<String>,
+        written: Option<&str>,
+        what: &str,
+    ) -> Option<String> {
+        let path = written.unwrap_or_default();
+        let starts_in_home = path == "~" || path.starts_with("~/") || path.starts_with("~\\");
+        if starts_in_home || Path::new(path).is_absolute() {
+            return Some(path.to_owned());
+        }
+        let received = written.map_or_else(|| "nothing".to_owned(), |path| format!("{path:?}"));
+        self.add(
+            location,
+            format!(
+                "expected an absolute path to {what}, or one starting with ~/ | received: {received}"
+            ),
+        );
+        None
+    }
+
     /// Records, under `location.<field>`, the `message` of each of `fields` the file wrote
     /// (the ones marked `true`), in the order given.
     fn refuse_present<M: Into<String>>(
@@ -768,7 +772,9 @@ fn validate_agent(raw: RawAgent, problems: &mut Problems) -> AgentConfig {
             agent.burst = burst;
         }
     }
-    agent.prompter = raw.prompter.filter(|prompter| !prompter.is_empty());
+    agent.prompter = raw.prompter.filter(|prompter| !prompter.is_empty()).and_then(|prompter| {
+        problems.file_location("agent.prompter", Some(&prompter), "a program")
+    });
     if let Some(written) = raw.language {
         match Language::from_tag(&written) {
             Some(language) => agent.language = Some(language),
@@ -977,22 +983,11 @@ fn validate_vault_source(table: &str, raw: &RawVault, problems: &mut Problems) -
             other_kind("email", raw.email.is_some());
             // Nothing to sync with: the file is read again when it changes.
             other_kind("sync_interval", raw.sync_interval.is_some());
-            let path = match raw.path.as_deref().map(|path| file_location(path, "a .kdbx file")) {
-                Some(Ok(path)) => path,
-                Some(Err(message)) => {
-                    problems.add(at("path"), message);
-                    String::new()
-                }
-                None => {
-                    problems
-                        .add(at("path"), "expected the path of a .kdbx file | received: nothing");
-                    String::new()
-                }
-            };
+            let path = problems
+                .file_location(at("path"), raw.path.as_deref(), "a .kdbx file")
+                .unwrap_or_default();
             let key_file = raw.key_file.as_deref().and_then(|key_file| {
-                file_location(key_file, "a key file")
-                    .map_err(|message| problems.add(at("key_file"), message))
-                    .ok()
+                problems.file_location(at("key_file"), Some(key_file), "a key file")
             });
             let backups = raw.backups.unwrap_or(VaultConfig::DEFAULT_BACKUPS);
             if backups > VaultConfig::MAX_BACKUPS {
@@ -1288,17 +1283,11 @@ fn validate_key(
                 &vault_selectors,
                 |_| "expected no vault selector on a file key | received: a value",
             );
-            let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
-                problems
-                    .add(at("path"), "expected the path of a private key file | received: nothing");
-                return None;
-            };
+            let path =
+                problems.file_location(at("path"), raw.path.as_deref(), "a private key file")?;
             let allow_unencrypted = raw.allow_unencrypted.unwrap_or(false);
-            let certificate = raw.certificate.and_then(|certificate| {
-                certificate_location(&certificate)
-                    .map(|()| certificate)
-                    .map_err(|message| problems.add(at("certificate"), message))
-                    .ok()
+            let certificate = raw.certificate.as_deref().and_then(|certificate| {
+                problems.file_location(at("certificate"), Some(certificate), "a certificate file")
             });
             let policy = file_key_policy(
                 location,
@@ -1472,14 +1461,11 @@ fn validate_key(
                     enclave_identity(location, raw.blob, raw.public_key, problems)?;
                 return Some(KeySource::SecureEnclave { blob, public_key, policy });
             }
-            let Some(path) = raw.path.filter(|path| !path.is_empty()) else {
-                problems.add(
-                    at("path"),
-                    "expected the path of a security key file (id_ed25519_sk, id_ecdsa_sk) | \
-                     received: nothing",
-                );
-                return None;
-            };
+            let path = problems.file_location(
+                at("path"),
+                raw.path.as_deref(),
+                "a security key file (id_ed25519_sk, id_ecdsa_sk)",
+            )?;
             Some(KeySource::SecurityKey { path, policy })
         }
         other => {
@@ -1705,40 +1691,22 @@ fn file_key_policy(
         Gate::Passphrase | Gate::Master => Retention::Never,
     };
     let (retain, max_retain) = match (input.retain, input.max_retain) {
-        (Some(retain), Some(max_retain)) => {
-            if retain > max_retain {
-                problems.add(
-                    at("retain"),
-                    format!("expected at most max_retain ({max_retain}) | received: \"{retain}\""),
-                );
-            }
-            (retain, max_retain)
-        }
+        (Some(retain), Some(max_retain)) => (retain, max_retain),
         (Some(retain), None) => (retain, retain),
         (None, Some(max_retain)) => (profile_retain.min(max_retain), max_retain),
         (None, None) => (profile_retain, profile_retain),
     };
-    if gate.retypes_secret() && max_retain != Retention::Never {
-        let (field, value) = if input.retain.is_some_and(|retain| retain != Retention::Never) {
-            ("retain", retain)
-        } else {
-            ("max_retain", max_retain)
+    let sign_session = input.sign_session.unwrap_or_default();
+    for (setting, message) in settings_at_odds(gate, retain, max_retain, sign_session) {
+        // A retention the file leaves out follows the one it writes, which is named.
+        let written = match setting {
+            PolicySetting::Retain => input.retain.is_some(),
+            PolicySetting::MaxRetain => input.max_retain.is_some(),
+            _ => true,
         };
-        problems.add(
-            at(field),
-            format!("expected never with gate = \"{gate}\" (the key is asked for on every use) | received: \"{value}\""),
-        );
-    }
-
-    if gate.retypes_secret() && input.sign_session.is_some_and(|session| !session.is_zero()) {
-        problems.add(
-            at("sign_session"),
-            format!(
-                "expected off with gate = \"{gate}\" (the key is asked for on every use) | \
-                 received: \"{}\"",
-                format_sign_session(input.sign_session.unwrap_or_default())
-            ),
-        );
+        if written {
+            problems.add(at(setting.as_str()), message);
+        }
     }
 
     KeyPolicy {
@@ -1749,7 +1717,7 @@ fn file_key_policy(
         origins: input.origins.unwrap_or_else(|| vec![OriginRule::Local]),
         prompt: input.prompt.unwrap_or_default(),
         burst: input.burst.unwrap_or(gate == Gate::Confirm),
-        sign_session: input.sign_session.unwrap_or_default(),
+        sign_session,
     }
 }
 
@@ -1885,7 +1853,7 @@ origins = ["local"]
     #[test]
     fn keys_keep_the_order_of_the_file_not_of_their_names() {
         let config: Config =
-            "[keys.zeta]\npath = \"z\"\n[keys.alpha]\npath = \"a\"\n[keys.mid]\npath = \"m\"\n"
+            "[keys.zeta]\npath = \"~/z\"\n[keys.alpha]\npath = \"~/a\"\n[keys.mid]\npath = \"~/m\"\n"
                 .parse()
                 .unwrap();
         let names: Vec<&str> = config.keys.iter().map(|key| key.name.as_str()).collect();
@@ -1909,11 +1877,11 @@ origins = ["local"]
     #[test]
     fn relock_on_left_out_locks_with_the_system_and_an_empty_list_keeps_it_open() {
         let unset: Config = "[vault]\nserver = \"https://vault.example.com\"\n\
-                             [keys.work]\npath = \"w\"\n"
+                             [keys.work]\npath = \"~/w\"\n"
             .parse()
             .unwrap();
         let emptied: Config = "[vault]\nserver = \"https://vault.example.com\"\nrelock_on = []\n\
-                               [keys.work]\npath = \"w\"\nrelock_on = []\n"
+                               [keys.work]\npath = \"~/w\"\nrelock_on = []\n"
             .parse()
             .unwrap();
         for (case, config, expected) in [
@@ -1933,7 +1901,7 @@ origins = ["local"]
 
     #[test]
     fn gate_alone_selects_the_profile_retention() {
-        let config: Config = "[keys.a]\npath = \"a\"\ngate = \"none\"\n[keys.b]\npath = \"b\"\ngate = \"passphrase\"\n"
+        let config: Config = "[keys.a]\npath = \"~/a\"\ngate = \"none\"\n[keys.b]\npath = \"~/b\"\ngate = \"passphrase\"\n"
             .parse()
             .unwrap();
         assert_eq!(file_policy(&config, "a").retain, Retention::Session);
@@ -1943,7 +1911,7 @@ origins = ["local"]
 
     #[test]
     fn max_retain_alone_caps_the_profile_default() {
-        let config: Config = "[keys.a]\npath = \"a\"\nmax_retain = \"1h\"\n".parse().unwrap();
+        let config: Config = "[keys.a]\npath = \"~/a\"\nmax_retain = \"1h\"\n".parse().unwrap();
         let policy = file_policy(&config, "a");
         assert_eq!(policy.retain.to_string(), "1h");
         assert_eq!(policy.max_retain.to_string(), "1h");
@@ -1964,7 +1932,7 @@ relock_on = ["screen-lock", "lid-close"]
 sync_interval = "10s"
 
 [keys.bad]
-path = "x"
+path = "~/x"
 gate = "strict"
 retain = "soon"
 origins = ["local", "remote"]
@@ -1990,16 +1958,18 @@ prompt = "tty"
 
     #[test]
     fn a_key_with_a_problem_is_left_out_and_the_load_fails() {
-        let reported = errors("[keys.good]\npath = \"a\"\n[keys.bad]\ngate = \"confirm\"\n");
+        let reported = errors("[keys.good]\npath = \"~/a\"\n[keys.bad]\ngate = \"confirm\"\n");
         assert_eq!(
             reported,
-            ["(keys.bad.path): expected the path of a private key file | received: nothing"]
+            [
+                "(keys.bad.path): expected an absolute path to a private key file, or one starting with ~/ | received: nothing"
+            ]
         );
     }
 
     #[test]
     fn unknown_fields_are_errors_that_show_the_line() {
-        let reported = errors("[keys.a]\npath = \"a\"\ngatee = \"confirm\"\n");
+        let reported = errors("[keys.a]\npath = \"~/a\"\ngatee = \"confirm\"\n");
         assert_eq!(reported.len(), 1);
         assert!(reported[0].starts_with("(config): "), "received: {}", reported[0]);
         assert!(reported[0].contains("unknown field `gatee`"), "received: {}", reported[0]);
@@ -2260,13 +2230,13 @@ prompt = "tty"
     #[test]
     fn strict_gate_refuses_retention() {
         assert_eq!(
-            errors("[keys.a]\npath = \"a\"\ngate = \"passphrase\"\nretain = \"8h\"\n"),
+            errors("[keys.a]\npath = \"~/a\"\ngate = \"passphrase\"\nretain = \"8h\"\n"),
             [
                 "(keys.a.retain): expected never with gate = \"passphrase\" (the key is asked for on every use) | received: \"8h\""
             ]
         );
         assert_eq!(
-            errors("[keys.a]\npath = \"a\"\ngate = \"passphrase\"\nmax_retain = \"1h\"\n"),
+            errors("[keys.a]\npath = \"~/a\"\ngate = \"passphrase\"\nmax_retain = \"1h\"\n"),
             [
                 "(keys.a.max_retain): expected never with gate = \"passphrase\" (the key is asked for on every use) | received: \"1h\""
             ]
@@ -2276,7 +2246,7 @@ prompt = "tty"
     #[test]
     fn retain_above_the_ceiling_is_an_error() {
         assert_eq!(
-            errors("[keys.a]\npath = \"a\"\nretain = \"8h\"\nmax_retain = \"1h\"\n"),
+            errors("[keys.a]\npath = \"~/a\"\nretain = \"8h\"\nmax_retain = \"1h\"\n"),
             ["(keys.a.retain): expected at most max_retain (1h) | received: \"8h\""]
         );
     }
@@ -2284,10 +2254,12 @@ prompt = "tty"
     #[test]
     fn unencrypted_key_needs_the_opt_in_and_cannot_use_the_passphrase_gate() {
         let config: Config =
-            "[keys.ci]\npath = \"a\"\nallow_unencrypted = true\ngate = \"none\"\n".parse().unwrap();
+            "[keys.ci]\npath = \"~/a\"\nallow_unencrypted = true\ngate = \"none\"\n"
+                .parse()
+                .unwrap();
         assert!(matches!(config.keys[0].source, KeySource::File { allow_unencrypted: true, .. }));
         let reported =
-            errors("[keys.ci]\npath = \"a\"\nallow_unencrypted = true\ngate = \"passphrase\"\n");
+            errors("[keys.ci]\npath = \"~/a\"\nallow_unencrypted = true\ngate = \"passphrase\"\n");
         assert_eq!(reported.len(), 1);
         assert!(
             reported[0].starts_with(
@@ -2302,7 +2274,7 @@ prompt = "tty"
     fn a_file_key_may_name_its_certificate_by_an_absolute_or_home_path() {
         let absolute = std::env::temp_dir().join("work-cert.pub");
         for certificate in [absolute.to_str().unwrap(), "~/certs/work-cert.pub", "~"] {
-            let text = format!("[keys.work]\npath = \"a\"\ncertificate = {certificate:?}\n");
+            let text = format!("[keys.work]\npath = \"~/a\"\ncertificate = {certificate:?}\n");
             let config: Config = text.parse().unwrap_or_else(|errors| {
                 panic!("(certificate {certificate:?}): expected it accepted | received: {errors}")
             });
@@ -2311,7 +2283,7 @@ prompt = "tty"
             };
             assert_eq!(read.as_deref(), Some(certificate), "(certificate {certificate:?})");
         }
-        let bare: Config = "[keys.work]\npath = \"a\"\n".parse().unwrap();
+        let bare: Config = "[keys.work]\npath = \"~/a\"\n".parse().unwrap();
         assert!(
             matches!(bare.keys[0].source, KeySource::File { certificate: None, .. }),
             "(no certificate setting): expected None | received: {:?}",
@@ -2323,7 +2295,7 @@ prompt = "tty"
     fn a_certificate_path_that_is_relative_or_empty_is_refused() {
         for (written, shown) in [("certs/work-cert.pub", "\"certs/work-cert.pub\""), ("", "\"\"")] {
             let reported =
-                errors(&format!("[keys.work]\npath = \"a\"\ncertificate = {written:?}\n"));
+                errors(&format!("[keys.work]\npath = \"~/a\"\ncertificate = {written:?}\n"));
             assert_eq!(
                 reported,
                 [format!(
@@ -2332,6 +2304,33 @@ prompt = "tty"
                 )]
             );
         }
+    }
+
+    /// A relative path worked from the shell that started the agent and failed once the
+    /// agent started at login.
+    #[test]
+    fn a_relative_path_to_a_key_or_a_prompter_is_refused() {
+        for (setting, file, what) in [
+            ("agent.prompter", "[agent]\nprompter", "a program"),
+            ("keys.work.path", "[keys.work]\npath", "a private key file"),
+            (
+                "keys.work.path",
+                "[keys.work]\nsource = \"security-key\"\npath",
+                "a security key file (id_ed25519_sk, id_ecdsa_sk)",
+            ),
+        ] {
+            for relative in ["id", "./id", "~other/id"] {
+                assert_eq!(
+                    errors(&format!("{file} = {relative:?}\n")),
+                    [format!(
+                        "({setting}): expected an absolute path to {what}, or one starting with \
+                         ~/ | received: {relative:?}"
+                    )]
+                );
+            }
+        }
+        let bundled: Config = "[agent]\nprompter = \"\"\n".parse().unwrap();
+        assert_eq!(bundled.agent.prompter, None, "(empty prompter): expected the bundled one");
     }
 
     #[test]
@@ -2352,7 +2351,7 @@ prompt = "tty"
     #[test]
     fn file_and_vault_fields_do_not_mix() {
         assert_eq!(
-            errors("[keys.a]\npath = \"a\"\nitem = \"GitHub\"\ngate = \"master\"\n"),
+            errors("[keys.a]\npath = \"~/a\"\nitem = \"GitHub\"\ngate = \"master\"\n"),
             [
                 "(keys.a.item): expected no vault selector on a file key | received: a value",
                 "(keys.a.gate): expected none | confirm | passphrase for a file key | received: \"master\"",
@@ -2360,7 +2359,7 @@ prompt = "tty"
         );
         assert_eq!(
             errors(
-                "[keys.a]\nsource = \"vault\"\nitem = \"GitHub\"\npath = \"a\"\nallow_unencrypted = true\ngate = \"passphrase\"\n"
+                "[keys.a]\nsource = \"vault\"\nitem = \"GitHub\"\npath = \"~/a\"\nallow_unencrypted = true\ngate = \"passphrase\"\n"
             ),
             [
                 "(keys.a.path): expected no path on a vault key | received: a value",
@@ -2393,7 +2392,7 @@ prompt = "tty"
 
     #[test]
     fn key_names_are_restricted_to_safe_characters() {
-        let reported = errors("[keys.\"my key\"]\npath = \"a\"\n");
+        let reported = errors("[keys.\"my key\"]\npath = \"~/a\"\n");
         assert_eq!(
             reported,
             [
@@ -2405,13 +2404,13 @@ prompt = "tty"
     #[test]
     fn unknown_source_and_empty_origins_are_errors() {
         assert_eq!(
-            errors("[keys.a]\nsource = \"keychain\"\npath = \"a\"\n"),
+            errors("[keys.a]\nsource = \"keychain\"\npath = \"~/a\"\n"),
             [
                 "(keys.a.source): expected file | vault | security-key | tpm | secure-enclave | received: \"keychain\""
             ]
         );
         assert_eq!(
-            errors("[keys.a]\npath = \"a\"\norigins = []\n"),
+            errors("[keys.a]\npath = \"~/a\"\norigins = []\n"),
             ["(keys.a.origins): expected at least one origin | received: []"]
         );
     }
@@ -2452,7 +2451,7 @@ prompt = "tty"
         assert_eq!((policy.retain, policy.max_retain), (Retention::Never, Retention::Never));
         assert_eq!(policy.relock_on, RelockEvent::defaults());
 
-        let open: Config = "[keys.fido]\nsource = \"security-key\"\npath = \"/k/id_ecdsa_sk\"\n\
+        let open: Config = "[keys.fido]\nsource = \"security-key\"\npath = \"~/id_ecdsa_sk\"\n\
                             gate = \"none\"\norigins = [\"local\", \"wsl\"]\nprompt = \"gui-only\"\n\
                             burst = false\n"
             .parse()
@@ -2468,12 +2467,12 @@ prompt = "tty"
     fn a_security_key_entry_needs_a_path_and_refuses_what_never_applies() {
         assert_eq!(
             errors("[keys.fido]\nsource = \"security-key\"\n"),
-            ["(keys.fido.path): expected the path of a security key file (id_ed25519_sk, \
-                 id_ecdsa_sk) | received: nothing"]
+            ["(keys.fido.path): expected an absolute path to a security key file (id_ed25519_sk, \
+                 id_ecdsa_sk), or one starting with ~/ | received: nothing"]
         );
         let gate = |gate: &str| {
             errors(&format!(
-                "[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\ngate = \"{gate}\"\n"
+                "[keys.fido]\nsource = \"security-key\"\npath = \"~/k\"\ngate = \"{gate}\"\n"
             ))
         };
         for refused in ["passphrase", "master"] {
@@ -2487,7 +2486,7 @@ prompt = "tty"
             );
         }
         let unlock_setting = |setting: &str| {
-            errors(&format!("[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n{setting}\n"))
+            errors(&format!("[keys.fido]\nsource = \"security-key\"\npath = \"~/k\"\n{setting}\n"))
         };
         for (field, line) in [
             ("retain", "retain = \"8h\""),
@@ -2534,7 +2533,7 @@ prompt = "tty"
     #[test]
     fn the_parser_takes_the_settings_and_gates_the_editor_offers_a_security_key() {
         let loads = |line: &str| {
-            let text = format!("[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n{line}\n");
+            let text = format!("[keys.fido]\nsource = \"security-key\"\npath = \"~/k\"\n{line}\n");
             text.parse::<Config>().is_ok()
         };
         for setting in PolicySetting::ALL {
@@ -2634,7 +2633,7 @@ prompt = "tty"
     fn a_tpm_entry_refuses_a_path_unlock_settings_and_a_gate_it_cannot_keep() {
         let with = |extra: &str| errors(&format!("{TPM_ENTRY}{extra}\n"));
         assert_eq!(
-            with("path = \"/k\""),
+            with("path = \"~/k\""),
             [
                 "(keys.tpm.path): expected no path on a TPM key | received: a value; the key is named by key_name"
             ]
@@ -2703,7 +2702,8 @@ prompt = "tty"
 
     #[test]
     fn the_device_fields_belong_to_the_entries_of_their_own_source_only() {
-        for source in ["file\"\npath = \"/k", "security-key\"\npath = \"/k", "vault\"\nitem = \"x"]
+        for source in
+            ["file\"\npath = \"~/k", "security-key\"\npath = \"~/k", "vault\"\nitem = \"x"]
         {
             for (field, line, belongs_to) in [
                 ("key_name", "key_name = \"chaveiro-ssh-a-b\"", "a TPM key"),
@@ -2817,7 +2817,7 @@ prompt = "tty"
     fn a_secure_enclave_entry_refuses_a_path_a_key_name_and_what_it_cannot_keep() {
         let with = |extra: &str| errors(&format!("{ENCLAVE_ENTRY}{extra}\n"));
         assert_eq!(
-            with("path = \"/k\""),
+            with("path = \"~/k\""),
             ["(keys.mac.path): expected no path on a Secure Enclave key | received: a value; \
               the key is the one blob gives back"]
         );
@@ -2877,7 +2877,7 @@ prompt = "tty"
     #[test]
     fn a_security_key_is_not_held_by_a_vault_and_owns_its_policy() {
         let config: Config =
-            "[keys.fido]\nsource = \"security-key\"\npath = \"/k\"\n".parse().unwrap();
+            "[keys.fido]\nsource = \"security-key\"\npath = \"~/k\"\n".parse().unwrap();
         let source = &config.keys[0].source;
         assert!(!source.is_held_by_vault(VaultConfig::DEFAULT_NAME));
         assert!(source.own_policy().is_some(), "(own_policy of a security key): expected Some");
@@ -2977,7 +2977,9 @@ prompt = "tty"
     fn a_keepass_vault_needs_a_path_that_does_not_depend_on_where_the_agent_started() {
         assert_eq!(
             errors("[vault]\nkind = \"keepass\"\n"),
-            ["(vault.path): expected the path of a .kdbx file | received: nothing"]
+            [
+                "(vault.path): expected an absolute path to a .kdbx file, or one starting with ~/ | received: nothing"
+            ]
         );
         assert_eq!(
             errors("[vault]\nkind = \"keepass\"\npath = \"keys.kdbx\"\nkey_file = \"k\"\n"),
@@ -3246,7 +3248,7 @@ relock_on = []
         assert_eq!(
             errors("[vaults.work]\nkind = \"keepass\"\nlock_after = \"soon\"\n"),
             [
-                "(vaults.work.path): expected the path of a .kdbx file | received: nothing",
+                "(vaults.work.path): expected an absolute path to a .kdbx file, or one starting with ~/ | received: nothing",
                 "(vaults.work.lock_after): expected never | a duration such as 15m | received: \"soon\"",
             ]
         );
@@ -3413,7 +3415,7 @@ mod sign_session_tests {
 
     #[test]
     fn a_file_key_takes_a_signing_session_only_where_the_gate_is_a_click() {
-        let load = |lines: &str| format!("[keys.git]\npath = \"k\"\n{lines}\n").parse::<Config>();
+        let load = |lines: &str| format!("[keys.git]\npath = \"~/k\"\n{lines}\n").parse::<Config>();
         let config = load("sign_session = \"1h\"").unwrap();
         let KeySource::File { policy, .. } = &config.keys[0].source else {
             panic!("(keys.git): expected a file key | received: {:?}", config.keys[0].source);
