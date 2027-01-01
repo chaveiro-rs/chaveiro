@@ -2880,7 +2880,9 @@ What it does not cover:
   dialog, with the target vault's write turn held and both vaults synced, the agent reads
   both items again, works the merge out again from the same picks, and refuses with
   `conflict` if either item or the merge differs from what was approved, a Bitwarden
-  revision date included, as `write_if_unchanged` does for an edit. The picks come
+  revision date included, as `write_if_unchanged` does for an edit. While it runs, any
+  other move of or into either item is refused (`move-in-progress`), so two merges into
+  each other's item cannot trash both originals. The picks come
   from the request and are validated before the dialog: a conflict without a pick, a pick
   for a field in no conflict or in no item, and one field picked twice are refused as
   `invalid-pick`, and the message names fields and never values. No field value of the
