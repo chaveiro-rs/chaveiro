@@ -16,12 +16,12 @@ use chaveiro_core::timestamp::parse_rfc3339_utc;
 use chaveiro_i18n::{tr, trn};
 use chaveiro_passgen as generator;
 use chaveiro_proto::{
-    CallError, Client, ControlError, DaemonGaveUp, ErrorCode, InputPending, NO_LOGIN_REASON,
-    NewVaultSource, PasswordRules, Request, Response, SecretText, SshKeyMaterial, SshKeyState,
-    TerminalAnswer, TerminalAsk, VaultCard, VaultCardChanges, VaultCredential,
+    CallError, Client, ControlError, DaemonGaveUp, DaemonStatus, ErrorCode, InputPending,
+    NO_LOGIN_REASON, NewVaultSource, PasswordRules, Request, Response, SecretText, SshKeyMaterial,
+    SshKeyState, TerminalAnswer, TerminalAsk, VaultCard, VaultCardChanges, VaultCredential,
     VaultCredentialQuery, VaultCustomField, VaultFieldValue, VaultFolder, VaultIdentity,
     VaultIdentityChanges, VaultItem, VaultLogin, VaultMergePick, VaultNewItem, VaultNewSshKey,
-    VaultQuickUnlock, VaultRunField, VaultState, capability, sso_login_command,
+    VaultQuickUnlock, VaultRunField, VaultState, VaultStatus, capability, sso_login_command,
 };
 use chaveiro_ssh::key::{KeyError, UnlockError};
 use chaveiro_ssh::new_key::{KeyFile, NewKey};
@@ -352,9 +352,7 @@ fn name_beside_the_vaults<S: Read + Write + Sync>(client: &mut Client<S>) -> Opt
 
 /// Refuses `--save` for an agent that has a vault, or that cannot add one.
 fn no_vault_to_save_over<S: Read + Write + Sync>(client: &mut Client<S>) -> Result<(), Failure> {
-    let Response::Status(status) = client.call(&Request::Status)? else {
-        return Err(Failure::UnexpectedAnswer { request: "status" });
-    };
+    let status = daemon_status(client)?;
     if status.vault.is_some() || !status.vaults.is_empty() {
         return Err(Failure::VaultNotReady(
             tr!("(--save): expected an agent without a vault | received: one with a vault; \
@@ -362,9 +360,7 @@ fn no_vault_to_save_over<S: Read + Write + Sync>(client: &mut Client<S>) -> Resu
             .to_owned(),
         ));
     }
-    let adds =
-        status.capabilities.is_some_and(|listed| listed.iter().any(|name| name == "vault-setup"));
-    if !adds {
+    if !lists(&status, "vault-setup") {
         return Err(Failure::VaultNotReady(
             tr!("(--save): expected an agent that can add a vault | received: an older one; \
                  restart it with the new version")
@@ -442,9 +438,22 @@ fn the_dialog_asks<S: Read + Write>(
     if !offers_terminal {
         return Ok(true);
     }
+    Ok(daemon_status(client)?.prompter_available)
+}
+
+/// The daemon's status.
+fn daemon_status<S: Read + Write>(client: &mut Client<S>) -> Result<Box<DaemonStatus>, Failure> {
     match client.call(&Request::Status)? {
-        Response::Status(status) => Ok(status.prompter_available),
+        Response::Status(status) => Ok(status),
         _ => Err(Failure::UnexpectedAnswer { request: "status" }),
+    }
+}
+
+/// How the vault is.
+fn vault_status<S: Read + Write>(client: &mut Client<S>) -> Result<VaultStatus, Failure> {
+    match client.call(&Request::VaultStatus)? {
+        Response::Vault(vault) => Ok(vault),
+        _ => Err(Failure::UnexpectedAnswer { request: "vault-status" }),
     }
 }
 
@@ -454,16 +463,12 @@ fn announce_a_locked_vault<S: Read + Write>(
     client: &mut Client<S>,
     notice: &mut dyn FnMut(&str),
     offers_terminal: bool,
-) -> Result<(), Failure> {
-    match client.call(&Request::VaultStatus)? {
-        Response::Vault(vault) => {
-            if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
-                notice(unlock_notice());
-            }
-            Ok(())
-        }
-        _ => Err(Failure::UnexpectedAnswer { request: "vault-status" }),
+) -> Result<VaultStatus, Failure> {
+    let vault = vault_status(client)?;
+    if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
+        notice(unlock_notice());
     }
+    Ok(vault)
 }
 
 /// How far back `status` looks for requests from WSL that a key refused.
@@ -512,9 +517,7 @@ fn refused_from_wsl(records: &[AuditRecord], now: SystemTime) -> Vec<String> {
 
 /// Asks the daemon why it serves no key.
 fn why_no_keys<S: Read + Write>(client: &mut Client<S>) -> Result<render::NoKeys, Failure> {
-    let Response::Status(status) = client.call(&Request::Status)? else {
-        return Err(Failure::UnexpectedAnswer { request: "status" });
-    };
+    let status = daemon_status(client)?;
     Ok(render::NoKeys::of(&status))
 }
 
@@ -726,13 +729,7 @@ pub fn fetch_field_to_copy<S: Read + Write + Sync>(
     let Command::VaultGet { item, field, copy: true, previous, .. } = command else {
         return Err(Failure::NotForTheDaemon);
     };
-    let offers_terminal = terminal.is_some();
-    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-    };
-    if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
-        notice(unlock_notice());
-    }
+    let vault = announce_a_locked_vault(client, notice, terminal.is_some())?;
     let request = release_request(item, field, *previous);
     match send(client, &request, terminal)? {
         Response::VaultField(released) => {
@@ -758,13 +755,7 @@ pub fn fetch_fields_for_program<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Vec<VaultFieldValue>, Failure> {
-    let offers_terminal = terminal.is_some();
-    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-    };
-    if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
-        notice(unlock_notice());
-    }
+    announce_a_locked_vault(client, notice, terminal.is_some())?;
     let request = Request::VaultRun { program, fields };
     match send(client, &request, terminal)? {
         Response::VaultRun { fields } => Ok(fields),
@@ -783,13 +774,7 @@ pub fn fetch_git_credential<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Option<VaultCredential>, Failure> {
-    let offers_terminal = terminal.is_some();
-    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-    };
-    if vault.state == VaultState::Locked && the_dialog_asks(client, offers_terminal)? {
-        notice(unlock_notice());
-    }
+    announce_a_locked_vault(client, notice, terminal.is_some())?;
     let request = Request::VaultCredential { query };
     match send(client, &request, terminal) {
         Ok(Response::VaultCredential(credential)) => Ok(Some(credential)),
@@ -856,9 +841,7 @@ pub fn login_with_api_key<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-    };
+    let vault = vault_status(client)?;
     // Nothing is read for a vault without an account: the key would be typed for a refusal.
     if let Some(refusal) = VaultOffers::of(&vault).login_refusal() {
         return Err(Failure::NotForThisVault(refusal));
@@ -1123,9 +1106,7 @@ fn check_vault_unlocked<S: Read + Write>(
     client: &mut Client<S>,
     operation: &str,
 ) -> Result<(), Failure> {
-    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-    };
+    let vault = vault_status(client)?;
     let offers = VaultOffers::of(&vault);
     // Before the state: a vault that is only read says so, locked or not, and nothing is
     // typed for a write it will refuse.
@@ -1167,6 +1148,23 @@ fn check_new_key_takes_folders<S: Read + Write>(client: &mut Client<S>) -> Resul
     check_agent_lists(client, "--folder", capability::NEW_KEY_FOLDER, "the folder")
 }
 
+/// Whether the agent lists `capability`.
+fn lists(status: &DaemonStatus, capability: &str) -> bool {
+    status.capabilities.iter().flatten().any(|name| name == capability)
+}
+
+/// The refusal of `option` for an agent that does not list `capability`; `because` says
+/// what that comes to.
+fn does_not_list(option: &str, capability: &str, because: &str) -> Failure {
+    Failure::OlderAgent(ControlError::new(
+        ErrorCode::UnknownRequest,
+        format!(
+            "({option}): expected an agent that lists {capability} | received: one that does \
+             not{because}; nothing was sent"
+        ),
+    ))
+}
+
 /// Refuses `option` before anything is typed when the agent does not list `request`: an
 /// agent older than `since` does not know it.
 fn check_knows_request<S: Read + Write>(
@@ -1175,19 +1173,11 @@ fn check_knows_request<S: Read + Write>(
     request: &str,
     since: &str,
 ) -> Result<(), Failure> {
-    let Response::Status(status) = client.call(&Request::Status)? else {
-        return Err(Failure::UnexpectedAnswer { request: "status" });
-    };
-    if status.capabilities.unwrap_or_default().iter().any(|name| name == request) {
+    let status = daemon_status(client)?;
+    if lists(&status, request) {
         return Ok(());
     }
-    Err(Failure::OlderAgent(ControlError::new(
-        ErrorCode::UnknownRequest,
-        format!(
-            "({option}): expected an agent that lists {request} | received: one that does \
-             not, older than {since}; nothing was sent"
-        ),
-    )))
+    Err(does_not_list(option, request, &format!(", older than {since}")))
 }
 
 /// Refuses `option` unless the agent lists `capability`; an agent without it would save
@@ -1198,20 +1188,12 @@ fn check_agent_lists<S: Read + Write>(
     capability: &str,
     dropped: &str,
 ) -> Result<(), Failure> {
-    let Response::Status(status) = client.call(&Request::Status)? else {
-        return Err(Failure::UnexpectedAnswer { request: "status" });
-    };
-    let listed = status.capabilities.unwrap_or_default();
-    if listed.iter().any(|name| name == capability) {
+    let status = daemon_status(client)?;
+    if lists(&status, capability) {
         return Ok(());
     }
-    Err(Failure::OlderAgent(ControlError::new(
-        ErrorCode::UnknownRequest,
-        format!(
-            "({option}): expected an agent that lists {capability} | received: one that does \
-             not, which would save the item without {dropped}; nothing was sent"
-        ),
-    )))
+    let without = format!(", which would save the item without {dropped}");
+    Err(does_not_list(option, capability, &without))
 }
 
 /// The name of the vault an agent older than [`capability::VAULT_NAMES`] has: the one
@@ -1234,24 +1216,19 @@ pub fn name_the_vault<S: Read + Write>(
     let Some(vault) = vault else {
         return Ok(());
     };
-    let Response::Status(status) = client.call(&Request::Status)? else {
-        return Err(Failure::UnexpectedAnswer { request: "status" });
-    };
-    if status.capabilities.unwrap_or_default().iter().any(|name| name == capability::VAULT_NAMES) {
+    let status = daemon_status(client)?;
+    if lists(&status, capability::VAULT_NAMES) {
         client.name_vault(Some(vault.to_owned()));
         return Ok(());
     }
     if vault == OLDER_AGENTS_VAULT {
         return Ok(());
     }
-    Err(Failure::OlderAgent(ControlError::new(
-        ErrorCode::UnknownRequest,
-        format!(
-            "(--vault {vault:?}): expected an agent that lists {} | received: one that does \
-             not, which serves one vault, called {OLDER_AGENTS_VAULT:?}; nothing was sent",
-            capability::VAULT_NAMES
-        ),
-    )))
+    Err(does_not_list(
+        &format!("--vault {vault:?}"),
+        capability::VAULT_NAMES,
+        &format!(", which serves one vault, called {OLDER_AGENTS_VAULT:?}"),
+    ))
 }
 
 /// What `chaveiro ssh new` and `ssh import` say while the agent's dialog is open.
@@ -1676,26 +1653,11 @@ fn move_in_vault<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let Response::Status(status) = client.call(&Request::Status)? else {
-        return Err(Failure::UnexpectedAnswer { request: "status" });
+    let (option, request, since) = match target.into {
+        Some(_) => ("vault move --into", "vault-merge-preview", "the merge into an item"),
+        None => ("vault move", "vault-move", "the move between vaults"),
     };
-    let capabilities = status.capabilities.unwrap_or_default();
-    if !capabilities.iter().any(|name| name == "vault-move") {
-        return Err(Failure::OlderAgent(ControlError::new(
-            ErrorCode::UnknownRequest,
-            "(vault move): expected an agent that lists vault-move | received: one that does \
-             not, older than the move between vaults; nothing was sent"
-                .to_owned(),
-        )));
-    }
-    if target.into.is_some() && !capabilities.iter().any(|name| name == "vault-merge-preview") {
-        return Err(Failure::OlderAgent(ControlError::new(
-            ErrorCode::UnknownRequest,
-            "(vault move --into): expected an agent that lists vault-merge-preview | received: \
-             one that does not, older than the merge into an item; nothing was sent"
-                .to_owned(),
-        )));
-    }
+    check_knows_request(client, option, request, since)?;
     let request = Request::VaultMove {
         item: item.to_owned(),
         to: target.to.to_owned(),
@@ -1740,9 +1702,7 @@ pub fn enable_quick_unlock<S: Read + Write + Sync>(
 ) -> Result<Zeroizing<String>, Failure> {
     // Before the question at the terminal: a source that cannot seal its key would refuse
     // the answer.
-    let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-        return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-    };
+    let vault = vault_status(client)?;
     if let Some(refusal) = VaultOffers::of(&vault).quick_unlock_refusal() {
         return Err(Failure::NotForThisVault(refusal));
     }
@@ -1858,9 +1818,7 @@ pub fn execute<S: Read + Write + Sync>(
         }
         Command::VaultLock => Request::VaultLock,
         Command::VaultLogin { email, accept_kdf_change } => {
-            let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-                return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-            };
+            let vault = vault_status(client)?;
             if let Some(refusal) = VaultOffers::of(&vault).login_refusal() {
                 return Err(Failure::NotForThisVault(refusal));
             }
@@ -1884,9 +1842,7 @@ pub fn execute<S: Read + Write + Sync>(
             Request::VaultLogin { email: email.clone(), accept_kdf_change: *accept_kdf_change }
         }
         Command::VaultLoginSso { organization, accept_kdf_change } => {
-            let Response::Vault(vault) = client.call(&Request::VaultStatus)? else {
-                return Err(Failure::UnexpectedAnswer { request: "vault-status" });
-            };
+            let vault = vault_status(client)?;
             if let Some(refusal) = VaultOffers::of(&vault).login_refusal() {
                 return Err(Failure::NotForThisVault(refusal));
             }
@@ -2224,7 +2180,7 @@ mod tests {
     use super::*;
     use crate::cli::{AutostartAction, IdentitySecret, KeyFileToAdd, UpdateAction};
     use crate::secrets_stdin::SecretsFromStdin;
-    use crate::test_support::{sample_database, sample_vault};
+    use crate::test_support::{sample_database, sample_status, sample_vault, status_with};
     use chaveiro_proto::{VaultNote, VaultNoteChanges};
 
     /// A daemon that answers each request with the next prepared response and keeps what
@@ -4106,10 +4062,7 @@ mod tests {
     /// command's request; without `--vault` nothing extra is sent.
     #[test]
     fn a_named_vault_is_sent_with_the_request_to_an_agent_that_reads_names() {
-        let status = Response::Status(Box::new(DaemonStatus {
-            capabilities: Some(chaveiro_proto::capabilities()),
-            ..sample_status()
-        }));
+        let status = status_with(Some(chaveiro_proto::capabilities()));
         let locked = Response::Vault(sample_vault(VaultState::Locked));
         let mut client = ScriptedDaemon::answering_each(&[status, locked.clone()]);
         name_the_vault(&mut client, Some("work")).unwrap();
@@ -4140,10 +4093,7 @@ mod tests {
             .filter(|name| name != capability::VAULT_NAMES)
             .collect();
         for capabilities in [Some(older), None] {
-            let status = Response::Status(Box::new(DaemonStatus {
-                capabilities: capabilities.clone(),
-                ..sample_status()
-            }));
+            let status = status_with(capabilities.clone());
             let mut client = ScriptedDaemon::answering_each(std::slice::from_ref(&status));
             let refused = name_the_vault(&mut client, Some("work")).unwrap_err();
             let message = refused.to_string();
@@ -4176,52 +4126,10 @@ mod tests {
         }
     }
 
-    fn sample_status() -> DaemonStatus {
-        DaemonStatus {
-            version: "0.1.0".into(),
-            pid: 7,
-            started: "2026-12-07T09:12:00.000Z".into(),
-            uptime_seconds: 60,
-            config_file: "/c/config.toml".into(),
-            agent_endpoint: "/run/agent.sock".into(),
-            identity_agent: "/run/agent.sock".into(),
-            wsl_endpoint: None,
-            wsl_listeners: Vec::new(),
-            prompter: "/usr/bin/chaveiro-prompt".into(),
-            prompter_available: true,
-            keys: 1,
-            unlocked_keys: 0,
-            hardening: Vec::new(),
-            sealing: None,
-            helpers_readable: None,
-            update_installed: false,
-            update_available: None,
-            update_install: None,
-            window_shortcut: None,
-            window_auto_type: false,
-            vault: None,
-            vaults: Vec::new(),
-            credential_store: None,
-            configuration: None,
-            machine: Vec::new(),
-            problems: Vec::new(),
-            capabilities: None,
-            sign_sessions: Vec::new(),
-        }
-    }
-
     #[test]
     fn save_adds_the_new_database_and_refuses_before_making_one_beside_a_vault() {
         let path = std::env::temp_dir().join("new.kdbx").to_str().unwrap().to_owned();
         let create = Command::VaultKeepassCreate { path: path.clone(), key_file: None, save: true };
-        let status = |capabilities: Option<Vec<String>>| {
-            Response::Status(Box::new(DaemonStatus {
-                capabilities,
-                vault: None,
-                vaults: Vec::new(),
-                ..sample_status()
-            }))
-        };
         let run = |responses: &[Response]| {
             let mut client = ScriptedDaemon::answering_each(responses);
             let text = execute(&create, false, &mut client, Style::PLAIN, &mut |_| {}, None);
@@ -4240,7 +4148,8 @@ mod tests {
         });
         let set_up = Response::VaultSetUp { config_file: "/c/config.toml".into() };
 
-        let (text, sent) = run(&[status(Some(chaveiro_proto::capabilities())), created, set_up]);
+        let (text, sent) =
+            run(&[status_with(Some(chaveiro_proto::capabilities())), created, set_up]);
 
         let text = text.unwrap();
         assert!(text.contains("/c/config.toml"), "(--save): received:\n{text}");
@@ -4253,7 +4162,7 @@ mod tests {
             "(--save): the setup sent"
         );
         // An agent that cannot add a vault: nothing is made.
-        let (refused, sent) = run(&[status(None)]);
+        let (refused, sent) = run(&[status_with(None)]);
         assert!(refused.is_err(), "(older agent): expected a refusal");
         assert_eq!(sent, [Request::Status], "(older agent): expected no database made");
     }
@@ -4273,27 +4182,9 @@ mod tests {
             key_file: Some("new.keyx".into()),
             save: false,
         };
-        let mut client = ScriptedDaemon::answering_each(&[
-            created.clone(),
-            Response::Status(Box::new(DaemonStatus {
-                vault: None,
-                vaults: Vec::new(),
-                ..sample_status()
-            })),
-        ]);
-        let mut notices = Vec::new();
-        let text = execute(
-            &create,
-            false,
-            &mut client,
-            Style::PLAIN,
-            &mut |line| notices.push(line.to_owned()),
-            None,
-        )
-        .unwrap();
-        let received = client.into_inner().received;
-        let sent: Request =
-            serde_json::Deserializer::from_slice(&received).into_iter().next().unwrap().unwrap();
+        let (result, sent, notices) = converse(&create, &[created, status_with(None)]);
+        let text = result.unwrap();
+        let sent: Request = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
         assert_eq!(
             sent,
             Request::VaultKeepassCreate {
@@ -4303,7 +4194,7 @@ mod tests {
             "(vault keepass create): request sent"
         );
         assert_eq!(notices, [new_database_notice()], "(vault keepass create): notices");
-        assert!(text.starts_with("Created the KeePass database"), "received:\n{}", *text);
+        assert!(text.starts_with("Created the KeePass database"), "received:\n{}", text);
 
         let changed = Response::KeepassKeyChanged(chaveiro_proto::KeepassKeyChanged {
             path: in_here("new.kdbx"),
@@ -4320,18 +4211,9 @@ mod tests {
             remove_key_file: true,
             keep_password: true,
         };
-        let mut client = ScriptedDaemon::answering(&changed);
-        let mut notices = Vec::new();
-        let text = execute(
-            &change,
-            true,
-            &mut client,
-            Style::PLAIN,
-            &mut |line| notices.push(line.to_owned()),
-            None,
-        )
-        .unwrap();
-        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        let (result, sent, notices) = converse(in_json(&change), std::slice::from_ref(&changed));
+        let text = result.unwrap();
+        let sent: Request = serde_json::from_str(&sent).unwrap();
         assert_eq!(
             sent,
             Request::VaultKeepassChangeKey {
@@ -4342,7 +4224,7 @@ mod tests {
             "(vault keepass change-key): request sent"
         );
         assert_eq!(notices, [change_key_notice(true)], "(vault keepass change-key): notices");
-        assert!(text.contains("\"key_file_changed\": true"), "(--json) received:\n{}", *text);
+        assert!(text.contains("\"key_file_changed\": true"), "(--json) received:\n{}", text);
     }
 
     #[test]
@@ -4350,18 +4232,9 @@ mod tests {
         let key = sample_key();
         let created = Response::SshTpmCreated { key: Box::new(key.clone()), pin: true };
         let make = Command::SshTpmNew { name: key.name.clone(), pin: true };
-        let mut client = ScriptedDaemon::answering(&created);
-        let mut notices = Vec::new();
-        let text = execute(
-            &make,
-            false,
-            &mut client,
-            Style::PLAIN,
-            &mut |line| notices.push(line.to_owned()),
-            None,
-        )
-        .unwrap();
-        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        let (result, sent, notices) = converse(&make, std::slice::from_ref(&created));
+        let text = result.unwrap();
+        let sent: Request = serde_json::from_str(&sent).unwrap();
         assert_eq!(
             sent,
             Request::SshTpmCreate { name: key.name.clone(), pin: true },
@@ -4371,21 +4244,21 @@ mod tests {
         assert!(
             text.contains(&key.fingerprint) && text.ends_with(&format!("{}\n", key.public_key)),
             "(ssh new --source tpm): expected the fingerprint and the public key last | received:\n{}",
-            *text
+            text
         );
-        assert!(text.contains("PIN"), "(--pin): expected the PIN reminder | received:\n{}", *text);
+        assert!(text.contains("PIN"), "(--pin): expected the PIN reminder | received:\n{}", text);
 
         let json = Command::SshTpmNew { name: key.name.clone(), pin: false };
-        let mut client = ScriptedDaemon::answering(&Response::SshTpmCreated {
-            key: Box::new(key.clone()),
-            pin: false,
-        });
-        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let (result, _, _) = converse(
+            in_json(&json),
+            &[Response::SshTpmCreated { key: Box::new(key.clone()), pin: false }],
+        );
+        let text = result.unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             printed["key"]["fingerprint"], key.fingerprint,
             "(ssh new --source tpm --json): received:\n{}",
-            *text
+            text
         );
 
         let deleted = Response::SshTpmDeleted {
@@ -4394,18 +4267,9 @@ mod tests {
             kept_key_name: None,
         };
         let remove = Command::SshTpmRemove { name: key.name.clone() };
-        let mut client = ScriptedDaemon::answering(&deleted);
-        let mut notices = Vec::new();
-        let text = execute(
-            &remove,
-            false,
-            &mut client,
-            Style::PLAIN,
-            &mut |line| notices.push(line.to_owned()),
-            None,
-        )
-        .unwrap();
-        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        let (result, sent, notices) = converse(&remove, std::slice::from_ref(&deleted));
+        let text = result.unwrap();
+        let sent: Request = serde_json::from_str(&sent).unwrap();
         assert_eq!(
             sent,
             Request::SshTpmDelete { name: key.name.clone() },
@@ -4415,7 +4279,7 @@ mod tests {
         assert!(
             text.starts_with(&format!("Deleted the TPM key {}", key.name)),
             "(ssh rm): expected the deletion said | received:\n{}",
-            *text
+            text
         );
 
         // A TPM key that was not the entry's is left alone, and the output says so.
@@ -4424,24 +4288,24 @@ mod tests {
             fingerprint: key.fingerprint.clone(),
             kept_key_name: Some("chaveiro-ssh-ana-laptop".into()),
         };
-        let mut client = ScriptedDaemon::answering(&kept);
-        let text = execute(&remove, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let (result, _, _) = converse(&remove, std::slice::from_ref(&kept));
+        let text = result.unwrap();
         assert!(
             text.starts_with(&format!("Removed the entry {}", key.name))
                 && text.contains("chaveiro-ssh-ana-laptop")
                 && text.contains("left in the TPM")
                 && !text.contains("Deleted"),
             "(ssh rm, key kept): expected the entry removed and the key said to stay | received:\n{}",
-            *text
+            text
         );
         let json = Command::SshTpmRemove { name: key.name.clone() };
-        let mut client = ScriptedDaemon::answering(&kept);
-        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let (result, _, _) = converse(in_json(&json), std::slice::from_ref(&kept));
+        let text = result.unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             printed["kept_key_name"], "chaveiro-ssh-ana-laptop",
             "(ssh rm --json, key kept): received:\n{}",
-            *text
+            text
         );
     }
 
@@ -4454,18 +4318,9 @@ mod tests {
         };
         let make =
             Command::SshEnclaveNew { name: key.name.clone(), access: SshEnclaveAccess::Biometry };
-        let mut client = ScriptedDaemon::answering(&created);
-        let mut notices = Vec::new();
-        let text = execute(
-            &make,
-            false,
-            &mut client,
-            Style::PLAIN,
-            &mut |line| notices.push(line.to_owned()),
-            None,
-        )
-        .unwrap();
-        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        let (result, sent, notices) = converse(&make, std::slice::from_ref(&created));
+        let text = result.unwrap();
+        let sent: Request = serde_json::from_str(&sent).unwrap();
         assert_eq!(
             sent,
             Request::SshEnclaveCreate {
@@ -4484,30 +4339,30 @@ mod tests {
                 && text.contains("Touch ID only")
                 && text.ends_with(&format!("{}\n", key.public_key)),
             "(ssh new --source secure-enclave): expected the fingerprint, the access and the public key last | received:\n{}",
-            *text
+            text
         );
         let presence = Response::SshEnclaveCreated {
             key: Box::new(key.clone()),
             access: SshEnclaveAccess::Presence,
         };
-        let mut client = ScriptedDaemon::answering(&presence);
-        let text = execute(&make, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let (result, _, _) = converse(&make, std::slice::from_ref(&presence));
+        let text = result.unwrap();
         assert!(
             text.contains("Touch ID or the login password"),
             "(access presence): expected it said | received:\n{}",
-            *text
+            text
         );
 
         let json =
             Command::SshEnclaveNew { name: key.name.clone(), access: SshEnclaveAccess::Presence };
-        let mut client = ScriptedDaemon::answering(&presence);
-        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let (result, _, _) = converse(in_json(&json), std::slice::from_ref(&presence));
+        let text = result.unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             (printed["key"]["fingerprint"].as_str(), printed["access"].as_str()),
             (Some(key.fingerprint.as_str()), Some("presence")),
             "(ssh new --source secure-enclave --json): received:\n{}",
-            *text
+            text
         );
 
         // `ssh rm` sends the one request and words the answer of a Secure Enclave key.
@@ -4516,9 +4371,9 @@ mod tests {
             fingerprint: key.fingerprint.clone(),
         };
         let remove = Command::SshTpmRemove { name: key.name.clone() };
-        let mut client = ScriptedDaemon::answering(&deleted);
-        let text = execute(&remove, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
-        let sent: Request = serde_json::from_slice(&client.into_inner().received).unwrap();
+        let (result, sent, _) = converse(&remove, std::slice::from_ref(&deleted));
+        let text = result.unwrap();
+        let sent: Request = serde_json::from_str(&sent).unwrap();
         assert_eq!(
             sent,
             Request::SshTpmDelete { name: key.name.clone() },
@@ -4527,16 +4382,16 @@ mod tests {
         assert!(
             text.starts_with(&format!("Removed the Secure Enclave key {}", key.name)),
             "(ssh rm, Secure Enclave): expected the removal said | received:\n{}",
-            *text
+            text
         );
         let json = Command::SshTpmRemove { name: key.name.clone() };
-        let mut client = ScriptedDaemon::answering(&deleted);
-        let text = execute(&json, true, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
+        let (result, _, _) = converse(in_json(&json), std::slice::from_ref(&deleted));
+        let text = result.unwrap();
         let printed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             printed["fingerprint"], key.fingerprint,
             "(ssh rm --json, Secure Enclave): received:\n{}",
-            *text
+            text
         );
     }
 
@@ -4544,14 +4399,13 @@ mod tests {
     fn an_empty_file_name_is_refused_before_anything_is_sent() {
         let create =
             Command::VaultKeepassCreate { path: String::new(), key_file: None, save: false };
-        let mut client = ScriptedDaemon::answering(&Response::Stopping);
-        let failure =
-            execute(&create, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap_err();
+        let (result, sent, _) = converse(&create, &[]);
+        let failure = result.unwrap_err();
         assert!(
             matches!(&failure, Failure::FileName(message) if message.starts_with("(vault keepass create): expected a file name")),
             "(empty file): expected Failure::FileName | received: {failure:?}"
         );
-        assert!(client.into_inner().received.is_empty(), "(empty file): expected nothing sent");
+        assert!(sent.is_empty(), "(empty file): expected nothing sent | received: {sent}");
     }
 
     #[test]
@@ -4585,9 +4439,8 @@ mod tests {
             ),
         ];
         for (command, response, expected) in cases {
-            let mut client = ScriptedDaemon::answering(&response);
-            execute(&command, false, &mut client, Style::PLAIN, &mut |_| {}, None).unwrap();
-            let sent = String::from_utf8(client.into_inner().received).unwrap();
+            let (result, sent, _) = converse(&command, &[response]);
+            result.unwrap();
             assert_eq!(sent, expected, "command {command:?}");
         }
     }
@@ -4807,7 +4660,10 @@ mod tests {
 
         let status = Response::Status(Box::new(sample_status()));
         let text = run(&Command::Status, &status).unwrap();
-        assert!(text.starts_with("chaveiro-agent 0.1.0 · pid 7 · up 1m\n"), "received: {text}");
+        assert!(
+            text.starts_with("chaveiro-agent 0.1.0 · pid 4242 · up 3h 12m\n"),
+            "received: {text}"
+        );
         let json = run(in_json(&Command::Status), &status).unwrap();
         assert_eq!(serde_json::from_str::<DaemonStatus>(&json).unwrap(), sample_status());
 
@@ -5424,13 +5280,10 @@ mod tests {
             secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
-        let status = |capabilities: Option<Vec<String>>| {
-            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
-        };
 
         let (result, sent, _, _) = converse_write(
             &command,
-            &[unlocked(), status(Some(chaveiro_proto::capabilities())), written("Visa", None)],
+            &[unlocked(), status_with(Some(chaveiro_proto::capabilities())), written("Visa", None)],
         );
         assert!(result.is_ok(), "(agent listing the order): received {result:?}");
         assert!(
@@ -5441,7 +5294,7 @@ mod tests {
         let older = vec!["status".to_owned(), "vault-edit-card".to_owned()];
         for capabilities in [Some(older), None] {
             let (result, sent, _, _) =
-                converse_write(&command, &[unlocked(), status(capabilities.clone())]);
+                converse_write(&command, &[unlocked(), status_with(capabilities.clone())]);
             let error = result.unwrap_err().to_string();
             assert!(
                 error.starts_with(
@@ -5472,9 +5325,6 @@ mod tests {
             ],
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
-        let status = |capabilities: Option<Vec<String>>| {
-            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
-        };
         let moved = Response::VaultMoved(chaveiro_proto::VaultMoved {
             item: "GitHub".into(),
             from: "home".into(),
@@ -5489,7 +5339,7 @@ mod tests {
 
         let (result, sent, _, _) = converse_write(
             &command,
-            &[unlocked(), status(Some(chaveiro_proto::capabilities())), moved],
+            &[unlocked(), status_with(Some(chaveiro_proto::capabilities())), moved],
         );
         assert!(
             result.unwrap().starts_with("Merged GitHub into the item 3f1c2a9e of the vault work."),
@@ -5504,7 +5354,8 @@ mod tests {
 
         // An agent that moves but does not list the preview would move it as a new item.
         let older = vec!["status".to_owned(), "vault-move".to_owned()];
-        let (result, sent, _, _) = converse_write(&command, &[unlocked(), status(Some(older))]);
+        let (result, sent, _, _) =
+            converse_write(&command, &[unlocked(), status_with(Some(older))]);
         let error = result.unwrap_err().to_string();
         assert!(
             error.starts_with(
@@ -5528,14 +5379,15 @@ mod tests {
             secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
-        let status = |capabilities: Option<Vec<String>>| {
-            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
-        };
 
         let (sent, prompts, result) = write_typing(
             &command,
             &["rotated in December"],
-            &[unlocked(), status(Some(chaveiro_proto::capabilities())), written("deploy", None)],
+            &[
+                unlocked(),
+                status_with(Some(chaveiro_proto::capabilities())),
+                written("deploy", None),
+            ],
         );
         assert_eq!(result.unwrap(), "Saved the changes to deploy (3f1c2a9e).\n");
         assert_eq!(prompts.len(), 1, "(prompts): expected the notes alone | {prompts:?}");
@@ -5547,7 +5399,8 @@ mod tests {
         );
 
         let older = vec!["status".to_owned(), "vault-edit-note".to_owned()];
-        let (result, sent, _, _) = converse_write(&command, &[unlocked(), status(Some(older))]);
+        let (result, sent, _, _) =
+            converse_write(&command, &[unlocked(), status_with(Some(older))]);
         let error = result.unwrap_err().to_string();
         assert!(
             error.starts_with(
@@ -5571,13 +5424,10 @@ mod tests {
             secrets_stdin: false,
         };
         let unlocked = || Response::Vault(sample_vault(VaultState::Unlocked));
-        let status = |capabilities: Option<Vec<String>>| {
-            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
-        };
 
         let (result, sent, _, _) = converse_write(
             &command,
-            &[unlocked(), status(Some(chaveiro_proto::capabilities())), written("Wifi", None)],
+            &[unlocked(), status_with(Some(chaveiro_proto::capabilities())), written("Wifi", None)],
         );
         assert!(result.is_ok(), "(agent listing folders): received {result:?}");
         assert!(
@@ -5586,7 +5436,8 @@ mod tests {
         );
 
         let older = vec!["status".to_owned(), "vault-edit-note".to_owned()];
-        let (result, sent, _, _) = converse_write(&command, &[unlocked(), status(Some(older))]);
+        let (result, sent, _, _) =
+            converse_write(&command, &[unlocked(), status_with(Some(older))]);
         let error = result.unwrap_err().to_string();
         assert!(
             error.starts_with(
@@ -5960,9 +5811,6 @@ mod tests {
     #[test]
     fn an_organization_item_is_sent_only_to_an_agent_that_knows_the_request() {
         let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-        let status = |capabilities| {
-            Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
-        };
         let command = Command::VaultAddItem {
             item: NewItem::Note(VaultNote { name: "Wifi".into(), ..VaultNote::default() }),
             asked: Vec::new(),
@@ -5970,7 +5818,7 @@ mod tests {
             place: Some(ItemPlace { organization: "Acme".into(), collections: vec!["Ops".into()] }),
         };
 
-        let knows = status(Some(chaveiro_proto::capabilities()));
+        let knows = status_with(Some(chaveiro_proto::capabilities()));
         let responses = [unlocked.clone(), knows, written("Wifi", None)];
         let (result, sent, _, _) = converse_write(&command, &responses);
 
@@ -5983,7 +5831,7 @@ mod tests {
             .into_iter()
             .filter(|name| name != "vault-create-in-collections")
             .collect();
-        let responses = [unlocked, status(Some(older))];
+        let responses = [unlocked, status_with(Some(older))];
         let (result, sent, _, _) = converse_write(&command, &responses);
         assert!(matches!(result, Err(Failure::OlderAgent(_))), "received: {result:?}");
         assert!(!sent.contains("Wifi"), "(older agent): expected no item sent | received: {sent}");
@@ -6103,10 +5951,7 @@ mod tests {
     fn a_new_keys_folder_is_sent_to_an_agent_that_lists_it() {
         for command in new_key_in_folder_commands() {
             let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-            let status = Response::Status(Box::new(DaemonStatus {
-                capabilities: Some(chaveiro_proto::capabilities()),
-                ..sample_status()
-            }));
+            let status = status_with(Some(chaveiro_proto::capabilities()));
 
             let (result, sent, _, _) =
                 converse_new_key(&command, &[unlocked, status, key_created("laptop", None)], "");
@@ -6135,10 +5980,7 @@ mod tests {
         for command in new_key_in_folder_commands() {
             for capabilities in [Some(without_the_feature.clone()), None] {
                 let unlocked = Response::Vault(sample_vault(VaultState::Unlocked));
-                let status = Response::Status(Box::new(DaemonStatus {
-                    capabilities: capabilities.clone(),
-                    ..sample_status()
-                }));
+                let status = status_with(capabilities.clone());
 
                 // An import would ask for no passphrase here: the fixture has none.
                 let (result, sent, _, prompts) =

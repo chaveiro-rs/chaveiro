@@ -1151,9 +1151,6 @@ msgstr "pastas novas: {folders}"
 msgid "Left out, as the vault has them already ({count}): {names}. --duplicates adds them as well."
 msgstr "De fora, porque o cofre já os tem ({count}): {names}. --duplicates adiciona também estes."
 
-msgid "Not carried, {what} ({count}): {names}"
-msgstr "Não levado, {what} ({count}): {names}"
-
 msgid "Wrote {count} item of the vault {vault} to {file}.\n"
 msgid_plural "Wrote {count} items of the vault {vault} to {file}.\n"
 msgstr[0] "{count} item do cofre {vault} gravado em {file}.\n"
@@ -1166,6 +1163,9 @@ msgid "Imported {count} item into the vault {vault}.\n"
 msgid_plural "Imported {count} items into the vault {vault}.\n"
 msgstr[0] "{count} item importado para o cofre {vault}.\n"
 msgstr[1] "{count} itens importados para o cofre {vault}.\n"
+
+msgid "Not carried, {what} ({count}): {names}"
+msgstr "Não levado, {what} ({count}): {names}"
 
 msgid ", and {more} more"
 msgstr ", e mais {more}"
