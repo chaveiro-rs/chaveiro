@@ -2635,8 +2635,9 @@ What it does not cover:
     socket only you can open. The store protects the copy at rest, in backups and in
     dotfile syncs. It does not stop a program running as you while the collection is
     unlocked: that program can ask the service for the items as the agent does.
-  - Test runs never reach the session bus. Linux has no quick unlock (it needs Windows
-    Hello or a Mac's Touch ID), so nothing is stored for a KeePass database there.
+  - Test runs never reach the session bus. For a KeePass database the store holds nothing
+    until you turn on [quick unlock with a TPM PIN](#quick-unlock-with-a-tpm-pin), and then
+    its envelope and the blob the TPM sealed.
 - [Single sign-on](command-line.md#logging-in-with-single-sign-on) replaces what proves to
   the server who you are. The master password still opens the vault, so the tokens alone
   decrypt nothing.

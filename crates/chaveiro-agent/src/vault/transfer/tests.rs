@@ -521,6 +521,97 @@ fn an_export_refuses_a_taken_path_before_asking_and_writes_nothing_when_denied()
     assert!(!out.exists(), "(denied export): expected no file");
 }
 
+/// The last audit record of a write, as (outcome, reason, approval).
+fn last_write(audit: &str) -> (String, Option<String>, Option<String>) {
+    let record: serde_json::Value = audit
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .rfind(|record: &serde_json::Value| record["action"] == "write")
+        .unwrap_or_else(|| {
+            panic!("(audit log): expected a record of a write | received: {audit:?}")
+        });
+    let text = |key: &str| record[key].as_str().map(str::to_owned);
+    (text("outcome").unwrap_or_default(), text("reason"), text("approval"))
+}
+
+/// Regression: a file password question that ended for any reason was recorded as denied,
+/// with no reason.
+#[test]
+fn an_export_records_why_its_file_password_did_not_come() {
+    for (label, answer, outcome, reason) in [
+        ("denied", DialogAnswer::Deny, "denied", "user-denied"),
+        ("silence", DialogAnswer::Silence, "denied", "timeout"),
+    ] {
+        let (source, _path, _files) = holding_everything(
+            &format!("export-password-{label}"),
+            &[DialogAnswer::Secret(MASTER_PASSWORD), answer],
+        );
+        let out = source.scratch.path().join("out.json");
+
+        error(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, false)));
+
+        assert_eq!(
+            last_write(&source.audit()),
+            (outcome.to_owned(), Some(reason.to_owned()), Some("master-password".to_owned())),
+            "({label}): expected the outcome, its reason and the approval before it"
+        );
+        assert!(!out.exists(), "({label}): expected no file");
+    }
+}
+
+/// Regression: an approved export that could not read the vault again left no record.
+#[test]
+fn an_export_that_cannot_read_the_vault_after_the_approval_is_recorded() {
+    let login = chaveiro_vault::model::LoginItem {
+        name: "GitHub".into(),
+        password: None,
+        notes: None,
+        username: None,
+        totp: None,
+        uris: Vec::new(),
+        fields: Vec::new(),
+        favorite: false,
+        folder_id: None,
+    };
+    let account = FakeVaultAccount::locked().with_content("login-1", &EditableItem::Login(login));
+    let server = account.server();
+    let source = Importing::start(
+        "export-unreadable",
+        "[vaults.main]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n",
+        Box::new(account),
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    source.dialog.while_open(move || server.make_extras_unreadable());
+    let out = source.scratch.path().join("out.json");
+
+    error(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert_eq!(
+        last_write(&source.audit()),
+        ("failed".to_owned(), Some("unavailable".to_owned()), Some("master-password".to_owned())),
+        "(vault unreadable): expected the failure recorded with the approval"
+    );
+    assert!(!out.exists(), "(vault unreadable): expected no file");
+}
+
+/// Regression: an import left the key list to the change follower, so a connection made
+/// right after the answer could miss its keys.
+#[test]
+fn an_imported_ssh_key_is_served_when_the_import_answers() {
+    let (vault, _path, _files) =
+        Importing::keepass("import-served", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let export = serde_json::json!({"items": [{"type": 5, "name": "Deploy", "sshKey": {
+        "privateKey": fixture("id_ed25519_plain"), "publicKey": "", "keyFingerprint": ""
+    }}]});
+    let file = vault.file("key.json", &export.to_string());
+
+    assert!(vault.import(&file, VaultImportFormat::BitwardenJson).imported);
+
+    let served: Vec<String> =
+        vault.daemon.state().agent.statuses().into_iter().map(|key| key.name).collect();
+    assert_eq!(served, ["Deploy"], "(keys served as the import answers)");
+}
+
 #[test]
 fn organization_items_stay_out_of_an_export() {
     let organizations = chaveiro_vault::model::LoginItem {

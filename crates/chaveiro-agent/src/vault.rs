@@ -4880,6 +4880,8 @@ pub(crate) mod tests {
         /// From this fetch on, every item has these extras: what stays with an item
         /// changed on the server.
         extras_from_fetch: Mutex<Option<(u32, ItemExtras)>>,
+        /// Reading the extras of any item fails.
+        extras_unreadable: AtomicBool,
         /// From this fetch on, the device no longer lists the item of this id: another
         /// device trashed it.
         gone_from_fetch: Mutex<Option<(u32, String)>>,
@@ -5025,6 +5027,11 @@ pub(crate) mod tests {
         /// Gives every item `extras` from fetch number `fetch` on.
         pub(crate) fn change_extras_at_fetch(&self, fetch: u32, extras: ItemExtras) {
             *self.extras_from_fetch.lock().unwrap() = Some((fetch, extras));
+        }
+
+        /// From now on, fails every read of an item's extras.
+        pub(crate) fn make_extras_unreadable(&self) {
+            self.extras_unreadable.store(true, Ordering::SeqCst);
         }
 
         /// Takes item `id` off the list, the trash's too, from fetch number `fetch` on, as
@@ -6399,6 +6406,9 @@ pub(crate) mod tests {
         fn item_extras(&self, item_id: &str) -> Result<ItemExtras, VaultError> {
             if !self.unlocked {
                 return Err(Self::locked_error());
+            }
+            if self.server.extras_unreadable.load(Ordering::SeqCst) {
+                return Err(VaultError::Unavailable("(fake extras): unreadable".to_owned()));
             }
             let mut extras = self.extras.get(item_id).cloned().unwrap_or_default();
             if let Some((fetch, changed)) = &*self.server.extras_from_fetch.lock().unwrap()

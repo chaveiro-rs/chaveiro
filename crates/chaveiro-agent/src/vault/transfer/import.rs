@@ -491,6 +491,8 @@ pub(crate) fn import(
         Recheck::Unchanged(&unchanged),
     );
     let written = records.settled(vault, OPERATION, &target, approval, written)?;
+    // The sync after the write brought the items: serve the SSH keys among them now.
+    state.rebuild_keys();
     records.allowed(&target, approval);
     report.imported = true;
     report.sync_problem = written.sync_problem;
