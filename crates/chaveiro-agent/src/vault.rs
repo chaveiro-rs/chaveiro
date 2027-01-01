@@ -4825,6 +4825,8 @@ pub(crate) mod tests {
         items: Mutex<Option<Vec<FakeItem>>>,
         /// What the next syncs fail with.
         failure: Mutex<Option<SyncError>>,
+        /// What the sync that follows each write fails with; the other syncs go through.
+        failure_after_writes: Mutex<Option<SyncError>>,
         started: AtomicU32,
         fetches: AtomicU32,
         /// How many logins, login emails and API key grants reached the network.
@@ -4914,6 +4916,11 @@ pub(crate) mod tests {
         /// Makes every sync from now on fail with `failure`; `None` lets them through.
         pub(crate) fn fail_syncs_with(&self, failure: Option<SyncError>) {
             *self.failure.lock().unwrap() = failure;
+        }
+
+        /// Makes the sync that follows each write fail with `failure`, and no other.
+        pub(crate) fn fail_syncs_after_writes_with(&self, failure: SyncError) {
+            *self.failure_after_writes.lock().unwrap() = Some(failure);
         }
 
         /// How many syncs the account started, whether or not they reached the server yet.
@@ -6202,7 +6209,9 @@ pub(crate) mod tests {
                     | FakeWriteRequest::Import { .. } => {}
                 }
                 server.fetches.fetch_add(1, Ordering::Relaxed);
-                let outcome = match server.failure.lock().unwrap().clone() {
+                let failure = server.failure.lock().unwrap().clone();
+                let after_writes = server.failure_after_writes.lock().unwrap().clone();
+                let outcome = match failure.or(after_writes) {
                     Some(failure) => Err(failure),
                     None => Ok(server.items.lock().unwrap().clone()),
                 };

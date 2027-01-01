@@ -44,7 +44,12 @@ pub enum Failure {
     /// The call failed, or the daemon refused the request.
     Call(CallError),
     /// A login met key derivation settings the daemon refuses unless told otherwise.
-    KdfChanged(ControlError),
+    KdfChanged {
+        /// What the agent answered.
+        refusal: ControlError,
+        /// The command that accepts the settings.
+        command: String,
+    },
     /// A password login of an account that has to use single sign-on.
     SsoRequired {
         /// What the agent answered, with the server's words.
@@ -94,12 +99,12 @@ impl fmt::Display for Failure {
         let text = match self {
             Self::Call(error) => error.to_string(),
             // The refusal is the agent's sentence, in English; what follows is this program's.
-            Self::KdfChanged(refusal) => tr!(
+            Self::KdfChanged { refusal, command } => tr!(
                 "{refusal}\nNothing was sent to the server. If your account uses these settings \
-                 because you set them in the web vault, run `chaveiro vault login \
-                 --accept-kdf-change`; if you did not, the server may not be the one you think \
-                 it is.",
-                refusal = refusal
+                 because you set them in the web vault, run `{command}`; if you did not, the \
+                 server may not be the one you think it is.",
+                refusal = refusal,
+                command = command
             ),
             Self::SsoRequired { refusal, command } => tr!(
                 "{refusal}\nThis account signs in with single sign-on. Run `{command}`.",
@@ -812,13 +817,20 @@ fn send<S: Read + Write + Sync>(
     };
     response.map_err(|error| match error {
         CallError::Refused(refusal) if refusal.code == ErrorCode::KdfChanged => {
-            Failure::KdfChanged(refusal)
+            let command = "chaveiro vault login --accept-kdf-change";
+            Failure::KdfChanged {
+                refusal,
+                command: render::in_vault(command, client.named_vault()),
+            }
         }
         CallError::Refused(refusal) if refusal.code == ErrorCode::UnknownRequest => {
             Failure::OlderAgent(refusal)
         }
         CallError::Refused(refusal) => match sso_login_command(refusal.reason.as_deref()) {
-            Some(command) => Failure::SsoRequired { refusal, command },
+            Some(command) => Failure::SsoRequired {
+                refusal,
+                command: render::in_vault(&command, client.named_vault()),
+            },
             None => Failure::Call(CallError::Refused(refusal)),
         },
         other => Failure::Call(other),
@@ -853,7 +865,7 @@ pub fn login_with_api_key<S: Read + Write + Sync>(
     }
     // Nothing is read while the session holds: the key would only be typed for nothing.
     if vault.state != VaultState::LoggedOut && !vault.login_required {
-        return Ok(Zeroizing::new(render::vault_logged_in(&vault, false)));
+        return Ok(Zeroizing::new(render::vault_logged_in(&vault, false, client.named_vault())));
     }
     let ApiKeyInput { client_id, client_secret } = read_key().map_err(Failure::ApiKeyInput)?;
     if the_dialog_asks(client, terminal.is_some())? {
@@ -861,7 +873,9 @@ pub fn login_with_api_key<S: Read + Write + Sync>(
     }
     let request = Request::VaultLoginApiKey { client_id, client_secret, accept_kdf_change };
     match send(client, &request, terminal)? {
-        Response::Vault(vault) => Ok(Zeroizing::new(render::vault_logged_in(&vault, true))),
+        Response::Vault(vault) => {
+            Ok(Zeroizing::new(render::vault_logged_in(&vault, true, client.named_vault())))
+        }
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
 }
@@ -1118,16 +1132,17 @@ fn check_vault_unlocked<S: Read + Write>(
     if let Some(refusal) = offers.write_refusal() {
         return Err(Failure::NotForThisVault(refusal));
     }
-    let received = match vault.state {
+    let (received, command) = match vault.state {
         VaultState::Unlocked => return Ok(()),
-        VaultState::Locked => "locked; `chaveiro vault unlock` first",
+        VaultState::Locked => ("locked", "chaveiro vault unlock"),
         VaultState::LoggedOut if offers.unavailable() => {
             return Err(Failure::VaultNotReady(offers.unavailable_words()));
         }
-        VaultState::LoggedOut => "logged out; `chaveiro vault login` first",
+        VaultState::LoggedOut => ("logged out", "chaveiro vault login"),
     };
     Err(Failure::VaultNotReady(format!(
-        "({operation}): expected an unlocked vault | received: {received}"
+        "({operation}): expected an unlocked vault | received: {received}; `{}` first",
+        render::in_vault(command, client.named_vault())
     )))
 }
 
@@ -1354,7 +1369,9 @@ pub fn create_ssh_key<S: Read + Write + Sync>(
     let request = Request::VaultCreateSshKey { key };
     match send(client, &request, terminal)? {
         Response::VaultSshKeyCreated(answer) => {
-            Ok(Zeroizing::new(printed(json, &answer, render::ssh_key_created)))
+            Ok(Zeroizing::new(printed(json, &answer, |answer| {
+                render::ssh_key_created(answer, client.named_vault())
+            })))
         }
         _ => Err(Failure::UnexpectedAnswer { request: request.name() }),
     }
@@ -1382,6 +1399,8 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         return Err(Failure::NotForTheDaemon);
     }
     check_vault_unlocked(client, row.command_name())?;
+    let chosen = client.named_vault().map(str::to_owned);
+    let chosen = chosen.as_deref();
     if let Command::VaultMove { item, to, into, keep, .. } = command {
         let target = MoveTarget { to, into: into.as_deref(), keep };
         return move_in_vault(client, item, &target, json, notice, terminal);
@@ -1403,7 +1422,9 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         let request = Request::VaultKeepassSettingsSet { changes: changes.clone() };
         return ask_for_a_write(client, &request, notice, terminal, |response| match response {
             Response::VaultKeepassSettingsChanged(answer) => {
-                Some(printed(json, &answer, render::keepass_settings_changed))
+                Some(printed(json, &answer, |answer| {
+                    render::keepass_settings_changed(answer, chosen)
+                }))
             }
             _ => None,
         });
@@ -1412,24 +1433,24 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         let request = Request::VaultTrashEmpty;
         return ask_for_a_write(client, &request, notice, terminal, |response| match response {
             Response::VaultTrashEmptied(answer) => {
-                Some(printed(json, &answer, render::vault_trash_emptied))
+                Some(printed(json, &answer, |answer| render::vault_trash_emptied(answer, chosen)))
             }
             _ => None,
         });
     }
     if let Some((request, change)) = history_request(command) {
         return ask_for_a_write(client, &request, notice, terminal, |response| match response {
-            Response::VaultHistoryWritten(answer) => {
-                Some(printed(json, &answer, |answer| render::vault_history_written(change, answer)))
-            }
+            Response::VaultHistoryWritten(answer) => Some(printed(json, &answer, |answer| {
+                render::vault_history_written(change, answer, chosen)
+            })),
             _ => None,
         });
     }
     if let Some((request, change)) = folder_request(command) {
         return ask_for_a_write(client, &request, notice, terminal, |response| match response {
-            Response::VaultFolderWritten(answer) => {
-                Some(printed(json, &answer, |answer| render::vault_folder_written(change, answer)))
-            }
+            Response::VaultFolderWritten(answer) => Some(printed(json, &answer, |answer| {
+                render::vault_folder_written(change, answer, chosen)
+            })),
             _ => None,
         });
     }
@@ -1516,9 +1537,9 @@ pub fn write_to_vault<S: Read + Write + Sync>(
         _ => return Err(Failure::NotForTheDaemon),
     };
     ask_for_a_write(client, &request, notice, terminal, |response| match response {
-        Response::VaultWritten(answer) => {
-            Some(printed(json, &answer, |answer| render::vault_written(written, answer, generated)))
-        }
+        Response::VaultWritten(answer) => Some(printed(json, &answer, |answer| {
+            render::vault_written(written, answer, generated, chosen)
+        })),
         _ => None,
     })
 }
@@ -1610,6 +1631,8 @@ fn import_into_vault<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
+    let chosen = client.named_vault().map(str::to_owned);
+    let chosen = chosen.as_deref();
     let mut previewed = false;
     if !json && let Request::VaultImport { dry_run: false, .. } = &request {
         let mut preview = request.clone();
@@ -1620,9 +1643,9 @@ fn import_into_vault<S: Read + Write + Sync>(
             Response::VaultImport(report) if !report.needs_password => {
                 // Nothing to create: the answer is the report, and nothing is asked.
                 if report.counts.items() == 0 {
-                    return Ok(Zeroizing::new(render::vault_import(&report)));
+                    return Ok(Zeroizing::new(render::vault_import(&report, chosen)));
                 }
-                notice(&render::vault_import(&report));
+                notice(&render::vault_import(&report, chosen));
                 previewed = true;
             }
             Response::VaultImport(_) => {}
@@ -1632,9 +1655,9 @@ fn import_into_vault<S: Read + Write + Sync>(
     ask_for_a_write(client, &request, notice, terminal, |response| match response {
         Response::VaultImport(report) => Some(printed(json, &report, |report| {
             if previewed && report.imported {
-                render::vault_imported(report)
+                render::vault_imported(report, chosen)
             } else {
-                render::vault_import(report)
+                render::vault_import(report, chosen)
             }
         })),
         _ => None,
@@ -1847,7 +1870,11 @@ pub fn execute<S: Read + Write + Sync>(
                 _ => true,
             };
             if session_is_good && same_account {
-                return Ok(Zeroizing::new(render::vault_logged_in(&vault, false)));
+                return Ok(Zeroizing::new(render::vault_logged_in(
+                    &vault,
+                    false,
+                    client.named_vault(),
+                )));
             }
             // Another account than the one on the device opens no dialog: the agent
             // answers that a logout comes first.
@@ -1864,7 +1891,11 @@ pub fn execute<S: Read + Write + Sync>(
                 return Err(Failure::NotForThisVault(refusal));
             }
             if vault.state != VaultState::LoggedOut && !vault.login_required {
-                return Ok(Zeroizing::new(render::vault_logged_in(&vault, false)));
+                return Ok(Zeroizing::new(render::vault_logged_in(
+                    &vault,
+                    false,
+                    client.named_vault(),
+                )));
             }
             // The browser opens whoever asks for the master password afterwards.
             notice(if the_dialog_asks(client, offers_terminal)? {
@@ -2047,7 +2078,7 @@ pub fn execute<S: Read + Write + Sync>(
         (Command::VaultUnlock, Response::Vault(vault)) => render::vault_unlocked(&vault, true),
         (Command::VaultLock, Response::Vault(vault)) => render::vault_locked(&vault),
         (Command::VaultLogin { .. } | Command::VaultLoginSso { .. }, Response::Vault(vault)) => {
-            render::vault_logged_in(&vault, true)
+            render::vault_logged_in(&vault, true, client.named_vault())
         }
         (Command::VaultLogout, Response::Vault(_)) => render::vault_logged_out(),
         (Command::VaultSync, Response::Vault(vault)) => render::vault_synced(&vault),
@@ -2137,7 +2168,9 @@ pub fn execute<S: Read + Write + Sync>(
             }
         }
         (Command::VaultKeepassChangeKey { .. }, Response::KeepassKeyChanged(changed)) => {
-            printed(json, &changed, render::keepass_key_changed)
+            printed(json, &changed, |changed| {
+                render::keepass_key_changed(changed, client.named_vault())
+            })
         }
         _ => return Err(Failure::UnexpectedAnswer { request: request.name() }),
     };
@@ -2216,21 +2249,26 @@ mod tests {
     }
 
     /// A command as the helpers take it: `&command` for the text, [`in_json`] of it for
-    /// `--json`.
+    /// `--json`, [`in_work`] of it for `--vault work`.
     #[derive(Clone, Copy)]
     struct Typed<'a> {
         command: &'a Command,
         json: bool,
+        vault: Option<&'a str>,
     }
 
     impl<'a> From<&'a Command> for Typed<'a> {
         fn from(command: &'a Command) -> Self {
-            Self { command, json: false }
+            Self { command, json: false, vault: None }
         }
     }
 
     fn in_json(command: &Command) -> Typed<'_> {
-        Typed { command, json: true }
+        Typed { command, json: true, vault: None }
+    }
+
+    fn in_work(command: &Command) -> Typed<'_> {
+        Typed { command, json: false, vault: Some("work") }
     }
 
     /// Runs `command` against a daemon that gives `responses` in turn. Returns the result,
@@ -2239,8 +2277,9 @@ mod tests {
         command: impl Into<Typed<'a>>,
         responses: &[Response],
     ) -> (Result<String, Failure>, String, Vec<String>) {
-        let Typed { command, json } = command.into();
+        let Typed { command, json, vault } = command.into();
         let mut client = ScriptedDaemon::answering_each(responses);
+        client.name_vault(vault.map(str::to_owned));
         let mut notices = Vec::new();
         let result = execute(
             command,
@@ -4717,6 +4756,26 @@ mod tests {
             "received: {unlocked}"
         );
 
+        // The default vault is open and another one is not: that one is named.
+        let row = |name: &str, state| chaveiro_proto::VaultRow {
+            name: name.into(),
+            status: sample_vault(state),
+            lock_after: "never".into(),
+            relock_on: Vec::new(),
+            quick_unlock: None,
+        };
+        let several = |second| DaemonStatus {
+            vaults: vec![row("default", VaultState::Unlocked), row("work", second)],
+            ..with_vault(VaultState::Unlocked)
+        };
+        for (state, command) in [
+            (VaultState::Locked, "`chaveiro vault unlock --vault work`"),
+            (VaultState::LoggedOut, "`chaveiro vault login --vault work`"),
+        ] {
+            let text = no_keys_with(several(state));
+            assert!(text.contains(command), "(second vault {state:?}): received: {text}");
+        }
+
         // Failed keys come first: a vault to open does not explain them.
         let failed = DaemonStatus {
             problems: vec![a_problem(Some(ProblemKind::Key), "work")],
@@ -5222,8 +5281,9 @@ mod tests {
         command: impl Into<Typed<'a>>,
         responses: &[Response],
     ) -> (Result<String, Failure>, String, Vec<String>, PasswordsRead) {
-        let Typed { command, json } = command.into();
+        let Typed { command, json, vault } = command.into();
         let mut client = ScriptedDaemon::answering_each(responses);
+        client.name_vault(vault.map(str::to_owned));
         let mut notices = Vec::new();
         let mut user = TypesAPassword { typed: "correct horse", asked: Vec::new() };
         let result = write_to_vault(
@@ -5423,6 +5483,7 @@ mod tests {
             to_id: "3f1c2a9e-0000-4000-8000-000000000000".into(),
             deleted_for_good: false,
             sync_problem: None,
+            sync_problem_vaults: Vec::new(),
             merged: true,
         });
 
@@ -5567,8 +5628,9 @@ mod tests {
         typed: &[&str],
         responses: &[Response],
     ) -> (String, Vec<(String, String)>, Result<String, Failure>) {
-        let Typed { command, json } = command.into();
+        let Typed { command, json, vault } = command.into();
         let mut client = ScriptedDaemon::answering_each(responses);
+        client.name_vault(vault.map(str::to_owned));
         let mut prompts = Vec::new();
         let mut typed = typed.iter();
         let result = write_to_vault(
@@ -5766,6 +5828,55 @@ mod tests {
         assert_eq!(notices, [write_notice()]);
         assert!(sent.contains(r#""request":"vault-create-login""#), "received: {sent}");
         assert!(sent.contains(r#""password":"correct horse""#), "received: {sent}");
+    }
+
+    /// Without the name a copied command acts on the default vault.
+    #[test]
+    fn a_hint_about_the_vault_the_user_chose_names_it() {
+        let vault = |state| Response::Vault(sample_vault(state));
+        let unlocked = || vault(VaultState::Unlocked);
+        let refused = |error| [vault(VaultState::LoggedOut), Response::Error(error)];
+        let login = Command::VaultLogin { email: None, accept_kdf_change: false };
+        let add = add_mail(PasswordSource::Prompt);
+        let remove = Command::VaultRm { item: "GitHub".into() };
+        let sso = ControlError::new(ErrorCode::Failed, "SSO sign-in is required")
+            .with_reason(chaveiro_proto::sso_required_reason(Some("acme")));
+        let weaker = ControlError::new(ErrorCode::KdfChanged, "PBKDF2 5000");
+        let change_key = Command::VaultKeepassChangeKey {
+            key_file: None,
+            remove_key_file: false,
+            keep_password: false,
+        };
+        let key_changed = Response::KeepassKeyChanged(chaveiro_proto::KeepassKeyChanged {
+            path: "work.kdbx".into(),
+            password_changed: true,
+            key_file: None,
+            key_file_changed: false,
+            key_file_created: false,
+            quick_unlock_turned_off: true,
+            vault_locked: true,
+            old_copies: None,
+        });
+        let wrote = |responses: &[Response], command| converse_write(in_work(command), responses).0;
+        let asked = |responses: &[Response], command| converse(in_work(command), responses).0;
+        for (result, hints) in [
+            (wrote(&[vault(VaultState::Locked)], &add), &["unlock"][..]),
+            (wrote(&[vault(VaultState::LoggedOut)], &add), &["login"]),
+            (
+                wrote(&[unlocked(), written("GitHub", Some("offline"))], &remove),
+                &["restore 3f1c2a9e", "sync"],
+            ),
+            (asked(&[vault(VaultState::Locked)], &login), &["unlock"]),
+            (asked(&refused(sso), &login), &["login --sso acme"]),
+            (asked(&refused(weaker), &login), &["login --accept-kdf-change"]),
+            (asked(&[key_changed], &change_key), &["quick-unlock enable", "unlock"]),
+        ] {
+            let text = result.unwrap_or_else(|failure| failure.to_string());
+            for hint in hints {
+                let expected = format!("`chaveiro vault {hint} --vault work`");
+                assert!(text.contains(&expected), "expected {expected} | received: {text}");
+            }
+        }
     }
 
     #[test]

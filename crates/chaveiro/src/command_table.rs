@@ -433,6 +433,26 @@ mod tests {
         }
     }
 
+    /// The command line's documentation lists the commands and the ones with a JSON form.
+    #[test]
+    fn the_documentation_lists_each_command_and_each_json_form() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/command-line.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let missing: Vec<&str> = listed()
+            .filter(|row| !text.contains(&format!("\nchaveiro {}", row.words)))
+            .map(|row| row.words)
+            .collect();
+        assert_eq!(missing, ["help"], "({path}): expected a line for every other command");
+        let start = text.find("`--json` prints machine-readable output").unwrap();
+        let paragraph = text[start..].split("Colour is used").next().unwrap();
+        for name in commands_that(|row| row.takes_json) {
+            assert!(
+                paragraph.contains(&format!("`{name}`")),
+                "({path}, --json): expected `{name}` | received: {paragraph}"
+            );
+        }
+    }
+
     #[test]
     fn what_follows_a_command_comes_from_its_row() {
         assert!(matches!(expected_after("vault get"), Expected::Arguments("<item> [<field>]")));

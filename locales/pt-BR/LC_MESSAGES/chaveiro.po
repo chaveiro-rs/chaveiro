@@ -826,8 +826,8 @@ msgstr "Sessão iniciada como {account}: o cofre está desbloqueado, {keys} à m
 msgid "Already logged in as {account}.\n"
 msgstr "Sessão já iniciada como {account}.\n"
 
-msgid "Already logged in as {account}. The vault is locked; `chaveiro vault unlock` opens it.\n"
-msgstr "Sessão já iniciada como {account}. O cofre está bloqueado; `chaveiro vault unlock` o abre.\n"
+msgid "Already logged in as {account}. The vault is locked; `{command}` opens it.\n"
+msgstr "Sessão já iniciada como {account}. O cofre está bloqueado; `{command}` o abre.\n"
 
 msgctxt "quick unlock state"
 msgid "off"
@@ -962,8 +962,8 @@ msgstr "Um limite menor apaga as versões mais antigas de um item na próxima ve
 msgid "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
 msgstr "O que a lixeira antiga guardava continua na pasta dela, que agora é uma pasta comum.\n"
 
-msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
-msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `chaveiro vault sync` o traz.\n"
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it.\n"
+msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}. `{sync_command}` o traz.\n"
 
 msgid "Changed the master password of {path}.\n"
 msgstr "Senha mestra de {path} trocada.\n"
@@ -974,17 +974,17 @@ msgstr "Arquivo de chave de {path} trocado; a senha mestra continua a mesma.\n"
 msgid "It opens without a key file now.\n"
 msgstr "Agora ele abre sem arquivo de chave.\n"
 
-msgid "Set key_file = {key_file} under [vault] in the configuration before the agent next starts: it opens the database with the old key file until then.\n"
-msgstr "Defina key_file = {key_file} em [vault] na configuração antes que o agente inicie de novo: até lá ele abre o banco de dados com o arquivo de chave antigo.\n"
+msgid "Set key_file = {key_file} in the configuration, in the table of this database, before the agent next starts: it opens the database with the old key file until then.\n"
+msgstr "Defina key_file = {key_file} na configuração, na tabela deste banco de dados, antes que o agente inicie de novo: até lá ele abre o banco de dados com o arquivo de chave antigo.\n"
 
-msgid "Remove key_file from [vault] in the configuration before the agent next starts.\n"
-msgstr "Tire key_file de [vault] na configuração antes que o agente inicie de novo.\n"
+msgid "Remove key_file from the table of this database in the configuration before the agent next starts.\n"
+msgstr "Tire key_file da tabela deste banco de dados na configuração antes que o agente inicie de novo.\n"
 
-msgid "Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns it on again.\n"
-msgstr "Desbloqueio rápido desativado: ele guardava a chave antiga. `chaveiro vault quick-unlock enable` o ativa de novo.\n"
+msgid "Quick unlock is off: it held the old key. `{command}` turns it on again.\n"
+msgstr "Desbloqueio rápido desativado: ele guardava a chave antiga. `{command}` o ativa de novo.\n"
 
-msgid "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
-msgstr "O cofre está bloqueado: `chaveiro vault unlock` o abre com a nova chave.\n"
+msgid "The vault is locked: `{command}` opens it with the new key.\n"
+msgstr "O cofre está bloqueado: `{command}` o abre com a nova chave.\n"
 
 msgid "The copies of the database from before still open with the old key. Delete them if somebody else may have it: {directory}\n"
 msgstr "As cópias do banco de dados de antes ainda abrem com a chave antiga. Apague-as se outra pessoa puder ter essa chave: {directory}\n"
@@ -1022,11 +1022,11 @@ msgstr "Movido para a lixeira: {item} ({short_id}); `{restore_command}` o restau
 msgid "Brought {item} ({short_id}) back from the trash."
 msgstr "Restaurado da lixeira: {item} ({short_id})."
 
-msgid " Its password was generated: `chaveiro vault get {short_id}` prints it."
-msgstr " A senha foi gerada: `chaveiro vault get {short_id}` a imprime."
+msgid " Its password was generated: `{get_command}` prints it."
+msgstr " A senha foi gerada: `{get_command}` a imprime."
 
-msgid " Its password was generated: run `chaveiro vault sync`, then `chaveiro vault get {short_id}` prints it."
-msgstr " A senha foi gerada: execute `chaveiro vault sync`; depois `chaveiro vault get {short_id}` a imprime."
+msgid " Its password was generated: run `{sync_command}`, then `{get_command}` prints it."
+msgstr " A senha foi gerada: execute `{sync_command}`; depois `{get_command}` a imprime."
 
 msgid "The recycle bin holds no folders.\n"
 msgstr "A lixeira não guarda nenhuma pasta.\n"
@@ -1132,6 +1132,12 @@ msgstr "O original em {from} ({from_id}) foi apagado de vez: esse banco de dados
 
 msgid "The original is in the trash of {from} ({from_id})."
 msgstr "O original está na lixeira de {from} ({from_id})."
+
+msgid "The server has it, but this device does not show it yet: {problem}.\n"
+msgstr "O servidor já o tem, mas este dispositivo ainda não o mostra: {problem}.\n"
+
+msgid "`{sync_command}` brings what changed in {vault}.\n"
+msgstr "`{sync_command}` traz o que mudou em {vault}.\n"
 
 msgid "The file is protected with a password.\n"
 msgstr "O arquivo é protegido por senha.\n"
@@ -1239,8 +1245,8 @@ msgstr "Nova chave {algorithm} salva: {item} ({short_id}), {fingerprint}.\n"
 msgid "The agent serves it now. Its public key:\n"
 msgstr "O agente a serve agora. A chave pública dela:\n"
 
-msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it, and the agent serves it then. Its public key:\n"
-msgstr "O servidor já a tem, mas este dispositivo ainda não a mostra: {problem}. `chaveiro vault sync` a traz, e o agente a serve então. A chave pública dela:\n"
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it, and the agent serves it then. Its public key:\n"
+msgstr "O servidor já a tem, mas este dispositivo ainda não a mostra: {problem}. `{sync_command}` a traz, e o agente a serve então. A chave pública dela:\n"
 
 msgid "`chaveiro status` says why"
 msgstr "`chaveiro status` diz por quê"
@@ -1495,14 +1501,14 @@ msgid_plural "No SSH keys are served: the agent reported {count} problems loadin
 msgstr[0] "Nenhuma chave SSH é servida: o agente relatou {count} problema ao carregar as chaves configuradas. `chaveiro status` o mostra.\n"
 msgstr[1] "Nenhuma chave SSH é servida: o agente relatou {count} problemas ao carregar as chaves configuradas. `chaveiro status` os mostra.\n"
 
-msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `chaveiro vault unlock`.\n"
-msgstr "Nenhuma chave SSH é servida ainda: o cofre está bloqueado, e as chaves dele aparecem quando for desbloqueado. Execute `chaveiro vault unlock`.\n"
+msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `{command}`.\n"
+msgstr "Nenhuma chave SSH é servida ainda: o cofre está bloqueado, e as chaves dele aparecem quando for desbloqueado. Execute `{command}`.\n"
 
-msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `chaveiro vault login`.\n"
-msgstr "Nenhuma chave SSH é servida ainda: ninguém entrou no cofre, e as chaves dele aparecem depois do login. Execute `chaveiro vault login`.\n"
+msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `{command}`.\n"
+msgstr "Nenhuma chave SSH é servida ainda: ninguém entrou no cofre, e as chaves dele aparecem depois do login. Execute `{command}`.\n"
 
-msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `chaveiro vault` says why.\n"
-msgstr "Nenhuma chave SSH é servida ainda: o cofre está indisponível, e as chaves dele aparecem quando o agente puder lê-lo. `chaveiro vault` diz por quê.\n"
+msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `{command}` says why.\n"
+msgstr "Nenhuma chave SSH é servida ainda: o cofre está indisponível, e as chaves dele aparecem quando o agente puder lê-lo. `{command}` diz por quê.\n"
 
 msgid "The audit log is empty.\n"
 msgstr "O registro de auditoria está vazio.\n"
@@ -1688,8 +1694,8 @@ msgstr "Para verificar commits assinados, liste cada assinante em um arquivo, um
 msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
 msgstr "Depois, com SSH_AUTH_SOCK definida, `ssh-add -l` lista as chaves que o agente serve.\n"
 
-msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `chaveiro vault login --accept-kdf-change`; if you did not, the server may not be the one you think it is."
-msgstr "{refusal}\nNada foi enviado ao servidor. Se a sua conta usa essas configurações porque você as definiu no cofre web, execute `chaveiro vault login --accept-kdf-change`; se não foi você, o servidor pode não ser o que você pensa."
+msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`; if you did not, the server may not be the one you think it is."
+msgstr "{refusal}\nNada foi enviado ao servidor. Se a sua conta usa essas configurações porque você as definiu no cofre web, execute `{command}`; se não foi você, o servidor pode não ser o que você pensa."
 
 msgid "{refusal}\nThis account signs in with single sign-on. Run `{command}`."
 msgstr "{refusal}\nEsta conta entra com login único (SSO). Execute `{command}`."

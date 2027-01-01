@@ -3309,6 +3309,11 @@ pub struct VaultMoved {
     /// it did not go through. The writes stand on the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_problem: Option<String>,
+    /// The vaults that do not show it, by their names in the configuration: `to`, `from` or
+    /// both. Empty with a [`sync_problem`](Self::sync_problem) from a daemon older than the
+    /// field, which does not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sync_problem_vaults: Vec<String>,
     /// The item was merged into one that was already in `to`: `to_id` is that item's id, not
     /// a new one's. An older daemon never sets it, and never merges.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -4978,6 +4983,12 @@ impl<S: Read + Write> Client<S> {
         self.vault = vault;
     }
 
+    /// The vault [`Client::name_vault`] named.
+    #[must_use]
+    pub fn named_vault(&self) -> Option<&str> {
+        self.vault.as_deref()
+    }
+
     /// The stream, to look at while no request is in progress.
     pub const fn get_ref(&self) -> &S {
         self.stream.get_ref()
@@ -5450,6 +5461,7 @@ mod tests {
             to_id: "b2".into(),
             deleted_for_good: false,
             sync_problem: None,
+            sync_problem_vaults: Vec::new(),
             merged: false,
         });
         let mut line = Vec::new();
@@ -5534,12 +5546,15 @@ mod tests {
             to: "work".into(),
             to_id: "b2".into(),
             deleted_for_good: false,
-            sync_problem: None,
+            sync_problem: Some("offline".into()),
+            sync_problem_vaults: vec!["home".into()],
             merged: true,
         };
         assert!(
-            serde_json::to_string(&merged).unwrap().ends_with("\"merged\":true}"),
-            "(merged answer): expected the merged mark on the wire"
+            serde_json::to_string(&merged).unwrap().ends_with(
+                "\"sync_problem\":\"offline\",\"sync_problem_vaults\":[\"home\"],\"merged\":true}"
+            ),
+            "(merged answer): expected the vault to sync and the merged mark on the wire"
         );
     }
 
