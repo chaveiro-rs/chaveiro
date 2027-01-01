@@ -197,6 +197,7 @@ impl SeveralVaultsDaemon {
             to: to.to_owned(),
             deleted_for_good: written.deleted_for_good,
             sync_problem: None,
+            sync_problem_vaults: Vec::new(),
             merged: merged_into.is_some(),
         }))
     }

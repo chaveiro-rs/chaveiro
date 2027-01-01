@@ -1087,7 +1087,7 @@ msgid "Already logged in as {account}.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Already logged in as {account}. The vault is locked; `chaveiro vault unlock` opens it.\n"
+msgid "Already logged in as {account}. The vault is locked; `{command}` opens it.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1265,7 +1265,7 @@ msgid "What the old recycle bin held stays in its folder, which is an ordinary f
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it.\n"
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1281,19 +1281,19 @@ msgid "It opens without a key file now.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Set key_file = {key_file} under [vault] in the configuration before the agent next starts: it opens the database with the old key file until then.\n"
+msgid "Set key_file = {key_file} in the configuration, in the table of this database, before the agent next starts: it opens the database with the old key file until then.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Remove key_file from [vault] in the configuration before the agent next starts.\n"
+msgid "Remove key_file from the table of this database in the configuration before the agent next starts.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns it on again.\n"
+msgid "Quick unlock is off: it held the old key. `{command}` turns it on again.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
+msgid "The vault is locked: `{command}` opens it with the new key.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1345,11 +1345,11 @@ msgid "Brought {item} ({short_id}) back from the trash."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid " Its password was generated: `chaveiro vault get {short_id}` prints it."
+msgid " Its password was generated: `{get_command}` prints it."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid " Its password was generated: run `chaveiro vault sync`, then `chaveiro vault get {short_id}` prints it."
+msgid " Its password was generated: run `{sync_command}`, then `{get_command}` prints it."
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1483,6 +1483,14 @@ msgstr ""
 
 #: crates/chaveiro/src/render.rs
 msgid "The original is in the trash of {from} ({from_id})."
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "The server has it, but this device does not show it yet: {problem}.\n"
+msgstr ""
+
+#: crates/chaveiro/src/render.rs
+msgid "`{sync_command}` brings what changed in {vault}.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1626,7 +1634,7 @@ msgid "The agent serves it now. Its public key:\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "The server has it, but this device does not show it yet: {problem}. `chaveiro vault sync` brings it, and the agent serves it then. Its public key:\n"
+msgid "The server has it, but this device does not show it yet: {problem}. `{sync_command}` brings it, and the agent serves it then. Its public key:\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -1957,15 +1965,15 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `chaveiro vault unlock`.\n"
+msgid "No SSH keys are served yet: the vault is locked, and its keys appear once it is unlocked. Run `{command}`.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `chaveiro vault login`.\n"
+msgid "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear after a login. Run `{command}`.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
-msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `chaveiro vault` says why.\n"
+msgid "No SSH keys are served yet: the vault is unavailable, and its keys appear once the agent can read it. `{command}` says why.\n"
 msgstr ""
 
 #: crates/chaveiro/src/render.rs
@@ -2210,7 +2218,7 @@ msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serve
 msgstr ""
 
 #: crates/chaveiro/src/run.rs
-msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `chaveiro vault login --accept-kdf-change`; if you did not, the server may not be the one you think it is."
+msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`; if you did not, the server may not be the one you think it is."
 msgstr ""
 
 #: crates/chaveiro/src/run.rs

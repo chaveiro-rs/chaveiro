@@ -501,8 +501,8 @@ What the entries are to the agent:
   Trashing an entry moves it to the recycle bin when the database has one turned on, and
   deletes it (recording it among the deleted objects) when not; the agent asks "Delete for
   good?" then, and `restore` cannot bring the entry back. A new entry goes in the group
-  its folder names, made when missing, and in the root group without one; a new SSH key
-  always goes in the root group.
+  its folder names, made when missing, and in the root group without one. So does a new SSH
+  key, with `--folder`.
 - An entry is named by its UUID. One that several entries have, or several without one, names
   none of them: each is listed by name, and nothing in it is read, filled, signed with,
   exported or changed. Duplicate it in a KeePass program, which gives the copy a UUID of its

@@ -515,9 +515,19 @@ pub(crate) fn move_item(
         to: target.name.clone(),
         to_id,
         deleted_for_good: deletes_for_good_now,
+        sync_problem_vaults: vaults_to_sync([(&target.name, &written), (&source.name, &trashed)]),
         sync_problem: written.sync_problem.or(trashed.sync_problem),
         merged: merging,
     })
+}
+
+/// The vaults of `writes` whose sync after the write did not go through.
+fn vaults_to_sync(writes: [(&str, &Written); 2]) -> Vec<String> {
+    writes
+        .into_iter()
+        .filter(|(_, write)| write.sync_problem.is_some())
+        .map(|(vault, _)| vault.to_owned())
+        .collect()
 }
 
 /// What [`write_merge`] needs: the move so far.

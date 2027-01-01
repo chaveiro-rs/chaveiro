@@ -560,7 +560,7 @@ pub fn vault_unlocked(vault: &VaultStatus, now: bool) -> String {
 
 /// `chaveiro vault login`. `now` says whether this command logged in.
 #[must_use]
-pub fn vault_logged_in(vault: &VaultStatus, now: bool) -> String {
+pub fn vault_logged_in(vault: &VaultStatus, now: bool, chosen: Option<&str>) -> String {
     let account = account_name(vault);
     match (now, vault.state) {
         (true, _) => tr!(
@@ -572,8 +572,9 @@ pub fn vault_logged_in(vault: &VaultStatus, now: bool) -> String {
             tr!("Already logged in as {account}.\n", account = account)
         }
         (false, VaultState::Locked | VaultState::LoggedOut) => tr!(
-            "Already logged in as {account}. The vault is locked; `chaveiro vault unlock` opens it.\n",
-            account = account
+            "Already logged in as {account}. The vault is locked; `{command}` opens it.\n",
+            account = account,
+            command = in_vault("chaveiro vault unlock", chosen)
         ),
     }
 }
@@ -783,7 +784,7 @@ pub fn keepass_settings(settings: &KeepassSettings) -> String {
 
 /// `chaveiro vault keepass settings <option>...`: what changed, and what it means.
 #[must_use]
-pub fn keepass_settings_changed(answer: &KeepassSettingsChanged) -> String {
+pub fn keepass_settings_changed(answer: &KeepassSettingsChanged, chosen: Option<&str>) -> String {
     let mut text = tr!(
         "Changed {settings} of {path}.\n",
         settings = answer.changed.join(", "),
@@ -801,18 +802,19 @@ pub fn keepass_settings_changed(answer: &KeepassSettingsChanged) -> String {
             "What the old recycle bin held stays in its folder, which is an ordinary folder now.\n"
         ));
     }
-    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    push_sync_problem(&mut text, answer.sync_problem.as_deref(), chosen);
     text
 }
 
 /// Appends to the answer of a write that the server holds it although this device's copy
 /// does not show it yet, when syncing reported a `problem`.
-fn push_sync_problem(text: &mut String, problem: Option<&str>) {
+fn push_sync_problem(text: &mut String, problem: Option<&str>, chosen: Option<&str>) {
     if let Some(problem) = problem {
         text.push_str(&tr!(
             "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it.\n",
-            problem = without_disguises(problem)
+             `{sync_command}` brings it.\n",
+            problem = without_disguises(problem),
+            sync_command = in_vault("chaveiro vault sync", chosen)
         ));
     }
 }
@@ -820,7 +822,7 @@ fn push_sync_problem(text: &mut String, problem: Option<&str>) {
 /// `chaveiro vault keepass change-key`: what changed, and what the configuration and quick
 /// unlock need now.
 #[must_use]
-pub fn keepass_key_changed(changed: &KeepassKeyChanged) -> String {
+pub fn keepass_key_changed(changed: &KeepassKeyChanged, chosen: Option<&str>) -> String {
     let mut text = if changed.password_changed {
         tr!("Changed the master password of {path}.\n", path = changed.path)
     } else {
@@ -836,24 +838,26 @@ pub fn keepass_key_changed(changed: &KeepassKeyChanged) -> String {
     if changed.key_file_changed {
         match &changed.key_file {
             Some(key_file) => text.push_str(&tr!(
-                "Set key_file = {key_file} under [vault] in the configuration before the agent \
-                 next starts: it opens the database with the old key file until then.\n",
+                "Set key_file = {key_file} in the configuration, in the table of this database, \
+                 before the agent next starts: it opens the database with the old key file until then.\n",
                 key_file = toml_string(key_file)
             )),
             None => text.push_str(tr!(
-                "Remove key_file from [vault] in the configuration before the agent next starts.\n"
+                "Remove key_file from the table of this database in the configuration before the \
+                 agent next starts.\n"
             )),
         }
     }
     if changed.quick_unlock_turned_off {
-        text.push_str(tr!(
-            "Quick unlock is off: it held the old key. `chaveiro vault quick-unlock enable` turns \
-             it on again.\n"
+        text.push_str(&tr!(
+            "Quick unlock is off: it held the old key. `{command}` turns it on again.\n",
+            command = in_vault("chaveiro vault quick-unlock enable", chosen)
         ));
     }
     if changed.vault_locked {
-        text.push_str(tr!(
-            "The vault is locked: `chaveiro vault unlock` opens it with the new key.\n"
+        text.push_str(&tr!(
+            "The vault is locked: `{command}` opens it with the new key.\n",
+            command = in_vault("chaveiro vault unlock", chosen)
         ));
     }
     if let Some(directory) = &changed.old_copies {
@@ -944,7 +948,12 @@ pub enum Written {
 /// `chaveiro vault add`, `edit`, `rm` and `restore`. `generated` when the password was
 /// made here: it is not printed, and `vault get` reads it back.
 #[must_use]
-pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -> String {
+pub fn vault_written(
+    written: Written,
+    answer: &VaultWritten,
+    generated: bool,
+    chosen: Option<&str>,
+) -> String {
     let short_id = short_item_id(&answer.item_id);
     let item = &without_disguises(&answer.item);
     let mut text = match written {
@@ -970,7 +979,7 @@ pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -
             "Moved {item} ({short_id}) to the trash; `{restore_command}` brings it back.",
             item = item,
             short_id = short_id,
-            restore_command = format!("chaveiro vault restore {short_id}")
+            restore_command = in_vault(&format!("chaveiro vault restore {short_id}"), chosen)
         ),
         Written::Restored => {
             tr!(
@@ -980,21 +989,22 @@ pub fn vault_written(written: Written, answer: &VaultWritten, generated: bool) -
             )
         }
     };
+    let get_command = in_vault(&format!("chaveiro vault get {short_id}"), chosen);
     match (generated, &answer.sync_problem) {
         (true, None) => text.push_str(&tr!(
-            " Its password was generated: `chaveiro vault get {short_id}` prints it.",
-            short_id = short_id
+            " Its password was generated: `{get_command}` prints it.",
+            get_command = get_command
         )),
         // `vault get` reads this device's copy, which does not hold the password yet.
         (true, Some(_)) => text.push_str(&tr!(
-            " Its password was generated: run `chaveiro vault sync`, then `chaveiro vault get \
-             {short_id}` prints it.",
-            short_id = short_id
+            " Its password was generated: run `{sync_command}`, then `{get_command}` prints it.",
+            sync_command = in_vault("chaveiro vault sync", chosen),
+            get_command = get_command
         )),
         (false, _) => {}
     }
     text.push('\n');
-    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    push_sync_problem(&mut text, answer.sync_problem.as_deref(), chosen);
     text
 }
 
@@ -1035,6 +1045,15 @@ pub enum FolderChange {
     Restored,
 }
 
+/// `command` for the vault `--vault` chose, so that a copied hint acts on the same one; as it
+/// is when none was named.
+pub(crate) fn in_vault(command: &str, chosen: Option<&str>) -> String {
+    match chosen {
+        Some(name) => format!("{command} --vault {}", command_word(&without_disguises(name))),
+        None => command.to_owned(),
+    }
+}
+
 /// `text` as one word of a command the user may copy: quoted when it holds anything a shell
 /// splits or expands, which a folder name may.
 fn command_word(text: &str) -> String {
@@ -1059,7 +1078,11 @@ fn command_word(text: &str) -> String {
 
 /// `chaveiro vault folder create`, `rename`, `move`, `remove` and `restore`.
 #[must_use]
-pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -> String {
+pub fn vault_folder_written(
+    change: FolderChange,
+    answer: &VaultFolderWritten,
+    chosen: Option<&str>,
+) -> String {
     let folder = &without_disguises(&answer.folder);
     // The agent always says where the folder is now unless it deleted it; the old path is
     // the fallback for an answer that does not.
@@ -1100,7 +1123,10 @@ pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -
             count,
             folder = folder,
             count = answer.items,
-            restore_command = format!("chaveiro vault folder restore {}", command_word(now_at))
+            restore_command = in_vault(
+                &format!("chaveiro vault folder restore {}", command_word(now_at)),
+                chosen
+            )
         ),
         FolderChange::Restored => tr!(
             "Brought the folder {folder} back from the recycle bin; it is now {now_at}.",
@@ -1109,7 +1135,7 @@ pub fn vault_folder_written(change: FolderChange, answer: &VaultFolderWritten) -
         ),
     };
     text.push('\n');
-    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    push_sync_problem(&mut text, answer.sync_problem.as_deref(), chosen);
     text
 }
 
@@ -1170,7 +1196,11 @@ fn seconds_words(seconds: u64, offsets: &dyn UtcOffsets) -> String {
 
 /// `chaveiro vault history restore` and `remove`: what the write did to the versions.
 #[must_use]
-pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten) -> String {
+pub fn vault_history_written(
+    change: HistoryChange,
+    answer: &VaultHistoryWritten,
+    chosen: Option<&str>,
+) -> String {
     let item = without_disguises(&answer.item);
     let mut text = match (change, answer.number) {
         (HistoryChange::Restored, number) => tr!(
@@ -1197,13 +1227,13 @@ pub fn vault_history_written(change: HistoryChange, answer: &VaultHistoryWritten
         ),
     };
     text.push('\n');
-    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    push_sync_problem(&mut text, answer.sync_problem.as_deref(), chosen);
     text
 }
 
 /// `chaveiro vault trash empty`: what was deleted for good.
 #[must_use]
-pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
+pub fn vault_trash_emptied(answer: &VaultTrashEmptied, chosen: Option<&str>) -> String {
     let items =
         trn!("{count} item", "{count} items", u64::from(answer.items), count = answer.items);
     let folders = trn!(
@@ -1232,7 +1262,7 @@ pub fn vault_trash_emptied(answer: &VaultTrashEmptied) -> String {
         ));
         text.push('\n');
     }
-    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    push_sync_problem(&mut text, answer.sync_problem.as_deref(), chosen);
     text
 }
 
@@ -1267,20 +1297,33 @@ pub fn vault_moved(answer: &VaultMoved) -> String {
         )
     });
     text.push('\n');
-    push_sync_problem(&mut text, answer.sync_problem.as_deref());
+    if let Some(problem) = &answer.sync_problem {
+        text.push_str(&tr!(
+            "The server has it, but this device does not show it yet: {problem}.\n",
+            problem = without_disguises(problem)
+        ));
+        // None from an older agent: a guess could send the user to the vault that is in sync.
+        for vault in &answer.sync_problem_vaults {
+            text.push_str(&tr!(
+                "`{sync_command}` brings what changed in {vault}.\n",
+                sync_command = in_vault("chaveiro vault sync", Some(vault)),
+                vault = without_disguises(vault)
+            ));
+        }
+    }
     text
 }
 
 /// `chaveiro vault import`: what was created, or would be, and what the vault does not
 /// get.
 #[must_use]
-pub fn vault_import(report: &VaultImportReport) -> String {
+pub fn vault_import(report: &VaultImportReport, chosen: Option<&str>) -> String {
     if report.needs_password {
         return tr!("The file is protected with a password.\n").to_owned();
     }
     let counts = &report.counts;
     let mut text = if report.imported {
-        vault_imported(report)
+        vault_imported(report, chosen)
     } else {
         tr!("Vault {vault}: an import would add:\n", vault = without_disguises(&report.vault))
     };
@@ -1360,7 +1403,7 @@ pub fn vault_exported(report: &VaultExportReport, unencrypted: bool) -> String {
 
 /// The first line of a finished import, and why this device may not show it yet.
 #[must_use]
-pub fn vault_imported(report: &VaultImportReport) -> String {
+pub fn vault_imported(report: &VaultImportReport, chosen: Option<&str>) -> String {
     let items = report.counts.items();
     let mut text = trn!(
         "Imported {count} item into the vault {vault}.\n",
@@ -1369,7 +1412,7 @@ pub fn vault_imported(report: &VaultImportReport) -> String {
         count = items,
         vault = without_disguises(&report.vault)
     );
-    push_sync_problem(&mut text, report.sync_problem.as_deref());
+    push_sync_problem(&mut text, report.sync_problem.as_deref(), chosen);
     text
 }
 
@@ -1426,7 +1469,7 @@ pub(crate) fn transfer_loss_words(what: TransferLoss) -> &'static str {
 /// `chaveiro ssh new` and `ssh import`: what was saved, then the public key alone on the
 /// last line, ready for an authorized_keys file.
 #[must_use]
-pub fn ssh_key_created(answer: &VaultSshKeyCreated) -> String {
+pub fn ssh_key_created(answer: &VaultSshKeyCreated, chosen: Option<&str>) -> String {
     let short_id = short_item_id(&answer.item_id);
     let VaultSshKeyCreated { item, algorithm, fingerprint, .. } = answer;
     let mut text = tr!(
@@ -1441,8 +1484,9 @@ pub fn ssh_key_created(answer: &VaultSshKeyCreated) -> String {
         // The agent serves what this device's copy holds, which lacks the key yet.
         (Some(problem), false) => text.push_str(&tr!(
             "The server has it, but this device does not show it yet: {problem}. \
-             `chaveiro vault sync` brings it, and the agent serves it then. Its public key:\n",
-            problem = without_disguises(problem)
+             `{sync_command}` brings it, and the agent serves it then. Its public key:\n",
+            problem = without_disguises(problem),
+            sync_command = in_vault("chaveiro vault sync", chosen)
         )),
         (None, false) => {
             // The agent's own reason, or this program's pointer to where it is told.
@@ -1852,18 +1896,19 @@ fn certificate_cell(certificate: Option<&SshKeyCertificate>) -> (String, Option<
 }
 
 /// Why `chaveiro ssh keys` has no key to list, as far as the agent says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoKeys {
     /// Nothing is configured: add a key.
     NothingConfigured,
     /// This many configured keys failed to load, which adding one more does not fix.
     Failed(usize),
-    /// The vault is configured and locked: its keys appear once it is unlocked.
-    VaultLocked,
-    /// The vault is configured and nobody is logged in to it.
-    VaultLoggedOut,
-    /// The vault is a file the agent cannot read: there is nobody to log in to.
-    VaultUnavailable,
+    /// A vault is locked: its keys appear once it is unlocked. Its name when the agent has
+    /// several, as in the next two.
+    VaultLocked(Option<String>),
+    /// Nobody is logged in to a vault.
+    VaultLoggedOut(Option<String>),
+    /// A vault is a file the agent cannot read: there is nobody to log in to.
+    VaultUnavailable(Option<String>),
 }
 
 /// Subjects that an agent older than [`Problem::kind`] gives to problems that are not about
@@ -1897,12 +1942,27 @@ impl NoKeys {
     /// appear, or nothing configured.
     #[must_use]
     pub fn of(status: &DaemonStatus) -> Self {
-        match (failed_keys(&status.problems), &status.vault) {
-            (0, Some(vault)) if vault.state == VaultState::Locked => Self::VaultLocked,
-            (0, Some(vault)) if VaultOffers::of(vault).unavailable() => Self::VaultUnavailable,
-            (0, Some(vault)) if vault.state == VaultState::LoggedOut => Self::VaultLoggedOut,
-            (0, _) => Self::NothingConfigured,
-            (failed, _) => Self::Failed(failed),
+        let failed = failed_keys(&status.problems);
+        if failed > 0 {
+            return Self::Failed(failed);
+        }
+        let several = status.vaults.len() > 1;
+        let rows = status.vaults.iter().map(|row| (Some(&row.name), &row.status));
+        // An agent older than the rows has only the one.
+        let only = status.vault.iter().filter(|_| status.vaults.is_empty());
+        let vaults: Vec<_> = rows.chain(only.map(|vault| (None, vault))).collect();
+        let first = |wanted: &dyn Fn(&VaultStatus) -> bool| {
+            let (name, _) = vaults.iter().find(|(_, vault)| wanted(vault))?;
+            Some(name.filter(|_| several).cloned())
+        };
+        if let Some(name) = first(&|vault| vault.state == VaultState::Locked) {
+            Self::VaultLocked(name)
+        } else if let Some(name) = first(&|vault| VaultOffers::of(vault).unavailable()) {
+            Self::VaultUnavailable(name)
+        } else if let Some(name) = first(&|vault| vault.state == VaultState::LoggedOut) {
+            Self::VaultLoggedOut(name)
+        } else {
+            Self::NothingConfigured
         }
     }
 }
@@ -1927,19 +1987,21 @@ pub fn no_keys_served(why: &NoKeys) -> String {
             *problems as u64,
             count = problems
         ),
-        NoKeys::VaultLocked => {
-            tr!("No SSH keys are served yet: the vault is locked, and its keys \
-             appear once it is unlocked. Run `chaveiro vault unlock`.\n")
-            .to_owned()
-        }
-        NoKeys::VaultLoggedOut => tr!("No SSH keys are served yet: nobody is logged in to the \
-             vault, and its keys appear after a login. Run `chaveiro vault login`.\n")
-        .to_owned(),
-        NoKeys::VaultUnavailable => {
-            tr!("No SSH keys are served yet: the vault is unavailable, and \
-             its keys appear once the agent can read it. `chaveiro vault` says why.\n")
-            .to_owned()
-        }
+        NoKeys::VaultLocked(vault) => tr!(
+            "No SSH keys are served yet: the vault is locked, and its keys appear once it is \
+             unlocked. Run `{command}`.\n",
+            command = in_vault("chaveiro vault unlock", vault.as_deref())
+        ),
+        NoKeys::VaultLoggedOut(vault) => tr!(
+            "No SSH keys are served yet: nobody is logged in to the vault, and its keys appear \
+             after a login. Run `{command}`.\n",
+            command = in_vault("chaveiro vault login", vault.as_deref())
+        ),
+        NoKeys::VaultUnavailable(vault) => tr!(
+            "No SSH keys are served yet: the vault is unavailable, and its keys appear once the \
+             agent can read it. `{command}` says why.\n",
+            command = in_vault("chaveiro vault", vault.as_deref())
+        ),
     }
 }
 
@@ -2671,17 +2733,17 @@ mod tests {
             ("status", status(style, &status_with_names)),
             ("vault status", vault_status(style, &vault)),
             ("vault unlock", vault_unlocked(&vault, true)),
-            ("vault login", vault_logged_in(&vault, true)),
+            ("vault login", vault_logged_in(&vault, true, None)),
             ("vault approve", vault_sources_approved(&sources)),
             ("vault list", vault_items(style, std::slice::from_ref(&item), None)),
             ("vault folder list", vault_folders(style, &[folder], false)),
             ("vault history", vault_history(style, &history, &UnknownOffsets)),
             ("vault history, none", vault_history(style, &no_history, &UnknownOffsets)),
             ("vault move", vault_moved(&moved)),
-            ("vault import --dry-run", vault_import(&import)),
-            ("vault import", vault_import(&imported)),
+            ("vault import --dry-run", vault_import(&import, None)),
+            ("vault import", vault_import(&imported, None)),
             ("vault export", vault_exported(&export, false)),
-            ("ssh new", ssh_key_created(&created)),
+            ("ssh new", ssh_key_created(&created, None)),
             ("ssh keys", keys_table(style, std::slice::from_ref(&served))),
             ("ssh keys --public", public_keys(&[served])),
             ("ssh unlock", ssh_unlocked(name, false, None)),
@@ -2695,13 +2757,14 @@ mod tests {
             ("status, refused from WSL", wsl_refusals_section(&[name.to_owned()])),
         ];
         for change in [Written::Created("login"), Written::Edited, Written::Trashed] {
-            rendered.push(("a vault write", vault_written(change, &written, true)));
+            rendered.push(("a vault write", vault_written(change, &written, true, None)));
         }
         for change in [FolderChange::Created, FolderChange::Moved, FolderChange::Removed] {
-            rendered.push(("a folder write", vault_folder_written(change, &folder_written)));
+            rendered.push(("a folder write", vault_folder_written(change, &folder_written, None)));
         }
         for change in [HistoryChange::Restored, HistoryChange::Removed] {
-            rendered.push(("a history write", vault_history_written(change, &history_written)));
+            rendered
+                .push(("a history write", vault_history_written(change, &history_written, None)));
         }
         rendered
     }
@@ -2869,7 +2932,7 @@ mod tests {
 
     #[test]
     fn no_keys_from_a_vault_that_cannot_be_read_do_not_point_at_a_login() {
-        let text = no_keys_served(&NoKeys::VaultUnavailable);
+        let text = no_keys_served(&NoKeys::VaultUnavailable(None));
         assert!(
             text.contains("the vault is unavailable") && !text.contains("login"),
             "(no keys, unavailable vault): expected no login hint | received: {text}"
@@ -2998,12 +3061,15 @@ mod tests {
             "No account is logged in: there is nothing to lock.\n"
         );
         assert_eq!(
-            vault_logged_in(&unlocked, true),
+            vault_logged_in(&unlocked, true, None),
             "Logged in as ana@example.com: the vault is unlocked, 2 SSH keys at hand.\n"
         );
-        assert_eq!(vault_logged_in(&unlocked, false), "Already logged in as ana@example.com.\n");
         assert_eq!(
-            vault_logged_in(&sample_vault(VaultState::Locked), false),
+            vault_logged_in(&unlocked, false, None),
+            "Already logged in as ana@example.com.\n"
+        );
+        assert_eq!(
+            vault_logged_in(&sample_vault(VaultState::Locked), false, None),
             "Already logged in as ana@example.com. The vault is locked; `chaveiro vault unlock` opens it.\n"
         );
         assert_eq!(
@@ -3740,9 +3806,9 @@ mod tests {
 
     #[test]
     fn no_keys_with_a_vault_to_open_says_how_to_open_it() {
-        let locked = no_keys_served(&NoKeys::VaultLocked);
+        let locked = no_keys_served(&NoKeys::VaultLocked(None));
         assert!(locked.contains("vault is locked") && locked.contains("`chaveiro vault unlock`"));
-        let logged_out = no_keys_served(&NoKeys::VaultLoggedOut);
+        let logged_out = no_keys_served(&NoKeys::VaultLoggedOut(None));
         assert!(logged_out.contains("`chaveiro vault login`"), "received: {logged_out}");
         for text in [locked, logged_out] {
             assert!(!text.contains("Add a key file"), "received: {text}");
@@ -4222,28 +4288,28 @@ mod tests {
             deleted_for_good: false,
         };
         assert_eq!(
-            vault_written(Written::Created("login"), &answer(None), true),
+            vault_written(Written::Created("login"), &answer(None), true, None),
             "Saved the new login Mail (3f1c2a9e). Its password was generated: `chaveiro vault \
              get 3f1c2a9e` prints it.\n"
         );
         assert_eq!(
-            vault_written(Written::Edited, &answer(Some("(sync): offline")), true),
+            vault_written(Written::Edited, &answer(Some("(sync): offline")), true, None),
             "Saved the changes to Mail (3f1c2a9e). Its password was generated: run `chaveiro \
              vault sync`, then `chaveiro vault get 3f1c2a9e` prints it.\nThe server has it, but \
              this device does not show it yet: (sync): offline. `chaveiro vault sync` brings \
              it.\n"
         );
         assert_eq!(
-            vault_written(Written::Trashed, &answer(None), false),
+            vault_written(Written::Trashed, &answer(None), false, None),
             "Moved Mail (3f1c2a9e) to the trash; `chaveiro vault restore 3f1c2a9e` brings it \
              back.\n"
         );
         assert_eq!(
-            vault_written(Written::Created("card"), &answer(None), false),
+            vault_written(Written::Created("card"), &answer(None), false, None),
             "Saved the new card Mail (3f1c2a9e).\n"
         );
         assert_eq!(
-            vault_written(Written::Restored, &answer(None), false),
+            vault_written(Written::Restored, &answer(None), false, None),
             "Brought Mail (3f1c2a9e) back from the trash.\n"
         );
     }
@@ -4258,6 +4324,7 @@ mod tests {
             to_id: "3f1c2a9e-0000-4000-8000-000000000000".into(),
             deleted_for_good,
             sync_problem: sync_problem.map(str::to_owned),
+            sync_problem_vaults: Vec::new(),
             merged: false,
         };
         assert_eq!(
@@ -4274,8 +4341,25 @@ mod tests {
             vault_moved(&answer(true, Some("offline"))),
             "Moved GitHub to the vault work (3f1c2a9e). The original in home (47899195) is \
              deleted for good: that database has no recycle bin.\nThe server has it, but this \
-             device does not show it yet: offline. `chaveiro vault sync` brings it.\n"
+             device does not show it yet: offline.\n",
+            "(agent older than the vaults to sync): expected no command"
         );
+        for vaults in [&["work"][..], &["home"], &["work", "home"]] {
+            let text = vault_moved(&VaultMoved {
+                sync_problem_vaults: vaults.iter().map(|&vault| vault.to_owned()).collect(),
+                ..answer(false, Some("offline"))
+            });
+            let (_, hints) = text.split_once("yet: offline.\n").unwrap();
+            let expected: String = vaults
+                .iter()
+                .map(|vault| {
+                    format!(
+                        "`chaveiro vault sync --vault {vault}` brings what changed in {vault}.\n"
+                    )
+                })
+                .collect();
+            assert_eq!(hints, expected, "(to sync: {vaults:?})");
+        }
     }
 
     #[test]
@@ -4306,7 +4390,7 @@ mod tests {
             sync_problem: None,
             deleted_for_good: true,
         };
-        let text = vault_written(Written::Trashed, &answer, false);
+        let text = vault_written(Written::Trashed, &answer, false, None);
         assert_eq!(text, "Deleted Doomed (47899195) for good; it cannot be restored.\n");
         assert!(
             !text.contains("trash") && !text.contains("vault restore"),
@@ -4315,7 +4399,7 @@ mod tests {
         );
         // The same answer in Portuguese keeps the name, the id and the finality.
         let portuguese = rendered_in(Language::BrazilianPortuguese, || {
-            vault_written(Written::Trashed, &answer, false)
+            vault_written(Written::Trashed, &answer, false, None)
         });
         assert!(
             portuguese.contains("Doomed")
@@ -4414,11 +4498,50 @@ mod tests {
     }
 
     #[test]
+    fn a_hint_names_the_chosen_vault_after_its_arguments() {
+        assert_eq!(in_vault("chaveiro vault sync", None), "chaveiro vault sync");
+        assert_eq!(
+            in_vault("chaveiro vault sync", Some("a b")),
+            "chaveiro vault sync --vault \"a b\""
+        );
+        let item_id = "3f1c2a9e-77aa-4c3e-9b0e-1d2c3b4a5f60";
+        let login = |problem: Option<&str>| {
+            let answer = VaultWritten {
+                item: "Mail".into(),
+                item_id: item_id.into(),
+                sync_problem: problem.map(str::to_owned),
+                deleted_for_good: false,
+            };
+            vault_written(Written::Created("login"), &answer, true, Some("work"))
+        };
+        let removed = VaultFolderWritten {
+            folder: "Old Servers".into(),
+            now_at: None,
+            items: 1,
+            deleted_for_good: false,
+            items_kept: false,
+            sync_problem: None,
+        };
+        for (text, command) in [
+            (login(None), "get 3f1c2a9e --vault work"),
+            (login(Some("offline")), "get 3f1c2a9e --vault work"),
+            (login(Some("offline")), "sync --vault work"),
+            (
+                vault_folder_written(FolderChange::Removed, &removed, Some("work")),
+                "folder restore \"Old Servers\" --vault work",
+            ),
+        ] {
+            let expected = format!("`chaveiro vault {command}`");
+            assert!(text.contains(&expected), "expected {expected} | received: {text}");
+        }
+    }
+
+    #[test]
     fn a_sync_problem_is_appended_only_when_there_is_one() {
         let mut text = "Saved.\n".to_owned();
-        push_sync_problem(&mut text, None);
+        push_sync_problem(&mut text, None, None);
         assert_eq!(text, "Saved.\n", "(no sync problem): expected the text as it was");
-        push_sync_problem(&mut text, Some("offline"));
+        push_sync_problem(&mut text, Some("offline"), None);
         assert_eq!(
             text,
             "Saved.\nThe server has it, but this device does not show it yet: offline. \
@@ -4428,12 +4551,10 @@ mod tests {
 
     #[test]
     fn an_emptied_server_trash_counts_what_stays() {
-        let text = vault_trash_emptied(&VaultTrashEmptied {
-            items: 2,
-            folders: 0,
-            left: 1,
-            sync_problem: None,
-        });
+        let text = vault_trash_emptied(
+            &VaultTrashEmptied { items: 2, folders: 0, left: 1, sync_problem: None },
+            None,
+        );
         assert_eq!(
             text,
             "Deleted 2 items from the trash for good; nothing can restore them.\n\
@@ -4446,12 +4567,12 @@ mod tests {
         let answer =
             |items, folders| VaultTrashEmptied { items, folders, left: 0, sync_problem: None };
         assert_eq!(
-            vault_trash_emptied(&answer(1, 1)),
+            vault_trash_emptied(&answer(1, 1), None),
             "Emptied the recycle bin: deleted 1 item and 1 folder for good; nothing can \
              restore them.\n"
         );
         assert_eq!(
-            vault_trash_emptied(&answer(4, 0)),
+            vault_trash_emptied(&answer(4, 0), None),
             "Deleted 4 items from the trash for good; nothing can restore them.\n"
         );
         let offline = VaultTrashEmptied {
@@ -4461,19 +4582,19 @@ mod tests {
             sync_problem: Some("offline".into()),
         };
         assert!(
-            vault_trash_emptied(&offline).ends_with(
+            vault_trash_emptied(&offline, None).ends_with(
                 "The server has it, but this device does not show it yet: offline. \
                  `chaveiro vault sync` brings it.\n"
             ),
             "(sync problem): expected it named"
         );
         let portuguese =
-            rendered_in(Language::BrazilianPortuguese, || vault_trash_emptied(&answer(1, 3)));
+            rendered_in(Language::BrazilianPortuguese, || vault_trash_emptied(&answer(1, 3), None));
         assert!(
             portuguese.contains("ixeira")
                 && portuguese.contains("1 item")
                 && portuguese.contains("3 pastas")
-                && portuguese != vault_trash_emptied(&answer(1, 3)),
+                && portuguese != vault_trash_emptied(&answer(1, 3), None),
             "(pt-BR): expected a translation that counts 1 item and 3 pastas | received: \
              {portuguese}"
         );
@@ -4494,19 +4615,24 @@ mod tests {
         // One item reads in the singular, and a path that a shell would split is quoted in
         // the command that brings the folder back.
         assert_eq!(
-            vault_folder_written(FolderChange::Removed, &answer(Some("Old Servers"), false, None)),
+            vault_folder_written(
+                FolderChange::Removed,
+                &answer(Some("Old Servers"), false, None),
+                None
+            ),
             "Moved the folder Work/Old Servers and its 1 item to the recycle bin; `chaveiro \
              vault folder restore \"Old Servers\"` brings it back.\n"
         );
         assert_eq!(
             vault_folder_written(
                 FolderChange::Renamed,
-                &answer(Some("Work/Racks"), false, Some("offline"))
+                &answer(Some("Work/Racks"), false, Some("offline")),
+                None
             ),
             "Renamed the folder Work/Old Servers to Work/Racks.\nThe server has it, but this \
              device does not show it yet: offline. `chaveiro vault sync` brings it.\n"
         );
-        let deleted = vault_folder_written(FolderChange::Removed, &answer(None, true, None));
+        let deleted = vault_folder_written(FolderChange::Removed, &answer(None, true, None), None);
         assert!(
             !deleted.contains("recycle bin") && !deleted.contains("restore \""),
             "(remove, no recycle bin): expected no promise of a restore | received: {deleted}"
@@ -4519,9 +4645,10 @@ mod tests {
             (FolderChange::Restored, Some("Work/Old Servers"), false, "lixeira"),
         ] {
             let portuguese = rendered_in(Language::BrazilianPortuguese, || {
-                vault_folder_written(change, &answer(now_at, deleted_for_good, None))
+                vault_folder_written(change, &answer(now_at, deleted_for_good, None), None)
             });
-            let english = vault_folder_written(change, &answer(now_at, deleted_for_good, None));
+            let english =
+                vault_folder_written(change, &answer(now_at, deleted_for_good, None), None);
             assert!(
                 portuguese != english
                     && portuguese.contains("Work/Old Servers")
@@ -4596,20 +4723,20 @@ mod tests {
             sync_problem: None,
         };
         assert_eq!(
-            vault_history_written(HistoryChange::Restored, &answer(Some(1), 0, 3)),
+            vault_history_written(HistoryChange::Restored, &answer(Some(1), 0, 3), None),
             "Restored version 1 of GitHub. The item as it was is now version 3, so restoring \
              that one undoes this.\n"
         );
         assert_eq!(
-            vault_history_written(HistoryChange::Removed, &answer(Some(2), 1, 1)),
+            vault_history_written(HistoryChange::Removed, &answer(Some(2), 1, 1), None),
             "Deleted version 2 of GitHub for good; 1 earlier version remains.\n"
         );
         assert_eq!(
-            vault_history_written(HistoryChange::Removed, &answer(Some(2), 1, 4)),
+            vault_history_written(HistoryChange::Removed, &answer(Some(2), 1, 4), None),
             "Deleted version 2 of GitHub for good; 4 earlier versions remain.\n"
         );
         assert_eq!(
-            vault_history_written(HistoryChange::Removed, &answer(None, 3, 0)),
+            vault_history_written(HistoryChange::Removed, &answer(None, 3, 0), None),
             "Deleted the 3 earlier versions of GitHub for good.\n"
         );
         for (change, written, english_word, word) in [
@@ -4617,9 +4744,9 @@ mod tests {
             (HistoryChange::Removed, answer(Some(2), 1, 1), "Deleted", "de vez"),
             (HistoryChange::Removed, answer(None, 3, 0), "Deleted", "de vez"),
         ] {
-            let english = vault_history_written(change, &written);
+            let english = vault_history_written(change, &written, None);
             let portuguese = rendered_in(Language::BrazilianPortuguese, || {
-                vault_history_written(change, &written)
+                vault_history_written(change, &written, None)
             });
             assert!(
                 english.contains(english_word)
@@ -4809,10 +4936,10 @@ mod tests {
         });
         assert_translated_around("vault already unlocked", &[], || vault_unlocked(&vault, false));
         assert_translated_around("vault logged in", &["ana@example.com"], || {
-            vault_logged_in(&vault, true)
+            vault_logged_in(&vault, true, None)
         });
         assert_translated_around("vault already logged in", &["ana@example.com"], || {
-            vault_logged_in(&vault, false)
+            vault_logged_in(&vault, false, None)
         });
         assert_translated_around("vault locked", &[], || vault_locked(&vault));
         assert_translated_around("vault synced", &[], || vault_synced(&vault));
@@ -4859,14 +4986,15 @@ mod tests {
             ("restored", Written::Restored, false),
         ] {
             assert_translated_around(what, &["Mail", "3f1c2a9e"], || {
-                vault_written(written, &answer, generated)
+                vault_written(written, &answer, generated, None)
             });
         }
         assert_eq!(
             rendered_in(Language::BrazilianPortuguese, || vault_written(
                 Written::Trashed,
                 &answer,
-                false
+                false,
+                None
             )),
             "Movido para a lixeira: Mail (3f1c2a9e); `chaveiro vault restore 3f1c2a9e` o restaura.\n"
         );
@@ -4895,12 +5023,12 @@ mod tests {
             assert_translated_around(
                 what,
                 &["deploy", "7f1e2d3c", "SHA256:xyz", "ssh-ed25519 AAAA deploy\n"],
-                || ssh_key_created(&created),
+                || ssh_key_created(&created, None),
             );
         }
         // The pointer used when the agent gives no reason is translated like the rest.
         let text = rendered_in(Language::BrazilianPortuguese, || {
-            ssh_key_created(&answer(None, false, None))
+            ssh_key_created(&answer(None, false, None), None)
         });
         assert!(
             text.contains("O agente não a serve: `chaveiro status` diz por quê."),
@@ -5014,9 +5142,9 @@ mod tests {
         });
         for (what, why) in [
             ("no keys, failed", NoKeys::Failed(2)),
-            ("no keys, locked vault", NoKeys::VaultLocked),
-            ("no keys, logged out vault", NoKeys::VaultLoggedOut),
-            ("no keys, unavailable vault", NoKeys::VaultUnavailable),
+            ("no keys, locked vault", NoKeys::VaultLocked(None)),
+            ("no keys, logged out vault", NoKeys::VaultLoggedOut(None)),
+            ("no keys, unavailable vault", NoKeys::VaultUnavailable(None)),
         ] {
             assert_translated_around(what, &["chaveiro"], || no_keys_served(&why));
         }
@@ -5160,14 +5288,14 @@ mod tests {
             prunes_history: true,
             sync_problem: None,
         };
-        let text = keepass_settings_changed(&answer);
+        let text = keepass_settings_changed(&answer, None);
         assert!(
             text.starts_with("Changed cipher, history-max-items of /home/ana/vault.kdbx.\n"),
             "{text}"
         );
         assert!(text.contains("deletes the older versions of an item the next time"), "{text}");
         let quiet = KeepassSettingsChanged { prunes_history: false, ..answer };
-        assert!(!keepass_settings_changed(&quiet).contains("deletes the older"));
+        assert!(!keepass_settings_changed(&quiet, None).contains("deletes the older"));
     }
 
     #[test]
@@ -5182,7 +5310,7 @@ mod tests {
             sync_problem: None,
         };
 
-        let text = keepass_settings_changed(&answer);
+        let text = keepass_settings_changed(&answer, None);
 
         assert!(text.contains("Recycle bin:    on, in Archive/Bin\n"), "{text}");
         assert!(
@@ -5190,7 +5318,7 @@ mod tests {
             "(new bin group): expected the old bin's contents said to stay | received: {text}"
         );
         let other = KeepassSettingsChanged { changed: vec!["cipher".into()], ..answer };
-        assert!(!keepass_settings_changed(&other).contains("old recycle bin"));
+        assert!(!keepass_settings_changed(&other, None).contains("old recycle bin"));
     }
 
     #[test]
@@ -5206,10 +5334,10 @@ mod tests {
             old_copies: Some("/state/copies".into()),
         };
         assert_eq!(
-            keepass_key_changed(&changed),
+            keepass_key_changed(&changed, None),
             "Changed the master password of /home/ana/vault.kdbx.\nIt also opens with the key \
-             file /home/ana/new.keyx.\nSet key_file = \"/home/ana/new.keyx\" under [vault] in \
-             the configuration before the agent next starts: it opens the database with the \
+             file /home/ana/new.keyx.\nSet key_file = \"/home/ana/new.keyx\" in the \
+             configuration, in the table of this database, before the agent next starts: it opens the database with the \
              old key file until then.\nQuick unlock is off: it held the old key. `chaveiro \
              vault quick-unlock enable` turns it on again.\nThe vault is locked: `chaveiro \
              vault unlock` opens it with the new key.\nThe copies of the database from before \
@@ -5225,9 +5353,9 @@ mod tests {
             ..changed.clone()
         };
         assert_eq!(
-            keepass_key_changed(&removed),
+            keepass_key_changed(&removed, None),
             "Changed the key file of /home/ana/vault.kdbx; the master password stays.\nIt opens \
-             without a key file now.\nRemove key_file from [vault] in the configuration before \
+             without a key file now.\nRemove key_file from the table of this database in the configuration before \
              the agent next starts.\n"
         );
         let password_only = KeepassKeyChanged {
@@ -5236,7 +5364,7 @@ mod tests {
             password_changed: true,
             ..removed.clone()
         };
-        let text = keepass_key_changed(&password_only);
+        let text = keepass_key_changed(&password_only, None);
         assert!(
             !text.contains("key_file") && !text.contains("Quick unlock"),
             "(password only): expected no configuration advice | received:\n{text}"
@@ -5244,7 +5372,7 @@ mod tests {
         assert_translated_around(
             "keepass key changed",
             &["vault.kdbx", "new.keyx", "copies"],
-            || keepass_key_changed(&changed),
+            || keepass_key_changed(&changed, None),
         );
     }
 
@@ -5288,11 +5416,11 @@ mod tests {
         };
 
         assert_eq!(
-            vault_folder_written(FolderChange::Created, &answer(false)),
+            vault_folder_written(FolderChange::Created, &answer(false), None),
             "Made the folder Mail.\n"
         );
         assert_eq!(
-            vault_folder_written(FolderChange::Removed, &answer(true)),
+            vault_folder_written(FolderChange::Removed, &answer(true), None),
             "Deleted the folder Mail; its 1 item is kept, in no folder.\n"
         );
     }
@@ -5314,9 +5442,9 @@ mod tests {
             sync_problem: None,
         };
 
-        let preview = vault_import(&report);
+        let preview = vault_import(&report, None);
         report.imported = true;
-        let done = vault_import(&report);
+        let done = vault_import(&report, None);
 
         assert_eq!(
             preview,
