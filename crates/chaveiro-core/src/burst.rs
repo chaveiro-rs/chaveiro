@@ -315,6 +315,15 @@ impl<K: PartialEq> BurstGrants<K> {
         })
     }
 
+    /// Ends every grant at most `duration` from `now`, for when the configuration shortens how
+    /// long one lasts. A grant that ends sooner keeps its time.
+    pub fn end_within(&mut self, duration: Duration, now: Instant) {
+        let Some(latest) = now.checked_add(duration) else { return };
+        for grant in &mut self.grants {
+            grant.expires_at = Some(grant.expires_at.map_or(latest, |end| end.min(latest)));
+        }
+    }
+
     /// Drops every grant whose key `matches`, for when a key is locked or its policy changes.
     pub fn revoke_where(&mut self, matches: impl Fn(&K) -> bool) {
         self.grants.retain(|grant| !matches(&grant.key));
@@ -702,6 +711,29 @@ mod tests {
         assert!(grants.covers(&"a", &Origin::Local, &approved, much_later));
         grants.revoke_where(|key| *key == "a");
         assert!(!grants.covers(&"a", &Origin::Local, &approved, much_later));
+    }
+
+    #[test]
+    fn a_shorter_duration_ends_grants_sooner_and_a_longer_one_changes_nothing() {
+        let now = Instant::now();
+        let seconds = Duration::from_secs;
+        let approved = lineage(10, &[2]);
+        for (case, granted, limit, expected) in [
+            ("shorter", seconds(300), seconds(30), Some(seconds(30))),
+            ("longer", seconds(30), seconds(300), Some(seconds(30))),
+            ("until revoked", Duration::MAX, seconds(30), Some(seconds(30))),
+            ("no end to set", seconds(30), Duration::MAX, Some(seconds(30))),
+            ("zero", seconds(30), Duration::ZERO, None),
+        ] {
+            let mut grants = BurstGrants::default();
+            grants.grant("a", Origin::Local, approved.clone(), now, granted);
+            grants.end_within(limit, now);
+            let mut covers_at = |at| grants.covers(&"a", &Origin::Local, &approved, now + at);
+            if let Some(end) = expected {
+                assert!(covers_at(end - seconds(1)), "({case}): expected it live before {end:?}");
+            }
+            assert!(!covers_at(expected.unwrap_or_default()), "({case}): expected {expected:?}");
+        }
     }
 
     #[test]

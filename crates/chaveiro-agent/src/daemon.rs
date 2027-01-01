@@ -564,14 +564,21 @@ impl DaemonState {
 
     /// Lets the family of `lineage` read `field` again for `[agent] burst`.
     pub(crate) fn remember_reveal(&self, field: RevealedField, lineage: Lineage) {
+        let mut grants = self.reveal_grants.lock().unwrap_or_else(PoisonError::into_inner);
+        // Read with the grants locked, so that a reload cuts this one or it lasts as the
+        // reload says.
         let burst = self.agent.settings().burst;
-        self.reveal_grants.lock().unwrap_or_else(PoisonError::into_inner).grant(
-            field,
-            Origin::Local,
-            lineage,
-            Instant::now(),
-            burst,
-        );
+        grants.grant(field, Origin::Local, lineage, Instant::now(), burst);
+    }
+
+    /// Puts the `[agent]` settings of a signature in effect. A shorter `burst` ends the
+    /// grants in force sooner: those of the keys, and those to read a field again.
+    fn follow_agent_settings(&self, settings: AgentSettings) {
+        self.agent.set_settings(settings);
+        self.reveal_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .end_within(settings.burst, Instant::now());
     }
 
     /// What a secret field read over the control channel requires from the vault called
@@ -1148,7 +1155,7 @@ impl DaemonState {
         *self.config_text.lock().unwrap_or_else(PoisonError::into_inner) = text;
         self.language.set(Language::detect(config.agent.language));
         self.screen_capture.store(config.agent.allow_screen_capture, Ordering::Relaxed);
-        self.agent.set_settings(AgentSettings {
+        self.follow_agent_settings(AgentSettings {
             prompt_timeout: config.agent.prompt_timeout,
             burst: config.agent.burst,
         });

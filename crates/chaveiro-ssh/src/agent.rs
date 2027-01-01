@@ -640,8 +640,8 @@ struct Approved<'entry> {
     /// The retention to apply, when the approval unlocked the key.
     retain: Option<Retention>,
     /// How long the requesting process is allowed without another dialog, when the user
-    /// chose that. It is the duration the dialog showed, even if the settings changed
-    /// while it was open.
+    /// chose that. It is the duration the dialog showed, which a longer one set while it was
+    /// open does not change.
     burst: Option<Duration>,
     /// The process the signing session the user chose is anchored on.
     session: Option<SessionAnchor>,
@@ -779,9 +779,12 @@ impl Agent {
     }
 
     /// Replaces the settings, after a configuration load. A dialog that is already open
-    /// keeps the timeout and the burst duration it was opened with.
+    /// keeps the timeout it was opened with. A shorter burst also ends the grants in force
+    /// that much sooner, and holds for one chosen in a dialog that is open.
     pub fn set_settings(&self, settings: AgentSettings) {
         *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
+        // After the settings: a grant made from here on reads the new ones.
+        self.state().grants.end_within(settings.burst, self.clock.now());
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -2104,7 +2107,9 @@ impl Agent {
                 origin.clone(),
                 lineage.clone(),
                 now,
-                burst,
+                // Read with the state locked, so that `set_settings` cuts the grant or this
+                // reads the shorter duration.
+                burst.min(self.settings().burst),
             );
         }
         if let Some(anchor) = &approved.session
