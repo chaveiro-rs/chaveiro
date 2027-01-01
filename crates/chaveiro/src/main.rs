@@ -279,10 +279,7 @@ fn add_without_agent(add: &KeyFileToAdd, paths: &Paths, json: bool) -> ExitCode 
             );
             printed
         }
-        Err(message) => {
-            eprintln!("chaveiro: {message}");
-            ExitCode::FAILURE
-        }
+        Err(message) => fail(message),
     }
 }
 
@@ -434,6 +431,20 @@ fn confirm_setup_here(preview: &str, yes: bool) -> Result<bool, String> {
     Ok(answer.is_some_and(|answer| says_yes(&answer)))
 }
 
+/// Says on standard error why the command failed.
+fn fail(why: impl std::fmt::Display) -> ExitCode {
+    eprintln!("chaveiro: {why}");
+    ExitCode::FAILURE
+}
+
+/// Prints the answer of a command, or says why there is none.
+fn finish(outcome: Result<impl AsRef<str>, impl std::fmt::Display>) -> ExitCode {
+    match outcome {
+        Ok(text) => print(text.as_ref()),
+        Err(why) => fail(why),
+    }
+}
+
 fn main() -> ExitCode {
     // First thing: a library loaded from here on comes from System32, never from the
     // working directory or PATH. Best effort; nothing to report from this program.
@@ -466,10 +477,7 @@ fn main() -> ExitCode {
         Command::VaultGenerate { rules } => {
             return match run::generate_password(&rules) {
                 Ok(password) => print(&run::secret_line(&password)),
-                Err(failure) => {
-                    eprintln!("chaveiro: {failure}");
-                    ExitCode::FAILURE
-                }
+                Err(failure) => fail(failure),
             };
         }
         _ => {}
@@ -499,8 +507,7 @@ fn main() -> ExitCode {
     let paths = match Paths::from_process_environment() {
         Ok(paths) => paths,
         Err(error) => {
-            eprintln!("chaveiro: {error}");
-            return ExitCode::FAILURE;
+            return fail(error);
         }
     };
     let style = style_for_stdout();
@@ -517,8 +524,7 @@ fn main() -> ExitCode {
             match prepared {
                 Ok(prepared) => Command::SshAdd(prepared),
                 Err(message) => {
-                    eprintln!("chaveiro: {message}");
-                    return ExitCode::FAILURE;
+                    return fail(message);
                 }
             }
         }
@@ -530,13 +536,7 @@ fn main() -> ExitCode {
         return print(&(text + &setup_notes(style, &paths)));
     }
     if matches!(command, Command::SshSetupApply { .. } | Command::SshSetupUndo { .. }) {
-        return match set_up_ssh(&command, &paths) {
-            Ok(text) => print(&text),
-            Err(message) => {
-                eprintln!("chaveiro: {message}");
-                ExitCode::FAILURE
-            }
-        };
+        return finish(set_up_ssh(&command, &paths));
     }
     if matches!(
         command,
@@ -544,13 +544,7 @@ fn main() -> ExitCode {
             | Command::BrowserSetupApply { .. }
             | Command::BrowserSetupUndo { .. }
     ) {
-        return match set_up_browsers(&command, &paths) {
-            Ok(text) => print(&text),
-            Err(message) => {
-                eprintln!("chaveiro: {message}");
-                ExitCode::FAILURE
-            }
-        };
+        return finish(set_up_browsers(&command, &paths));
     }
     if let Command::ForceStop { ansi_code_page } = command {
         // The result and the failure both go where the installer's log reads them, and so
@@ -584,30 +578,15 @@ fn main() -> ExitCode {
         };
     }
     if let Command::Autostart(action) = command {
-        return match autostart::execute(action, &paths.control) {
-            Ok(text) => print(&text),
-            Err(message) => {
-                eprintln!("chaveiro: {message}");
-                ExitCode::FAILURE
-            }
-        };
+        return finish(autostart::execute(action, &paths.control));
     }
     if let Command::Wsl(action) = command {
-        return manage_wsl_listener(&action).unwrap_or_else(|message| {
-            eprintln!("chaveiro: {message}");
-            ExitCode::FAILURE
-        });
+        return manage_wsl_listener(&action).unwrap_or_else(fail);
     }
     // The agent does not download; this command does. It reaches the agent itself, to stop and
     // start it, so it never needs the shared connection below.
     if let Command::Update { action } = command {
-        return match update::execute(action, json, &paths) {
-            Ok(text) => print(&text),
-            Err(message) => {
-                eprintln!("chaveiro: {message}");
-                ExitCode::FAILURE
-            }
-        };
+        return finish(update::execute(action, json, &paths));
     }
 
     // Git's lines are read before the agent is asked, and by every operation: Git writes
@@ -620,8 +599,7 @@ fn main() -> ExitCode {
             Ok(Some(query)) => Some(query),
             Ok(None) => return ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("chaveiro: {message}");
-                return ExitCode::FAILURE;
+                return fail(message);
             }
         },
         _ => None,
@@ -711,8 +689,7 @@ fn main() -> ExitCode {
     }
     // A copy needs somewhere to go before a secret is taken out of the vault for it.
     if copying && let Err(message) = copied.check_ready() {
-        eprintln!("chaveiro: {message}");
-        return ExitCode::FAILURE;
+        return fail(message);
     }
     let has_terminal = prompter.is_some();
     let mut answer = |ask: &TerminalAsk, gave_up: DaemonGaveUp<'_>| {
@@ -740,8 +717,7 @@ fn main() -> ExitCode {
     // Before the command's first request: an agent that cannot tell vaults apart would
     // answer for the wrong one.
     if let Err(failure) = run::name_the_vault(&mut client, vault.as_deref()) {
-        eprintln!("chaveiro: {failure}");
-        return ExitCode::FAILURE;
+        return fail(failure);
     }
     if command == Command::Reload {
         // Only for a file that reads: otherwise no dialog opens and the notice misleads.
@@ -750,8 +726,7 @@ fn main() -> ExitCode {
             Ok(true) => notice(run::reload_notice()),
             Ok(false) => {}
             Err(failure) => {
-                eprintln!("chaveiro: {failure}");
-                return ExitCode::FAILURE;
+                return fail(failure);
             }
         }
         return match run::reload(&mut client, style) {
@@ -760,10 +735,7 @@ fn main() -> ExitCode {
                 let printed = print(&reloaded.report);
                 if reloaded.problems_left { ExitCode::FAILURE } else { printed }
             }
-            Err(failure) => {
-                eprintln!("chaveiro: {failure}");
-                ExitCode::FAILURE
-            }
+            Err(failure) => fail(failure),
         };
     }
     if copying {
@@ -777,10 +749,7 @@ fn main() -> ExitCode {
         copied.release();
         return match copy {
             Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("chaveiro: {message}");
-                ExitCode::FAILURE
-            }
+            Err(message) => fail(message),
         };
     }
     if let Some(query) = credential_query {
@@ -789,15 +758,9 @@ fn main() -> ExitCode {
             Ok(None) => ExitCode::SUCCESS,
             Ok(Some(credential)) => match git_credential::answer(&credential) {
                 Ok(lines) => print(&lines),
-                Err(message) => {
-                    eprintln!("chaveiro: {message}");
-                    ExitCode::FAILURE
-                }
+                Err(message) => fail(message),
             },
-            Err(failure) => {
-                eprintln!("chaveiro: {failure}");
-                ExitCode::FAILURE
-            }
+            Err(failure) => fail(failure),
         };
     }
     if let Some(launch) = launch_of {
@@ -812,10 +775,7 @@ fn main() -> ExitCode {
         drop(client);
         return match fetched {
             Ok(values) => launch.start(values),
-            Err(failure) => {
-                eprintln!("chaveiro: {failure}");
-                ExitCode::FAILURE
-            }
+            Err(failure) => fail(failure),
         };
     }
     if let Command::Log { lines } = command {
@@ -828,10 +788,7 @@ fn main() -> ExitCode {
                 eprint!("{}", logged.findings);
                 if logged.chain_broken { ExitCode::FAILURE } else { printed }
             }
-            Err(failure) => {
-                eprintln!("chaveiro: {failure}");
-                ExitCode::FAILURE
-            }
+            Err(failure) => fail(failure),
         };
     }
     let outcome = match (command.row().route, &command) {
@@ -878,11 +835,5 @@ fn main() -> ExitCode {
             run::execute(&command, json, &mut client, style, &mut notice, terminal)
         }
     };
-    match outcome {
-        Ok(text) => print(&text),
-        Err(failure) => {
-            eprintln!("chaveiro: {failure}");
-            ExitCode::FAILURE
-        }
-    }
+    finish(outcome)
 }

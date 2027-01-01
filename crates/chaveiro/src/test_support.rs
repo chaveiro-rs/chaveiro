@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::io;
 
 use chaveiro_platform::terminal::TerminalDevice;
-use chaveiro_proto::{VaultKind, VaultState, VaultStatus, VaultSupport};
+use chaveiro_proto::{DaemonStatus, Response, VaultKind, VaultState, VaultStatus, VaultSupport};
 
 /// A terminal that types `typed` and records what it showed and whether each read was
 /// hidden.
@@ -82,4 +82,45 @@ pub(crate) fn sample_database(state: VaultState) -> VaultStatus {
         reason: (state == VaultState::LoggedOut).then(|| "the file does not exist".into()),
         ..sample_vault(state)
     }
+}
+
+/// An agent with two key files, one of them unlocked, and no vault.
+pub(crate) fn sample_status() -> DaemonStatus {
+    DaemonStatus {
+        version: "0.1.0".into(),
+        pid: 4242,
+        started: "2026-12-07T09:12:00.000Z".into(),
+        uptime_seconds: 11_520,
+        config_file: "/home/ana/.config/chaveiro/config.toml".into(),
+        agent_endpoint: "/run/user/1000/chaveiro/agent.sock".into(),
+        identity_agent: "/run/user/1000/chaveiro/agent.sock".into(),
+        wsl_endpoint: None,
+        wsl_listeners: Vec::new(),
+        prompter: "/usr/bin/chaveiro-prompt".into(),
+        prompter_available: true,
+        keys: 2,
+        unlocked_keys: 1,
+        hardening: vec!["not_dumpable".into(), "core_size_zeroed".into()],
+        sealing: None,
+        helpers_readable: None,
+        update_installed: false,
+        update_available: None,
+        update_install: None,
+        window_shortcut: None,
+        window_auto_type: false,
+        vault: None,
+        vaults: Vec::new(),
+        credential_store: None,
+        configuration: None,
+        machine: Vec::new(),
+        problems: Vec::new(),
+        capabilities: None,
+        sign_sessions: Vec::new(),
+    }
+}
+
+/// The status answer of [`sample_status`]'s agent when it lists `capabilities`; `None` is an
+/// agent older than the list.
+pub(crate) fn status_with(capabilities: Option<Vec<String>>) -> Response {
+    Response::Status(Box::new(DaemonStatus { capabilities, ..sample_status() }))
 }

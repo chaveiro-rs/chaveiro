@@ -14,7 +14,10 @@
 //! that a non-ASCII secret typed there arrives as the text typed and not in the console's
 //! code page (see [`chaveiro_platform::standard_input`]).
 
+use std::io::{self, Read};
+
 use chaveiro_platform::standard_input::StandardInput;
+use zeroize::Zeroizing;
 
 /// A second handle to standard input, read without a buffer. Dropping it closes that
 /// handle only.
@@ -27,15 +30,61 @@ pub fn unbuffered_standard_input() -> Result<StandardInput, String> {
     })
 }
 
+/// The next line of `source` without its line end, read a byte at a time; `None` at the end
+/// of input. Its buffer has room for `limit` bytes from the start and is wiped: one that
+/// grew would leave copies behind.
+///
+/// # Errors
+/// What was received instead, for a line longer than `limit` or input that cannot be read;
+/// never the line.
+pub(crate) fn read_bounded_line(
+    source: &mut impl Read,
+    limit: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    let mut line = Zeroizing::new(Vec::with_capacity(limit));
+    let mut ended = false;
+    while !ended {
+        let mut byte = [0_u8; 1];
+        match source.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => ended = true,
+            Ok(_) if line.len() == limit => {
+                return Err(format!("a line longer than {limit} bytes"));
+            }
+            Ok(_) => line.push(byte[0]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok((ended || !line.is_empty()).then_some(line))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::{Cursor, Write};
     use std::process::{Command, Stdio};
 
     use super::*;
     use crate::api_key_input::read_api_key_from_standard_input;
     use crate::password_input::read_password_from_standard_input;
     use crate::secrets_stdin::SecretsFromStdin;
+
+    #[test]
+    fn a_line_is_read_up_to_its_limit_in_a_buffer_that_never_moves() {
+        let mut source = Cursor::new(b"four\r\n\nlast".to_vec());
+        let first = read_bounded_line(&mut source, 5).unwrap().unwrap();
+        assert_eq!((first.as_slice(), first.capacity()), (&b"four"[..], 5));
+        assert_eq!(read_bounded_line(&mut source, 5).unwrap().unwrap().as_slice(), b"");
+        assert_eq!(read_bounded_line(&mut source, 5).unwrap().unwrap().as_slice(), b"last");
+        assert_eq!(read_bounded_line(&mut source, 5).unwrap(), None, "(end of input)");
+        assert_eq!(
+            read_bounded_line(&mut Cursor::new(b"sixsix\n"), 5).unwrap_err(),
+            "a line longer than 5 bytes"
+        );
+    }
 
     /// Set in a child of the test binary to the reader it runs on its standard input.
     const READER_VARIABLE: &str = "CHAVEIRO_TEST_STANDARD_INPUT_READER";
