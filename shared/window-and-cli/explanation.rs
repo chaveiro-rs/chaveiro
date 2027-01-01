@@ -69,6 +69,10 @@ fn words(why: &Explanation) -> Option<String> {
             "{sentence}; the dialog is the bundled chaveiro-prompt until then",
             sentence = words(sentence)?
         ),
+        E::BundledDialogInUse { sentence } => tr!(
+            "{sentence}; the dialog in use is the bundled chaveiro-prompt, not the program the file names, which `chaveiro reload` asks about",
+            sentence = words(sentence)?
+        ),
         E::TheVault => tr!("the vault").to_owned(),
         E::TheKey { name } => tr!("the key {name}", name = name),
         E::TheKeyFile { fingerprint } => {
@@ -194,6 +198,7 @@ mod tests {
             E::BaselineUnrecorded,
             E::BaselineRefused { summary: v() },
             E::BundledDialogUntilThen { sentence: in_it(E::BaselineVerified) },
+            E::BundledDialogInUse { sentence: in_it(E::BaselineMissing) },
             E::TheVault,
             E::TheKey { name: v() },
             E::TheKeyFile { fingerprint: v() },

@@ -2467,8 +2467,9 @@ What this still does not stop:
   write, and the vault accounts and key files the keys come from have none that works for
   all of them. `chaveiro status` says "verified against the last baseline this device
   kept", not that it is the newest.
-- A first run, and a start with no baseline where no key file has a passphrase and there is
-  no vault, trust the file as it stands: there is nothing to hold it to.
+- A start with no baseline where no key file has a passphrase and there is no vault trusts
+  the keys and settings of the file as written: there is nothing to hold them to. It takes
+  the file's prompter only on a first run, as above. A first run trusts the whole file.
 - Until the first unlock the baseline cannot be authenticated, so it is believed only for
   what cannot harm: it can make the agent stricter, never looser. A forged baseline that
   names the attacker's prompter does not get it used. The vault sources it names are the

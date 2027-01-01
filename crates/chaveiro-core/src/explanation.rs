@@ -77,6 +77,12 @@ pub enum Explanation {
         /// The sentence.
         sentence: Box<Explanation>,
     },
+    /// A baseline sentence, with the bundled dialog in use instead of the program the file
+    /// names, which nothing vouches for.
+    BundledDialogInUse {
+        /// The sentence.
+        sentence: Box<Explanation>,
+    },
     /// The vault, as the key of a baseline.
     TheVault,
     /// A configured key file, as the key of a baseline.
@@ -320,6 +326,11 @@ impl Explanation {
             ),
             Self::BundledDialogUntilThen { sentence } => format!(
                 "{}; the dialog is the bundled chaveiro-prompt until then",
+                sentence.english()
+            ),
+            Self::BundledDialogInUse { sentence } => format!(
+                "{}; the dialog in use is the bundled chaveiro-prompt, not the program the file \
+                 names, which `chaveiro reload` asks about",
                 sentence.english()
             ),
             Self::TheVault => "the vault".to_owned(),

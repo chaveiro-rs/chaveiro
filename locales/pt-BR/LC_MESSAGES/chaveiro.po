@@ -2570,6 +2570,9 @@ msgstr "confere com a última referência guardada neste dispositivo, mas o arqu
 msgid "{sentence}; the dialog is the bundled chaveiro-prompt until then"
 msgstr "{sentence}; até lá o diálogo é o chaveiro-prompt que vem com o programa"
 
+msgid "{sentence}; the dialog in use is the bundled chaveiro-prompt, not the program the file names, which `chaveiro reload` asks about"
+msgstr "{sentence}; o diálogo em uso é o chaveiro-prompt que vem com o programa, não o que o arquivo indica, sobre o qual `chaveiro reload` pergunta"
+
 msgid "the vault"
 msgstr "cofre"
 
