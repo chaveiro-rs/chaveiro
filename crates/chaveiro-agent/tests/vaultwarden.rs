@@ -188,7 +188,8 @@ impl Drop for Sandbox {
         // entries behind. The names first, as the daemon's store reads them; then
         // everything else under the sandbox's test namespace, such as a name this test
         // never heard of. A run killed before this runs leaves entries under
-        // `chaveiro-test-*`, which the nextest setup script sweeps on the next run.
+        // `chaveiro-test-*`, swept once they are an hour old by the next process that makes
+        // a test namespace.
         let tokens = self.vault_tokens();
         for name in VAULT_TOKEN_NAMES {
             let _ = tokens.delete(name);

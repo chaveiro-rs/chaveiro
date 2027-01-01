@@ -4671,20 +4671,6 @@ struct RequestHead {
     vault: Option<String>,
 }
 
-/// Writes `request` as one line.
-pub fn write_request(sink: &mut impl Write, request: &Request) -> io::Result<()> {
-    write_line(
-        sink,
-        &OutgoingRequest {
-            version: PROTOCOL_VERSION,
-            terminal: false,
-            terminal_confirm: false,
-            vault: None,
-            request,
-        },
-    )
-}
-
 /// Reads the next request.
 ///
 /// - `Ok(None)`: the client closed the connection.
@@ -5188,6 +5174,14 @@ mod tests {
     use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome};
 
     use super::*;
+
+    /// Writes `request` as a client with no terminal and no vault picked does.
+    fn write_request(sink: &mut Vec<u8>, request: &Request) -> io::Result<()> {
+        let mut client = Client::new(Cursor::new(Vec::new()));
+        client.send(request, false)?;
+        sink.extend(client.into_inner().into_inner());
+        Ok(())
+    }
 
     #[test]
     fn a_single_sign_on_reason_names_the_command_to_run() {

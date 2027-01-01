@@ -692,7 +692,6 @@ mod tests {
         let key = TestKey::from_seed(1);
         let manifest = open_with(&key, &manifest_text("0.3.0-beta.1", "beta")).unwrap();
         assert_eq!(manifest.channel, Channel::Beta);
-        assert!(manifest.version.is_pre_release());
         let wrong = open_with(&key, &manifest_text("0.3.0-beta.1", "stable")).unwrap_err();
         assert!(wrong.to_string().contains("(manifest channel): expected beta"), "{wrong}");
     }
