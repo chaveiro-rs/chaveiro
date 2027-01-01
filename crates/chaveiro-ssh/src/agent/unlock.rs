@@ -57,6 +57,9 @@ pub enum KeyUnlockRefusal {
     RecentlyDenied,
     /// The user did not give the passphrase: the reason as the audit log names it.
     NotApproved(&'static str),
+    /// The passphrase was right and the key was not kept: a reload while the dialog was open
+    /// removed it or changed its policy, or it could not be sealed in memory.
+    NotKept,
     /// The key could not be read or decrypted: the reason as the audit log names it.
     Failed(&'static str),
 }
@@ -74,6 +77,7 @@ impl KeyUnlockRefusal {
             Self::GuiOnly => "gui-only",
             Self::NoPrompter => "no-prompter",
             Self::RecentlyDenied => RECENTLY_DENIED,
+            Self::NotKept => "key-unavailable",
             Self::NotApproved(reason) | Self::Failed(reason) => reason,
         }
     }
@@ -81,7 +85,7 @@ impl KeyUnlockRefusal {
     const fn audit_outcome(self) -> AuditOutcome {
         match self {
             Self::NotApproved(_) => AuditOutcome::Denied,
-            Self::Failed(_) => AuditOutcome::Failed,
+            Self::NotKept | Self::Failed(_) => AuditOutcome::Failed,
             _ => AuditOutcome::Refused,
         }
     }
@@ -138,28 +142,29 @@ impl Agent {
             process: requester.process.as_ref().map(audit_process),
             ..AuditEvent::new(AuditAction::Unlock, AuditOutcome::Refused)
         };
-        let Some(entry) = self.entry_where(|entry| entry.name == name) else {
-            return Err(self.refuse_unlock(event, KeyUnlockRefusal::UnknownKey));
-        };
-        event.subject_id = Some(entry.public.fingerprint.clone());
-        if entry.kind == proto::KeySource::Vault {
-            return Err(self.refuse_unlock(event, KeyUnlockRefusal::VaultKey));
-        }
-        match entry.source.protection() {
-            Protection::Passphrase => {}
-            Protection::Device => {
-                return Err(self.refuse_unlock(event, KeyUnlockRefusal::OnDevice));
-            }
-            Protection::Unprotected | Protection::MasterPassword => {
-                return Err(self.refuse_unlock(event, KeyUnlockRefusal::Unprotected));
-            }
-        }
-
         let process = requester.lineage.as_ref().map(|lineage| &lineage.process);
         let described = local_unlock();
-        let about = DialogAbout::question(&subject_of(&entry), &described.action);
         let mut turn: Option<MutexGuard<'_, ()>> = None;
         loop {
+            // Looked up again on every round, as for a signature: a reload while this waited
+            // in line may have given the name another key, or the key another policy.
+            let Some(entry) = self.entry_where(|entry| entry.name == name) else {
+                return Err(self.refuse_unlock(event, KeyUnlockRefusal::UnknownKey));
+            };
+            event.subject_id = Some(entry.public.fingerprint.clone());
+            if entry.kind == proto::KeySource::Vault {
+                return Err(self.refuse_unlock(event, KeyUnlockRefusal::VaultKey));
+            }
+            match entry.source.protection() {
+                Protection::Passphrase => {}
+                Protection::Device => {
+                    return Err(self.refuse_unlock(event, KeyUnlockRefusal::OnDevice));
+                }
+                Protection::Unprotected | Protection::MasterPassword => {
+                    return Err(self.refuse_unlock(event, KeyUnlockRefusal::Unprotected));
+                }
+            }
+            let about = DialogAbout::question(&subject_of(&entry), &described.action);
             let policy = policy_in_effect(&entry);
             if policy.gate.retypes_secret() || policy.max_retain == Retention::Never {
                 return Err(self.refuse_unlock(event, KeyUnlockRefusal::RetainsNothing));
@@ -214,8 +219,12 @@ impl Agent {
             // picked, or the default for a terminal, which picks nothing.
             let retained = approved.retain.unwrap_or(Retention::Never);
             // Counted from the answer, as for a signature.
-            self.apply(&entry, &Origin::Local, None, None, &approved, &policy, self.clock.now());
+            let now = self.clock.now();
+            let kept = self.apply(&entry, &Origin::Local, None, None, &approved, &policy, now);
             drop(turn);
+            if !kept {
+                return Err(self.refuse_unlock(event, KeyUnlockRefusal::NotKept));
+            }
             event.outcome = AuditOutcome::Allowed;
             event.approval = Some("passphrase".to_owned());
             self.audit.record(event);
