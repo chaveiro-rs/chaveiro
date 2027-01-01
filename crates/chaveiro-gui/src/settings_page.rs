@@ -426,12 +426,6 @@ impl SettingsPage {
         });
     }
 
-    /// Whether a change is waiting to be saved.
-    #[must_use]
-    pub fn has_changes(&self) -> bool {
-        !self.draft.is_empty()
-    }
-
     /// The page as the window shows it, with the measures and problems `status` reports.
     #[must_use]
     pub fn view(&self, status: Option<&DaemonStatus>) -> SettingsView {

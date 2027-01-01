@@ -172,16 +172,7 @@ impl<W: Write> Session<W> {
     /// The user denied, by the button, the Escape key or closing the window.
     pub fn deny(&mut self) -> io::Result<Step> {
         if self.phase == Phase::Asking {
-            let response = PromptResponse {
-                id: self.id.clone(),
-                decision: Decision::Deny,
-                secret: None,
-                retention: None,
-                burst: false,
-                quick_unlock: None,
-                sign_session: false,
-            };
-            write_message(&mut self.answers, &response)?;
+            self.send_denial()?;
         }
         // While an answer is being checked, a second one would be out of turn; the window
         // closes and the daemon sees the pipe end.
@@ -201,6 +192,12 @@ impl<W: Write> Session<W> {
         {
             return Ok(());
         }
+        self.send_denial()?;
+        self.refused_while_checking = true;
+        Ok(())
+    }
+
+    fn send_denial(&mut self) -> io::Result<()> {
         let response = PromptResponse {
             id: self.id.clone(),
             decision: Decision::Deny,
@@ -210,9 +207,7 @@ impl<W: Write> Session<W> {
             quick_unlock: None,
             sign_session: false,
         };
-        write_message(&mut self.answers, &response)?;
-        self.refused_while_checking = true;
-        Ok(())
+        write_message(&mut self.answers, &response)
     }
 
     /// The daemon replied to an answer.

@@ -373,12 +373,6 @@ impl ActivityLog {
         std::mem::take(&mut self.detail_open)
     }
 
-    /// Whether the detail is open.
-    #[must_use]
-    pub const fn detail_is_open(&self) -> bool {
-        self.detail_open
-    }
-
     /// How many records are loaded.
     #[must_use]
     pub const fn len(&self) -> usize {

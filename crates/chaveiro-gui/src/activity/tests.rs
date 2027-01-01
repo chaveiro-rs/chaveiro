@@ -213,10 +213,10 @@ fn the_selection_goes_when_a_filter_hides_its_record() {
     log.move_selection(1);
     log.move_selection(1);
     log.open_detail();
-    assert!(log.detail_is_open());
+    assert!(log.view(BASE + 5).detail.is_some(), "(selected and opened): expected its detail");
     log.set_filter(ActivityFilter::Refused);
     assert_eq!(log.selected_position(), None, "(the allowed record is filtered out)");
-    assert!(!log.detail_is_open(), "(its detail goes with it)");
+    assert!(!log.close_detail(), "(its detail goes with it)");
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn enter_opens_the_selected_record_or_the_first_and_escape_closes_it() {
     // Opening an empty list opens nothing.
     let mut empty = loaded(Vec::new());
     empty.open_detail();
-    assert!(!empty.detail_is_open());
+    assert!(!empty.close_detail(), "(empty list): expected nothing to close");
 }
 
 #[test]
