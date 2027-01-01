@@ -2014,6 +2014,15 @@ or `otp`; `notes`, `note`, `extra` or `comments`; `folder`, `group` or `grouping
 it, once per field (`--column name=Account`). The report names the columns that map to no
 field.
 
+A Bitwarden CSV export joins the addresses of a login with commas in its `login_uri`
+column, and an import splits them again. An address can hold commas too, and splitting one
+could give the login a site it was never for, so an unclear comma stays in the address. A
+comma splits before a scheme such as `https://`, unless the address before it has a `?` or
+a `#`, and between two plain hosts (`a.example,b.example:8443/login`, with no `@`). None
+splits after an address without a host, such as `mailto:` or `data:`. So
+`https://a.example/?q=1,https://b.example` stays one address: split it in the item. A
+column with another header holds one address.
+
 What an import does not carry:
 
 - From any export: attachments, passkeys, items in the trash and items
