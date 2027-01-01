@@ -9,7 +9,7 @@ use std::os::windows::io::AsHandle;
 use std::process::{Command, Stdio};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle,
+    CloseHandle, CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INVALID_HANDLE,
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
@@ -410,6 +410,14 @@ fn the_restriction_status_reaches_the_restarted_process_as_its_outcome() {
         io::Error::from_raw_os_error(5)
     );
     assert_eq!(error.to_string(), expected);
+
+    // Regression: the error of the call that restricts carries its name, and lost the code.
+    let refused = restricted_descriptor().unwrap().apply("nothing", ptr::null_mut());
+    assert_eq!(
+        restriction_status(&refused),
+        ERROR_INVALID_HANDLE,
+        "(refused call): expected its code | received from: {refused:?}"
+    );
 
     let uncoded = restriction_status(&Err(io::Error::other("no code")));
     assert_eq!(uncoded, NO_ERROR_CODE);

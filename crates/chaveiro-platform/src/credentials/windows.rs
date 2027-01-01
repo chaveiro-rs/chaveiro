@@ -103,7 +103,7 @@ impl CredentialManagerStore {
 
     fn target(&self, name: &str) -> io::Result<Vec<u16>> {
         validate_name(name)?;
-        Ok(wide(&format!("{}{name}", self.target_prefix)))
+        Ok(wide(format!("{}{name}", self.target_prefix)))
     }
 
     /// Runs `change` while this process holds [`WRITE_MUTEX_NAME`].
@@ -263,7 +263,7 @@ const FILETIME_TO_UNIX_SECONDS: u64 = 11_644_473_600;
 /// The targets of the generic credentials that start with `prefix` and were last written
 /// more than `older_than` ago. Asks the system for `prefix*` only, never for the whole store.
 fn targets_with_prefix(prefix: &str, older_than: Duration) -> io::Result<Vec<String>> {
-    let filter = wide(&format!("{prefix}*"));
+    let filter = wide(format!("{prefix}*"));
     let mut count = 0_u32;
     let mut found: *mut *mut CREDENTIALW = ptr::null_mut();
     // SAFETY: `filter` is NUL-terminated and `count` and `found` are writable slots.

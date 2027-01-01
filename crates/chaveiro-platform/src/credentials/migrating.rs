@@ -121,12 +121,12 @@ impl<Current: MigrationTarget, Legacy: CredentialStore> MigratingStore<Current, 
     fn replace_with_legacy(
         &self,
         name: &str,
-        held: &SecretBytes,
+        held: SecretBytes,
         newer: &SecretBytes,
     ) -> io::Result<SecretBytes> {
         let stored = if held.expose() == newer.expose() {
             // Both stores agree: only the legacy copy is left to remove.
-            held.expose().to_vec()
+            held
         } else {
             self.current
                 .set(name, newer.expose())
@@ -136,9 +136,7 @@ impl<Current: MigrationTarget, Legacy: CredentialStore> MigratingStore<Current, 
                 .get(name)
                 .map_err(|error| replacement_error(name, "read back", &error))?;
             match read_back {
-                Some(read_back) if read_back.expose() == newer.expose() => {
-                    read_back.expose().to_vec()
-                }
+                Some(read_back) if read_back.expose() == newer.expose() => read_back,
                 other => {
                     return Err(io::Error::other(format!(
                         "(credential replacement of {name}): expected the {} bytes written to \
@@ -155,7 +153,7 @@ impl<Current: MigrationTarget, Legacy: CredentialStore> MigratingStore<Current, 
         self.legacy
             .delete(name)
             .map_err(|error| replacement_error(name, "remove the old entry", &error))?;
-        Ok(SecretBytes::new(stored))
+        Ok(stored)
     }
 }
 
@@ -197,7 +195,7 @@ impl<Current: MigrationTarget, Legacy: CredentialStore> CredentialStore
                     .get(name)
                     .map_err(|error| replacement_error(name, "read the newer entry", &error))?;
                 let secret = match newer {
-                    Some(newer) => self.replace_with_legacy(name, &secret, &newer)?,
+                    Some(newer) => self.replace_with_legacy(name, secret, &newer)?,
                     None => secret,
                 };
                 // Only a read that got through is final; a failure above is tried again.
@@ -383,6 +381,25 @@ pub(super) mod tests {
         legacy.set("api-key", b"stale").unwrap();
         current.set("api-key", b"fresh").unwrap();
         assert_eq!(store.get("api-key").unwrap().unwrap().expose(), b"fresh");
+    }
+
+    /// Regression: the secret went through a plain vector on its way out, which a failed
+    /// removal of the legacy entry freed without a wipe.
+    #[test]
+    fn a_secret_both_stores_agree_on_is_returned_without_a_copy() {
+        let store = MigratingStore::new(MemoryStore::default(), MemoryStore::default());
+        let held = SecretBytes::new(b"token".to_vec());
+        let address = held.expose().as_ptr();
+        let newer = held.duplicate();
+
+        let returned = store.replace_with_legacy("api-key", held, &newer).unwrap();
+
+        assert_eq!(returned.expose(), b"token");
+        assert_eq!(
+            returned.expose().as_ptr(),
+            address,
+            "(returned secret): expected the buffer that was passed in | received: another one"
+        );
     }
 
     #[test]
