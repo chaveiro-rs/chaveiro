@@ -325,6 +325,26 @@ fn a_change_named_for_another_vault_reads_its_items_again() {
 }
 
 #[test]
+fn another_vaults_items_that_could_not_be_read_again_are_asked_for_at_the_next_poll() {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    let replaced = DaemonEvent::Vault { change: VaultChange::Replaced, vault: Some("home".into()) };
+    model.apply(Event::Changed(replaced), now);
+    let read_home = Effect::RunInVault { vault: "home".into(), job: Job::FetchItems };
+    let effects = model.apply(poll_once(&daemon), now);
+    assert!(effects == [read_home.clone()], "(home replaced): received: {effects:?}");
+
+    let lost = Err(DaemonError::Failed("(items): the agent went away".to_owned()));
+    let failed =
+        Event::Finished { vault: Some("home".into()), job: Job::FetchItems, outcome: lost };
+    assert_eq!(model.apply(failed, now), [], "(failed read): expected the retry left to the poll");
+
+    let effects = model.apply(poll_once(&daemon), now);
+    assert_eq!(effects, [read_home], "(poll after the failure): received: {effects:?}");
+}
+
+#[test]
 fn a_vault_that_locks_leaves_the_search() {
     let daemon = work_and_home();
     daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();

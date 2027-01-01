@@ -472,6 +472,33 @@ fn emptying_asks_nothing_of_its_own_and_waits_for_the_dialog() {
     assert!(model.view(now).vault.writes.can_empty_trash, "(withdrawn): expected it free again");
 }
 
+/// A lock does not end a write whose dialog is up: it still waits, can be withdrawn, and a
+/// refusal is told.
+#[test]
+fn a_write_waiting_for_its_dialog_outlives_a_lock() {
+    let daemon = keepass_daemon(|_| {});
+    let (mut emptying, now) = trash_of(&daemon);
+    let empty = emptying.empty_trash();
+    let (mut restoring, _) = open_panel(&daemon);
+    restoring.select_history_version(0);
+    let restore = restoring.restore_history_version();
+    for (what, mut model, effects) in
+        [("emptying", emptying, empty), ("restore", restoring, restore)]
+    {
+        let [Effect::Run(job)] = effects.as_slice() else {
+            panic!("({what}): expected one write | received: {effects:?}");
+        };
+        model.apply(poll_in_state(&daemon, VaultState::Locked), now);
+        assert!(model.view(now).vault.writes.waiting, "({what}, locked): expected it waiting");
+
+        let denied = Err(DaemonError::Refused(ControlError::new(ErrorCode::NotApproved, "no")));
+        model.apply(Event::Finished { vault: None, job: job.clone(), outcome: denied }, now);
+        assert!(!model.view(now).vault.writes.waiting, "({what}, answered): expected no wait");
+        let notice = notice_of(&model, now);
+        assert!(notice.is_some(), "({what}, denied after the lock): expected it told");
+    }
+}
+
 #[test]
 fn an_emptied_bin_says_how_much_went_and_the_trash_is_read_again_empty() {
     let daemon = keepass_daemon(|_| {});
