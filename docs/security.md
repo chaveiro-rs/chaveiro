@@ -1228,15 +1228,16 @@ the agent read the device (below). The recipe at the end of this section reports
 - Each device is asked in turn whether it holds the key, and the first that does is asked
   for the signature, with the same request, the same 30 s touch, the same cancel and the
   same PIN dialog as [on Linux](#security-keys-on-linux). One request is served at a time.
-- One thread owns the manager and its run loop. It attaches IOKit's callbacks to a device
-  and takes them down again, and nothing else does, so a callback is never running while
-  what it points to is freed. The agent's other threads give it jobs and wait for the
-  answer with a timeout. The thread starts with the first security key entry the agent
-  loads and ends with the agent. Input reports go from IOKit's callback into a queue of at
-  most 64 reports (the oldest is dropped when it is full), which the read waits on with a
-  timeout. A key that is unplugged ends the waiting read with an error, which is
-  `device-missing`. If IOKit reports a failed read, the next request attaches the key
-  again instead of refusing it until it is plugged in again.
+- One thread owns the manager and its run loop. IOKit can keep a callback, and the address
+  of the report buffer, until it frees the device, whatever the agent asks for. So a
+  callback carries a number that the thread looks up, and ignores once the agent has let
+  the device go, and the buffer is never freed. The agent's other threads give it jobs and
+  wait for the answer with a timeout. The thread starts with the first security key entry
+  the agent loads and ends with the agent. Input reports go from IOKit's callback into a
+  queue of at most 64 reports (the oldest is dropped when it is full), which the read
+  waits on with a timeout. A key that is unplugged ends the waiting read with an error,
+  which is `device-missing`. If IOKit reports a failed read, the next request attaches the
+  key again instead of refusing it until it is plugged in again.
 - A write is the one call that blocks (`IOHIDDeviceSetReport`, as in `libfido2` and
   `hidapi`), so it runs on a second thread. A key that never answers cannot stop the run
   loop, and the request gives up at its time; IOKit's own call is not interrupted, so a
