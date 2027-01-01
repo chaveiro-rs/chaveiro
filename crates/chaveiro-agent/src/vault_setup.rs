@@ -125,7 +125,7 @@ pub(crate) fn set_up(
         approve();
         state.follow_source_approvals();
     } else {
-        state.load_edited(rewrite.config.clone(), Some(rewrite.text.clone()));
+        state.load_compared(rewrite.config.clone(), Some(rewrite.text.clone()));
     }
     match opened {
         Ok(()) => Response::VaultSetUp { config_file: path.clone() },

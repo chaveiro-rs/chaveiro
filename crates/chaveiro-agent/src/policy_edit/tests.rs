@@ -2,6 +2,7 @@
 
 use std::fs;
 
+use chaveiro_core::config::KeySource;
 use chaveiro_core::policy::{Gate, KeyPolicy};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, SshKeyPolicy};
@@ -12,7 +13,7 @@ use crate::daemon::tests::{Sandbox, VAULT_SECTION};
 use crate::daemon::{Daemon, Replacements};
 use crate::test_support::{
     ApprovingTerminal, DialogAnswer, PASSPHRASE, ScriptedDialog, client_caller, config_text,
-    expect_error, policy_audit_lines,
+    copy_key_fixture, expect_error, policy_audit_lines,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -554,5 +555,73 @@ fn the_refusals_of_a_device_key_entry_name_what_was_given() {
             .message
             .starts_with("(keys.work.public_key): expected a public key line | received: "),
         "{unreadable:?}"
+    );
+}
+
+/// A key held stricter than the file, because its key file was away when the file was
+/// compared, can be given what the file says: the dialog showed that very change.
+#[test]
+fn an_approved_edit_to_what_the_file_already_says_takes_effect() {
+    let sandbox = Sandbox::new(
+        "policy-edit-held",
+        &format!(
+            "{COMMENTED_CONFIG}\n[keys.loosened]\npath = \"~/id_ed25519_plain\"\n\
+             allow_unencrypted = true\ngate = \"none\"\n"
+        ),
+    );
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog);
+    copy_key_fixture("id_ed25519_plain", &sandbox.options.home);
+    let removed = crate::file_keys::remove(
+        daemon.state(),
+        &client_caller(&Requester::default()),
+        "work",
+        "~/id_ed25519",
+    );
+    assert!(matches!(removed, Response::SshEntryRemoved { .. }), "(setup): received: {removed:?}");
+    assert_eq!(policy_of(&daemon, "loosened").gate, "confirm", "(setup): expected it held");
+
+    // Exactly what the entry says, so the edit leaves the file's words as they were.
+    let config = daemon.state().config_in_effect();
+    let KeySource::File { policy: written, .. } = &config.keys[0].source else {
+        panic!("(setup): expected a key file | received: {:?}", config.keys[0]);
+    };
+    let response = set(&daemon, "loosened", wire_policy(written), false, None);
+
+    assert!(matches!(response, Response::SshPolicySet { .. }), "received: {response:?}");
+    assert_eq!(
+        policy_of(&daemon, "loosened").gate,
+        "none",
+        "(approved gate): expected it served | received: the one before"
+    );
+}
+
+/// The dialog approves a policy for one key. Another key put at the entry's path while it is
+/// open does not get it.
+#[test]
+fn a_key_file_swapped_while_the_dialog_is_open_does_not_get_the_approved_policy() {
+    let sandbox = Sandbox::new(
+        "policy-edit-swapped",
+        &format!(
+            "{COMMENTED_CONFIG}\n[keys.edited]\npath = \"~/id_ed25519_plain\"\n\
+             allow_unencrypted = true\n"
+        ),
+    );
+    let home = sandbox.options.home.clone();
+    copy_key_fixture("id_ed25519_plain", &home);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog);
+    dialog.while_open(move || {
+        let another = copy_key_fixture("id_ed25519_plain_second", &home);
+        fs::rename(another, home.join("id_ed25519_plain")).unwrap();
+    });
+
+    let response = set(&daemon, "edited", with_gate(&daemon, "edited", "none"), false, None);
+
+    assert!(matches!(response, Response::Error(_)), "(edit): received: {response:?}");
+    assert_eq!(
+        policy_of(&daemon, "edited").gate,
+        "confirm",
+        "(key nobody was asked about): expected the default gate"
     );
 }

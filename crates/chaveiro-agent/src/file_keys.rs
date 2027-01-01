@@ -72,7 +72,7 @@ fn drop_entry(state: &DaemonState, name: &str) -> Result<(), Refused> {
     let loaded = loaded_file(state, "remove the key again")?;
     let without = remove_entry(loaded.text(), name).map_err(rewrite_refused)?;
     loaded.replace(&without, "the entry removed")?;
-    load_written(state, &loaded.path, &without)
+    load_written(state, &loaded.path, &without, None)
 }
 
 fn write_entry(

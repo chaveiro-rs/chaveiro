@@ -20,7 +20,8 @@ use crate::daemon::{Daemon, Replacements, StopReason};
 use crate::helpers::tests::CollectedAudit;
 use crate::keys::load_file_keys;
 use crate::test_support::{
-    DialogAnswer, PASSPHRASE, ScratchDirectory, ScriptedDialog, client_caller, scripted_prompter,
+    DialogAnswer, PASSPHRASE, ScratchDirectory, ScriptedDialog, client_caller, copy_key_fixture,
+    scripted_prompter,
 };
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
 
@@ -2114,10 +2115,14 @@ fn a_record_without_sources_vouches_only_for_the_vault_that_sealed_it() {
 
 /// #208: a record from the released version is sealed again, with the sources, at the
 /// unlock that verifies it when the file loosens nothing: it would otherwise stay without
-/// them, since nothing else rewrites it.
+/// them, since nothing else rewrites it. A key file that was missing at the start and is
+/// back by then is sealed as strict as it is served, for nobody was asked about its gate.
 #[test]
 fn a_verified_record_without_sources_is_sealed_again_with_them() {
-    let config = format!("{HEADER}{VAULT_SECTION}");
+    let config = format!(
+        "{HEADER}{VAULT_SECTION}\n[keys.loosened]\npath = \"~/id_ed25519_plain\"\n\
+         allow_unencrypted = true\ngate = \"none\"\n"
+    );
     let sandbox = Sandbox::new("baseline-legacy-sources", &config);
     let account =
         || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
@@ -2142,11 +2147,16 @@ fn a_verified_record_without_sources_is_sealed_again_with_them() {
 
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
     let second = start_with_vault(&sandbox, &dialog, account());
+    copy_key_fixture("id_ed25519_plain", &sandbox.options.home);
     let unlocked = caller_response(&second, &Request::VaultUnlock);
     assert!(matches!(unlocked, Response::Vault(_)), "(vault unlock): received: {unlocked:?}");
     wait_until("the baseline sealed again with the source", || {
         baseline_text(&sandbox).is_some_and(|text| text.contains("\"source\": \"bitwarden "))
     });
+    let sealed = parse(&baseline_text(&sandbox).unwrap()).unwrap().approved;
+    let gates: Vec<(&str, &str)> =
+        sealed.keys.iter().map(|key| (key.name.as_str(), key.policy.gate.as_str())).collect();
+    assert_eq!(gates, [("loosened", "confirm")], "(sealed gates): expected the default gate");
     assert_eq!(dialog.shown().len(), 1, "(dialogs): expected the unlock alone");
     assert!(
         status_of(&second).configuration.is_some_and(|standing| standing.verified),
