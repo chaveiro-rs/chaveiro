@@ -2904,7 +2904,15 @@ pub fn parse_invocation(
             program.extend(raw);
             break;
         }
-        let Some(argument) = parser.next().map_err(|error| error.to_string())? else { break };
+        let next = parser.next().map_err(|error| match error {
+            // A flag given as `--password=<value>`: lexopt's own message repeats the value.
+            lexopt::Error::UnexpectedValue { option, .. } => format!(
+                "({option}): expected it without a value | received: a value on the command \
+                 line, not shown here"
+            ),
+            other => other.to_string(),
+        })?;
+        let Some(argument) = next else { break };
         if let Some(secret) = &after_bare_secret
             && matches!(argument, Value(_))
         {
@@ -5736,6 +5744,22 @@ mod tests {
                 "vault add Ana --type identity --identity ssn=JBSWY3DPEHPK3PXP",
                 "(--identity): expected --identity ssn alone to type it, or --secrets-stdin with a \
                  line identity ssn=<value> | received: a value on the command line, not shown here",
+            ),
+            // The ones that take no value, and are typed or read later.
+            (
+                "vault add Mail --password=JBSWY3DPEHPK3PXP",
+                "(--password): expected it without a value | received: a value on the command \
+                 line, not shown here",
+            ),
+            (
+                "vault login --api-key=JBSWY3DPEHPK3PXP",
+                "(--api-key): expected it without a value | received: a value on the command \
+                 line, not shown here",
+            ),
+            (
+                "ssh new laptop --source tpm --pin=JBSWY3DPEHPK3PXP",
+                "(--pin): expected it without a value | received: a value on the command line, \
+                 not shown here",
             ),
         ] {
             let message = parse_line(words).unwrap_err();
