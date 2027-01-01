@@ -6,7 +6,6 @@
 //! time, whoever asks. The caller describes the question and judges each answer; the
 //! agent queues it, times it and counts the wrong answers.
 
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use chaveiro_core::burst::ProcessIdentity;
@@ -188,7 +187,7 @@ impl Agent {
         if let Some(retry) = self.paused_retry(&about, asker.as_ref()) {
             return QuestionOutcome::RecentlyDenied(retry);
         }
-        let _turn = self.prompt_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = self.wait_for_turn();
         // The asker may have given up while it waited in line.
         if cancelled() {
             return QuestionOutcome::Cancelled;

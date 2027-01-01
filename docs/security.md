@@ -655,10 +655,11 @@ Some copies remain out of reach:
     work. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:
     a memory dump taken after a vault read found the user key in that dead stack, and
     after a lock too, until this wipe. It wipes 64 KiB the same way inside a request before
-    a sync, a write or the download of an attachment waits for the server, which can take
-    minutes, and the thread of each sync nobody asked for wipes its own after it. The thread
-    that reads the dialog's answers, master passwords and passphrases included, wipes its
-    stack the same way after each answer. It reads them through a buffer that wipes each
+    a sync, a write or the download of an attachment waits for the server, and before a
+    dialog opens or waits for its turn, since each can take minutes, and again after each
+    answer is checked. The thread of each sync nobody asked for wipes its own after it. The
+    thread that reads the dialog's answers, master passwords and passphrases included, wipes
+    its stack the same way after each answer. It reads them through a buffer that wipes each
     answer as it is consumed, into a line buffer that never grows and is wiped after
     decoding. The secret is decoded from that line straight into a value wiped when dropped,
     escapes included, so the JSON parser keeps no copy of its own.

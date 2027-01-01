@@ -26,6 +26,16 @@ mod locks;
 
 const EIGHT_HOURS: Duration = Duration::from_secs(8 * 3600);
 
+thread_local! {
+    /// How often the thread wiped its stack before a wait.
+    static SCRUBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Called by [`scrub_before_waiting`].
+pub(super) fn count_scrub() {
+    SCRUBS.set(SCRUBS.get() + 1);
+}
+
 /// One scripted answer of the fake prompter.
 #[derive(Debug, Clone, Default)]
 struct Answer {
@@ -3179,6 +3189,63 @@ fn a_question_waits_for_the_dialog_of_a_signature() {
     let asks: Vec<proto::Ask> =
         harness.approver.requests().iter().map(|request| request.ask).collect();
     assert_eq!(asks, [proto::Ask::Confirm, proto::Ask::MasterPassword]);
+}
+
+/// A request that waits holds no copy of what it worked with in dead stack: it wipes before
+/// its turn, before its dialog and after each answer, whatever it asks.
+#[test]
+fn a_request_wipes_its_stack_before_each_wait_for_the_user() {
+    type Ask = fn(&Harness);
+    let requests: [(&str, Ask); 4] = [
+        ("a signature", |harness| {
+            call(&mut harness.local(), sign_request(&ed25519(), &sshsig_data("git"), 0));
+        }),
+        ("an unlock", |harness| {
+            unlock_work(harness, None, None).unwrap();
+        }),
+        ("a question", |harness| {
+            let accept = &mut |_: &proto::PromptResponse| Judgement::Accept;
+            harness.agent.ask_question(vault_unlock_question(), None, &|| false, accept);
+        }),
+        ("the PIN of a device", |harness| {
+            let (device, public) = ScriptedDevice::holding("id_ed25519_plain");
+            wanting_pin(&device, PASSPHRASE);
+            let blob = public.blob.clone();
+            harness.agent.replace_keys(vec![KeyEntry {
+                name: "work".to_owned(),
+                public,
+                policy: policy(Gate::None, Retention::Never),
+                kind: proto::KeySource::File,
+                source: KeyBacking::Device(Box::new(device)),
+                certificate: None,
+            }]);
+            call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0));
+        }),
+    ];
+    for (case, ask) in requests {
+        let harness = Harness::with_key("id_ed25519", policy(Gate::None, Retention::Session));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let note = |seen: &Arc<Mutex<Vec<usize>>>| {
+            let seen = Arc::clone(seen);
+            move || seen.lock().unwrap().push(SCRUBS.get())
+        };
+        harness.approver.while_next_dialog_is_open(note(&seen));
+        harness.approver.after_next_answer_is_accepted(note(&seen));
+        // An empty answer is asked again in the same dialog.
+        harness
+            .approver
+            .script(Dialog::Answers(vec![Answer::approve(), Answer::secret(PASSPHRASE)]));
+        SCRUBS.set(0);
+
+        ask(&harness);
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [2, 4],
+            "({case}): expected a wipe before the turn and one before the dialog, then one \
+             after each of two answers"
+        );
+    }
 }
 
 #[test]

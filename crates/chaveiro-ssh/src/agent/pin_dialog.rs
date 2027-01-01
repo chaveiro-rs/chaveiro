@@ -10,7 +10,7 @@
 //! The PIN lives in the response the prompter sent, which wipes itself, and is lent to the
 //! check as a slice. It is not part of the audit, an error or a debug string.
 
-use std::sync::{OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 use chaveiro_prompt_proto as proto;
 
@@ -95,8 +95,7 @@ impl PinAsker for PinDialog<'_> {
     ) -> PinAsked {
         // One dialog at a time, as every other question: this one waits in line unless the
         // request already holds its place.
-        let _turn = (!self.holds_turn)
-            .then(|| self.agent.prompt_turn.lock().unwrap_or_else(PoisonError::into_inner));
+        let _turn = (!self.holds_turn).then(|| self.agent.wait_for_turn());
         if cancelled() {
             return PinAsked::Cancelled;
         }
