@@ -18,7 +18,7 @@ use crate::wsl_listeners::{Admission, WslListeners};
 
 /// Connections served at once. `ssh -A` holds one per forwarded session, so the limit is
 /// generous.
-const MAX_CONNECTIONS: usize = 128;
+pub(crate) const MAX_CONNECTIONS: usize = 128;
 
 /// Accepts connections on `listener` until it fails for good, serving each on its own
 /// thread. `transport` is how every connection of this listener is classified.
@@ -31,16 +31,18 @@ pub(crate) fn serve(
     let agent = Arc::clone(agent);
     let wsl_listeners = Arc::clone(wsl_listeners);
     accept_each(listener, "agent-connection", MAX_CONNECTIONS, move |stream| {
-        serve_connection(stream, transport, &agent, &wsl_listeners);
+        serve_connection(stream, transport, &agent, &wsl_listeners, &|| false);
     })
 }
 
-/// Serves one client until it disconnects or sends something that is not a frame.
-fn serve_connection(
+/// Serves one client until it disconnects or sends something that is not a frame. A question
+/// open for it closes when `ended` says that the agent is ending the connection.
+pub(crate) fn serve_connection(
     mut stream: Stream,
     transport: Transport,
     agent: &Agent,
     wsl_listeners: &WslListeners,
+    ended: &dyn Fn() -> bool,
 ) {
     let mut body = Vec::new();
     let mut reply = Vec::new();
@@ -66,7 +68,7 @@ fn serve_connection(
         || matches!(read_frame(&mut stream, &mut body), Ok(true))
     {
         reply.clear();
-        connection.handle(&mut body, &mut reply, &|| stream.peer_has_hung_up());
+        connection.handle(&mut body, &mut reply, &|| stream.peer_has_hung_up() || ended());
         // What signing left on the stack below this frame: key schedules, parsed keys.
         chaveiro_core::secret::scrub_stack();
         if stream.write_all(&reply).is_err() {
@@ -627,7 +629,7 @@ mod tests {
                     counting.fetch_add(1, Ordering::SeqCst);
                     let counting = Arc::clone(&counting);
                     thread::spawn(move || {
-                        serve_connection(stream, Transport::Wsl, &agent, &wsl_listeners);
+                        serve_connection(stream, Transport::Wsl, &agent, &wsl_listeners, &|| false);
                         counting.fetch_sub(1, Ordering::SeqCst);
                     });
                 }

@@ -325,19 +325,25 @@ pub(crate) fn fill(
     item_id: &str,
 ) -> Result<VaultCredential, ControlError> {
     let caller = &Caller { terminal: None, ..*caller };
-    let page = page_address(page)?;
+    let page = page_address(page);
+    // The address itself may hold a sign-in token, so a refused one is not repeated.
+    let site = page
+        .as_ref()
+        .map_or_else(|_| "an address that is no web page".to_owned(), PageAddress::origin);
     let mut attempt = FillAttempt {
-        subject: page.origin(),
+        subject: site.clone(),
         // Whatever the client sent, cut to well over the length of an id.
         item_id: item_id.chars().take(MAX_RECORDED_ID_CHARS).collect(),
-        site: page.origin(),
+        site,
         browser: "a browser without a valid key".to_owned(),
         outcome: AuditOutcome::Refused,
         approval: None,
         worth_recording: true,
     };
-    let filled = proven(caller, proof)
-        .and_then(|key| fill_for(state, caller, &key, &page, item_id, &mut attempt));
+    let filled = proven(caller, proof).and_then(|key| {
+        attempt.browser = fingerprint(&key.public_key);
+        fill_for(state, caller, &key, &page?, item_id, &mut attempt)
+    });
     if attempt.worth_recording {
         let purpose = format!("password on {} in {}", attempt.site, attempt.browser);
         let reason = filled.as_ref().err().map(|error| {
@@ -381,7 +387,6 @@ fn fill_for(
     item_id: &str,
     attempt: &mut FillAttempt,
 ) -> Result<VaultCredential, ControlError> {
-    attempt.browser = fingerprint(&key.public_key);
     let vault = open_vault(state, caller)?;
     if matches!(vault.service.state(), VaultState::Locked { .. }) {
         // A key the file does not name opens no dialog. Whether the vault vouches for the

@@ -30,15 +30,16 @@ struct LogFile {
 
 impl LogFile {
     /// Opens `path` to append to. A file over the size limit is first moved aside to
-    /// `<path>.old`, replacing the one from before.
+    /// `<path>.old`, replacing the one from before. One that cannot be moved is written on,
+    /// and counted from zero: trying again at the next line would fail for each line, and
+    /// after as many bytes again is soon enough.
     fn open(path: &Path) -> std::io::Result<Self> {
-        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
-            let mut previous = path.as_os_str().to_owned();
-            previous.push(".old");
-            fs::rename(path, previous)?;
-        }
+        let over = fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES);
+        let mut previous = path.as_os_str().to_owned();
+        previous.push(".old");
+        let stays = over && fs::rename(path, previous).is_err();
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let bytes = file.metadata()?.len();
+        let bytes = if stays { 0 } else { file.metadata()?.len() };
         Ok(Self { path: path.to_owned(), file, bytes })
     }
 
@@ -47,8 +48,7 @@ impl LogFile {
         if self.bytes > MAX_LOG_BYTES {
             match Self::open(&self.path) {
                 Ok(started_over) => *self = started_over,
-                // The lines go on into the file there is. Trying again at the next one would
-                // fail for each line; after as many bytes again is soon enough.
+                // The lines go on into the file there is, for as many bytes again.
                 Err(_) => self.bytes = 0,
             }
         }
@@ -216,6 +216,22 @@ mod tests {
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// At a start too: the lines of a start are what explains it.
+    #[test]
+    fn an_oversized_log_file_that_cannot_be_moved_aside_is_written_on() {
+        let path = temporary_file("stuck-start");
+        fs::create_dir_all(path.with_extension("log.old").join("taken")).unwrap();
+        fs::write(&path, vec![b'x'; usize::try_from(MAX_LOG_BYTES).unwrap() + 1]).unwrap();
+
+        let opened = log_to_file(&path);
+
+        assert!(opened.is_ok(), "(log file that stays): expected it open | received: {opened:?}");
+        log(Level::Info, format_args!("started"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(" info  started\n"), "received: {} bytes", text.len());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     /// The agent runs for weeks: a fault it logs in a loop must not fill the disk.
     #[test]
     fn a_log_file_that_grows_past_the_limit_while_it_is_written_is_moved_aside() {
@@ -256,6 +272,15 @@ mod tests {
             "(log file that stays): expected the last line in it | received: {} bytes",
             text.len()
         );
+
+        // Nothing is in the way any more, and the next try still waits for as much again.
+        fs::remove_dir_all(path.with_extension("log.old")).unwrap();
+        log(Level::Info, format_args!("no try yet"));
+        let moved = || path.with_extension("log.old").exists();
+        assert!(!moved(), "(next line after a failed move): expected no other try yet");
+        log(Level::Info, format_args!("{}", "x".repeat(usize::try_from(MAX_LOG_BYTES).unwrap())));
+        log(Level::Info, format_args!("after as much again"));
+        assert!(moved(), "(as many bytes again): expected the file moved aside");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
