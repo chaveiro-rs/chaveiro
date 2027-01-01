@@ -259,6 +259,30 @@ fn a_blob_this_enclave_does_not_take_is_unavailable_and_nothing_is_signed() {
     assert!(keys.signed().is_empty(), "(rejected blob): expected nothing signed");
 }
 
+/// Regression: a blob the system calls corrupted was reported as a device that failed, with
+/// no word about the blob.
+#[test]
+fn a_blob_that_may_be_corrupted_is_unavailable_and_says_so() {
+    let (source, keys, _created) = fake_source();
+    let reason = "(Secure Enclave): expected to load the key from its blob | received: error -3: corrupted objectID detected";
+    keys.fail_every_load_with(EnclaveFailure::BlobUnreadable(reason.to_owned()));
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
+    assert!(
+        matches!(&error, DeviceError::KeyUnavailable(said)
+            if said.contains(ENTRY) && said.contains(reason) && said.contains("may be corrupted")),
+        "(corrupted blob): expected KeyUnavailable with the system's reason | received: {error:?}"
+    );
+    assert!(keys.signed().is_empty(), "(corrupted blob): expected nothing signed");
+
+    // A failure that says nothing of the blob is not blamed on it.
+    keys.fail_every_load_with(EnclaveFailure::Failed("the token daemon is not ready".to_owned()));
+    let error = source.sign(b"data", SignFlags(0), &|| false).unwrap_err();
+    assert!(
+        matches!(&error, DeviceError::Failed(said) if !said.contains("corrupted")),
+        "(load that failed): expected Failed | received: {error:?}"
+    );
+}
+
 #[test]
 fn a_blob_that_loads_another_key_than_the_listed_one_is_refused_before_any_prompt() {
     let keys = Arc::new(FakeEnclaveKeys::new());

@@ -173,6 +173,16 @@ impl fmt::Display for TpmFailure {
             Self::Failed { call, hresult } => {
                 write!(f, "({call}): expected success | received: HRESULT {hresult:#010x}")
             }
+            // The storage key is made under the owner, whose authorization is sent empty.
+            Self::ResponseCode { call: call @ "TPM2_CreatePrimary", code }
+                if matches!(tpm_rc_number(*code), 0x8E | 0xA2) =>
+            {
+                write!(
+                    f,
+                    "({call}): expected a TPM whose owner has no password | received: {}, its owner has one, and chaveiro needs it empty",
+                    tpm_rc_text(*code)
+                )
+            }
             Self::ResponseCode { call, code } => {
                 write!(f, "({call}): expected success | received: {}", tpm_rc_text(*code))
             }

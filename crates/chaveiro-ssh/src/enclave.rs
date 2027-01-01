@@ -231,7 +231,8 @@ impl EnclaveKeySource {
     /// # Errors
     ///
     /// [`DeviceError::Missing`] without an enclave, [`DeviceError::KeyUnavailable`] for a blob
-    /// the enclave does not take, and [`DeviceError::KeyChanged`] when it gives another key.
+    /// the enclave does not take or that may be corrupted, and [`DeviceError::KeyChanged`] when
+    /// it gives another key.
     pub fn check_blob(&self) -> Result<(), DeviceError> {
         let point =
             self.keys.public_point(&self.blob).map_err(|failure| self.device_error(&failure))?;
@@ -253,6 +254,9 @@ impl EnclaveKeySource {
             EnclaveFailure::NoEnclave(reason) => DeviceError::Missing(reason.clone()),
             EnclaveFailure::BlobRejected(reason) => DeviceError::KeyUnavailable(format!(
                 "(Secure Enclave key {name}): expected a blob this Mac's enclave takes | received: {reason}; the key was made on another Mac, or its entry was edited"
+            )),
+            EnclaveFailure::BlobUnreadable(reason) => DeviceError::KeyUnavailable(format!(
+                "(Secure Enclave key {name}): expected a blob this Mac's enclave takes | received: {reason}; the blob may be corrupted: perhaps its entry was edited, or the key was made on another Mac"
             )),
             EnclaveFailure::Cancelled(_) => DeviceError::Refused(format!(
                 "(Secure Enclave key {name}): expected the prompt answered | received: it was cancelled"

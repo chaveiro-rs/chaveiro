@@ -109,8 +109,8 @@ impl SystemTpm {
     }
 
     /// Runs `operation` with the key of `file` loaded under the storage key, and flushes it
-    /// afterwards. An authorization failure of the command is a wrong PIN when the key has
-    /// one.
+    /// afterwards. An authorization failure of the command that uses a key with a PIN is a
+    /// wrong PIN.
     fn with_loaded_key<T>(
         &self,
         file: &KeyFile,
@@ -126,11 +126,16 @@ impl SystemTpm {
     }
 }
 
-/// What a command's failure means to the caller. `key_authorization` says that the command
-/// proved a key's PIN, so an authorization failure is a wrong PIN.
-fn failure_of(error: CommandError, key_authorization: bool) -> TpmFailure {
+/// What a command's failure means to the caller. `pin_required` says that the command was sent
+/// to use a key with a PIN. Only the commands that prove the PIN can find it wrong: the ones
+/// before them prove the owner's and the storage key's authorization, which this program
+/// takes to be empty.
+fn failure_of(error: CommandError, pin_required: bool) -> TpmFailure {
     match error {
-        CommandError::Code { call, code } => failure_from_tpm_rc(call, code, key_authorization),
+        CommandError::Code { call, code } => {
+            let proves_the_pin = matches!(call, "TPM2_Sign" | "TPM2_Unseal");
+            failure_from_tpm_rc(call, code, pin_required && proves_the_pin)
+        }
         CommandError::Other(failure) => failure,
     }
 }
