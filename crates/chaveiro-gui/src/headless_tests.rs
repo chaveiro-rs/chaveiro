@@ -1258,6 +1258,46 @@ fn a_tenth_vault_and_the_sections_are_chosen_from_the_keyboard() {
     assert_eq!(section, ui::Section::Keys, "(Space on SSH keys): expected its section");
 }
 
+/// A choice of the Settings page made with Space leaves the keyboard on it, also once the
+/// window is refreshed: Tab goes on to the next choice of the row.
+#[test]
+fn a_choice_of_the_settings_page_keeps_the_keyboard() {
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    window.window.global::<Actions>().invoke_show_section(ui::Section::Settings);
+    window
+        .settle("settings", |app| app.get_settings_screen() == ui::SettingsScreen::Ready)
+        .or_panic();
+    display.render(1000, HEIGHT).or_panic();
+    let app = window.window.global::<App>();
+    let state = window.window.global::<ui::UiState>();
+    let chosen_language = || {
+        let rows = app.get_settings_rows();
+        rows.iter().find(|row| row.kind == ui::SettingKind::Choice).map(|row| row.chosen)
+    };
+
+    // Space on an entry of the sidebar would leave the page.
+    tab_until(&window, "the second language chosen", || {
+        if state.get_entry_focused().is_empty() {
+            window.press(Key::Space);
+        }
+        chosen_language() == Some(1)
+    });
+    window.shell.refresh();
+    display.render(1000, HEIGHT).or_panic();
+    window.press(Key::Tab);
+    window.press(Key::Space);
+
+    let received = chosen_language();
+    assert_eq!(
+        received,
+        Some(2),
+        "(Tab, Space after a choice): expected the third language chosen | received: {received:?}"
+    );
+}
+
 /// A divider under the keyboard: Right and Left move it by a step, within its bounds, and
 /// Enter gives the column its own width back.
 #[test]
