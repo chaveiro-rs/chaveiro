@@ -16,6 +16,8 @@ pub(crate) struct ProcStat {
     pub(crate) parent_process_id: u32,
     pub(crate) process_group_id: u32,
     pub(crate) session_id: u32,
+    /// Whether `tty_nr` (field 7) names a terminal.
+    pub(crate) has_controlling_terminal: bool,
     /// Clock ticks after boot (field 22).
     pub(crate) start_time: u64,
 }
@@ -46,8 +48,10 @@ pub(crate) fn parse(line: &str) -> io::Result<ProcStat> {
     let parent_process_id = number(fields.next(), "ppid")?;
     let process_group_id = number(fields.next(), "pgrp")?;
     let session_id = number(fields.next(), "session")?;
-    // Fields 7 to 21 (tty_nr through itrealvalue) sit between session and starttime.
-    let start_time = number(fields.nth(15), "starttime")?;
+    // The kernel prints the device number signed; 0 is no terminal.
+    let terminal: i32 = number(fields.next(), "tty_nr")?;
+    // Fields 8 to 21 (tpgid through itrealvalue) sit between tty_nr and starttime.
+    let start_time = number(fields.nth(14), "starttime")?;
 
     Ok(ProcStat {
         process_id: number(Some(process_id), "pid")?,
@@ -56,6 +60,7 @@ pub(crate) fn parse(line: &str) -> io::Result<ProcStat> {
         parent_process_id,
         process_group_id,
         session_id,
+        has_controlling_terminal: terminal != 0,
         start_time,
     })
 }
@@ -63,7 +68,7 @@ pub(crate) fn parse(line: &str) -> io::Result<ProcStat> {
 fn number<T: std::str::FromStr>(field: Option<&str>, name: &str) -> io::Result<T> {
     let field = field.ok_or_else(|| invalid(format!("expected {name} | received: end of line")))?;
     field.parse().map_err(|_| {
-        invalid(format!("expected {name} as an unsigned integer | received: {field:?}"))
+        invalid(format!("expected {name} as an integer in range | received: {field:?}"))
     })
 }
 
@@ -96,10 +101,20 @@ mod tests {
                 parent_process_id: 4100,
                 process_group_id: 4242,
                 session_id: 4100,
+                has_controlling_terminal: true,
                 start_time: 987654,
             }
         );
         assert!(!stat.has_exited());
+    }
+
+    #[test]
+    fn a_device_number_of_zero_is_no_terminal() {
+        for (device, expected) in [("0", false), ("1025", true), ("-2147483648", true)] {
+            let line = stat_line("bash").replacen(" 34816 ", &format!(" {device} "), 1);
+            let received = parse(&line).unwrap().has_controlling_terminal;
+            assert_eq!(received, expected, "(tty_nr {device}): expected a terminal: {expected}");
+        }
     }
 
     #[test]
@@ -156,7 +171,7 @@ mod tests {
         let error = parse(&stat_line("bash").replacen(" 4100 ", " -1 ", 1)).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "(proc stat): expected ppid as an unsigned integer | received: \"-1\""
+            "(proc stat): expected ppid as an integer in range | received: \"-1\""
         );
     }
 }

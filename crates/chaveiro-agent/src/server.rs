@@ -344,6 +344,8 @@ mod tests {
             executable: Some(format!("/usr/bin/{name}")),
             start_time: Some(99),
             process_group: Some(pid),
+            session: Some(4100),
+            has_terminal: Some(true),
             working_directory: None,
         };
         let client = HelloProcess {

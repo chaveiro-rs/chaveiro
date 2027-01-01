@@ -400,8 +400,8 @@ pub(crate) fn describe(process_id: u32) -> io::Result<ProcessInfo> {
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| kernel_name(&info));
-    // SAFETY: `getsid` takes a PID and touches no memory; it fails (-1) for a process of
-    // another user, which leaves the field empty.
+    // SAFETY: `getsid` takes a PID and touches no memory; it fails (-1) for a process that
+    // is gone, whoever's it was, which leaves the field empty.
     let session = pid_of(process_id).map(|pid| unsafe { libc::getsid(pid) });
     Ok(ProcessInfo {
         process_id,
@@ -412,8 +412,13 @@ pub(crate) fn describe(process_id: u32) -> io::Result<ProcessInfo> {
         start_time: Some(start_time_of(&info)),
         process_group_id: Some(info.pbi_pgid),
         session_id: session.ok().and_then(|session| u32::try_from(session).ok()),
+        has_controlling_terminal: Some(info.pbi_flags & PROC_FLAG_CONTROLT != 0),
     })
 }
+
+/// `PROC_FLAG_CONTROLT` of `sys/proc_info.h`, which `libc` does not declare: the process has a
+/// controlling terminal.
+const PROC_FLAG_CONTROLT: u32 = 0x80;
 
 /// The name the kernel keeps: `pbi_name` (32 bytes) when set, else `pbi_comm` (16 bytes).
 fn kernel_name(info: &libc::proc_bsdinfo) -> String {
