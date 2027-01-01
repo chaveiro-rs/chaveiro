@@ -19,6 +19,7 @@ use chaveiro::api_key_input::{
 use chaveiro::cli::{
     self, Command, Invocation, KeyFileToAdd, PasswordSource, QuickUnlockAction, WslAction,
 };
+use chaveiro::command_table::Route;
 use chaveiro::copy::{self, CopyGuard, RealTime};
 use chaveiro::password_input::{
     read_hidden_value, read_new_password, read_password_from_standard_input,
@@ -138,7 +139,7 @@ fn end_cleanly_on_termination(copied: CopyGuard) -> io::Result<()> {
 /// The caller makes sure Ctrl+C ends the program cleanly before it is used (see
 /// [`end_cleanly_on_termination`]).
 fn terminal_for(command: &Command) -> Option<TerminalPrompter<ControllingTerminal>> {
-    if !run::may_ask_for_a_secret(command) {
+    if !command.row().may_ask_for_a_secret {
         return None;
     }
     let device = ControllingTerminal::open().ok()?;
@@ -832,31 +833,22 @@ fn main() -> ExitCode {
             }
         };
     }
-    let outcome = match command {
-        Command::VaultLoginApiKey { accept_kdf_change } => run::login_with_api_key(
+    let outcome = match (command.row().route, &command) {
+        (_, Command::VaultLoginApiKey { accept_kdf_change }) => run::login_with_api_key(
             &mut client,
-            accept_kdf_change,
+            *accept_kdf_change,
             &mut read_api_key,
             &mut notice,
             terminal,
         ),
-        Command::VaultAdd { .. }
-        | Command::VaultEdit { .. }
-        | Command::VaultAddItem { .. }
-        | Command::VaultEditItem { .. }
-        | Command::VaultRm { .. }
-        | Command::VaultMove { .. }
-        | Command::VaultImport { .. }
-        | Command::VaultRestore { .. }
-        | Command::VaultFolderCreate { .. }
-        | Command::VaultFolderRename { .. }
-        | Command::VaultFolderMove { .. }
-        | Command::VaultFolderRemove { .. }
-        | Command::VaultFolderRestore { .. }
-        | Command::VaultTrashEmpty
-        | Command::VaultHistoryRestore { .. }
-        | Command::VaultHistoryRemove { .. }
-        | Command::VaultKeepassSettingsSet { .. } => run::write_to_vault(
+        (_, Command::VaultQuickUnlock(QuickUnlockAction::Enable { yes })) => {
+            run::enable_quick_unlock(
+                &mut client,
+                &mut |held| confirm_quick_unlock_here(held, *yes),
+                &mut notice,
+            )
+        }
+        (Route::Write, _) => run::write_to_vault(
             &command,
             json,
             &mut client,
@@ -872,12 +864,7 @@ fn main() -> ExitCode {
             &mut notice,
             terminal,
         ),
-        Command::VaultQuickUnlock(QuickUnlockAction::Enable { yes }) => run::enable_quick_unlock(
-            &mut client,
-            &mut |held| confirm_quick_unlock_here(held, yes),
-            &mut notice,
-        ),
-        Command::SshNew { .. } | Command::SshImport { .. } => run::create_ssh_key(
+        (Route::NewSshKey, _) => run::create_ssh_key(
             &command,
             json,
             &mut client,
@@ -885,7 +872,10 @@ fn main() -> ExitCode {
             &mut notice,
             terminal,
         ),
-        _ => run::execute(&command, json, &mut client, style, &mut notice, terminal),
+        // `execute` refuses what an arm or a return above should have carried out.
+        (Route::Request | Route::Local | Route::Own, _) => {
+            run::execute(&command, json, &mut client, style, &mut notice, terminal)
+        }
     };
     match outcome {
         Ok(text) => print(&text),
