@@ -20,7 +20,7 @@ use crate::hosts::HostResolver;
 use crate::key::tests::{FixtureKey, PASSPHRASE, fixture_public_blob};
 use crate::key::{FileKeySource, KeySource, StartedQuickUnlock};
 use crate::origin::tests::{bind_contents, host_private_key, login_data, sshsig_data};
-use crate::security_key::pin::{PinAsked, PinCheck, PinQuestion};
+use crate::security_key::pin::{PinAsked, PinAsker, PinCheck, PinQuestion};
 
 const EIGHT_HOURS: Duration = Duration::from_secs(8 * 3600);
 
@@ -5031,6 +5031,8 @@ struct ScriptedDevice {
     client_gone: Arc<std::sync::atomic::AtomicBool>,
     /// The PIN the device wants before it signs, when it is a key that verifies the user.
     pin: Arc<Mutex<Option<&'static str>>>,
+    /// How many signatures went as far as asking for the PIN.
+    pin_questions: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ScriptedDevice {
@@ -5045,6 +5047,7 @@ impl ScriptedDevice {
             client_leaves_next: Arc::default(),
             client_gone: Arc::default(),
             pin: Arc::default(),
+            pin_questions: Arc::default(),
         };
         (device, public)
     }
@@ -5101,6 +5104,7 @@ impl SigningSource for ScriptedDevice {
                 "the key wants its PIN and there is no dialog to ask it in".into(),
             ));
         }
+        self.pin_questions.fetch_add(1, Ordering::SeqCst);
         let asked = pins.ask(&PinQuestion { retries: Some(8) }, cancelled, &mut |typed| {
             if typed == pin.as_bytes() {
                 PinCheck::Accepted
@@ -5198,10 +5202,33 @@ fn a_refused_or_missing_device_fails_the_request_with_its_reason_and_the_agent_g
             (outcome, Some(reason), Some(detail.as_str())),
             "(audit of a device failure): expected {outcome:?} {reason} with the device's message"
         );
+        // A refusal holds the same request back for a while.
+        harness.clock.advance(chaveiro_core::refusal_pause::REFUSAL_PAUSE);
     }
     // The next request finds the device again, and its record has no detail.
     assert_signed(&call(&mut harness.local(), sign_request(&blob, &data, 0)), &blob, &data);
     assert_eq!(harness.audit.last().detail, None);
+}
+
+/// Regression: closing the prompt Windows shows for a security key started no pause, so a
+/// program could open one after another.
+#[test]
+fn a_prompt_refused_at_the_device_holds_back_the_same_process() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    let data = sshsig_data("git");
+    device.fail_next(DeviceError::Refused("the prompt was closed".into()));
+    for _ in 0..3 {
+        assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+    }
+    let received = device.requests().len();
+    assert_eq!(received, 1, "(device requests): expected only the refused one");
+    let events = harness.audit.events();
+    let reasons: Vec<&str> = events.iter().filter_map(|event| event.reason.as_deref()).collect();
+    assert_eq!(reasons, ["device-refused", RECENTLY_DENIED]);
+
+    // Another process gets its prompt.
+    let mut other = harness.agent.connect(Transport::Local, requester(200, "ssh-keygen", false));
+    assert_signed(&call(&mut other, sign_request(&blob, &data, 0)), &blob, &data);
 }
 
 #[test]
@@ -5397,6 +5424,85 @@ fn a_device_key_that_wants_a_pin_asks_in_the_dialog_again_after_a_wrong_one_and_
     }
 }
 
+/// Regression: only the approval dialog started the pause, so a program could open one PIN
+/// dialog after another.
+#[test]
+fn a_denied_pin_dialog_holds_back_the_same_process_as_a_denied_approval_does() {
+    let data = sshsig_data("git");
+    for gate in [Gate::None, Gate::Confirm] {
+        let (harness, device, blob) = device_harness(policy(gate, Retention::Never));
+        wanting_pin(&device, "482913");
+        if gate == Gate::Confirm {
+            harness.approver.answer(Answer::approve());
+        }
+        harness.approver.answer(Answer::deny());
+        assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+        let denied = harness.audit.last();
+        assert_eq!(
+            (denied.outcome, denied.reason.as_deref()),
+            (AuditOutcome::Denied, Some(USER_DENIED)),
+            "({gate:?}): expected the record of a denied approval"
+        );
+        let (dialogs, records) = (harness.approver.requests().len(), harness.audit.events().len());
+
+        for _ in 0..3 {
+            assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+        }
+        let received = harness.approver.requests().len();
+        assert_eq!(received, dialogs, "({gate:?}, retries): expected no dialog more");
+        assert_eq!(harness.audit.events().len(), records + 1, "({gate:?}): expected one record");
+        assert_eq!(harness.audit.last().reason.as_deref(), Some(RECENTLY_DENIED), "({gate:?})");
+
+        harness.clock.advance(chaveiro_core::refusal_pause::REFUSAL_PAUSE);
+        if gate == Gate::Confirm {
+            harness.approver.answer(Answer::approve());
+        }
+        harness.approver.answer(Answer::secret("482913"));
+        let reply = call(&mut harness.local(), sign_request(&blob, &data, 0));
+        assert_signed(&reply, &blob, &data);
+    }
+}
+
+/// Two requests of one process: the second waits for the dialog turn when the first is denied.
+#[test]
+fn a_pin_question_that_waited_behind_a_denied_one_opens_no_dialog() {
+    let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+    wanting_pin(&device, "482913");
+    let data = sshsig_data("git");
+    let second = Arc::new(Mutex::new(None));
+    let (agent, asked, request) =
+        (Arc::clone(&harness.agent), Arc::clone(&second), sign_request(&blob, &data, 0));
+    let started = device.clone();
+    harness.approver.while_next_dialog_is_open(move || {
+        let waiting = Arc::clone(&agent);
+        *asked.lock().unwrap() = Some(std::thread::spawn(move || {
+            let mut connection =
+                waiting.connect(Transport::Local, requester(100, "ssh-keygen", false));
+            call(&mut connection, request)
+        }));
+        // The pause is not in force yet: the second request gets as far as its PIN question.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while started.pin_questions.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "(second request): expected its PIN question");
+            std::thread::yield_now();
+        }
+    });
+    harness.approver.answer(Answer::deny());
+
+    assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
+    let second = second.lock().unwrap().take().expect("expected a second request");
+    assert_failure(&second.join().unwrap());
+
+    let received = harness.approver.requests().len();
+    assert_eq!(received, 1, "(dialogs): expected only the denied one | received: {received}");
+    // The two records can come in either order: the turn is free before the first is written.
+    let events = harness.audit.events();
+    let mut reasons: Vec<&str> =
+        events.iter().filter_map(|event| event.reason.as_deref()).collect();
+    reasons.sort_unstable();
+    assert_eq!(reasons, [RECENTLY_DENIED, USER_DENIED]);
+}
+
 #[test]
 fn a_device_key_with_a_gate_and_a_pin_is_clicked_first_and_the_pin_asked_after() {
     let (harness, device, blob) = device_harness(policy(Gate::Confirm, Retention::Never));
@@ -5439,8 +5545,9 @@ fn declining_the_pin_dialog_refuses_the_signature_and_the_client_leaving_withdra
     harness.approver.answer(Answer::deny());
     assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
     assert_eq!(device.requests(), Vec::<Vec<u8>>::new(), "(device): expected no signature");
-    assert_eq!(harness.audit.last().outcome, AuditOutcome::Failed);
+    assert_eq!(harness.audit.last().outcome, AuditOutcome::Denied);
 
+    harness.clock.advance(chaveiro_core::refusal_pause::REFUSAL_PAUSE);
     harness.approver.script(Dialog::TimedOut);
     assert_failure(&call(&mut harness.local(), sign_request(&blob, &data, 0)));
     assert_eq!(harness.audit.last().reason.as_deref(), Some("device-timeout"));

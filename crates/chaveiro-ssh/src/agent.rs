@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaveiro_core::audit::{
@@ -38,10 +38,9 @@ use crate::device::{DeviceError, SigningSource};
 use crate::hosts::HostResolver;
 use crate::key::{KeyBacking, PublicKeyInfo, QuickUnlockOffer, QuickUnlockRefusal, UnlockError};
 use crate::origin::{Classified, HostKey, Purpose, Route, SessionBinds, Transport, Violation};
-use crate::security_key::pin::PinAsker;
 use crate::sign::{SignError, is_rsa_key_blob, sign};
 
-use pin_dialog::PinDialog;
+use pin_dialog::{PinDialog, PinRefusal};
 use question::answer_required;
 
 mod pin_dialog;
@@ -468,6 +467,10 @@ enum DialogAbout {
 }
 
 impl DialogAbout {
+    fn signature(entry: &KeyEntry) -> Self {
+        Self::Signature { fingerprint: entry.public.fingerprint.clone() }
+    }
+
     fn question(subject: &proto::Subject, action: &proto::Action) -> Self {
         Self::Question { subject: subject.clone(), action: std::mem::discriminant(action) }
     }
@@ -1229,7 +1232,7 @@ impl Agent {
 
         let lineage = context.requester.lineage.as_ref();
         let process = lineage.map(|lineage| &lineage.process);
-        let about = DialogAbout::Signature { fingerprint: entry.public.fingerprint.clone() };
+        let about = DialogAbout::signature(&entry);
         let mut turn: Option<MutexGuard<'_, ()>> = None;
         loop {
             // Asked again on every round: a dialog in front of this one may have unlocked
@@ -1269,6 +1272,13 @@ impl Agent {
                     return Err(self.refuse(event, AuditOutcome::Refused, reason.as_str()));
                 }
                 Decision::Proceed => {
+                    // A device may still ask for its PIN, so its key observes a pause too, and
+                    // before the device is spoken to.
+                    if matches!(entry.source, KeyBacking::Device(_))
+                        && let Some(retry) = self.paused_retry(&about, process)
+                    {
+                        return Err(self.refuse_paused(event, retry));
+                    }
                     let key = match ready {
                         Some(key) => key,
                         None => match KeyAtHand::unlock(&entry, None) {
@@ -1296,6 +1306,7 @@ impl Agent {
                         requester: context.requester,
                         // The dialog turn may be held from an earlier round.
                         holds_turn: turn.is_some(),
+                        refusal: OnceLock::new(),
                     };
                     return self.finish(event, &key, data, flags, approval, cancelled, &pins);
                 }
@@ -1397,6 +1408,7 @@ impl Agent {
                         described: &described,
                         requester: context.requester,
                         holds_turn: false,
+                        refusal: OnceLock::new(),
                     };
                     return self.finish(
                         event,
@@ -1442,7 +1454,8 @@ impl Agent {
 
     /// Holds back dialogs about `about` for `process` after the user refused one. Only a
     /// refusal counts: a timeout means nobody was there, and a withdrawn request or a
-    /// wrong secret is not the user saying no.
+    /// wrong secret is not the user saying no. A device that reports
+    /// [`DeviceError::Refused`] is taken at its word.
     fn pause_after_denial(&self, about: DialogAbout, process: Option<&ProcessIdentity>) {
         if let Some(process) = process {
             let now = self.clock.now();
@@ -1460,7 +1473,7 @@ impl Agent {
         flags: SignFlags,
         approval: &str,
         cancelled: &dyn Fn() -> bool,
-        pins: &dyn PinAsker,
+        pins: &PinDialog<'_>,
     ) -> Result<Vec<u8>, Refusal> {
         event.approval = Some(approval.to_owned());
         let started = Instant::now();
@@ -1484,14 +1497,30 @@ impl Agent {
                 // must not say a key signed for a request that was withdrawn.
                 if cancelled() {
                     Err((AuditOutcome::Denied, "cancelled", None))
+                } else if let Some(PinRefusal::Paused(retry)) = pins.refusal.get() {
+                    return Err(self.refuse_paused(event, *retry));
                 } else {
                     signed.map_err(|error: DeviceError| {
+                        let detail = Some(error.to_string());
+                        // The PIN dialog has started the pause already.
+                        if pins.refusal.get().is_some() {
+                            return (AuditOutcome::Denied, USER_DENIED, detail);
+                        }
+                        // The system's own prompt (Windows' for a security key, Touch ID) is
+                        // refused there, and only the device's answer tells.
+                        if matches!(error, DeviceError::Refused(_)) {
+                            let lineage = pins.requester.lineage.as_ref();
+                            self.pause_after_denial(
+                                DialogAbout::signature(pins.entry),
+                                lineage.map(|lineage| &lineage.process),
+                            );
+                        }
                         let outcome = if error.is_refusal() {
                             AuditOutcome::Refused
                         } else {
                             AuditOutcome::Failed
                         };
-                        (outcome, error.audit_reason(), Some(error.to_string()))
+                        (outcome, error.audit_reason(), detail)
                     })
                 }
             }

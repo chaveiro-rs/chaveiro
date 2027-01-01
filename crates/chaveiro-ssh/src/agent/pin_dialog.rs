@@ -10,15 +10,17 @@
 //! The PIN lives in the response the prompter sent, which wipes itself, and is lent to the
 //! check as a slice. It is not part of the audit, an error or a debug string.
 
-use std::sync::PoisonError;
+use std::sync::{OnceLock, PoisonError};
 
 use chaveiro_prompt_proto as proto;
 
 use super::{
-    Agent, Approver, Described, KeyEntry, Requester, ask_prompter, process_for_prompt, subject_of,
+    Agent, Approver, Described, DialogAbout, KeyEntry, Requester, ask_prompter, process_for_prompt,
+    subject_of,
 };
 use crate::security_key::pin::{PinAsked, PinAsker, PinCheck, PinQuestion};
 use chaveiro_core::engine::Prompter;
+use chaveiro_core::refusal_pause::PausedRetry;
 
 /// What the dialog says when the field is sent empty.
 const PIN_REQUIRED: &str = proto::Rejection::TypePin.english();
@@ -32,6 +34,17 @@ pub(super) struct PinDialog<'a> {
     pub(super) requester: &'a Requester,
     /// True when the caller already holds the dialog turn, so the asker must not wait for it.
     pub(super) holds_turn: bool,
+    /// Set when the user refused the PIN. The device only learns that it gets none.
+    pub(super) refusal: OnceLock<PinRefusal>,
+}
+
+/// How the user refused the PIN of a signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PinRefusal {
+    /// In the dialog.
+    Denied,
+    /// A moment before, to the same process, so no dialog opened.
+    Paused(PausedRetry),
 }
 
 impl PinDialog<'_> {
@@ -81,6 +94,13 @@ impl PinAsker for PinDialog<'_> {
         if cancelled() {
             return PinAsked::Cancelled;
         }
+        let about = DialogAbout::signature(self.entry);
+        let process = self.requester.lineage.as_ref().map(|lineage| &lineage.process);
+        // The dialog in front may have been this process's, refused.
+        if let Some(retry) = self.agent.paused_retry(&about, process) {
+            self.refusal.get_or_init(|| PinRefusal::Paused(retry));
+            return PinAsked::Declined;
+        }
         let id = self
             .agent
             .next_request_id
@@ -98,6 +118,8 @@ impl PinAsker for PinDialog<'_> {
             }
             if response.decision == proto::Decision::Deny {
                 declined = true;
+                self.refusal.get_or_init(|| PinRefusal::Denied);
+                self.agent.pause_after_denial(about.clone(), process);
                 return proto::Verdict::Accepted;
             }
             let Some(secret) =

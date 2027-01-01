@@ -416,20 +416,21 @@ The audit log records such a signature with the approval `sign-session`.
 
 One dialog is open at a time, and every other request waits behind it. A program that asks
 again after each Deny could keep you facing dialogs and hold up the signatures you want.
-So after you deny a dialog, the same process is refused the same request for 5 seconds
-without a dialog: a signature with the same key, or the same question (a vault unlock, a
-field, a login, a policy edit, a reload) about the same key, item, account or file. The
-audit log records the first of those refusals as `recently-denied`, and stays quiet about
-the rest, so a loop
-leaves one record per Deny rather than thousands.
+So after you deny a dialog, one that asks for a PIN included, the same process is refused
+the same request for 5 seconds without a dialog: a signature with the same key, or the
+same question (a vault unlock, a field, a login, a policy edit, a reload) about the same
+key, item, account or file. The audit log records the first of those refusals as
+`recently-denied`, and stays quiet about the rest, so a loop leaves one record per Deny
+rather than thousands.
 
 - The process is told apart by its id and its start time. One whose start time cannot be
   read is not paused, since nothing would tell it from the next process to get its id.
 - Running the command again starts a new process, which is asked as usual. So does `ssh`
   trying its next key: another key is another request. If you denied by mistake, run the
   command again.
-- Only a Deny counts. A dialog that timed out, a client that hung up, or a wrong passphrase
-  three times does not pause anything.
+- Only a Deny counts, or a system prompt that ends as `device-refused`, such as the one
+  Windows shows for a security key when you close it. A dialog that timed out, a client that
+  hung up, or a wrong passphrase three times does not pause anything.
 - The agent's own window is never paused: each of its requests is a click of yours.
 
 ## Asking in a terminal
@@ -958,8 +959,9 @@ What each signature is checked against:
 
 When the device does not sign, the request fails with one of `device-missing` (no device
 holds the key), `device-refused` (the touch prompt was cancelled), `device-timeout` (no
-touch in time) or `device-failed` (anything else). The record's `detail` field holds the
-device's own message, which also goes to the agent's log.
+touch in time) or `device-failed` (anything else). A PIN dialog you decline is `user-denied`,
+as any other dialog. The record's `detail` field holds the device's own message, which also
+goes to the agent's log.
 
 What a program of yours, or root, can do with such a key: copy the file, which is not a
 secret, and ask the agent or the device for signatures. Each signature still takes a touch
@@ -1207,7 +1209,7 @@ touches neither your agent nor your configuration:
    `device-missing` in `chaveiro log`; ending `ssh-keygen` while the key blinks stops the
    blinking (`cancelled`); a key made with `-O verify-required` shows the PIN dialog, takes
    the right PIN and then blinks for the touch (a wrong PIN shows the tries left, and a
-   declined dialog is `device-refused` with no blink); and, without the udev rule, the
+   declined dialog is `user-denied` with no blink); and, without the udev rule, the
    permission message above.
 
 5. Stop the agent you started (`chaveiro stop` with the same environment) and delete
@@ -1389,10 +1391,10 @@ key there is refused before any dialog. The provider opens without elevation, an
 the agent's use of it, so a key works the same from an elevated and an unelevated shell.
 
 When the TPM does not sign, the request fails as for a security key: `device-missing`
-(no TPM), `device-refused` (the PIN dialog was declined, or the client left),
-`device-timeout` (no PIN in time) or `device-failed`, and `key-unavailable` or
-`key-changed` for a key that is gone or not the listed one. The record's `detail` holds the
-message.
+(no TPM), `device-refused` (a prompt of Windows' own was closed), `user-denied` (you declined
+the PIN dialog), `cancelled` (the client left), `device-timeout` (no PIN in time) or
+`device-failed`, and `key-unavailable` or `key-changed` for a key that is gone or not the
+listed one. The record's `detail` holds the message.
 
 **Creating and deleting.** `chaveiro ssh new --source tpm` and `chaveiro ssh rm` are
 approved in the agent's dialog only, never in a terminal, and on the agent's own say: the
