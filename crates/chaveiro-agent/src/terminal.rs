@@ -33,9 +33,9 @@ use chaveiro_ssh::agent::{Approver, AskOutcome, PrompterSupports};
 /// How often the wait for an answer looks at the clock and the client.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// How long past the timeout a client may take to finish an answer it started sending.
-/// A client that stalls mid-line longer has its connection cut, so it cannot hold the
-/// daemon's one question at a time.
+/// How long a client may take to receive a question, and how long past the timeout to
+/// finish an answer it started sending. A client that stalls longer has its connection
+/// cut, so it cannot hold the daemon's one question at a time.
 #[cfg(not(test))]
 const LINE_GRACE: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -115,23 +115,38 @@ impl<'a> ConnectionTerminal<'a> {
         }
     }
 
-    /// Reads one answer. A line still unfinished [`LINE_GRACE`] past `deadline` cuts
-    /// the connection, and the read fails with [`io::ErrorKind::ConnectionAborted`].
+    /// Sends one ask. It goes into the connection's buffer, so a client that has not taken
+    /// it within [`LINE_GRACE`] has stopped reading with the buffer full.
+    fn send_ask(&self, ask: &TerminalAsk) -> io::Result<()> {
+        self.cut_after(LINE_GRACE, |connection| write_terminal_ask(connection.get_mut(), ask))
+    }
+
+    /// Reads one answer, which may end up to [`LINE_GRACE`] past `deadline`.
     fn read_answer(&self, deadline: Instant) -> io::Result<Option<TerminalAnswer>> {
+        let allowed = deadline.saturating_duration_since(Instant::now()) + LINE_GRACE;
+        self.cut_after(allowed, read_terminal_answer)
+    }
+
+    /// Runs `transfer` on the connection, and cuts the connection when it takes longer than
+    /// `allowed`: it then fails with [`io::ErrorKind::ConnectionAborted`].
+    fn cut_after<T>(
+        &self,
+        allowed: Duration,
+        transfer: impl FnOnce(&mut WipingBufReader<Stream>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut connection = self.connection();
         let interrupter = connection.get_ref().interrupter()?;
-        let (read_done, read_finished) = mpsc::channel::<()>();
-        let allowed = deadline.saturating_duration_since(Instant::now()) + LINE_GRACE;
+        let (done, finished) = mpsc::channel::<()>();
         thread::scope(|scope| {
             scope.spawn(move || {
-                // Dropping `read_done` ends the wait early with `Disconnected`.
-                if read_finished.recv_timeout(allowed) == Err(RecvTimeoutError::Timeout) {
+                // Dropping `done` ends the wait early with `Disconnected`.
+                if finished.recv_timeout(allowed) == Err(RecvTimeoutError::Timeout) {
                     interrupter.interrupt();
                 }
             });
-            let answer = read_terminal_answer(&mut *connection);
-            drop(read_done);
-            answer
+            let transferred = transfer(&mut connection);
+            drop(done);
+            transferred
         })
     }
 }
@@ -171,8 +186,12 @@ impl Approver for ConnectionTerminal<'_> {
         }
         let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
         loop {
-            if write_terminal_ask(self.connection().get_mut(), &ask).is_err() {
-                return AskOutcome::Cancelled;
+            match self.send_ask(&ask) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {
+                    return self.give_up(AskOutcome::TimedOut);
+                }
+                Err(_) => return AskOutcome::Cancelled,
             }
             match self.wait_for_answer(deadline, cancelled) {
                 Waited::Ready => {}
@@ -866,6 +885,36 @@ mod tests {
             started.elapsed() >= WRONG_ANSWER_PAUSE,
             "(wrong answer): expected a pause of {WRONG_ANSWER_PAUSE:?} before the next ask"
         );
+    }
+
+    /// The agent asks one question at a time: a client that does not read its own must not
+    /// keep every later one waiting.
+    #[test]
+    fn a_client_that_does_not_read_the_question_is_cut() {
+        let (pair, client) = ConnectedPair::new();
+        let mut request = passphrase_request(60_000);
+        // Longer than any connection buffer, as the answers a client left unread can be.
+        request.subject = prompt::Subject::VaultItem { item: "x".repeat(8 * 1024 * 1024) };
+        let terminal = ConnectionTerminal::new(&pair.daemon, true);
+        let (asked, ask_ended) = mpsc::channel::<()>();
+
+        let outcome = thread::scope(|scope| {
+            // The client stays connected until the question ended. After 5 s it leaves, so
+            // that a question that does not end fails the test and does not hang it.
+            scope.spawn(move || {
+                let _ = ask_ended.recv_timeout(Duration::from_secs(5));
+                drop(client);
+            });
+            let outcome = terminal.ask(&request, &|| false, &mut |_| prompt::Verdict::Cancelled);
+            drop(asked);
+            outcome
+        });
+
+        assert!(
+            matches!(outcome, AskOutcome::TimedOut),
+            "(question nobody reads): expected TimedOut | received: {outcome:?}"
+        );
+        assert!(terminal.out_of_step(), "(cut connection): expected it not used again");
     }
 
     #[test]
