@@ -4269,6 +4269,7 @@ mod tests {
         let process = ProcessIdentity { pid: 42, start_time: Some(7) };
         let requester = Requester {
             lineage: Some(chaveiro_core::burst::Lineage {
+                system: chaveiro_core::burst::ProcessSystem::Host,
                 process,
                 process_group: None,
                 ancestors: Vec::new(),

@@ -117,7 +117,8 @@ fingerprint.
   shares that parent with everything else you run, so its grant covers only the process and a
   process group of its own. In a group it shares with the desktop, as programs started by
   GNOME Shell are, the grant covers the process alone. The grant is tied to the key and
-  the origin, and ends when the key is locked or its policy changes.
+  the origin, and ends when the key is locked or its policy changes. One given in a WSL
+  distribution does not reach another.
 - **Let bash sign Git commits for 1 h** appears on a file signature (`git commit -S`,
   `ssh-keygen -Y sign`) of a key with [`sign_session`](configuration.md#signing-sessions).
   The next commits typed in that shell then sign without a dialog. `chaveiro status` lists

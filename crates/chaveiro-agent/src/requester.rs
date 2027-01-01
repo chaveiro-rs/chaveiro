@@ -2,7 +2,7 @@
 
 //! Who is on the other end of a connection, for the dialog, the audit log and burst grants.
 
-use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity};
+use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity, ProcessSystem};
 use chaveiro_core::wsl_hello::{Hello, HelloProcess};
 use chaveiro_peercred::{Isolation, Peer, ProcessInfo};
 use chaveiro_prompt_proto::Process;
@@ -77,6 +77,7 @@ pub fn describe(process: &ProcessInfo, ancestors: &[ProcessInfo]) -> Requester {
             working_directory: None,
         }),
         lineage: Some(Lineage {
+            system: ProcessSystem::Host,
             process: identity(process),
             process_group: process.process_group_id,
             ancestors: ancestors
@@ -132,6 +133,7 @@ pub fn requester_from_hello(hello: &Hello) -> Requester {
             working_directory: None,
         }),
         lineage: Some(Lineage {
+            system: ProcessSystem::Wsl(hello.distribution.clone()),
             process: identity(process),
             process_group: process.process_group,
             ancestors: hello
@@ -275,13 +277,14 @@ mod tests {
         assert_eq!(shown.ancestors, ["git", "bash"]);
         let lineage = requester.lineage.unwrap();
         assert_eq!(lineage.process, ProcessIdentity { pid: 30, start_time: Some(300) });
+        assert_eq!(lineage.system, ProcessSystem::Wsl(Some("Ubuntu".to_owned())));
         assert_eq!(lineage.process_group, Some(7));
-        let ancestors: Vec<(u32, &str)> = lineage
+        let ancestors: Vec<(u32, Option<u32>, &str)> = lineage
             .ancestors
             .iter()
-            .map(|ancestor| (ancestor.identity.pid, ancestor.name.as_str()))
+            .map(|ancestor| (ancestor.identity.pid, ancestor.process_group, ancestor.name.as_str()))
             .collect();
-        assert_eq!(ancestors, [(29, "git"), (28, "bash")]);
+        assert_eq!(ancestors, [(29, Some(7), "git"), (28, Some(7), "bash")]);
     }
 
     #[test]

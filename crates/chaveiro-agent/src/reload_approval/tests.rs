@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use chaveiro_core::burst::{Lineage, ProcessIdentity};
+use chaveiro_core::burst::{Lineage, ProcessIdentity, ProcessSystem};
 use chaveiro_core::policy::KeyPolicy;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{Request, Response};
@@ -41,6 +41,7 @@ fn start(sandbox: &Sandbox, dialog: &ScriptedDialog, account: Option<FakeVaultAc
 fn client_process() -> Requester {
     Requester {
         lineage: Some(Lineage {
+            system: ProcessSystem::Host,
             process: ProcessIdentity { pid: 4242, start_time: Some(9) },
             process_group: None,
             ancestors: Vec::new(),
