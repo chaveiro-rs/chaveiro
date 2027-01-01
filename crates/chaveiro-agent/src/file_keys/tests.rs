@@ -7,7 +7,7 @@ use chaveiro_proto::{ErrorCode, Request, Response, SshKeySource};
 
 use crate::daemon::tests::Sandbox;
 use crate::test_support::{
-    DialogAnswer, ScriptedDialog, ask, config_text, copy_key_fixture, expect_error,
+    DialogAnswer, ScriptedDialog, ask, config_text, copy_key_fixture, expect_error, gate_of,
     policy_audit_lines, start,
 };
 
@@ -188,4 +188,27 @@ fn removing_an_entry_does_not_loosen_a_key_whose_file_came_back() {
         "(key whose file came back): expected the gate of a key nobody approved, not the file's"
     );
     assert!(dialog.shown().is_empty(), "(dialog): expected none");
+}
+
+/// `ssh-add` asks about the whole file it writes, and loads the keys once more after the
+/// dialog.
+#[test]
+fn a_key_file_put_back_while_ssh_add_asks_is_not_served_as_the_file_says() {
+    let sandbox = Sandbox::new(
+        "ssh-add-key-came-back",
+        &format!(
+            "{PLAIN_CONFIG}\n[keys.back]\npath = \"~/id_ed25519_plain\"\n\
+             allow_unencrypted = true\ngate = \"none\"\n"
+        ),
+    );
+    let home = sandbox.options.home.clone();
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let daemon = start(&sandbox, &dialog);
+    dialog.while_open(move || drop(copy_key_fixture("id_ed25519_plain", &home)));
+
+    let response = ask(&daemon, &add("work", "~/id_ed25519", Some("none"), false));
+
+    assert!(matches!(response, Response::SshKeyAdded { .. }), "received: {response:?}");
+    assert_eq!(gate_of(&daemon, "work"), "none", "(key shown)");
+    assert_eq!(gate_of(&daemon, "back"), "confirm", "(key not shown): expected the default gate");
 }

@@ -110,14 +110,13 @@ fn write_entry(
     let fingerprint = served.public.fingerprint.clone();
     attempt.fingerprint = Some(fingerprint.clone());
     attempt.purpose = Some(format!("added the key file {}", entry.path));
-    if let LooseningVerdict::Asked(asked) =
-        approve_loosening(state, caller, &config, PrompterCounts::Yes)
-    {
+    let verdict = approve_loosening(state, caller, &config, PrompterCounts::Yes);
+    if let LooseningVerdict::Asked(asked) = &verdict {
         asked.record(state, caller, ADD_PURPOSE_PREFIX);
         if !asked.accepted() {
             // The dialog's record says how it ended.
             attempt.unrecorded = true;
-            let outcome = asked.outcome;
+            let outcome = asked.outcome.clone();
             return Err(Refused {
                 outcome: audit_outcome_of(&outcome),
                 error: not_answered(
@@ -130,7 +129,7 @@ fn write_entry(
         }
     }
     loaded.replace(&written, "the configuration written")?;
-    state.load(config, Some(written));
+    state.load(config, Some(written), verdict.compared());
     served_after(state, &fingerprint, "it was added")
 }
 

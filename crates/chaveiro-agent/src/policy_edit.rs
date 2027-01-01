@@ -254,7 +254,7 @@ fn edit(
 
     loaded.replace(&rewrite.text, "the configuration written")?;
     let before = state.config_in_effect();
-    load_written(state, &loaded.path, &rewrite.text, Some(&status.public.fingerprint))?;
+    load_written(state, &loaded.path, &rewrite.text, Some((name, &status.public.fingerprint)))?;
     // The file may carry a hand edit besides this one, as a reload would.
     crate::settings_edit::withdraw_login_password_keys(state, caller, &before);
     served_after(state, &status.public.fingerprint, "the edit")
@@ -446,13 +446,13 @@ impl LoadedFile {
 }
 
 /// Loads the text just written, not the file read again: the edit's dialog was its
-/// approval, and a file changed in between would load unasked. `approved` is the
-/// fingerprint of the key the edit was about, `None` when it removed the entry.
+/// approval, and a file changed in between would load unasked. `approved` is the name and
+/// the fingerprint of the key the edit was about, `None` when it removed the entry.
 pub(crate) fn load_written(
     state: &DaemonState,
     path: &str,
     written: &str,
-    approved: Option<&str>,
+    approved: Option<(&str, &str)>,
 ) -> Result<(), Refused> {
     let config = written.parse::<Config>().map_err(|errors| {
         Refused::new(
@@ -462,7 +462,14 @@ pub(crate) fn load_written(
             format!("({path}): the edit was written, and the agent could not load it: {errors}"),
         )
     })?;
-    state.load_edited(config, Some(written.to_owned()), approved);
+    let mut compared = state.keys_in_force();
+    if let Some((name, fingerprint)) = approved {
+        // By fingerprint too: a key file put at the entry's path since is another key.
+        let written = config.keys.iter().find(|entry| entry.name == name);
+        let policy = written.and_then(|entry| entry.source.own_policy());
+        compared.replace(fingerprint, policy);
+    }
+    state.load_compared(config, Some(written.to_owned()), &compared);
     Ok(())
 }
 

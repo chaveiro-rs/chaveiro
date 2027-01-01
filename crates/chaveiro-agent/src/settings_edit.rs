@@ -291,8 +291,9 @@ pub(crate) fn set_settings(
     // The record lists every change the page made and every row the dialog listed: a vault
     // whose source the dialog approves is one of those.
     let mut lines = changes.clone();
-    let approval = match approve_loosening(state, caller, &rewrite.config, PrompterCounts::No) {
-        LooseningVerdict::Nothing => None,
+    let verdict = approve_loosening(state, caller, &rewrite.config, PrompterCounts::No);
+    let approval = match &verdict {
+        LooseningVerdict::Nothing(_) => None,
         LooseningVerdict::Asked(asked) => {
             for line in asked.listed() {
                 if !lines.contains(&line) {
@@ -313,7 +314,7 @@ pub(crate) fn set_settings(
                 let refused = not_answered(
                     "settings",
                     "an approval of what it loosens",
-                    asked.outcome,
+                    asked.outcome.clone(),
                     Prompter::Graphical,
                 );
                 return Response::Error(ControlError {
@@ -339,7 +340,7 @@ pub(crate) fn set_settings(
         }
     }
     // The text approved and written is what is loaded, not the file read again.
-    state.load_compared(rewrite.config.clone(), Some(rewrite.text));
+    state.load_compared(rewrite.config.clone(), Some(rewrite.text), verdict.compared());
     // Last, once the file and the settings in force say the new value: the dialog this opens
     // reads them.
     match_keys_to_settings(state, caller, &in_effect, &rewrite.config);
