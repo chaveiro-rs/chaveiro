@@ -176,20 +176,24 @@ impl Database {
             &decrypted.stream_key,
         )?;
         let parsed = parse_document(xml, &mut stream, binaries, limits)?;
-        // KDBX 4 authenticates the header with its HMAC; only KDBX 3 repeats its hash in the
-        // XML, and KeePass checks it only when the element is there.
-        if let Some(claimed) = &parsed.header_hash
-            && !header.is_v4()
-            && claimed.as_slice() != header.header_digest()
-        {
-            return Err(KdbxError::corrupt(
-                "Meta HeaderHash",
-                "the SHA-256 of the file header",
-                "a different digest",
-            ));
-        }
+        check_header_hash(header, parsed.header_hash.as_deref().unwrap_or_default())?;
         Ok(assemble(header, parsed))
     }
+}
+
+/// Checks `claimed`, the decoded `Meta/HeaderHash`, against the header of a KDBX 3 file.
+///
+/// KDBX 4 authenticates the header with its HMAC; only KDBX 3 repeats its hash in the XML.
+/// KeePass and KeePassXC check it only when there is one, so none (empty) passes.
+pub(crate) fn check_header_hash(header: &Header, claimed: &[u8]) -> Result<(), KdbxError> {
+    if header.is_v4() || claimed.is_empty() || claimed == header.header_digest() {
+        return Ok(());
+    }
+    Err(KdbxError::corrupt(
+        "Meta HeaderHash",
+        "the SHA-256 of the file header",
+        "a different digest",
+    ))
 }
 
 /// KDBX 4: check the header, then the blocks, then decrypt and decompress. Returns the
@@ -797,6 +801,21 @@ mod tests {
             error.to_string(),
             "(Meta HeaderHash): expected the SHA-256 of the file header | received: a different digest"
         );
+    }
+
+    /// Regression: an empty element was compared with the real hash and refused. KeePass and
+    /// KeePassXC compare only a hash that is there.
+    #[test]
+    fn kdbx3_with_an_empty_header_hash_opens_for_reading_and_editing() {
+        let writer = Kdbx3Writer::new();
+        let xml = database_xml("x", None, &sample_tree(), &mut writer.protector())
+            .replace("<Meta>", "<Meta><HeaderHash/>");
+        let file = writer.write(&key(), &xml);
+        let header = Header::parse(&file).unwrap();
+        let transformed = header.transform(&key(), &TransformLimits::HARD).unwrap();
+        let (_, editor) =
+            Database::open_with_editor(&file, &header, &transformed, &ParseLimits::HARD).unwrap();
+        editor.unwrap();
     }
 
     #[test]
