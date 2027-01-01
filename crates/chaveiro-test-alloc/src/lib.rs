@@ -27,6 +27,8 @@
 //!   Since every free wipes, such a block means a wipe did not happen, and the count of
 //!   unwiped frees can no longer be trusted. [`assert_no_unwiped_copy`] checks this first.
 //!
+//! It also adds up the bytes handed out during a watch ([`allocated_bytes`]).
+//!
 //! A reallocation keeps `GlobalAlloc`'s default, which allocates, copies and frees the old
 //! block here, so a copy left behind by a buffer that grew is counted too.
 //!
@@ -73,6 +75,8 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 static UNWIPED_FREES: [AtomicUsize; MAX_NEEDLES] = [const { AtomicUsize::new(0) }; MAX_NEEDLES];
 /// Blocks that held a needle when they were handed out.
 static STALE_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+/// Bytes handed out while a watch ran.
+static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Sets what the allocator looks for, once per test binary.
 ///
@@ -111,6 +115,14 @@ pub fn reset_counts() {
         count.store(0, Ordering::Relaxed);
     }
     STALE_ALLOCATIONS.store(0, Ordering::Relaxed);
+    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+}
+
+/// How many bytes were handed out while a watch ran, freed since or not: what shows that
+/// the code under test does not copy something large.
+#[must_use]
+pub fn allocated_bytes() -> usize {
+    ALLOCATED_BYTES.load(Ordering::Relaxed)
 }
 
 /// How many freed blocks held each needle while a watch ran, by name, for the needles that
@@ -222,6 +234,9 @@ unsafe impl GlobalAlloc for SecretScanningAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract for `alloc` is `System`'s.
         let block = unsafe { System.alloc(layout) };
+        if WATCHING.load(Ordering::Relaxed) {
+            ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        }
         if !block.is_null()
             && let Some(needles) = NEEDLES.get()
             // SAFETY: `System` just handed over `layout.size()` bytes at `block`.

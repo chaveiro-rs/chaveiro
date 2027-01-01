@@ -36,6 +36,10 @@ rayon = { workspace = true }
 chaveiro-test-alloc = { workspace = true }
 
 [[test]]
+name = "history_attachments_not_copied"
+required-features = ["test-support"]
+
+[[test]]
 name = "no_unwiped_compressed_copies"
 required-features = ["test-support"]
 

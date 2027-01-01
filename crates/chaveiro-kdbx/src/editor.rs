@@ -73,7 +73,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::crypto::{InnerStream, InnerStreamKind};
-use crate::database::{Decrypted, decrypt_file};
+use crate::database::{Decrypted, check_header_hash, decrypt_file};
 use crate::document::decode_base64;
 use crate::error::KdbxError;
 use crate::header::{Cipher, Compression, Header, Version};
@@ -524,17 +524,8 @@ impl Editor {
             root,
             kdbx4_content_at_open: BTreeSet::new(),
         };
-        // KDBX 4 authenticates its header with the HMAC; KDBX 3 only by this hash, which the
-        // reader checks too.
-        if !header.is_v4()
-            && let Some(claimed) = editor.meta_text("HeaderHash")
-            && decode_base64("HeaderHash", &claimed)?.as_slice() != header.header_digest()
-        {
-            return Err(KdbxError::corrupt(
-                "Meta HeaderHash",
-                "the SHA-256 of the file header",
-                "a different digest",
-            ));
+        if let Some(claimed) = editor.meta_text("HeaderHash") {
+            check_header_hash(header, &decode_base64("HeaderHash", &claimed)?)?;
         }
         editor.check_references()?;
         editor.kdbx4_content_at_open = editor.kdbx4_only_content();

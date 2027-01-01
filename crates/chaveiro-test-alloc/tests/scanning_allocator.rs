@@ -8,8 +8,8 @@
 use std::hint::black_box;
 
 use chaveiro_test_alloc::{
-    Needle, SecretScanningAllocator, assert_no_unwiped_copy, reset_counts, stale_allocations,
-    unwiped_frees, watch, watch_for,
+    Needle, SecretScanningAllocator, allocated_bytes, assert_no_unwiped_copy, reset_counts,
+    stale_allocations, unwiped_frees, watch, watch_for,
 };
 use zeroize::Zeroizing;
 
@@ -68,6 +68,20 @@ fn counts_unwiped_copies_freed_during_a_watch_and_nothing_else() {
         grown,
         [("secret".to_owned(), 1)],
         "(wiped Vec grown): expected its old block | received: {grown:?}"
+    );
+
+    // What a watch allocates is added up, freed or not, and nothing outside it is.
+    reset_counts();
+    drop(black_box(vec![0u8; CAPACITY]));
+    watch(|| {
+        drop(black_box(vec![0u8; CAPACITY]));
+        drop(black_box(vec![0u8; CAPACITY]));
+    });
+    let allocated = allocated_bytes();
+    assert_eq!(
+        allocated,
+        2 * CAPACITY,
+        "(bytes allocated in a watch): expected two blocks of {CAPACITY} | received: {allocated}"
     );
 
     let stale = stale_allocations();
