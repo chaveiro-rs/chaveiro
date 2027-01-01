@@ -111,14 +111,22 @@ fingerprint.
   wrong PIN is asked again in the same window and says how many tries are left.
 - **Keep unlocked** offers the times your policy allows, up to `max_retain`. Arrow keys move
   between them.
-- **Allow this process for 30 s** lets the rest of a run through without a dialog each: the
-  same process, its process group, and the helpers its parent starts in a row (`git rebase`
-  signing every commit). A program started straight from the desktop or the service manager
-  shares that parent with everything else you run, so its grant covers only the process and a
-  process group of its own. In a group it shares with the desktop, as programs started by
-  GNOME Shell are, the grant covers the process alone. The grant is tied to the key and
-  the origin, and ends when the key is locked or its policy changes. One given in a WSL
-  distribution does not reach another.
+- **Allow this process for 30 s** lets the rest of a run through without a dialog each. It
+  covers the process that asked and:
+  - the rest of the same `git` command, wherever it was started: each commit of a `git
+    rebase`, each remote of a `git fetch --all`, each submodule;
+  - in a terminal, the rest of the command line typed in the shell, and what its parent
+    starts: every `ssh` of a script, or, for an `ssh` you typed, the next one you type in
+    that shell. Another tab, or another pane of `tmux`, is not covered.
+
+  Each separate `git commit` of an editor is asked about. On Linux and macOS so is each `ssh`
+  that a script or an editor runs itself without a terminal: nothing there tells it from a
+  desktop that starts unrelated programs. Where the agent cannot read the processes above the
+  one that asked, the grant covers that process alone.
+
+  The grant is tied to the key and the origin, and ends when the key is locked or its policy
+  changes. One given in a WSL distribution does not reach another. One given to a forwarded
+  connection covers what the remote host sends over it.
 - **Let bash sign Git commits for 1 h** appears on a file signature (`git commit -S`,
   `ssh-keygen -Y sign`) of a key with [`sign_session`](configuration.md#signing-sessions).
   The next commits typed in that shell then sign without a dialog. `chaveiro status` lists

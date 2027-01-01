@@ -395,10 +395,13 @@ terminal, a script, or the editor that runs `git`. A session covers one key, one
 namespace and everything that program starts. It never covers a login. It ends at its time,
 on the key's `relock_on` events, on `chaveiro ssh lock`, when the program exits and when the
 key's policy changes. No session is offered for a program whose parents the agent cannot
-read, or one started straight from the desktop or the service manager. In WSL the shell is
-found through the listener, so two commits from one WSL shell share a session and another
-shell does not. In Git Bash each command has a short-lived copy of the shell above it,
-which the agent steps over; a commit run in a subshell or a pipeline there asks again.
+read, one started straight from the desktop or the service manager, or a commit that a
+terminal or `tmux` runs in a pane without a shell. Nor is one offered for an editor that
+starts `git` in a terminal session of its own, as Emacs does: commit from a shell to get one.
+In WSL the shell is found through the listener, so two commits from one WSL shell share a
+session and another shell does not. In Git Bash each command has a short-lived copy of the
+shell above it, which the agent steps over; a commit run in a subshell or a pipeline there
+asks again.
 
 A local `[keys.<name>]` entry of a vault key can only shorten the item's
 `chaveiro.sign_session`, or set it `off`. Items of an organization cannot turn it on. Read

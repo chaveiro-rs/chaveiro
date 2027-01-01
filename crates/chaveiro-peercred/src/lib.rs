@@ -233,6 +233,8 @@ pub struct ProcessInfo {
     pub parent_process_id: Option<u32>,
     /// File name of the executable. On Linux, the kernel's 15-byte `comm` when the
     /// executable link cannot be read (another user's process, a kernel thread, a zombie).
+    /// There it is the program's name, without the ` (deleted)` of an upgraded package and
+    /// without the `.NAME-wrapped` that NixOS gives a program behind a wrapper.
     pub name: String,
     /// Full path of the executable, when readable. On Linux a deleted executable keeps the
     /// kernel's ` (deleted)` suffix.
@@ -247,6 +249,8 @@ pub struct ProcessInfo {
     pub process_group_id: Option<u32>,
     /// Unix session ID, or the Windows terminal-services session ID.
     pub session_id: Option<u32>,
+    /// Whether it has a controlling terminal. Unix only.
+    pub has_controlling_terminal: Option<bool>,
 }
 
 impl ProcessInfo {

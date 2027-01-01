@@ -100,6 +100,7 @@ fn describe_handle(process: &OwnedHandle, process_id: u32) -> io::Result<Process
         start_time: creation_time(handle).ok(),
         process_group_id: None,
         session_id: session_id(process_id).ok(),
+        has_controlling_terminal: None,
     })
 }
 

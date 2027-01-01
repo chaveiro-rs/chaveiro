@@ -502,7 +502,7 @@ pub(crate) mod tests {
     use std::sync::{Arc, mpsc};
     use std::thread;
 
-    use chaveiro_core::burst::{Lineage, ProcessSystem};
+    use chaveiro_core::burst::{Lineage, ProcessSystem, TerminalSession};
 
     use super::*;
 
@@ -646,6 +646,7 @@ pub(crate) mod tests {
                 system: ProcessSystem::Host,
                 process,
                 process_group: None,
+                session: TerminalSession::NotOnThisSystem,
                 ancestors: Vec::new(),
             }),
             ..Requester::default()

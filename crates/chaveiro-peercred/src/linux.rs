@@ -150,7 +150,7 @@ pub(crate) fn describe(process_id: u32) -> io::Result<ProcessInfo> {
     let name = executable
         .as_deref()
         .and_then(|path| path.file_name())
-        .map_or_else(|| stat.comm.clone(), |name| name.to_string_lossy().into_owned());
+        .map_or_else(|| stat.comm.clone(), |name| program_name(&name.to_string_lossy()).to_owned());
     Ok(ProcessInfo {
         process_id,
         parent_process_id: Some(stat.parent_process_id).filter(|&id| id != 0),
@@ -160,7 +160,19 @@ pub(crate) fn describe(process_id: u32) -> io::Result<ProcessInfo> {
         start_time: Some(stat.start_time),
         process_group_id: Some(stat.process_group_id),
         session_id: Some(stat.session_id),
+        has_controlling_terminal: Some(stat.has_controlling_terminal),
     })
+}
+
+/// The name of the program whose executable is called `file_name`: without the ` (deleted)`
+/// the kernel adds once an upgrade replaced the file, and without the `.NAME-wrapped` of
+/// NixOS, which adds a `_` for each further wrapper.
+fn program_name(file_name: &str) -> &str {
+    let name = file_name.strip_suffix(" (deleted)").unwrap_or(file_name);
+    name.strip_prefix('.')
+        .and_then(|name| name.trim_end_matches('_').strip_suffix("-wrapped"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(name)
 }
 
 /// The `/proc` of the system this process runs on.
@@ -377,6 +389,25 @@ mod tests {
         assert_eq!(info.process_id, std::process::id());
         assert_eq!(info.name, test_support::current_executable_name());
         assert_eq!(info.executable, Some(std::env::current_exe().unwrap()));
+    }
+
+    /// Regression: after a package upgrade no program was known by its name any more.
+    #[test]
+    fn a_program_keeps_its_name_when_it_was_upgraded_or_wrapped() {
+        for (file_name, expected) in [
+            ("ssh", "ssh"),
+            ("ssh (deleted)", "ssh"),
+            // A file of that very name, deleted: only what the kernel added goes.
+            ("ssh (deleted) (deleted)", "ssh (deleted)"),
+            (".gnome-shell-wrapped", "gnome-shell"),
+            (".gnome-shell-wrapped_", "gnome-shell"),
+            (".gnome-shell-wrapped (deleted)", "gnome-shell"),
+            ("gnome-shell-wrapped", "gnome-shell-wrapped"),
+            (".-wrapped", ".-wrapped"),
+            (".hidden", ".hidden"),
+        ] {
+            assert_eq!(program_name(file_name), expected, "(file name {file_name:?})");
+        }
     }
 
     #[test]

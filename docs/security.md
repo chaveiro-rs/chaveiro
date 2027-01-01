@@ -393,6 +393,39 @@ shortcuts, see nothing. It does not stop a program with
 accessibility access from reading the window's contents. Windows and Linux have no such
 switch.
 
+### What a burst covers
+
+"Allow this process for 30 s" lasts for `[agent] burst` and covers one key and one origin, or
+one field of a vault. Within them it covers the process that asked, and another process of the
+same system (the agent's own, or one WSL distribution) when one of these holds:
+
+- **Both belong to one job of a terminal.** They have a controlling terminal and are in the
+  same process group, and its leader is the process itself or one above it, in both. A group
+  led by a desktop, by the leader of a terminal session, or by a process that is not above them
+  does not count: programs a file manager or a desktop shortcut starts stay in such a group and
+  share nothing else.
+- **Both run under the same `git` command.** That is the first `git` in a row above the process.
+  The grant does not go on to the shell or the editor that ran it.
+- **Both run under the same parent in one terminal**: the shell you typed in, or a script. The
+  parent has to be in the terminal session of the process, so a terminal emulator or the
+  `tmux` server does not count, and the later process at most three levels below it.
+
+On Linux and macOS neither the job nor the parent counts without a controlling terminal: a
+desktop looks the same as a script there, and a panel can put an editor and all it starts in
+one process group. Only the same `git` command counts then. What the agent could not read
+counts against the request, so a process with an unread session covers only itself. A WSL
+listener older than the agent does not send the sessions: bursts there cover one process, and
+no signing session is offered, until the listener is updated.
+
+Two cases go by name. Windows has neither process groups nor terminal sessions, so there the
+parent counts unless it is a program known to start unrelated ones: Explorer, a launcher, a
+terminal. A desktop started by hand from a Linux console has that console's terminal, so the
+common ones are known by name too. A program that is not on the list and starts others lets a
+grant for one reach the next.
+
+A grant given to a forwarded connection covers whatever the remote host sends over it until the
+time ends. The process the agent sees is the `ssh` on your side, whatever asked on the other.
+
 ### Signing sessions
 
 A key with [`sign_session`](configuration.md#signing-sessions) lets one approval stand for
@@ -2727,11 +2760,9 @@ What it does not cover:
   the search, not the words.
 - The dialog of a `cli_gate = "confirm"` read offers to allow it again for `[agent] burst`.
   The grant is for one field of one item of one vault and for the same process family a
-  key's burst covers: the process itself, its process group, or what runs under its parent.
+  key's burst covers ([what one covers](#what-a-burst-covers)).
   Run `chaveiro` from a shell and the parent is the shell, so every command of that shell
-  can read that field until the time ends. A parent that every program of yours runs under,
-  such as Explorer or systemd, does not count, nor does a process group that parent is in. It
-  ends when the vault locks, is kept in memory
+  can read that field until the time ends. It ends when the vault locks, is kept in memory
   only, is never offered or used for a re-prompt item or under `cli_gate = "master"`, and
   each read it allows is in the audit log with the approval `burst`.
 - An item whose organization **hides its passwords** from you (`viewPassword: false`, the
