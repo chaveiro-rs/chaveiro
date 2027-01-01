@@ -1012,6 +1012,62 @@ fn items_a_poll_could_not_read_show_why_and_are_asked_for_again_at_the_next_poll
     assert_eq!(effects, [Effect::Run(Job::FetchItems)], "(poll after the failure)");
 }
 
+#[test]
+fn items_that_could_not_be_read_again_say_why_and_are_asked_for_at_the_next_poll() {
+    let (mut model, _, now) = unlocked_model();
+    let daemon = fixture("vault");
+    model.apply(
+        Event::Changed(DaemonEvent::Vault { change: VaultChange::Replaced, vault: None }),
+        now,
+    );
+    assert_eq!(model.apply(poll_once(&daemon), now), [Effect::Run(Job::FetchItems)]);
+
+    let lost = Err(DaemonError::Failed("(items): the agent went away".to_owned()));
+    let failed = Event::Finished { vault: None, job: Job::FetchItems, outcome: lost };
+    let effects = model.apply(failed, now);
+
+    assert_eq!(effects, [], "(failed read): expected the retry left to the poll");
+    let view = model.view(now).vault;
+    assert_eq!(view.visible_count, 43, "(failed read): expected the old list kept");
+    let notice = view.notice.map(|(_, words)| words).unwrap_or_default();
+    assert!(
+        notice.contains("list the items"),
+        "(failed read beside the old list): expected a notice of it | received: {notice:?}"
+    );
+
+    let effects = model.apply(poll_once(&daemon), now);
+    assert_eq!(effects, [Effect::Run(Job::FetchItems)], "(poll after the failure)");
+    answer(&mut model, &daemon, &Job::FetchItems, now);
+    let notice = model.view(now).vault.notice;
+    assert_eq!(notice, None, "(read again): expected the notice gone");
+}
+
+/// Polls `daemon`, its vault reported in `state`.
+fn poll_in_state(daemon: &FixtureDaemon, state: VaultState) -> Event {
+    let mut event = poll_once(daemon);
+    if let Event::Polled { status, .. } = &mut event
+        && let Some(vault) = &mut status.vault
+    {
+        vault.state = state;
+    }
+    event
+}
+
+#[test]
+fn a_read_that_fails_after_a_lock_is_not_shown_at_the_next_unlock() {
+    let (mut model, _, now) = new_model();
+    let daemon = fixture("vault");
+    model.apply(poll_once(&daemon), now);
+    model.apply(poll_in_state(&daemon, VaultState::Locked), now);
+    let locked = Err(DaemonError::Refused(ControlError::new(ErrorCode::NotAllowed, "locked")));
+    model.apply(Event::Finished { vault: None, job: Job::FetchItems, outcome: locked }, now);
+
+    model.apply(poll_once(&daemon), now);
+
+    let screen = model.view(now).vault.screen;
+    assert_eq!(screen, VaultScreen::Loading, "(unlocked again): expected the items being read");
+}
+
 /// A login the daemon wants because it could not read its tokens from the keyring is not
 /// the server's doing: the footer says so, and keeps the old words for a daemon that
 /// does not know of the keyring.
@@ -3756,6 +3812,25 @@ fn a_hidden_window_asks_again_for_a_taken_shortcut_a_few_times_on_the_clock() {
     assert!(rows.contains("Another program holds Ctrl+Alt+K"), "(Settings): received: {rows}");
     let asked = shortcuts_asked(&model.apply(poll_with_shortcut(&daemon, Some("ctrl+alt+k")), now));
     assert_eq!(asked, [Some("Ctrl+Alt+K".to_owned())], "(status read): expected an ask");
+}
+
+#[test]
+fn a_shortcut_due_as_a_code_expires_is_asked_for_beside_the_new_code() {
+    let (mut model, now) = unlocked_model_with(|_| {});
+    model.apply(Event::Watching { window: true }, now);
+    model.apply(poll_with_shortcut(&fixture("vault"), Some("Ctrl+Alt+K")), now);
+    let shortcut: Shortcut = "Ctrl+Alt+K".parse().unwrap();
+    model.apply(Event::ShortcutHeld { shortcut, outcome: Err(ShortcutError::Taken) }, now);
+
+    let effects = refresh_after_expiry(&mut model, now);
+
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::SetShortcut(Some(_)), Effect::Run(Job::GetField { .. })]
+        ),
+        "(both due): expected the shortcut and the code asked for | received: {effects:?}"
+    );
 }
 
 #[test]

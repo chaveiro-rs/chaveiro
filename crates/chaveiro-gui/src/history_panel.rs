@@ -145,10 +145,10 @@ impl HistoryPanel {
         self.loading = false;
     }
 
-    /// Everything the panel knew goes: the vault is out of reach.
+    /// Everything the panel knew goes: the vault is out of reach. A restore that waits for
+    /// its dialog stays, as [`Self::close`] keeps it.
     pub fn forget(&mut self) {
         self.close();
-        self.writing = None;
         self.copying = false;
     }
 
@@ -435,15 +435,19 @@ mod tests {
     }
 
     #[test]
-    fn closing_forgets_the_list_and_forgetting_drops_a_waiting_write() {
+    fn closing_and_forgetting_drop_the_list_and_keep_a_waiting_write() {
         let mut panel = open_with(vec![version(1, None, vec![VaultHistoryField::Password])]);
         panel.select(0);
         panel.write_started(HistoryWriting { write: 5, number: 1, item: "Intranet".into() });
-        panel.close();
-        assert!(!panel.is_open() && panel.item_id().is_none());
-        assert_eq!(panel.writing().map(|writing| writing.write), Some(5));
-        panel.forget();
-        assert!(panel.writing().is_none());
+        for (what, leave) in [
+            ("close", HistoryPanel::close as fn(&mut HistoryPanel)),
+            ("forget", HistoryPanel::forget),
+        ] {
+            leave(&mut panel);
+            assert!(!panel.is_open() && panel.item_id().is_none(), "({what}): expected no list");
+            let waiting = panel.writing().map(|writing| writing.write);
+            assert_eq!(waiting, Some(5), "({what}): expected the restore still waiting");
+        }
     }
 
     #[test]

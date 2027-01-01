@@ -1017,6 +1017,9 @@ impl AppModel {
                     return Vec::new();
                 };
                 other.loading = false;
+                // Changed again while the answer was on its way, or failed: the next poll
+                // asks again.
+                other.stale |= outcome.is_err();
                 if let Ok(Response::VaultItems { items }) = outcome {
                     other.fetched = true;
                     if other.catalog.relist(items) {
@@ -1024,8 +1027,6 @@ impl AppModel {
                         self.refilter();
                     }
                 }
-                // Changed again while the answer was on its way, or failed: the next poll
-                // asks again.
                 Vec::new()
             }
             Job::FetchQuickUnlock => {
@@ -1151,7 +1152,8 @@ impl AppModel {
         self.capable("vault-create-login").is_some()
     }
 
-    /// The vault is out of reach: every item and every shown secret goes.
+    /// The vault is out of reach: every item and every shown secret goes. A write whose dialog
+    /// is up still waits for its answer.
     fn forget_vault(&mut self) {
         self.catalog = Catalog::default();
         // What was searched for is a trace of what the vault holds: a lock, a log out or an
@@ -1180,7 +1182,6 @@ impl AppModel {
         self.folder_panel.forget();
         self.history_panel.forget();
         self.merge_panel.close();
-        self.emptying = None;
         self.select_after_fetch = None;
     }
 
@@ -1213,15 +1214,19 @@ impl AppModel {
         match job {
             Job::FetchItems => {
                 self.items_loading = false;
+                let mut retry = false;
                 match outcome {
                     Ok(Response::VaultItems { items }) if self.unlocked() => {
                         self.items_arrived(items)
                     }
-                    Ok(_) => {}
-                    Err(error) => {
+                    // The vault locked meanwhile: its next unlock reads the items anew.
+                    Err(error) if self.unlocked() => {
                         self.items_problem =
                             Some(words::refusal_words(tr!("list the items"), &error));
+                        // The first list of an unlock is asked for until it comes.
+                        retry = self.catalog_generation != 0;
                     }
+                    Ok(_) | Err(_) => {}
                 }
                 // A change was announced while this read was on its way (a folder write
                 // landed): the read may predate it, and the poll that would start the next
@@ -1236,6 +1241,9 @@ impl AppModel {
                 if !self.items_stale {
                     self.folder_panel.items_read();
                 }
+                // At the next poll: asked for at once, a read that keeps failing would repeat
+                // without a pause.
+                self.items_stale |= retry;
                 // The items changed (an event, a sync, a write): the folders may have too.
                 // Not while a read of them is on its way or a write of theirs waits: that
                 // write's answer reads them.
@@ -5200,7 +5208,7 @@ impl AppModel {
         if let (Some(index), Some(since)) = (expired_code, self.totp_refreshing_since) {
             if self.focused && now.duration_since(since) < TOTP_REFRESH_FOR {
                 let keep_since = since;
-                effects = self.request_field(index, FieldPurpose::Reveal, false, now);
+                effects.extend(self.request_field(index, FieldPurpose::Reveal, false, now));
                 self.totp_refreshing_since = Some(keep_since);
             } else {
                 self.totp_refreshing_since = None;
@@ -5605,6 +5613,8 @@ impl AppModel {
         }
         let writes = self.writes_view();
         let merge = self.merge_view(&writes);
+        // Beside the rows of an older list; an empty list says it in their place.
+        let stale_list_problem = self.items_problem.as_ref().filter(|_| !self.visible.is_empty());
         VaultView {
             setup_offered,
             screen,
@@ -5624,7 +5634,8 @@ impl AppModel {
                 .vault_notice
                 .as_ref()
                 .filter(|notice| notice.live(now))
-                .map(|notice| (notice.tone, notice.text.clone())),
+                .map(|notice| (notice.tone, notice.text.clone()))
+                .or_else(|| stale_list_problem.map(|problem| (Tone::Danger, problem.clone()))),
             // Beside the Sync button, which a source that reads a file does not have.
             sync_words: vault
                 .filter(|_| self.offers().sync())
