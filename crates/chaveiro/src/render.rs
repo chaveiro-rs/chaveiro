@@ -1798,6 +1798,7 @@ pub fn keys_table(style: Style, keys: &[SshKey]) -> String {
             }
             // Nothing to unlock: the device signs, after its own touch or PIN.
             SshKeyState::OnDevice => (tr!("key state" => "on device").to_owned(), Tone::Good),
+            SshKeyState::Other => (tr!("key state" => "unknown").to_owned(), Tone::Dim),
         };
         let mut row = vec![
             (key.name.clone(), Some(Tone::Strong)),
@@ -3594,6 +3595,11 @@ mod tests {
         assert!(
             table.contains("fido  ED25519-SK  on device"),
             "(device key row): expected the state \"on device\" | received: {table}"
+        );
+        let table = keys_table(Style::PLAIN, &[key("new", "ED25519", SshKeyState::Other, &[])]);
+        assert!(
+            table.contains("new   ED25519  unknown"),
+            "(key in a state of a newer agent): expected \"unknown\" | received: {table}"
         );
     }
 

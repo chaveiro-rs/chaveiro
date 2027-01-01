@@ -40,6 +40,7 @@ pub fn key_state_words(key: &SshKey) -> String {
         }
         SshKeyState::Unlocked { remaining_seconds: None } => tr!("Unlocked").to_owned(),
         SshKeyState::OnDevice => tr!("Signs on its device").to_owned(),
+        SshKeyState::Other => tr!("Unknown state").to_owned(),
     }
 }
 
@@ -76,6 +77,7 @@ pub fn key_origin_words(key: &SshKey) -> String {
         SshKeySource::SecureEnclave => {
             tr!("{algorithm} · Secure Enclave", algorithm = key.algorithm)
         }
+        SshKeySource::Other => key.algorithm.clone(),
     }
 }
 
@@ -1586,6 +1588,9 @@ mod tests {
         );
         assert_eq!(in_state(SshKeyState::Unlocked { remaining_seconds: None }), "Unlocked");
         assert_eq!(in_state(SshKeyState::OnDevice), "Signs on its device");
+        assert_eq!(in_state(SshKeyState::Other), "Unknown state");
+        let newer = SshKey { source: SshKeySource::Other, ..sample_key() };
+        assert_eq!(key_origin_words(&newer), "ED25519", "(source of a newer agent)");
         // An agent too old to say whether a passphrase protects the file.
         assert_eq!(key_state_words(&SshKey { passphrase: None, ..sample_key() }), "Locked");
         assert_eq!(
