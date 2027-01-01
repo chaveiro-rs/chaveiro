@@ -2899,6 +2899,14 @@ msgid "Confirmed with {mechanism}"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "You logged out"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The master password was typed too long ago for quick unlock"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "The key does not allow requests from there"
 msgstr ""
 

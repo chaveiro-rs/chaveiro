@@ -365,6 +365,19 @@ fn the_detail_lists_what_the_log_holds_and_the_raw_names_under_the_words() {
 }
 
 #[test]
+fn the_detail_of_a_logout_says_who_logged_out_and_not_who_locked() {
+    let event = AuditEvent {
+        reason: Some("user".to_owned()),
+        ..AuditEvent::new(AuditAction::Logout, AuditOutcome::Allowed)
+    };
+    let mut log = loaded(vec![record(BASE, event)]);
+    log.open_detail();
+    let detail = log.view(BASE + 5).detail.unwrap();
+    let because = detail.facts.iter().find(|fact| fact.label == "Because").unwrap();
+    assert_eq!((because.value.as_str(), because.note.as_str()), ("You logged out", "user"));
+}
+
+#[test]
 fn a_reveal_names_its_field_and_never_holds_a_value() {
     let event = AuditEvent {
         subject: Some("GitHub".to_owned()),

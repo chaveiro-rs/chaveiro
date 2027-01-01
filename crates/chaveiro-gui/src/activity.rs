@@ -556,15 +556,17 @@ fn detail_of(entry: &Entry, now_unix: u64, offsets: &dyn UtcOffsets) -> Activity
             false,
         );
     }
-    let reason = event.reason.as_deref();
+    let reason = event.reason.as_deref().unwrap_or_default();
+    let reason_words = words::event_reason_words(event).unwrap_or_default();
+    let raw_reason = if reason_words == reason { "" } else { reason };
     fact(
         if event.outcome == AuditOutcome::Allowed {
             tr!("activity detail" => "Because")
         } else {
             tr!("activity detail" => "Reason")
         },
-        reason.map(words::reason_words).unwrap_or_default(),
-        reason.filter(|raw| words::reason_words(raw) != *raw).unwrap_or_default().to_owned(),
+        reason_words,
+        raw_reason.to_owned(),
         false,
     );
     let quick_unlock = words::quick_unlock_turned(event).is_some();
