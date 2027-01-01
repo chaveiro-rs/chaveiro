@@ -374,7 +374,7 @@ fn connect_login_actions(actions: &Actions<'_>) {
         });
     });
     actions.on_folder_select(|index| {
-        act(|model| model.select_folder(usize::try_from(index).unwrap_or(usize::MAX)));
+        act(|model| model.select_folder(position(index)));
     });
     actions.on_folder_rename_text(|text| {
         let text = text.to_string();
@@ -385,7 +385,7 @@ fn connect_login_actions(actions: &Actions<'_>) {
         act(|model| model.type_new_folder_name(text));
     });
     actions.on_folder_choose_target(|index| {
-        act(|model| model.choose_folder_target(usize::try_from(index).unwrap_or(usize::MAX)));
+        act(|model| model.choose_folder_target(position(index)));
     });
     actions.on_folder_change(|action| {
         let action = match action.as_str() {
@@ -408,7 +408,7 @@ fn connect_login_actions(actions: &Actions<'_>) {
         });
     });
     actions.on_history_select(|index| {
-        act(|model| model.select_history_version(usize::try_from(index).unwrap_or(usize::MAX)));
+        act(|model| model.select_history_version(position(index)));
     });
     actions.on_history_copy(|| {
         act(AppModel::copy_history_password);
@@ -423,19 +423,14 @@ fn connect_login_actions(actions: &Actions<'_>) {
         act(AppModel::close_merge);
     });
     actions.on_merge_select(|index| {
-        act(|model| model.select_merge_target(usize::try_from(index).unwrap_or(usize::MAX)));
+        act(|model| model.select_merge_target(position(index)));
     });
     actions.on_merge_compare(|| act(AppModel::compare_merge));
     actions.on_merge_back(|| {
         act(AppModel::back_to_merge_picker);
     });
     actions.on_merge_pick(|row, keep| {
-        act(|model| {
-            model.pick_merge(
-                usize::try_from(row).unwrap_or(usize::MAX),
-                usize::try_from(keep).unwrap_or(usize::MAX),
-            )
-        });
+        act(|model| model.pick_merge(position(row), position(keep)));
     });
     actions.on_merge_confirm(|| act(AppModel::merge_selected));
     actions.on_empty_trash(|| act(AppModel::empty_trash));
@@ -539,9 +534,7 @@ fn connect_actions(window: &AppWindow) {
         })
     });
     actions.on_search_elsewhere(|text| act(|model| model.search_elsewhere(&text)));
-    actions.on_select_row(|row| {
-        act(|model| model.select_visible(usize::try_from(row).unwrap_or(usize::MAX)))
-    });
+    actions.on_select_row(|row| act(|model| model.select_visible(position(row))));
     actions.on_move_selection(|delta| act(|model| model.move_selection(delta)));
     actions.on_show_section(|section| {
         act(|model| {
@@ -623,7 +616,7 @@ fn connect_actions(window: &AppWindow) {
         edit(match setting.as_str() {
             "gui-only" => PolicyEdit::GuiOnly(on),
             "burst" => PolicyEdit::Burst(on),
-            _ => PolicyEdit::Relock(usize::try_from(index).unwrap_or(usize::MAX), on),
+            _ => PolicyEdit::Relock(position(index), on),
         });
     });
     actions.on_editor_remove_origin(move |index| {
@@ -652,9 +645,7 @@ fn connect_actions(window: &AppWindow) {
     });
     actions.on_activity_move(|delta| act(|model| model.move_activity_selection(delta)));
     actions.on_activity_open(|| act(AppModel::open_activity_detail));
-    actions.on_activity_click(|row| {
-        act(|model| model.open_activity_at(usize::try_from(row).unwrap_or(usize::MAX)))
-    });
+    actions.on_activity_click(|row| act(|model| model.open_activity_at(position(row))));
     actions.on_activity_close(|| {
         act(|model| {
             model.close_activity_detail();
@@ -662,12 +653,12 @@ fn connect_actions(window: &AppWindow) {
     });
     actions.on_refresh_activity(|| act(AppModel::refresh_activity));
     let edit_setting = |row: i32, input: SettingsInput| {
-        act(|model| model.edit_setting(usize::try_from(row).unwrap_or(usize::MAX), input));
+        act(|model| model.edit_setting(position(row), input));
     };
     actions.on_settings_text(move |row, text| edit_setting(row, SettingsInput::Text(text.into())));
     actions.on_settings_flag(move |row, on| edit_setting(row, SettingsInput::Flag(on)));
     actions.on_settings_choose(move |row, choice| {
-        edit_setting(row, SettingsInput::Choose(usize::try_from(choice).unwrap_or(usize::MAX)));
+        edit_setting(row, SettingsInput::Choose(position(choice)));
     });
     actions.on_settings_save(|| act(AppModel::save_settings));
     actions.on_settings_revert(|| act(AppModel::revert_settings));
@@ -701,7 +692,6 @@ struct Shell {
     poll_wanted: Cell<bool>,
     timer: Timer,
     items: Rc<FilteredRows<ui::ItemRow>>,
-    /// The catalog generation `items` was built from.
     /// The listing generation the item rows were built from.
     items_generation: Cell<(u64, u64)>,
     fields: Rc<VecModel<ui::FieldRow>>,
@@ -956,27 +946,17 @@ impl Shell {
 
     fn install_models(&self, window: &AppWindow) {
         let app = window.global::<App>();
-        app.set_rows(ModelRc::from(Rc::clone(&self.items) as Rc<dyn Model<Data = ui::ItemRow>>));
-        app.set_fields(
-            ModelRc::from(Rc::clone(&self.fields) as Rc<dyn Model<Data = ui::FieldRow>>),
-        );
-        app.set_keys(ModelRc::from(Rc::clone(&self.keys) as Rc<dyn Model<Data = ui::KeyRow>>));
-        app.set_problems(ModelRc::from(
-            Rc::clone(&self.problems) as Rc<dyn Model<Data = ui::Problem>>
-        ));
-        app.set_activity_rows(ModelRc::from(
-            Rc::clone(&self.activity) as Rc<dyn Model<Data = ui::ActivityRow>>
-        ));
-        app.set_activity_facts(ModelRc::from(
-            Rc::clone(&self.activity_facts) as Rc<dyn Model<Data = ui::ActivityFact>>
-        ));
+        app.set_rows(Rc::clone(&self.items).into());
+        app.set_fields(Rc::clone(&self.fields).into());
+        app.set_keys(Rc::clone(&self.keys).into());
+        app.set_problems(Rc::clone(&self.problems).into());
+        app.set_activity_rows(Rc::clone(&self.activity).into());
+        app.set_activity_facts(Rc::clone(&self.activity_facts).into());
         self.editor.attach(&app);
         self.login_form.attach(&app);
         self.item_form.attach(&app);
         self.custom_fields.attach(&app);
-        app.set_form_places(ModelRc::from(
-            Rc::clone(&self.places) as Rc<dyn Model<Data = ui::Choice>>
-        ));
+        app.set_form_places(Rc::clone(&self.places).into());
         self.new_key.attach(&app);
         self.settings.attach(&app);
         self.folders.attach(&app);
@@ -1343,27 +1323,17 @@ impl Shell {
                 chosen: entry.chosen,
             })
             .collect();
-        // Set only when changed: a new model rebuilds the sidebar's entries.
-        if !app.get_vaults().iter().eq(entries.iter().cloned()) {
-            app.set_vaults(ModelRc::new(VecModel::from(entries)));
-        }
+        set_changed_list(&app.get_vaults(), entries, |list| app.set_vaults(list));
         app.set_marks_vaults(vault.marks_vaults);
         app.set_search_elsewhere(vault.search_elsewhere);
         app.set_content_search_offered(vault.content_search == ContentSearchView::Offered);
         app.set_content_search_waiting(vault.content_search == ContentSearchView::Waiting);
         app.set_visible_count(count(vault.visible_count));
-        // The box writes the same text through its two-way binding as the user types; a
-        // write of the model's own text is not a change.
-        if app.get_search_text() != vault.search.as_str() {
-            app.set_search_text(vault.search.as_str().into());
-        }
+        write_back(app.get_search_text(), &vault.search, &|text| app.set_search_text(text));
         app.set_selected_row(vault.selected_position.map_or(-1, count));
         app.set_empty_text(vault.empty_text.as_str().into());
-        let choices: Vec<SharedString> =
-            vault.folder_choices.iter().map(|choice| choice.as_str().into()).collect();
-        if app.get_folder_choices().iter().ne(choices.iter().cloned()) {
-            app.set_folder_choices(ModelRc::new(VecModel::from(choices)));
-        }
+        let choices = vault.folder_choices.iter().map(|choice| choice.as_str().into()).collect();
+        set_changed_list(&app.get_folder_choices(), choices, |list| app.set_folder_choices(list));
         app.set_folder_choice(count(vault.folder_choice));
 
         app.set_has_detail(vault.detail.is_some());
@@ -1383,10 +1353,8 @@ impl Shell {
             sync_rows(&self.fields, Vec::new());
         }
         let addresses = vault.detail.as_ref().map_or(&[][..], |detail| &detail.addresses);
-        let addresses: Vec<SharedString> = addresses.iter().map(Into::into).collect();
-        if app.get_addresses().iter().ne(addresses.iter().cloned()) {
-            app.set_addresses(ModelRc::new(VecModel::from(addresses)));
-        }
+        let addresses = addresses.iter().map(Into::into).collect();
+        set_changed_list(&app.get_addresses(), addresses, |list| app.set_addresses(list));
         let writes = &vault.writes;
         app.set_writes_offered(writes.offered);
         app.set_can_create(writes.can_create);
@@ -1396,11 +1364,8 @@ impl Shell {
         app.set_can_create_identity(identity);
         app.set_can_edit(writes.can_edit);
         app.set_can_trash(writes.can_trash);
-        let targets: Vec<SharedString> =
-            writes.move_targets.iter().map(|target| target.as_str().into()).collect();
-        if app.get_move_targets().iter().ne(targets.iter().cloned()) {
-            app.set_move_targets(ModelRc::new(VecModel::from(targets)));
-        }
+        let targets = writes.move_targets.iter().map(|target| target.as_str().into()).collect();
+        set_changed_list(&app.get_move_targets(), targets, |list| app.set_move_targets(list));
         app.set_trash_deletes_for_good(writes.deletes_for_good);
         app.set_can_restore(writes.can_restore);
         app.set_delete_offered(writes.delete_offered);
@@ -1505,6 +1470,23 @@ fn sync_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) 
             model.set_row_data(index, row);
         }
     }
+}
+
+/// Gives the window `rows` in a new list only when they differ from `shown`: a new list
+/// builds again whatever repeats over it.
+fn set_changed_list<T: Clone + PartialEq + 'static>(
+    shown: &ModelRc<T>,
+    rows: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    if shown.iter().ne(rows.iter().cloned()) {
+        set(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+/// The position a callback names; a negative one is past the end of any list.
+fn position(index: i32) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
 }
 
 fn count(value: usize) -> i32 {
@@ -1633,20 +1615,13 @@ struct EditorRows {
 
 impl EditorRows {
     fn attach(&self, app: &App<'_>) {
-        let rows = |model: &Rc<VecModel<ui::Choice>>| {
-            ModelRc::from(Rc::clone(model) as Rc<dyn Model<Data = ui::Choice>>)
-        };
-        app.set_editor_gates(rows(&self.gates));
-        app.set_editor_retain(rows(&self.retain));
-        app.set_editor_max_retain(rows(&self.max_retain));
-        app.set_editor_sign_session(rows(&self.sign_session));
-        app.set_editor_relock(rows(&self.relock));
-        app.set_editor_origins(ModelRc::from(
-            Rc::clone(&self.origins) as Rc<dyn Model<Data = SharedString>>
-        ));
-        app.set_editor_summary(ModelRc::from(
-            Rc::clone(&self.summary) as Rc<dyn Model<Data = ui::ChangeLine>>
-        ));
+        app.set_editor_gates(Rc::clone(&self.gates).into());
+        app.set_editor_retain(Rc::clone(&self.retain).into());
+        app.set_editor_max_retain(Rc::clone(&self.max_retain).into());
+        app.set_editor_sign_session(Rc::clone(&self.sign_session).into());
+        app.set_editor_relock(Rc::clone(&self.relock).into());
+        app.set_editor_origins(Rc::clone(&self.origins).into());
+        app.set_editor_summary(Rc::clone(&self.summary).into());
     }
 
     /// Shows `editor`, open on the key at its index (-1 for the new key's policy), or no
@@ -1688,16 +1663,15 @@ impl EditorRows {
                 })
                 .collect(),
         );
-        // Typed text is written back only when it differs, so the caret stays put.
-        if app.get_editor_retain_text() != view.retain_text.as_str() {
-            app.set_editor_retain_text(view.retain_text.as_str().into());
-        }
-        if app.get_editor_max_retain_text() != view.max_retain_text.as_str() {
-            app.set_editor_max_retain_text(view.max_retain_text.as_str().into());
-        }
-        if app.get_editor_origin_text() != view.origin_text.as_str() {
-            app.set_editor_origin_text(view.origin_text.as_str().into());
-        }
+        write_back(app.get_editor_retain_text(), &view.retain_text, &|text| {
+            app.set_editor_retain_text(text);
+        });
+        write_back(app.get_editor_max_retain_text(), &view.max_retain_text, &|text| {
+            app.set_editor_max_retain_text(text);
+        });
+        write_back(app.get_editor_origin_text(), &view.origin_text, &|text| {
+            app.set_editor_origin_text(text);
+        });
         app.set_editor_origin_problem(view.origin_problem.as_str().into());
         app.set_editor_gui_only(choice(&view.gui_only));
         app.set_editor_burst(choice(&view.burst));
@@ -1758,8 +1732,8 @@ macro_rules! form_shell_view_from {
 }
 form_shell_view_from!(LoginEditorView, ItemEditorView);
 
-/// Writes `shown` back into a typed input only when the model holds something else, so the
-/// caret stays put.
+/// Writes the model's `wanted` into a typed input only when it shows something else, so the
+/// caret stays put. What the user types is in the input already, through its binding.
 fn write_back(shown: SharedString, wanted: &str, set: &dyn Fn(SharedString)) {
     if shown != wanted {
         set(wanted.into());
@@ -1823,9 +1797,7 @@ struct ItemFormRows {
 
 impl ItemFormRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_item_fields(ModelRc::from(
-            Rc::clone(&self.fields) as Rc<dyn Model<Data = ui::ItemField>>
-        ));
+        app.set_item_fields(Rc::clone(&self.fields).into());
     }
 
     /// Shows `form`'s own part, or none: a closed form leaves no typed value in the
@@ -1840,12 +1812,6 @@ impl ItemFormRows {
         };
         self.shown.set(true);
         app.set_item_form_open(true);
-        app.set_item_form_kind(kind(match form.kind {
-            ItemKind::Note => VaultItemType::SecureNote,
-            ItemKind::Card => VaultItemType::Card,
-            ItemKind::Identity => VaultItemType::Identity,
-            ItemKind::SshKey => VaultItemType::SshKey,
-        }));
         app.set_form_favorite_shown(form.favorite_shown);
         app.set_form_custom_shown(form.custom_shown);
         let rows = {
@@ -1868,9 +1834,7 @@ impl ItemFormRows {
                         placeholder: field.placeholder.as_str().into(),
                         secret: field.secret,
                         multiline: field.multiline,
-                        choices: ModelRc::from(
-                            Rc::clone(choices) as Rc<dyn Model<Data = SharedString>>
-                        ),
+                        choices: Rc::clone(choices).into(),
                         choice: count(field.choice),
                         can_clear: field.can_clear,
                         hint: field.hint.as_str().into(),
@@ -1897,9 +1861,7 @@ struct CustomFieldRows {
 
 impl CustomFieldRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_form_custom(ModelRc::from(
-            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::CustomRow>>
-        ));
+        app.set_form_custom(Rc::clone(&self.rows).into());
     }
 
     /// Shows `fields`; none once the form closes, so no typed value stays behind.
@@ -1920,13 +1882,9 @@ impl CustomFieldRows {
                         existing: field.existing,
                         hidden: field.hidden,
                         kind_label: field.kind_label.as_str().into(),
-                        kinds: ModelRc::from(
-                            Rc::clone(kinds) as Rc<dyn Model<Data = ui::Choice>>
-                        ),
+                        kinds: Rc::clone(kinds).into(),
                         checkbox: field.checkbox,
-                        states: ModelRc::from(
-                            Rc::clone(states) as Rc<dyn Model<Data = ui::Choice>>
-                        ),
+                        states: Rc::clone(states).into(),
                         read_only: field.read_only,
                         movable: field.movable,
                         can_move_up: field.can_move_up,
@@ -1951,12 +1909,8 @@ struct FolderRows {
 
 impl FolderRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_folder_rows(ModelRc::from(
-            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::FolderRow>>
-        ));
-        app.set_folder_targets(ModelRc::from(
-            Rc::clone(&self.targets) as Rc<dyn Model<Data = SharedString>>
-        ));
+        app.set_folder_rows(Rc::clone(&self.rows).into());
+        app.set_folder_targets(Rc::clone(&self.targets).into());
     }
 
     fn show(&self, app: &App<'_>, view: &FoldersView) {
@@ -1981,16 +1935,14 @@ impl FolderRows {
         app.set_folder_selected(view.selected.map_or(-1, count));
         app.set_folder_selected_name(view.selected_name.as_str().into());
         app.set_folder_selected_trashed(view.selected_trashed);
-        // The box writes the same text through its two-way binding as the user types; a write
-        // of the model's own text is not a change.
-        if app.get_folder_rename_text() != view.rename_text.as_str() {
-            app.set_folder_rename_text(view.rename_text.as_str().into());
-        }
+        write_back(app.get_folder_rename_text(), &view.rename_text, &|text| {
+            app.set_folder_rename_text(text);
+        });
         app.set_folder_rename_problem(view.rename_problem.as_str().into());
         app.set_folder_account(view.account);
-        if app.get_folder_new_name_text() != view.new_name.as_str() {
-            app.set_folder_new_name_text(view.new_name.as_str().into());
-        }
+        write_back(app.get_folder_new_name_text(), &view.new_name, &|text| {
+            app.set_folder_new_name_text(text);
+        });
         app.set_folder_new_name_problem(view.new_name_problem.as_str().into());
         app.set_folder_can_create(view.can_create);
         app.set_folder_can_rename(view.can_rename);
@@ -2017,9 +1969,7 @@ struct HistoryRows {
 
 impl HistoryRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_history_rows(ModelRc::from(
-            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::HistoryRow>>
-        ));
+        app.set_history_rows(Rc::clone(&self.rows).into());
     }
 
     fn show(&self, app: &App<'_>, view: &HistoryView) {
@@ -2059,12 +2009,8 @@ struct MergeRows {
 
 impl MergeRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_merge_candidates(ModelRc::from(
-            Rc::clone(&self.candidates) as Rc<dyn Model<Data = ui::MergeCandidate>>
-        ));
-        app.set_merge_rows(ModelRc::from(
-            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::MergeRow>>
-        ));
+        app.set_merge_candidates(Rc::clone(&self.candidates).into());
+        app.set_merge_rows(Rc::clone(&self.rows).into());
     }
 
     fn show(&self, app: &App<'_>, view: &MergeView) {
@@ -2122,12 +2068,8 @@ struct SettingsRows {
 
 impl SettingsRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_settings_rows(ModelRc::from(
-            Rc::clone(&self.rows) as Rc<dyn Model<Data = ui::SettingRow>>
-        ));
-        app.set_settings_changes(ModelRc::from(
-            Rc::clone(&self.changes) as Rc<dyn Model<Data = ui::ChangeLine>>
-        ));
+        app.set_settings_rows(Rc::clone(&self.rows).into());
+        app.set_settings_changes(Rc::clone(&self.changes).into());
     }
 
     fn show(&self, app: &App<'_>, view: &SettingsView) {
@@ -2198,9 +2140,7 @@ struct NewKeyRows {
 
 impl NewKeyRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_newkey_sources(ModelRc::from(
-            Rc::clone(&self.sources) as Rc<dyn Model<Data = ui::Choice>>
-        ));
+        app.set_newkey_sources(Rc::clone(&self.sources).into());
     }
 
     /// Shows `form`, or none. The passphrase property is emptied as soon as the model
@@ -2221,19 +2161,12 @@ impl NewKeyRows {
         app.set_newkey_open(true);
         sync_rows(&self.sources, form.sources.iter().map(choice).collect());
         app.set_newkey_import(form.import);
-        // Typed text is written back only when it differs, so the caret stays put.
-        if app.get_newkey_name() != form.name.as_str() {
-            app.set_newkey_name(form.name.as_str().into());
-        }
-        if app.get_newkey_path() != form.path.as_str() {
-            app.set_newkey_path(form.path.as_str().into());
-        }
-        if app.get_newkey_passphrase() != form.passphrase.as_str() {
-            app.set_newkey_passphrase(form.passphrase.as_str().into());
-        }
-        if app.get_newkey_folder() != form.folder.as_str() {
-            app.set_newkey_folder(form.folder.as_str().into());
-        }
+        write_back(app.get_newkey_name(), &form.name, &|text| app.set_newkey_name(text));
+        write_back(app.get_newkey_path(), &form.path, &|text| app.set_newkey_path(text));
+        write_back(app.get_newkey_passphrase(), &form.passphrase, &|text| {
+            app.set_newkey_passphrase(text);
+        });
+        write_back(app.get_newkey_folder(), &form.folder, &|text| app.set_newkey_folder(text));
         app.set_newkey_folder_shown(form.folder_shown);
         app.set_newkey_folder_placeholder(form.folder_placeholder.as_str().into());
         app.set_newkey_name_placeholder(form.name_placeholder.as_str().into());
@@ -2258,12 +2191,8 @@ impl NewKeyRows {
 
 impl LoginFormRows {
     fn attach(&self, app: &App<'_>) {
-        app.set_form_uris(ModelRc::from(
-            Rc::clone(&self.uris) as Rc<dyn Model<Data = SharedString>>
-        ));
-        app.set_generator_classes(ModelRc::from(
-            Rc::clone(&self.classes) as Rc<dyn Model<Data = ui::Choice>>
-        ));
+        app.set_form_uris(Rc::clone(&self.uris).into());
+        app.set_generator_classes(Rc::clone(&self.classes).into());
     }
 
     /// Shows `form`'s own part, or none: a closed form leaves no typed secret in the

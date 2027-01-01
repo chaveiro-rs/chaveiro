@@ -11,6 +11,7 @@ use chaveiro_proto::{
     VaultItem, VaultItemType, VaultMergeField, VaultMergeKeep, VaultMergePick, VaultMergePreview,
 };
 
+use crate::model::display_name;
 use crate::view::{MergeCandidateView, MergeRowView, MergeView, Tone};
 
 /// The item that moves.
@@ -111,11 +112,7 @@ pub fn candidates_for<'a>(
                 rank(&item.name),
                 MergeCandidate {
                     id: item.id.clone(),
-                    name: if item.name.is_empty() {
-                        tr!("(name could not be read)").to_owned()
-                    } else {
-                        item.name.clone()
-                    },
+                    name: display_name(item),
                     subtitle: item.subtitle.clone().unwrap_or_default(),
                 },
             )

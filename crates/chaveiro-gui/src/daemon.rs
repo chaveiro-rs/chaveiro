@@ -14,8 +14,10 @@ use chaveiro_i18n::tr;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_platform::paths::Endpoint;
 use chaveiro_proto::{
-    AnswerDeadline, CallError, Client, ControlError, Event, Request, Response, Watch,
+    AnswerDeadline, CallError, Client, ControlError, ErrorCode, Event, Request, Response, Watch,
 };
+
+use crate::view::Tone;
 
 /// Why a request got no answer to use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +38,17 @@ pub enum DaemonError {
     /// The request was not sent: no connection was made, or the daemon cannot take it.
     /// Nothing reached the agent.
     NotSent(String),
+}
+
+impl DaemonError {
+    /// The tone of the notice that reports it: saying no in the agent's dialog is no failure.
+    #[must_use]
+    pub fn tone(&self) -> Tone {
+        match self {
+            Self::Refused(refusal) if refusal.code == ErrorCode::NotApproved => Tone::Neutral,
+            _ => Tone::Danger,
+        }
+    }
 }
 
 impl fmt::Display for DaemonError {
@@ -347,8 +360,6 @@ fn connect_error(endpoint: &Endpoint, error: &io::Error) -> DaemonError {
 
 #[cfg(test)]
 mod tests {
-    use chaveiro_proto::ErrorCode;
-
     use super::*;
 
     fn missing_endpoint() -> Endpoint {
@@ -367,6 +378,18 @@ mod tests {
                 assert_eq!(endpoint, missing_endpoint().to_string());
             }
             other => panic!("expected NotRunning | received: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_no_in_the_agents_dialog_is_reported_without_alarm() {
+        let refused = |code| DaemonError::Refused(ControlError::new(code, "refused"));
+        for (error, expected) in [
+            (refused(ErrorCode::NotApproved), Tone::Neutral),
+            (refused(ErrorCode::Malformed), Tone::Danger),
+            (DaemonError::Failed("connection reset".into()), Tone::Danger),
+        ] {
+            assert_eq!(error.tone(), expected, "({error:?})");
         }
     }
 

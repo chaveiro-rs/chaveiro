@@ -86,11 +86,14 @@ fn first_toggle_off(app: &App<'_>) -> i32 {
         .unwrap_or(-1)
 }
 
-/// Whether the item form is open on a `kind`, for a new item or an edit (`editing`).
-fn item_form_on(app: &App<'_>, kind: ui::Kind, editing: bool) -> bool {
+/// Whether the item form is open on a `kind`, for a new item or an edit (`editing`). The
+/// window shows the form's fields and not its kind, which the model knows.
+fn item_form_on(app: &App<'_>, kind: ItemKind, editing: bool) -> bool {
+    let open = Cell::new(None);
+    with_shell(|shell| open.set(shell.model.borrow().item_form_kind()));
     app.get_form_open()
         && app.get_item_form_open()
-        && app.get_item_form_kind() == kind
+        && open.get() == Some(kind)
         && app.get_form_editing() == editing
 }
 
@@ -109,7 +112,7 @@ fn row_named(app: &App<'_>, kind: ui::Kind, name: &str) -> i32 {
 /// takes, `item` the vault fixture's item of that kind with custom fields, and `screen`
 /// names the steps. The new item's form gets one custom field, so both forms show some.
 macro_rules! item_form_steps {
-    ($word:literal, $kind:expr, $item:literal, $new:literal, $edit:literal) => {
+    ($word:literal, $kind:ident, $item:literal, $new:literal, $edit:literal) => {
         [
             step(
                 $new,
@@ -117,18 +120,24 @@ macro_rules! item_form_steps {
                     actions.invoke_new_item($word.into());
                     actions.invoke_form_add("custom".into());
                 },
-                |app| item_form_on(app, $kind, false) && app.get_form_custom().row_count() == 1,
+                |app| {
+                    item_form_on(app, ItemKind::$kind, false)
+                        && app.get_form_custom().row_count() == 1
+                },
             ),
             close("closing the item form", |actions, _| actions.invoke_form_cancel(), no_form),
             close(
                 "selecting the item to edit",
-                |actions, app| actions.invoke_select_row(row_named(app, $kind, $item)),
+                |actions, app| actions.invoke_select_row(row_named(app, ui::Kind::$kind, $item)),
                 |app| app.get_has_detail() && app.get_can_edit(),
             ),
             step(
                 $edit,
                 |actions, _| actions.invoke_edit_item(),
-                |app| item_form_on(app, $kind, true) && app.get_form_custom().row_count() > 0,
+                |app| {
+                    item_form_on(app, ItemKind::$kind, true)
+                        && app.get_form_custom().row_count() > 0
+                },
             ),
             close("closing the item form", |actions, _| actions.invoke_form_cancel(), no_form),
         ]
@@ -138,18 +147,11 @@ macro_rules! item_form_steps {
 /// The forms of notes, cards and identities, new and edited, then the trash and a
 /// restore from it.
 const ITEM_TYPES_WALK: &[Step] = &{
-    let note = item_form_steps!(
-        "note",
-        ui::Kind::Note,
-        "Wi-Fi at home",
-        "new note form",
-        "edit note form"
-    );
-    let card =
-        item_form_steps!("card", ui::Kind::Card, "Itaú Visa", "new card form", "edit card form");
+    let note = item_form_steps!("note", Note, "Wi-Fi at home", "new note form", "edit note form");
+    let card = item_form_steps!("card", Card, "Itaú Visa", "new card form", "edit card form");
     let identity = item_form_steps!(
         "identity",
-        ui::Kind::Identity,
+        Identity,
         "Ana Souza",
         "new identity form",
         "edit identity form"
@@ -680,7 +682,7 @@ impl<'display> FixtureWindow<'display> {
         self.press(Key::DownArrow);
         self.press(Key::DownArrow);
         self.press(Key::Return);
-        self.settle("card form from the new menu", |app| item_form_on(app, ui::Kind::Card, false))?;
+        self.settle("card form from the new menu", |app| item_form_on(app, ItemKind::Card, false))?;
         actions.invoke_form_cancel();
         self.settle("closing the item form", no_form)?;
         Ok(failures)
@@ -760,7 +762,7 @@ impl<'display> FixtureWindow<'display> {
         self.settle("Ana Souza", |app| app.get_has_detail() && app.get_can_edit())?;
         actions.invoke_edit_item();
         self.settle("edit identity form", |app| {
-            item_form_on(app, ui::Kind::Identity, true) && app.get_form_custom().row_count() == 2
+            item_form_on(app, ItemKind::Identity, true) && app.get_form_custom().row_count() == 2
         })?;
         let shown = |app: &App<'_>| -> Vec<(String, bool)> {
             app.get_form_custom()
@@ -4014,26 +4016,18 @@ fn an_ended_session_is_logged_in_to_again_by_keyboard() {
     }
 }
 
-/// The `vault` fixture, its Cloudflare login holding two web addresses and one that is not.
-struct SeveralAddressesDaemon(Arc<FixtureDaemon>);
+#[test]
+fn a_negative_position_is_past_the_end_of_any_list() {
+    assert_eq!((position(3), position(-1)), (3, usize::MAX));
+}
 
-impl Daemon for SeveralAddressesDaemon {
-    fn call(&self, request: &Request) -> Result<Response, DaemonError> {
-        let mut response = self.0.call(request)?;
-        if let Response::VaultItems { items } = &mut response {
-            for item in items.iter_mut().filter(|item| item.name == "Cloudflare") {
-                item.uris = vec![
-                    "https://dash.cloudflare.com".into(),
-                    "ssh://edge.example".into(),
-                    "https://example.com/status".into(),
-                ];
-            }
-        }
-        Ok(response)
-    }
-
-    fn watch(&self) -> Result<Box<dyn EventFeed>, DaemonError> {
-        self.0.watch()
+#[test]
+fn a_list_reaches_the_window_only_when_it_changed() {
+    let shown = ModelRc::new(VecModel::from(vec![1, 2]));
+    for (rows, expected) in [(vec![1, 2], None), (vec![1], Some(vec![1]))] {
+        let mut set = None;
+        set_changed_list(&shown, rows.clone(), |list| set = Some(list.iter().collect::<Vec<_>>()));
+        assert_eq!(set, expected, "([1, 2] shown, {rows:?} wanted)");
     }
 }
 
@@ -4052,7 +4046,13 @@ fn control_o_opens_the_address_of_a_login_or_the_one_chosen_of_several() {
     use slint::platform::Key;
     let display = HeadlessDisplay::install().or_panic();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
-    let daemon = SeveralAddressesDaemon(Arc::new(FixtureDaemon::open(&directory).or_panic()));
+    // Two web addresses, and one that is not.
+    let addresses =
+        ["https://dash.cloudflare.com", "ssh://edge.example", "https://example.com/status"];
+    let daemon = AddressesDaemon(
+        Arc::new(FixtureDaemon::open(&directory).or_panic()),
+        addresses.map(str::to_owned).to_vec(),
+    );
     let window = FixtureWindow::open_over(&display, "vault".into(), Arc::new(daemon)).or_panic();
     window
         .settle("vault list", |app| {

@@ -1119,10 +1119,6 @@ msgstr ""
 msgid "(password rules): expected at least one of a–z, A–Z, 0–9, symbols | received: none"
 msgstr ""
 
-#: crates/chaveiro-gui/src/merge_panel.rs crates/chaveiro-gui/src/model.rs
-msgid "(name could not be read)"
-msgstr ""
-
 #: crates/chaveiro-gui/src/merge_panel.rs
 msgid "{to} holds no secure notes to merge into."
 msgstr ""
@@ -2022,6 +2018,10 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
 msgid "sync failed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/model.rs
+msgid "(name could not be read)"
 msgstr ""
 
 #: crates/chaveiro-gui/src/model.rs
