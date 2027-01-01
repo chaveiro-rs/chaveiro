@@ -521,6 +521,67 @@ fn a_reload_asks_about_an_unapproved_source_before_approving_it() {
     );
 }
 
+/// Regression: the reload dialog took the default vault's master password without the
+/// warning about its source, and did not say which vault's password it wanted.
+#[test]
+fn a_reload_that_takes_a_master_password_names_its_vault_and_warns_of_its_source() {
+    let sandbox = missing_baseline("source-reload-warns", &two_vaults("~/work.kdbx"));
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = start_two(&sandbox, &dialog);
+    let default = daemon.state().vault_for(None).unwrap();
+    let warned = default.service.unapproved_source_for_unlock();
+    assert!(warned.is_some(), "(before the reload): expected the source unapproved");
+
+    let reloaded = call(&daemon, None, &Request::Reload);
+
+    assert!(matches!(reloaded, Response::Reloaded { .. }), "(reload): received: {reloaded:?}");
+    let shown = dialog.shown();
+    assert_eq!(shown[0].ask, proto::Ask::MasterPassword, "(reload dialog)");
+    assert_eq!(shown[0].unapproved_source, warned, "(reload dialog): expected the warning");
+    assert_eq!(shown[0].vault.as_deref(), Some("default"), "(vault named by the reload dialog)");
+    assert_eq!(default.service.unapproved_source(), None, "(after the reload): expected approved");
+}
+
+/// Regression: the dialog of a policy edit took the master password without the warning.
+/// An edit approves no source by itself, so the warned dialog is what approves this one.
+#[test]
+fn a_policy_edit_that_takes_a_master_password_warns_and_approves_that_vault_only() {
+    let config = format!(
+        "{}\n[keys.deploy]\nsource = \"vault\"\nvault = \"default\"\nitem_id = \"item-1\"\n\
+         gate = \"master\"\n",
+        two_vaults("~/work.kdbx")
+    );
+    let sandbox = missing_baseline("source-policy-warns", &config);
+    let dialog = ScriptedDialog::answering(&[
+        DialogAnswer::Secret("wrong"),
+        DialogAnswer::Secret(MASTER_PASSWORD),
+    ]);
+    let daemon = start_two(&sandbox, &dialog);
+    let state = daemon.state();
+    let (default, work) = (state.vault_for(None).unwrap(), state.vault_for(Some("work")).unwrap());
+    // Unlocked with no dialog, as a quick unlock in the background does: nothing approved.
+    default.service.prove_password(MASTER_PASSWORD).unwrap();
+    state.rebuild_keys();
+    let warned = default.service.unapproved_source();
+    assert!(warned.is_some(), "(before the edit): expected the source unapproved");
+
+    let served = state.agent.statuses();
+    let policy = chaveiro_proto::SshKeyPolicy {
+        gate: "confirm".into(),
+        ..crate::control::wire_policy(&served[0].policy)
+    };
+    let edit = Request::SshSetPolicy { key: "deploy".into(), policy };
+    let edited = call(&daemon, None, &edit);
+
+    assert!(matches!(edited, Response::SshPolicySet { .. }), "(edit): received: {edited:?}");
+    let shown = dialog.shown();
+    assert_eq!(shown[0].ask, proto::Ask::MasterPassword, "(edit dialog)");
+    assert_eq!(shown[0].unapproved_source, warned, "(edit dialog): expected the warning");
+    assert_eq!(shown[0].vault.as_deref(), Some("default"), "(vault named by the edit dialog)");
+    assert_eq!(default.service.unapproved_source(), None, "(after the edit): expected approved");
+    assert!(work.service.unapproved_source().is_some(), "(work): expected still unapproved");
+}
+
 /// Review of #310, P1-2: an API key login to a source nobody approved is refused before
 /// anything reaches the server, and the refusal is recorded.
 #[test]
