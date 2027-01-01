@@ -3710,8 +3710,10 @@ publisher was not compared; it is enforced once the releases are signed.
 
 ## Dependencies
 
-No OpenSSL and no async runtime. Cryptography comes from the RustCrypto crates, TLS from
-rustls. `cargo deny` checks every dependency for advisories and licences on each change, and
+No OpenSSL, and no async runtime in chaveiro's own code. On Linux every program links `zbus`,
+the D-Bus library, which brings a small executor of its own (`async-executor`); the
+accessibility and tray libraries of the dialog and the window use the same one. No program
+links tokio. Cryptography comes from the RustCrypto crates, TLS from rustls. `cargo deny` checks every dependency for advisories and licences on each change, and
 `unsafe` is confined to the modules that call the operating system.
 
 ## Reporting a vulnerability
