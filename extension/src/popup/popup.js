@@ -172,7 +172,7 @@ function problemView(code) {
   const command = COMMANDS.get(code);
   const said = element("p", { textContent: problemText(code) });
   if (command) said.append(element("code", { textContent: command }));
-  if (code === "not-a-web-page" || code === "no-access") return [said];
+  if (["not-a-web-page", "no-access", "address-too-long"].includes(code)) return [said];
   return [said, button(text("tryAgain"), () => void openTab(), "primary")];
 }
 

@@ -73,6 +73,9 @@
   "problem_not_a_web_page": {
     "message": "O chaveiro só preenche logins em páginas da web."
   },
+  "problem_address_too_long": {
+    "message": "O endereço desta página é longo demais para o chaveiro. Abra a página de login do site por um endereço mais curto."
+  },
   "problem_page_refused": {
     "message": "O navegador não deixa extensões preencherem esta página."
   },

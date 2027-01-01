@@ -73,6 +73,9 @@
   "problem_not_a_web_page": {
     "message": "chaveiro fills logins on web pages only."
   },
+  "problem_address_too_long": {
+    "message": "The address of this page is too long for chaveiro. Go to the site's login page by a shorter one."
+  },
   "problem_page_refused": {
     "message": "The browser does not let extensions fill this page."
   },
