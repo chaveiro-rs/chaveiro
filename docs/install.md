@@ -1,10 +1,10 @@
 # Installing
 
-When a [release](https://github.com/chaveiro-rs/chaveiro/releases) is published, it has
-one archive per system and processor, an MSI installer for Windows, a
-`.deb` and an `.rpm` for each Linux processor, a `SHA256SUMS` file, and a build attestation
-for each archive, installer and package. None may exist
-yet: check that page, and until one does, build from source as in
+A [release](https://github.com/chaveiro-rs/chaveiro/releases) has one archive per system and
+processor, an MSI installer for each Windows processor, a `.dmg` for each macOS one, a `.deb`
+and an `.rpm` for each Linux one, a `SHA256SUMS` file, the signed manifest the updater reads
+(`update-manifest.json` and `.sig`), and a build attestation for each archive, installer,
+disk image and package. To build from source instead, follow
 [Development](../README.md#development) and skip to [Put the programs in
 place](#put-the-programs-in-place) (the programs are in `target/release`). The commands
 below use `<version>` for the number of the release you download.
@@ -322,9 +322,9 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
 ### Linux: system libraries
 
 The programs need glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and
-newer. `chaveiro`, `chaveiro-agent` and `chaveiro-wsl` need nothing else. The `.deb` and
-`.rpm` packages list the packages below as recommended, so the package manager installs
-them with chaveiro.
+newer. `chaveiro`, `chaveiro-agent`, `chaveiro-browser-host` and `chaveiro-wsl` need nothing
+else. The `.deb` and `.rpm` packages list the packages below as recommended, so the package
+manager installs them with chaveiro.
 
 The dialog and the window link fontconfig and load the X11 or Wayland libraries when they
 open. A desktop has them already. A machine with no graphical session does not need them:
@@ -386,8 +386,9 @@ PowerShell do not wait for; see [Checking the
 configuration](command-line.md#checking-the-configuration) for `start /wait` and `| Out-Host`.
 
 If the agent stops at once, its errors are in `agent.log` in the state directory
-(`%LOCALAPPDATA%\chaveiro\` on Windows, `~/.local/state/chaveiro/` on Linux) and in
-`journalctl --user -u chaveiro-agent` on Linux, when systemd started it.
+(`%LOCALAPPDATA%\chaveiro\` on Windows, `~/.local/state/chaveiro/` on Linux,
+`~/Library/Logs/chaveiro/` on macOS) and in `journalctl --user -u chaveiro-agent` on Linux,
+when systemd started it.
 
 ## Start at login
 
@@ -461,7 +462,7 @@ a later install's `chaveiro autostart` and agent log name the program that is mi
 log and the vault cache stay until you delete them; their
 [locations](configuration.md#locations) are:
 
-| | Linux | Windows |
-| --- | --- | --- |
-| Configuration | `~/.config/chaveiro/` | `%APPDATA%\chaveiro\` |
-| Audit log and vault cache | `~/.local/state/chaveiro/`, `~/.cache/chaveiro/` | `%LOCALAPPDATA%\chaveiro\` |
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Configuration | `~/.config/chaveiro/` | `~/Library/Application Support/chaveiro/` | `%APPDATA%\chaveiro\` |
+| Audit log and vault cache | `~/.local/state/chaveiro/`, `~/.cache/chaveiro/` | `~/Library/Logs/chaveiro/`, `~/Library/Caches/chaveiro/` | `%LOCALAPPDATA%\chaveiro\` |
