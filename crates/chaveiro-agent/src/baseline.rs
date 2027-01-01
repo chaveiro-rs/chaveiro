@@ -606,6 +606,28 @@ impl Approved {
         }
     }
 
+    /// Keeps a record of each key of `before` that did not load now, its file being away,
+    /// while `config` has a policy for its entry: the stricter of the two, which the file is
+    /// compared with once the key is back. Of a `before` that is not `the_users`, which
+    /// anyone may have written, only what is stricter than the default counts.
+    fn keep_missing(&mut self, before: &Self, the_users: bool, config: &Config) {
+        for known in &before.keys {
+            let loaded =
+                |key: &ApprovedKey| key.name == known.name || key.fingerprint == known.fingerprint;
+            let entry = config.keys.iter().find(|entry| entry.name == known.name);
+            let Some(wanted) = entry.and_then(|entry| entry.source.own_policy()) else { continue };
+            if self.keys.iter().any(loaded) {
+                continue;
+            }
+            let mut approved = before.policy_for(&known.fingerprint, &known.name);
+            if !the_users {
+                approved = stricter_policy(&default_file_key_policy(), &approved);
+            }
+            let policy = ApprovedPolicy::of(&stricter_policy(&approved, wanted));
+            self.keys.push(ApprovedKey { policy, ..known.clone() });
+        }
+    }
+
     /// Records that the vault called `name` reads `identity`, keeping the settings it was
     /// approved with. False when this record has no such vault: its settings were never
     /// approved, and a source alone cannot stand for them.
@@ -925,6 +947,21 @@ enum Standing {
     /// The baseline matched, the file loosens what it holds, and the user refused to load
     /// it. The configuration in force is the stricter one.
     Refused(String),
+}
+
+/// Whether the floor of `inner` is what the user approved, or a file taken as written at a
+/// first run, and not a baseline that nothing has verified. One approved in this run and
+/// not written yet is the user's, whatever the baseline on disk is.
+const fn floor_is_the_users(inner: &Inner) -> bool {
+    inner.unwritten
+        || matches!(
+            inner.standing,
+            Standing::NoBaseline
+                | Standing::Verified
+                | Standing::Recorded
+                | Standing::Unrecorded
+                | Standing::Refused(_)
+        )
 }
 
 /// What the baseline says to `chaveiro status`.
@@ -1681,7 +1718,7 @@ impl ConfigBaseline {
         for vault in &config.vaults {
             inner.approved_sources.insert((vault.name.clone(), vault.source.identity()));
         }
-        self.take_as_approved(inner, Approved::of(config, entries));
+        self.take_as_approved(inner, config, Approved::of(config, entries));
     }
 
     /// As [`ConfigBaseline::adopt`], for a policy edit. Its dialog shows the change to one
@@ -1693,10 +1730,27 @@ impl ConfigBaseline {
         // The approved one, not the stored baseline's: that is not believed until its MAC
         // matches, and signing it here would launder it.
         approved.agent.prompter.clone_from(&inner.approved_prompter);
-        self.take_as_approved(inner, approved);
+        self.take_as_approved(inner, config, approved);
     }
 
-    fn take_as_approved(&self, mut inner: MutexGuard<'_, Inner>, approved: Approved) {
+    /// The policy the user approved for the key `fingerprint`, when what this run holds the
+    /// file to is known to be theirs: a baseline not verified does not count.
+    pub(crate) fn approved_policy(&self, fingerprint: &str) -> Option<KeyPolicy> {
+        let inner = self.inner();
+        let floor = inner.floor.as_ref().filter(|_| floor_is_the_users(&inner))?;
+        let known = floor.keys.iter().find(|key| key.fingerprint == fingerprint)?;
+        known.policy.to_policy(&known.name).ok()
+    }
+
+    fn take_as_approved(
+        &self,
+        mut inner: MutexGuard<'_, Inner>,
+        config: &Config,
+        mut approved: Approved,
+    ) {
+        if let Some(before) = &inner.floor {
+            approved.keep_missing(before, floor_is_the_users(&inner), config);
+        }
         inner.floor = Some(approved);
         inner.held_back = false;
         let written = self.write(&inner);

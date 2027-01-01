@@ -2835,3 +2835,106 @@ fn the_words_of_an_approval_name_the_source_whole_beside_the_one_the_baseline_na
     let (_, none) = next.words_of_approval("extra", "bitwarden https://x ");
     assert_eq!(none, None, "(a vault the baseline does not name)");
 }
+
+/// The user tightens the entry of a key whose file is away, and the file goes back to what
+/// was approved before that. Once the key is back, the tighter policy is the approved one.
+#[test]
+fn a_policy_tightened_while_its_key_file_was_away_is_what_the_key_is_held_to() {
+    let config = |gate: &str| {
+        format!(
+            "{HEADER}{}\n[keys.other]\npath = \"~/id_ecdsa_p256\"\n\
+             gate = \"{gate}\"\n",
+            work_section("work", "confirm")
+        )
+    };
+    for restarts in [false, true] {
+        let sandbox = Sandbox::new("baseline-tightened-away", &config("none"));
+        let key_file = copy_key_fixture("id_ecdsa_p256", &sandbox.options.home);
+        let dialog =
+            ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE), DialogAnswer::Deny]);
+        let daemon = start(&sandbox, &dialog);
+        unlock_work(&daemon);
+        wait_until("the baseline to be written", || baseline_text(&sandbox).is_some());
+        assert_eq!(gate_of(&daemon, "other"), "none", "(setup, restarts: {restarts})");
+
+        fs::remove_file(&key_file).unwrap();
+        sandbox.write_config(&config("passphrase"));
+        let tightened = ask(&daemon, &Request::Reload);
+        assert!(matches!(tightened, Response::Reloaded { .. }), "received: {tightened:?}");
+        sandbox.write_config(&config("none"));
+        copy_key_fixture("id_ecdsa_p256", &sandbox.options.home);
+
+        if restarts {
+            stop(daemon);
+            let next = start(&sandbox, &ScriptedDialog::answering(&[]));
+            assert_eq!(gate_of(&next, "other"), "passphrase", "(after a restart)");
+            stop(next);
+        } else {
+            let loosened = ask(&daemon, &Request::Reload);
+            assert!(
+                matches!(&loosened, Response::Error(error) if error.reason.as_deref() == Some("user-denied")),
+                "(reload): expected it asked about and denied | received: {loosened:?}"
+            );
+            stop(daemon);
+        }
+    }
+}
+
+/// What a second approval, made while the key file of `work` is away, leaves approved for
+/// it. `stored` is the gate in the baseline on disk, if there is one, `first` the one
+/// approved before in this run, if any, and `file_says` the one in the file.
+fn gate_kept_while_away(
+    stored: Option<&str>,
+    can_authenticate: bool,
+    first: Option<&str>,
+    file_says: &str,
+) -> Option<Gate> {
+    let directory = key_directory("baseline-kept-away");
+    let audit = Arc::new(CollectedAudit::default());
+    let file = Arc::new(MemoryBaselineFile::default());
+    let config = |gate: &str| config_of(&work_key(gate));
+    let fingerprint = entries_of(&directory, &config("confirm"))[0].public.fingerprint.clone();
+    if let Some(gate) = stored {
+        let earlier = baseline_over(&file, &audit, &config(gate), true);
+        earlier.offer(mac_key("key-file:SHA256:work", 7));
+        earlier.adopt(&config(gate), &entries_of(&directory, &config(gate)));
+        assert!(file.text().is_some(), "(setup): expected a baseline written");
+    }
+    let baseline = baseline_over(&file, &audit, &config(file_says), can_authenticate);
+    if let Some(gate) = first {
+        baseline.adopt(&config(gate), &entries_of(&directory, &config(gate)));
+    }
+    baseline.adopt(&config(file_says), &[]);
+    baseline.approved_policy(&fingerprint).map(|policy| policy.gate)
+}
+
+#[test]
+fn an_approval_not_written_yet_is_kept_for_a_key_file_that_is_away() {
+    for (standing, stored, can_authenticate) in [
+        ("nothing to verify with", None, false),
+        ("no key for the baseline", Some("confirm"), false),
+        ("waiting for its unlock", Some("confirm"), true),
+    ] {
+        assert_eq!(
+            gate_kept_while_away(stored, can_authenticate, Some("passphrase"), "confirm"),
+            Some(Gate::Passphrase),
+            "({standing}): expected the gate approved in this run"
+        );
+    }
+}
+
+/// Anyone who can write the file can write an unverified baseline: what it says may make a
+/// key's policy stricter and never looser.
+#[test]
+fn an_unverified_record_of_a_key_that_is_away_only_tightens() {
+    assert_eq!(
+        gate_kept_while_away(Some("passphrase"), true, None, "confirm"),
+        Some(Gate::Passphrase),
+        "(stricter record): expected it kept"
+    );
+    assert_eq!(
+        gate_kept_while_away(Some("none"), true, None, "none"),
+        Some(Gate::Confirm),
+        "(looser record): expected the default gate"
+    );
+}
