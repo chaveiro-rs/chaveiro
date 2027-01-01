@@ -171,8 +171,6 @@ pub enum Purpose {
         user: String,
         /// The server, when a bind or the request names its key.
         host: Option<HostKey>,
-        /// True when `host` comes from a verified bind rather than from the request alone.
-        host_verified: bool,
     },
     /// Sign a file or message.
     Signature {
@@ -333,11 +331,7 @@ impl SessionBinds {
         };
         Ok(Classified {
             route,
-            purpose: Purpose::Login {
-                user: login.user.to_owned(),
-                host: Some(last.host.clone()),
-                host_verified: true,
-            },
+            purpose: Purpose::Login { user: login.user.to_owned(), host: Some(last.host.clone()) },
         })
     }
 }
@@ -350,7 +344,6 @@ fn purpose_without_bind(
         SignData::UserAuth(login) => Purpose::Login {
             user: login.user.to_owned(),
             host: claimed_host(login.server_host_key),
-            host_verified: false,
         },
         SignData::SshSig(signature) => {
             Purpose::Signature { namespace: signature.namespace.to_owned() }
@@ -484,13 +477,12 @@ pub(crate) mod tests {
 
         let classified = classify(&binds, &data, true).unwrap();
         assert_eq!(classified.route, Route::Direct(Transport::Local));
-        let Purpose::Login { user, host: Some(bound), host_verified } = classified.purpose else {
+        let Purpose::Login { user, host: Some(bound) } = classified.purpose else {
             panic!("expected Purpose::Login with a host | received: other");
         };
         assert_eq!(user, "deploy");
         assert_eq!(bound.blob, host);
         assert!(bound.fingerprint.starts_with("SHA256:"));
-        assert!(host_verified);
     }
 
     #[test]
@@ -501,7 +493,7 @@ pub(crate) mod tests {
         let classified = classify(&binds, &data, true).unwrap();
         assert!(matches!(
             classified.purpose,
-            Purpose::Login { host: Some(ref host), host_verified: true, .. } if host.blob == host_blob("host_rsa")
+            Purpose::Login { host: Some(ref host), .. } if host.blob == host_blob("host_rsa")
         ));
     }
 
@@ -532,7 +524,7 @@ pub(crate) mod tests {
         assert_eq!(hops[0].blob, host_blob("host_ed25519"));
         assert!(matches!(
             classified.purpose,
-            Purpose::Login { host: Some(ref host), host_verified: true, .. } if host.blob == host_blob("host_rsa")
+            Purpose::Login { host: Some(ref host), .. } if host.blob == host_blob("host_rsa")
         ));
     }
 
@@ -554,10 +546,7 @@ pub(crate) mod tests {
         let data = login_data(b"elsewhere", "root", &user_key(), None);
         let classified = classify(&binds, &data, true).unwrap();
         assert!(matches!(classified.route, Route::Forwarded { .. }));
-        assert_eq!(
-            classified.purpose,
-            Purpose::Login { user: "root".into(), host: None, host_verified: false }
-        );
+        assert_eq!(classified.purpose, Purpose::Login { user: "root".into(), host: None });
     }
 
     #[test]
@@ -575,10 +564,7 @@ pub(crate) mod tests {
         let classified = classify(&binds, &login, false).unwrap();
         assert_eq!(classified.route, Route::Unknown);
         // The host is what the client claims, shown as such.
-        assert!(matches!(
-            classified.purpose,
-            Purpose::Login { host: Some(_), host_verified: false, .. }
-        ));
+        assert!(matches!(classified.purpose, Purpose::Login { host: Some(_), .. }));
 
         let classified = classify(&binds, b"arbitrary bytes", false).unwrap();
         assert_eq!(
@@ -705,8 +691,7 @@ pub(crate) mod tests {
         let classified = binds
             .classify(Transport::Local, &user_key(), &SignData::classify(&data), true, NOW + 9)
             .unwrap();
-        let Purpose::Login { host: Some(host), host_verified: true, .. } = classified.purpose
-        else {
+        let Purpose::Login { host: Some(host), .. } = classified.purpose else {
             panic!("expected a login to a verified host | received: {:?}", classified.purpose);
         };
         assert_eq!(host.certificate.unwrap().principals, ["web1.example.com"]);

@@ -199,7 +199,7 @@ impl HidAuthenticator {
         let mut user_verification = request.user_verification;
         let mut pin_uv_auth = None;
         if request.user_verification {
-            let info = cbor_call(channel, &[COMMAND_GET_INFO], &self.quick(cancelled))
+            let info = call(channel, COMMAND_CBOR, &[COMMAND_GET_INFO], &self.quick(cancelled))
                 .map_err(final_error)?;
             let info = parse_device_info(&info).map_err(Attempt::Final)?;
             if !info.built_in_user_verification {
@@ -219,7 +219,7 @@ impl HidAuthenticator {
             pin_uv_auth,
         };
         let wait = Wait { deadline: Instant::now() + request.timeout, cancelled };
-        let answer = cbor_call(channel, &real.encode(), &wait).map_err(final_error)?;
+        let answer = call(channel, COMMAND_CBOR, &real.encode(), &wait).map_err(final_error)?;
         parse_assertion(&answer).map_err(Attempt::Final)
     }
 
@@ -241,7 +241,7 @@ impl HidAuthenticator {
             user_verification: false,
             pin_uv_auth: None,
         };
-        let answer = cbor_call(channel, &check.encode(), &self.quick(cancelled))
+        let answer = call(channel, COMMAND_CBOR, &check.encode(), &self.quick(cancelled))
             .map_err(|error| skip_or_final(node, error))?;
         let skipped = |error: AuthenticatorError| {
             Attempt::Skipped(format!("{}: {}", node.display(), describe(&error)))
@@ -252,7 +252,7 @@ impl HidAuthenticator {
             // (OpenSSH's `sk_try` takes this as a yes as well).
             Err(_) if answer.first() == Some(&Status::UP_REQUIRED.0) => Ok(()),
             Err(AuthenticatorError::CredentialNotFound) if request.user_verification => {
-                let info = cbor_call(channel, &[COMMAND_GET_INFO], &self.quick(cancelled))
+                let info = call(channel, COMMAND_CBOR, &[COMMAND_GET_INFO], &self.quick(cancelled))
                     .map_err(|error| skip_or_final(node, error))?;
                 let hides = parse_device_info(&info).map_err(skipped)?.may_hide_a_credential();
                 Err(if hides { Attempt::MayHide } else { Attempt::NotHere })
@@ -395,8 +395,9 @@ impl HidAuthenticator {
         protocol: Protocol,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<u8, AuthenticatorError> {
-        let answer = cbor_call(channel, &encode_get_pin_retries(protocol), &self.quick(cancelled))
-            .map_err(exchange_error)?;
+        let answer =
+            call(channel, COMMAND_CBOR, &encode_get_pin_retries(protocol), &self.quick(cancelled))
+                .map_err(exchange_error)?;
         parse_pin_retries(&answer)
     }
 
@@ -411,9 +412,13 @@ impl HidAuthenticator {
         pin: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TokenAnswer, AuthenticatorError> {
-        let answer =
-            cbor_call(channel, &encode_get_key_agreement(protocol), &self.quick(cancelled))
-                .map_err(exchange_error)?;
+        let answer = call(
+            channel,
+            COMMAND_CBOR,
+            &encode_get_key_agreement(protocol),
+            &self.quick(cancelled),
+        )
+        .map_err(exchange_error)?;
         let device_key = parse_key_agreement(&answer)?;
         let platform = PlatformKey::generate()?;
         let secret = platform.agree(protocol, &device_key)?;
@@ -430,7 +435,8 @@ impl HidAuthenticator {
             encode_get_pin_token(protocol, platform.cose_key(), &pin_hash_enc)
         };
         let answer = Zeroizing::new(
-            cbor_call(channel, &command, &self.quick(cancelled)).map_err(exchange_error)?,
+            call(channel, COMMAND_CBOR, &command, &self.quick(cancelled))
+                .map_err(exchange_error)?,
         );
         parse_token_answer(&answer, &secret)
     }
@@ -449,7 +455,7 @@ impl HidAuthenticator {
         let check =
             encode_authenticate(CONTROL_CHECK_ONLY, &[0; 32], application, request.key_handle)
                 .map_err(unknown)?;
-        let answer = msg_call(channel, &check, &self.quick(cancelled))
+        let answer = call(channel, COMMAND_MSG, &check, &self.quick(cancelled))
             .map_err(|error| skip_or_final(node, error))?;
         // A device that knows the handle answers a check with "conditions not satisfied".
         match parse_authenticate(&answer).map_err(unknown)? {
@@ -485,7 +491,7 @@ impl HidAuthenticator {
                 return Err(Attempt::Final(AuthenticatorError::TimedOut));
             }
             let wait = Wait { deadline: deadline.min(now + self.timing.quick), cancelled };
-            let answer = msg_call(channel, &apdu, &wait).map_err(final_error)?;
+            let answer = call(channel, COMMAND_MSG, &apdu, &wait).map_err(final_error)?;
             match parse_authenticate(&answer).map_err(Attempt::Final)? {
                 Reply::ConditionsNotSatisfied => {
                     thread::sleep(self.timing.poll.min(deadline.saturating_duration_since(now)));
@@ -542,32 +548,18 @@ fn describe(error: &AuthenticatorError) -> String {
     }
 }
 
-/// Sends a CTAP2 command and returns the answer.
-fn cbor_call(
+/// Sends `payload` as a message of `command` and returns the payload of the answer, which has
+/// the same command: [`COMMAND_CBOR`] for a CTAP2 command, [`COMMAND_MSG`] for a U2F APDU.
+fn call(
     channel: &mut Channel<'_>,
-    command: &[u8],
+    command: u8,
+    payload: &[u8],
     wait: &Wait<'_>,
 ) -> Result<Vec<u8>, ExchangeError> {
-    let message = channel.call(COMMAND_CBOR, command, wait)?;
-    if message.command != COMMAND_CBOR {
+    let message = channel.call(command, payload, wait)?;
+    if message.command != command {
         return Err(ExchangeError::Protocol(format!(
-            "command {:#04x} in answer to a CBOR request",
-            message.command
-        )));
-    }
-    Ok(message.payload)
-}
-
-/// Sends a U2F APDU and returns the answer.
-fn msg_call(
-    channel: &mut Channel<'_>,
-    apdu: &[u8],
-    wait: &Wait<'_>,
-) -> Result<Vec<u8>, ExchangeError> {
-    let message = channel.call(COMMAND_MSG, apdu, wait)?;
-    if message.command != COMMAND_MSG {
-        return Err(ExchangeError::Protocol(format!(
-            "command {:#04x} in answer to a MSG request",
+            "command {:#04x} in answer to command {command:#04x}",
             message.command
         )));
     }

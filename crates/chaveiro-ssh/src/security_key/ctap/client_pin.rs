@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::cbor::{self, Value};
-use super::ctap2::Status;
+use super::ctap2::{Status, answer_map};
 use crate::security_key::AuthenticatorError;
 
 /// `authenticatorClientPIN`.
@@ -443,11 +443,6 @@ pub fn encode_get_token_with_permissions(
     ])
 }
 
-/// The CBOR map of an `authenticatorClientPIN` answer that has one.
-fn client_pin_map(answer: &[u8]) -> Result<Value, AuthenticatorError> {
-    super::ctap2::answer_map(answer)
-}
-
 /// The device's public key in the answer to `getKeyAgreement`.
 ///
 /// # Errors
@@ -455,7 +450,7 @@ fn client_pin_map(answer: &[u8]) -> Result<Value, AuthenticatorError> {
 /// [`AuthenticatorError`] for a status other than OK, or for an answer without a COSE key
 /// that is a point on P-256.
 pub fn parse_key_agreement(answer: &[u8]) -> Result<PublicKey, AuthenticatorError> {
-    let map = client_pin_map(answer)?;
+    let map = answer_map(answer)?;
     let bad = |received: &str| {
         AuthenticatorError::Failed(format!(
             "(CTAP2 key agreement): expected a P-256 COSE key under key 1 | received: {received}"
@@ -488,7 +483,7 @@ pub fn parse_key_agreement(answer: &[u8]) -> Result<PublicKey, AuthenticatorErro
 ///
 /// [`AuthenticatorError`] for a status other than OK, or for an answer without the count.
 pub fn parse_pin_retries(answer: &[u8]) -> Result<u8, AuthenticatorError> {
-    let map = client_pin_map(answer)?;
+    let map = answer_map(answer)?;
     map.get_unsigned_key(3)
         .and_then(Value::as_unsigned)
         .and_then(|retries| u8::try_from(retries).ok())
@@ -533,7 +528,7 @@ pub fn parse_token_answer(
         Some(Status::PIN_NOT_SET) => return Ok(TokenAnswer::NotSet),
         _ => {}
     }
-    let map = client_pin_map(answer)?;
+    let map = answer_map(answer)?;
     let encrypted = map.get_unsigned_key(2).and_then(Value::as_bytes).ok_or_else(|| {
         AuthenticatorError::Failed(
             "(CTAP2 PIN token): expected an encrypted token under key 2 | received: none"

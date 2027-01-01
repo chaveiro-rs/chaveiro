@@ -796,7 +796,7 @@ fn a_device_answering_with_the_wrong_command_is_a_protocol_error_not_a_signature
     let error = rig.authenticator.get_assertion(&request(true, false), &never_cancelled);
 
     assert!(
-        matches!(&error, Err(AuthenticatorError::Failed(message)) if message.contains("in answer to a CBOR request")),
+        matches!(&error, Err(AuthenticatorError::Failed(message)) if message.contains("in answer to command 0x10")),
         "received: {error:?}"
     );
 }

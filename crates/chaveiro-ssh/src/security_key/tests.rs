@@ -401,32 +401,6 @@ fn a_key_for_a_web_application_signs_only_logins_and_ssh_signatures() {
 }
 
 #[test]
-fn a_der_signature_becomes_two_mpints() {
-    // r with its top bit set keeps DER's zero byte; a short s stays short.
-    let r = [0x00, 0x80, 0x01];
-    let s = [0x05];
-    let der = der_sequence(&[der_integer(&r), der_integer(&s)]);
-    assert_eq!(der_ecdsa_signature(&der), Some((&r[..], &s[..])));
-    assert_eq!(mpint(&r), [0x00, 0x80, 0x01]);
-    assert_eq!(mpint(&[0x00, 0x00, 0x7f]), [0x7f]);
-    assert_eq!(mpint(&[0x80]), [0x00, 0x80]);
-    assert_eq!(mpint(&[0x00]), Vec::<u8>::new(), "(zero): an mpint of zero has no bytes");
-
-    for broken in [
-        &[][..],
-        &[0x31, 0x00][..],
-        &[0x30, 0x03, 0x02, 0x01][..],
-        &[0x30, 0x03, 0x02, 0x01, 0x01, 0x00][..],
-        &[0x30, 0x82, 0x00, 0x00][..],
-    ] {
-        assert_eq!(der_ecdsa_signature(broken), None, "(DER {broken:02x?}): expected no parse");
-    }
-    // The one-byte long form a parser may meet.
-    let long = [0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02];
-    assert_eq!(der_ecdsa_signature(&long), Some((&[1][..], &[2][..])));
-}
-
-#[test]
 fn short_authenticator_data_or_a_wrong_length_signature_is_refused() {
     let parse = |device: ScriptedAuthenticator| {
         SecurityKeyFile::parse(device.key_file_text(FLAG_USER_PRESENCE_REQUIRED).as_bytes())
