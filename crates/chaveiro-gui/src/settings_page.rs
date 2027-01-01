@@ -288,7 +288,7 @@ impl SettingsPage {
                 self.problem = None;
                 self.take(*settings);
             }
-            Ok(Response::Error(error)) if error.code == ErrorCode::UnknownRequest => {
+            Err(DaemonError::Refused(refusal)) if refusal.code == ErrorCode::UnknownRequest => {
                 self.read_at = Some(self.sent_at);
                 self.problem = Some(
                     tr!("This agent is older than the Settings page. Restart it with the new \
@@ -297,7 +297,6 @@ impl SettingsPage {
                     .to_owned(),
                 );
             }
-            Ok(Response::Error(error)) => self.problem = Some(error.message),
             Ok(other) => {
                 self.problem = Some(format!(
                     "(settings): expected the agent's settings | received: {}",
@@ -397,11 +396,11 @@ impl SettingsPage {
                     (Tone::Good, tr!("Saved. The agent wrote its configuration file.").to_owned())
                 }
             }
-            Ok(Response::Error(error)) if error.code == ErrorCode::NotApproved => {
+            Err(DaemonError::Refused(refusal)) if refusal.code == ErrorCode::NotApproved => {
                 (Tone::Caution, tr!("Not saved: the agent's dialog was not approved.").to_owned())
             }
-            Ok(Response::Error(error))
-                if error.reason.as_deref() == Some(SOURCES_UNAPPROVED_REASON) =>
+            Err(DaemonError::Refused(refusal))
+                if refusal.reason.as_deref() == Some(SOURCES_UNAPPROVED_REASON) =>
             {
                 (
                     Tone::Caution,
@@ -411,14 +410,11 @@ impl SettingsPage {
                     .to_owned(),
                 )
             }
-            Ok(Response::Error(error)) if error.code == ErrorCode::UnknownRequest => (
+            Err(DaemonError::Refused(refusal)) if refusal.code == ErrorCode::UnknownRequest => (
                 Tone::Danger,
                 tr!("This agent is older than the Settings page and cannot change its settings.")
                     .to_owned(),
             ),
-            Ok(Response::Error(error)) => {
-                (Tone::Danger, tr!("Not saved: {reason}", reason = error.message))
-            }
             Ok(other) => (
                 Tone::Danger,
                 format!(

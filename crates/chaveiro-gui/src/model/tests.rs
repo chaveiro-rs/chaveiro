@@ -3458,6 +3458,24 @@ fn a_reload_reads_the_settings_again_only_while_the_page_is_up() {
     );
 }
 
+/// The configuration may have changed while the window heard nothing of it.
+#[test]
+fn a_subscription_that_opens_again_reads_the_settings_again() {
+    let (mut model, daemon, now) = polled_model();
+    model.apply(Event::Watching { window: false }, now);
+    model.select_section(Section::Settings);
+    finish_settings_job(&mut model, &daemon, Job::FetchSettings, now);
+    model.apply(Event::WatchEnded, now);
+
+    let effects = model.apply(Event::Watching { window: false }, now);
+
+    assert_eq!(
+        effects,
+        [Effect::PollNow, Effect::Run(Job::FetchSettings)],
+        "(subscribed again, page up): expected the settings read again | received: {effects:?}"
+    );
+}
+
 #[test]
 fn a_protected_item_says_it_asks_for_the_master_password() {
     let (mut model, _, now) = unlocked_model();

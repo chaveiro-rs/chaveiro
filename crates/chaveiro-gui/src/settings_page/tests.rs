@@ -361,7 +361,7 @@ fn a_save_refused_for_an_unapproved_source_says_how_to_approve_it() {
 
     let mut error = ControlError::new(ErrorCode::NotAllowed, "(vault work): ...");
     error.reason = Some(SOURCES_UNAPPROVED_REASON.to_owned());
-    page.saved(Ok(Response::Error(error)));
+    page.saved(Err(DaemonError::Refused(error)));
 
     let view = page.view(None);
     assert_eq!(view.notice.0, Tone::Caution, "(unapproved source): received {:?}", view.notice);
@@ -379,7 +379,7 @@ fn a_denied_save_keeps_the_draft_and_says_so() {
     text(&mut page, "Vault work", "Lock after", "1h");
     page.save().unwrap();
 
-    page.saved(Ok(Response::Error(ControlError::new(ErrorCode::NotApproved, "denied"))));
+    page.saved(Err(DaemonError::Refused(ControlError::new(ErrorCode::NotApproved, "denied"))));
 
     let view = page.view(None);
     assert_eq!(
@@ -393,7 +393,8 @@ fn a_denied_save_keeps_the_draft_and_says_so() {
 fn an_agent_older_than_the_page_says_so() {
     let mut page = SettingsPage::default();
     page.fetching();
-    page.fetched(Ok(Response::Error(ControlError::new(ErrorCode::UnknownRequest, "settings"))));
+    let unknown = ControlError::new(ErrorCode::UnknownRequest, "settings");
+    page.fetched(Err(DaemonError::Refused(unknown)));
 
     let view = page.view(None);
     assert_eq!(view.screen, SettingsScreen::Problem);

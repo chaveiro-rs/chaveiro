@@ -823,10 +823,12 @@ impl AppModel {
                     return vec![Effect::Close];
                 }
                 self.watch = Watch::Open { window };
-                // Whatever changed while nobody listened, the log included.
+                // Whatever changed while nobody listened, the log and the settings included.
                 self.activity.mark_stale();
+                self.settings.mark_stale();
                 let mut effects = vec![Effect::PollNow];
                 effects.extend(self.fetch_activity_if_due());
+                effects.extend(self.fetch_settings_if_due());
                 effects
             }
             Event::Changed(event) => self.daemon_changed(&event),
