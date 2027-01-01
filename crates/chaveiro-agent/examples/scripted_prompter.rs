@@ -33,7 +33,9 @@
 //! the password into a login and the code into its second step.
 //!
 //! The script is the first command-line argument, else the `CHAVEIRO_SCRIPTED_PROMPTER`
-//! environment variable, else the name of the key in the request.
+//! environment variable, else the name of the key in the request. The argument `unread` is
+//! no script: the prompter then reads nothing, not even the request, and waits to be
+//! stopped.
 
 use std::io::{self, BufReader, Read};
 use std::process::ExitCode;
@@ -45,6 +47,11 @@ use chaveiro_prompt_proto::{
 };
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).is_some_and(|argument| argument == "unread") {
+        // Longer than any test waits; a prompter left behind by a failed one ends here.
+        std::thread::sleep(Duration::from_secs(20));
+        return ExitCode::from(1);
+    }
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
 
