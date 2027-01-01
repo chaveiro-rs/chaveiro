@@ -18,6 +18,7 @@ use chaveiro_vault::model::{
 
 use super::*;
 use crate::keys::LoadedKeys;
+use crate::test_support::stack_residue::{leave_a_key_schedule, residue_below};
 
 mod fake_account;
 mod service;
@@ -504,6 +505,11 @@ pub(crate) struct FakeVaultServer {
     items: Mutex<Option<Vec<FakeItem>>>,
     /// What the next syncs fail with.
     failure: Mutex<Option<SyncError>>,
+    /// Each call of the account that opens a key leaves a marker on the stack, as the
+    /// cipher does, and each network half looks for one before it waits.
+    marks_the_stack: AtomicBool,
+    /// How many bytes of a marker each network half found below it, in order.
+    residue_at_waits: Mutex<Vec<usize>>,
     /// What the sync that follows each write fails with; the other syncs go through.
     failure_after_writes: Mutex<Option<SyncError>>,
     started: AtomicU32,
@@ -739,6 +745,29 @@ impl FakeVaultServer {
         match self.written_item(id) {
             Some(EditableItem::Login(login)) => Some(login),
             _ => None,
+        }
+    }
+
+    /// From now on, leaves a marker on the stack where the account opens a key, and looks
+    /// for one where it waits on the network.
+    pub(crate) fn mark_the_stack(&self) {
+        self.marks_the_stack.store(true, Ordering::Relaxed);
+    }
+
+    /// How many bytes of a marker each wait on the network began with.
+    pub(crate) fn residue_at_waits(&self) -> Vec<usize> {
+        self.residue_at_waits.lock().unwrap().clone()
+    }
+
+    fn open_a_key(&self) {
+        if self.marks_the_stack.load(Ordering::Relaxed) {
+            leave_a_key_schedule();
+        }
+    }
+
+    fn wait_on_the_network(&self) {
+        if self.marks_the_stack.load(Ordering::Relaxed) {
+            self.residue_at_waits.lock().unwrap().push(residue_below());
         }
     }
 

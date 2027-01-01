@@ -2780,8 +2780,6 @@ fn follow_vault(
             let Some(vault) = syncer.vaults().get(index) else { return };
             while sync_is_due(&sync_wake, syncer.vault_sync_look_interval(vault)) {
                 commands::sync_unattended(vault);
-                // A sync opens the user key and reads every item with it.
-                chaveiro_core::secret::scrub_stack();
             }
         })
         .map_err(StartError::Thread)?;
