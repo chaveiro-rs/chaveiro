@@ -637,7 +637,7 @@ pub(crate) fn login_with_sso(
             failed(reason, format!("(vault login): {error}"))
         })?;
 
-    let request = match sign_in.redeem(&code, None) {
+    let request = match vault.service.redeem_sign_in(&*sign_in, &code, None) {
         Ok(pending) => {
             return unlock_downloaded(
                 state,
@@ -684,7 +684,9 @@ pub(crate) fn login_with_sso(
     // The browser's code is good for the second step too.
     let mut downloaded = None;
     let mut redeem = |second: LoginCode| {
-        sign_in.redeem(&code, Some(&second)).map(|pending| downloaded = Some(pending))
+        let pending = vault.service.redeem_sign_in(&*sign_in, &code, Some(&second))?;
+        downloaded = Some(pending);
+        Ok(())
     };
     let (outcome, wanted, approval) = if let CodeRequest::SecurityKey(challenge) = &request {
         let stop = |error: LoginError| Judgement::Stop(error.to_string());

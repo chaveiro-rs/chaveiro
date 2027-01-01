@@ -1030,13 +1030,16 @@ pub trait DownloadUnlock: Send {
 pub struct PendingLogin {
     email: String,
     inner: Box<dyn DownloadUnlock>,
+    /// The items [`VaultService`] kept out of its lists as trashed when the download began:
+    /// the ones the download says the truth about.
+    trashed_before: BTreeSet<String>,
 }
 
 impl PendingLogin {
     /// Wraps what an account's own start returned, for the account of `email`.
     #[must_use]
     pub fn new(email: String, inner: impl DownloadUnlock + 'static) -> Self {
-        Self { email, inner: Box::new(inner) }
+        Self { email, inner: Box::new(inner), trashed_before: BTreeSet::new() }
     }
 
     /// The account the key belongs to, as the server names it.
@@ -2893,13 +2896,35 @@ impl VaultService {
         self.password_turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The SSH key items, less the ones moved to the trash since the latest sync.
+    /// The SSH key items, less the ones moved to the trash since the latest sync, in the
+    /// order their keys are served in: a key that several hold is served from the first.
     #[must_use]
     pub fn ssh_keys(&self) -> Vec<VaultSshKey> {
         let mut keys = self.account().ssh_keys();
         let trashed = self.trashed();
         keys.retain(|key| !trashed.contains(&key.id));
+        // The server lists items in an order of its own, which changes from one sync to the
+        // next. `ssh` offers keys in the order it gets them and servers count each offer, so
+        // the order has to be one the user can predict: by name, then by id.
+        keys.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
         keys
+    }
+
+    /// The item each public key is served from, by fingerprint, with the policy that all the
+    /// items holding the key ask for together.
+    pub(crate) fn serving_items(&self) -> BTreeMap<String, VaultSshKey> {
+        let mut serving: BTreeMap<String, VaultSshKey> = BTreeMap::new();
+        for item in self.ssh_keys() {
+            let Some(fingerprint) = fingerprint_of(&item) else { continue };
+            if let Some(first) = serving.get_mut(&fingerprint) {
+                let carried = first.policy.take();
+                first.policy =
+                    carried.map(|carried| carried_by_all(carried, item.policy.into_iter()));
+            } else {
+                serving.insert(fingerprint, item);
+            }
+        }
+        serving
     }
 
     /// Whether one of its SSH key items has the public key with `fingerprint`
@@ -3338,22 +3363,24 @@ impl VaultService {
         accept_kdf_change: bool,
     ) -> Result<(), LoginError> {
         let _turn = self.login_turn();
-        let (step, lock_requests) = {
+        let (step, lock_requests, trashed_before) = {
             let mut account = self.account();
             let step = logging_in(account.as_mut())
                 .and_then(|login| login.start_login(email, password, code, accept_kdf_change));
-            (step, self.lock_requests().count)
+            (step, self.lock_requests().count, self.trashed().clone())
         };
-        self.logged_in(step.map(|step| step()), lock_requests)
+        self.logged_in(step.map(|step| step()), lock_requests, &trashed_before)
     }
 
     /// Applies a login back from the network, password or API key, and what it leaves
     /// behind. A lock asked for since `lock_requests` were counted wins: the login is
-    /// applied, then the vault locked before anyone sees it unlocked.
+    /// applied, then the vault locked before anyone sees it unlocked. The items
+    /// `trashed_before` the login was sent are listed again when its copy holds them.
     fn logged_in(
         &self,
         fetched: Result<FetchedLogin, LoginError>,
         lock_requests: u64,
+        trashed_before: &BTreeSet<String>,
     ) -> Result<(), LoginError> {
         let mut locked_since = false;
         let result = fetched.and_then(|fetched| {
@@ -3367,6 +3394,9 @@ impl VaultService {
             // Kept under the account, as `lock` clears the change notice: a lock coming
             // in between would otherwise be undone by this login's report.
             *self.kept_warnings() = kept;
+            // The copy is the server's, trash included, as after a sync. It may be older than
+            // an item trashed since the login was sent, which stays out.
+            self.trashed().retain(|id| !trashed_before.contains(id));
             let mut requests = self.lock_requests();
             requests.applied_by_login = None;
             if requests.count != lock_requests {
@@ -3423,7 +3453,26 @@ impl VaultService {
     pub fn start_api_key_login(&self, key: ApiKey) -> Result<PendingLogin, LoginError> {
         let _turn = self.login_turn();
         let start = logging_in(self.account().as_mut())?.start_api_key_login(key)?;
-        start()
+        self.downloading(start)
+    }
+
+    /// Ends the browser's part of a single sign-on, as [`BrowserSignIn::redeem`].
+    pub fn redeem_sign_in(
+        &self,
+        sign_in: &dyn BrowserSignIn,
+        code: &str,
+        second_step: Option<&LoginCode>,
+    ) -> Result<PendingLogin, LoginError> {
+        self.downloading(|| sign_in.redeem(code, second_step))
+    }
+
+    /// Runs `download`, noting which items were kept out as trashed before it.
+    fn downloading(
+        &self,
+        download: impl FnOnce() -> Result<PendingLogin, LoginError>,
+    ) -> Result<PendingLogin, LoginError> {
+        let trashed_before = self.trashed().clone();
+        Ok(PendingLogin { trashed_before, ..download()? })
     }
 
     /// Starts a single sign-on, as [`VaultLogin::start_sso_login`], without holding the
@@ -3456,7 +3505,8 @@ impl VaultService {
             let _account = self.account();
             self.lock_requests().count
         };
-        self.logged_in(Ok(pending.unlock(password, accept_kdf_change)), lock_requests)
+        let fetched = Ok(pending.unlock(password, accept_kdf_change));
+        self.logged_in(fetched, lock_requests, &pending.trashed_before)
     }
 
     /// How the account logged in, as [`VaultLogin::login_method`].
@@ -3742,10 +3792,14 @@ impl VaultService {
         Ok(revealed)
     }
 
-    /// The policy the SSH key item `item_id` carries. `None` while the vault is locked,
-    /// and for an item that is gone.
-    fn carried_policy(&self, item_id: &str) -> Option<KeyPolicy> {
-        self.account().ssh_key_policy(item_id)
+    /// The policy the SSH key item `item_id` carries, made stricter by what the items
+    /// `also_in`, which hold the same key, carry. `None` while the vault is locked, and for
+    /// an item that is gone.
+    fn carried_policy(&self, item_id: &str, also_in: &[String]) -> Option<KeyPolicy> {
+        // One hold of the account for all: a lock in between would leave the others out.
+        let account = self.account();
+        let carried = account.ssh_key_policy(item_id)?;
+        Some(carried_by_all(carried, also_in.iter().filter_map(|id| account.ssh_key_policy(id))))
     }
 
     /// The private key of `item_id`, ready to sign with, after checking it belongs to the
@@ -3861,14 +3915,22 @@ fn effective_policy(carried: Option<KeyPolicy>, tighten: &[PolicyOverride]) -> K
     })
 }
 
+/// The policy of a key whose item carries `carried`, made stricter by what the `others`,
+/// the policies of more items of the vault with the same key, ask for.
+fn carried_by_all(carried: KeyPolicy, others: impl Iterator<Item = KeyPolicy>) -> KeyPolicy {
+    others.fold(carried, |policy, other| policy.tightened_by(&other.into()))
+}
+
 /// The private key of one vault item.
 #[derive(Debug)]
 pub struct VaultKeySource {
     service: Arc<VaultService>,
     item_id: String,
+    /// The other items of the vault that hold this key, by id.
+    also_in: Vec<String>,
     public_blob: Vec<u8>,
-    /// What the local entries naming this item restrict, each in turn: the entry that
-    /// claims it, and every other entry that names it. None without an entry.
+    /// What the local entries naming an item with this key restrict, each in turn. None
+    /// without an entry.
     tighten: Vec<PolicyOverride>,
     /// What the key's dialog needs to offer Windows Hello for a locked vault. `None`
     /// offers the master password alone.
@@ -3890,7 +3952,7 @@ impl KeySource for VaultKeySource {
     /// with the default one if the vault was locked then.
     fn policy_now(&self) -> Option<KeyPolicy> {
         self.service
-            .carried_policy(&self.item_id)
+            .carried_policy(&self.item_id, &self.also_in)
             .map(|carried| effective_policy(Some(carried), &self.tighten))
     }
 
@@ -4109,7 +4171,8 @@ pub fn claimed_fingerprints(
 ///
 /// `served` are the keys already taken from files: a vault key equal to one of them, or
 /// to another item, is reported and left out, because `ssh` names a key by its public
-/// half and could never reach the second one.
+/// half and could never reach the second one. Of two items of this vault, the one left out
+/// still restricts the key, by the policy it carries and by the entries that name it.
 ///
 /// With `quick_unlock`, a key's dialog offers Windows Hello while the vault is locked.
 ///
@@ -4127,27 +4190,26 @@ pub fn load_scoped_vault_keys(
     quick_unlock: Option<&Arc<VaultKeyQuickUnlock>>,
     dialog_vault: Option<&str>,
 ) -> LoadedKeys {
-    let mut items = service.ssh_keys();
-    // The server lists items in an order of its own, which changes from one sync to the
-    // next. `ssh` offers keys in the order it gets them and servers count each offer, so
-    // the order has to be one the user can predict: by name, then by id.
-    items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
+    let items = service.ssh_keys();
     let certificates = service.ssh_key_certificates();
     let key_problems = service.ssh_key_problems();
     let mut loaded = LoadedKeys::default();
     // Which entry of the configuration claims each item, by item id.
     let mut claimed: BTreeMap<String, &chaveiro_core::config::KeyConfig> = BTreeMap::new();
-    // What the entries that name an item without claiming it restrict, by item id. An entry
-    // that names several items claims none of them, but its restrictions hold for each: an
-    // item that takes another's name, say through `ssh new deploy`, must not free the key
-    // the entry meant from them. So do those of a second entry for a claimed item.
-    let mut also_named_by: BTreeMap<String, Vec<PolicyOverride>> = BTreeMap::new();
+    // What every entry that names an item restricts, by item id. An entry that names several
+    // items claims none of them, but its restrictions hold for each: an item that takes
+    // another's name, say through `ssh new deploy`, must not free the key the entry meant
+    // from them. So do those of a second entry for a claimed item.
+    let mut restrictions: BTreeMap<&str, Vec<PolicyOverride>> = BTreeMap::new();
 
     for key in config.keys.iter().filter(|key| scope.holds(&key.source)) {
         let ConfiguredSource::Vault { selector, tighten, .. } = &key.source else { continue };
         let problem = |message: String| KeyProblem::key(key.name.clone(), message);
         let matches: Vec<&VaultSshKey> =
             items.iter().filter(|item| selects(selector, item)).collect();
+        for item in &matches {
+            restrictions.entry(&item.id).or_default().push(tighten.clone());
+        }
         match matches.as_slice() {
             [] => loaded.problems.push(problem(format!(
                 "(vault item): expected {} | received: {}",
@@ -4160,7 +4222,6 @@ pub fn load_scoped_vault_keys(
             ))),
             [item] => {
                 if let Some(earlier) = claimed.get(&item.id) {
-                    also_named_by.entry(item.id.clone()).or_default().push(tighten.clone());
                     loaded.problems.push(problem(format!(
                         "(vault item \"{}\"): expected one entry per item | received: also named \
                          by \"{}\", whose name it keeps; the restrictions of both apply",
@@ -4171,9 +4232,6 @@ pub fn load_scoped_vault_keys(
                 }
             }
             several => {
-                for item in several {
-                    also_named_by.entry(item.id.clone()).or_default().push(tighten.clone());
-                }
                 loaded.problems.push(problem(format!(
                     "(vault item): expected {} to name one SSH key | received: {} of them, each \
                      served under this entry's restrictions; use item_id or fingerprint",
@@ -4184,6 +4242,7 @@ pub fn load_scoped_vault_keys(
         }
     }
 
+    let fingerprints: Vec<Option<String>> = items.iter().map(fingerprint_of).collect();
     for item in &items {
         let entry = claimed.get(&item.id).copied();
         let name = entry.map_or_else(|| item.name.clone(), |entry| entry.name.clone());
@@ -4203,30 +4262,48 @@ pub fn load_scoped_vault_keys(
             }
         };
         if entry.is_none()
-            && !also_named_by.contains_key(&item.id)
+            && !restrictions.contains_key(item.id.as_str())
             && left_to_others.contains(&public.fingerprint)
         {
             continue;
         }
-        let earlier = served
-            .iter()
-            .chain(&loaded.entries)
-            .find(|other| other.public.blob == public.blob)
-            .map(|other| other.name.clone());
-        if let Some(earlier) = earlier {
-            loaded.problems.push(problem(format!(
-                "(vault item \"{}\"): expected a key no other entry uses | received: the key of \"{earlier}\"",
-                item.name
-            )));
+        let same_key = |other: &&KeyEntry| other.public.blob == public.blob;
+        // Within this vault the item left out still restricts the key, as below.
+        let earlier = served.iter().find(same_key).map(|other| (other, "")).or_else(|| {
+            let of_this_vault = loaded.entries.iter().find(same_key)?;
+            Some((of_this_vault, ", which the restrictions of this item apply to as well"))
+        });
+        if let Some((earlier, restricted)) = earlier {
+            let reported = problem(format!(
+                "(vault item \"{}\"): expected a key no other entry uses | received: the key of \
+                 \"{}\"{restricted}",
+                item.name, earlier.name
+            ));
+            loaded.problems.push(reported);
             continue;
         }
 
-        let mut tighten = match entry.map(|entry| &entry.source) {
-            Some(ConfiguredSource::Vault { tighten, .. }) => vec![tighten.clone()],
-            _ => Vec::new(),
-        };
-        tighten.extend(also_named_by.get(&item.id).cloned().unwrap_or_default());
-        let policy = effective_policy(item.policy.clone(), &tighten);
+        // Another item may hold the same key, and is left out below as a second one: what it
+        // carries and what the entries that name it restrict hold for the key all the same.
+        let others: Vec<&VaultSshKey> = items
+            .iter()
+            .zip(&fingerprints)
+            .filter(|(other, held)| {
+                other.id != item.id && held.as_ref() == Some(&public.fingerprint)
+            })
+            .map(|(other, _)| other)
+            .collect();
+        let tighten: Vec<PolicyOverride> = std::iter::once(item)
+            .chain(others.iter().copied())
+            .filter_map(|holder| restrictions.get(holder.id.as_str()))
+            .flatten()
+            .cloned()
+            .collect();
+        // All the items have a policy, or none while the vault is locked.
+        let carried = item.policy.clone().map(|carried| {
+            carried_by_all(carried, others.iter().filter_map(|other| other.policy.clone()))
+        });
+        let policy = effective_policy(carried, &tighten);
         let taken = |candidate: &str| {
             served.iter().chain(&loaded.entries).any(|other| other.name == candidate)
                 || config.keys.iter().any(|key| key.name == candidate && entry.is_none())
@@ -4239,6 +4316,7 @@ pub fn load_scoped_vault_keys(
             source: KeyBacking::PrivateKey(Box::new(VaultKeySource {
                 service: Arc::clone(service),
                 item_id: item.id.clone(),
+                also_in: others.iter().map(|other| other.id.clone()).collect(),
                 public_blob: public.blob.clone(),
                 tighten,
                 quick_unlock: quick_unlock.cloned(),
@@ -4804,6 +4882,8 @@ pub(crate) mod tests {
         logins_started: AtomicU32,
         /// Held by a test to keep a sync or a login on the network.
         network: Mutex<()>,
+        /// Held by a test to keep a login on the network, while syncs and writes go on.
+        logins: Mutex<()>,
         /// The next sync finds new key derivation settings and takes them.
         kdf_change_at_sync: AtomicBool,
         /// The next sync brings account keys the user key does not open.
@@ -5052,6 +5132,7 @@ pub(crate) mod tests {
         fn answer_login(&self) {
             self.logins_started.fetch_add(1, Ordering::Relaxed);
             drop(self.network.lock().unwrap());
+            drop(self.logins.lock().unwrap());
         }
     }
 
@@ -8624,7 +8705,7 @@ pub(crate) mod tests {
         server: &FakeVaultServer,
         meanwhile: impl FnOnce(),
     ) -> Result<(), LoginError> {
-        let network = server.hold_the_network();
+        let held = server.logins.lock().unwrap();
         let before = server.logins_started();
         let logging_in = {
             let service = Arc::clone(service);
@@ -8636,10 +8717,76 @@ pub(crate) mod tests {
         if reached {
             meanwhile();
         }
-        drop(network);
+        drop(held);
         let login = logging_in.join().unwrap();
         assert!(reached, "(login): expected it to reach the network | received: it never did");
         login
+    }
+
+    /// Regression: a login brings the server's copy as a sync does, but an item trashed
+    /// before it, and restored on the server since, stayed out of the key list.
+    #[test]
+    fn a_login_lists_a_key_restored_since_it_was_trashed_and_a_failed_one_does_not() {
+        let account =
+            FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+        let server = account.server();
+        let (service, _changes) = service(account);
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        server.fail_syncs_with(Some(SyncError::Unavailable("(sync): offline".into())));
+        service.write(&PlannedWrite::Trash { id: "item-1" }).unwrap();
+        let listed = || service.ssh_keys().into_iter().map(|key| key.name).collect::<Vec<_>>();
+        assert!(
+            listed().is_empty(),
+            "(after the trash): expected no key | received: {:?}",
+            listed()
+        );
+
+        service.login("ana@example.com", "wrong", None, false).unwrap_err();
+        assert!(listed().is_empty(), "(failed login): expected no key | received: {:?}", listed());
+
+        // The fake's copy still holds the item, as the server's does once it is restored.
+        service.login("ana@example.com", MASTER_PASSWORD, None, false).unwrap();
+        assert_eq!(listed(), ["deploy"], "(keys after the login)");
+    }
+
+    /// A key trashed while a login is on the network, its sync failing: the copy the login
+    /// brings may be older than the trash, so the key stays out of the list.
+    #[test]
+    fn a_login_does_not_list_a_key_trashed_while_it_was_on_the_network() {
+        let account =
+            || FakeVaultAccount::locked().with_key("item-1", "deploy", KeyPolicy::vault_default());
+        let trash = |service: &VaultService, server: &FakeVaultServer| {
+            server.fail_syncs_with(Some(SyncError::Unavailable("(sync): offline".into())));
+            service.write(&PlannedWrite::Trash { id: "item-1" }).unwrap();
+        };
+        let listed = |service: &VaultService| {
+            service.ssh_keys().into_iter().map(|key| key.name).collect::<Vec<_>>()
+        };
+        let none: Vec<String> = Vec::new();
+
+        let by_password = account();
+        let server = by_password.server();
+        let (service, _changes) = service(by_password);
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        login_with_meanwhile(&service, &server, || trash(&service, &server)).unwrap();
+        assert_eq!(none, listed(&service), "(keys after a password login)");
+
+        // Downloaded before the trash, finished with the master password after it.
+        let by_api_key = account();
+        let server = by_api_key.server();
+        let (service, _changes) = self::service(by_api_key);
+        service.prove_password(MASTER_PASSWORD).unwrap();
+        let key = ApiKey::new(FAKE_API_CLIENT_ID, FAKE_API_CLIENT_SECRET).unwrap();
+        let pending = service.start_api_key_login(key).unwrap();
+        trash(&service, &server);
+        service.finish_downloaded_login(&pending, MASTER_PASSWORD, false).unwrap();
+        assert_eq!(none, listed(&service), "(keys after an API key login)");
+
+        // A login started after the trash brings what the server holds now.
+        let sign_in = service.start_sso_login(None, "http://localhost:8065".into()).unwrap();
+        let pending = service.redeem_sign_in(&*sign_in, FAKE_SSO_CODE, None).unwrap();
+        service.finish_downloaded_login(&pending, MASTER_PASSWORD, false).unwrap();
+        assert_eq!(vec!["deploy".to_owned()], listed(&service), "(keys after a later login)");
     }
 
     /// Regression (review of #33): a lock while a login was on the network found the vault
@@ -9176,6 +9323,62 @@ pub(crate) mod tests {
         );
     }
 
+    /// Regression: of two items with one key the first is served, and what the other one
+    /// or its entry restricts was dropped with it.
+    #[test]
+    fn a_key_two_items_hold_is_served_under_the_restrictions_of_both() {
+        let loose = KeyPolicy {
+            gate: Gate::None,
+            origins: vec![OriginRule::Local, OriginRule::Wsl],
+            ..KeyPolicy::vault_default()
+        };
+        let strict = KeyPolicy { origins: vec![OriginRule::Local], ..strict_policy() };
+        // Served is the first by name, "a", whichever is the strict one.
+        for strict_item in ["a", "b"] {
+            for strict_in_entry in [true, false] {
+                let case = format!("strict: {strict_item}, by its entry: {strict_in_entry}");
+                let policy_of = |name: &str| {
+                    if name == strict_item && !strict_in_entry {
+                        strict.clone()
+                    } else {
+                        loose.clone()
+                    }
+                };
+                let (service, _changes) =
+                    service(
+                        FakeVaultAccount::locked()
+                            .with_key("item-a", "a", policy_of("a"))
+                            .with_key("item-b", "b", policy_of("b")),
+                    );
+                let entry = format!(
+                    "[keys.strict]\nsource = \"vault\"\nitem_id = \"item-{strict_item}\"\n\
+                     gate = \"master\"\norigins = [\"local\"]\n"
+                );
+                let config =
+                    config(&format!("{SERVER}{}", if strict_in_entry { &entry } else { "" }));
+                let listed_locked = load_vault_keys(&service, &config, &[], None);
+                service.prove_password(MASTER_PASSWORD).unwrap();
+                let listed_unlocked = load_vault_keys(&service, &config, &[], None);
+
+                // The key listed while the vault was locked signs once it is unlocked.
+                for (listed, loaded) in [("locked", listed_locked), ("unlocked", listed_unlocked)] {
+                    let [key] = loaded.entries.as_slice() else {
+                        panic!("({case}): expected one key | received: {}", loaded.entries.len());
+                    };
+                    let now = key.source.policy_now().expect("the policy of an unlocked vault");
+                    assert_eq!(
+                        (now.gate, now.origins.as_slice()),
+                        (Gate::Master, [OriginRule::Local].as_slice()),
+                        "({case}; policy of a signature, listed {listed})"
+                    );
+                    if listed == "unlocked" {
+                        assert_eq!(key.policy, now, "({case}; listed policy)");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_item_that_takes_a_configured_name_frees_neither_key_from_the_entry() {
         // The configured key asks for the master password; a second item named alike,
@@ -9248,7 +9451,17 @@ pub(crate) mod tests {
         assert_eq!(problems, ["garbage", "no public", "same key again"]);
         assert_eq!(
             loaded.problems[2].message,
-            "(vault item \"same key again\"): expected a key no other entry uses | received: the key of \"first\""
+            "(vault item \"same key again\"): expected a key no other entry uses | received: the \
+             key of \"first\", which the restrictions of this item apply to as well"
+        );
+        // A key served from elsewhere follows its own source alone.
+        let elsewhere = load_vault_keys(&service, &config(SERVER), &loaded.entries, None);
+        assert_eq!(
+            elsewhere.problems.iter().map(|problem| problem.message.as_str()).next(),
+            Some(
+                "(vault item \"first\"): expected a key no other entry uses | received: the key \
+                 of \"first\""
+            )
         );
         assert_eq!(
             loaded.problems[1].message,

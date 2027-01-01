@@ -321,6 +321,125 @@ fn a_vault_key_may_only_be_tightened_and_its_entry_names_the_item_id() {
     assert_eq!(policy_of(&daemon, "deploy").gate, "master");
 }
 
+/// Regression: an edit looked at one of the items that hold the key, so it was approved
+/// with the master password, recorded as allowed, and changed nothing.
+#[test]
+fn an_edit_goes_no_further_than_every_item_with_the_key_allows() {
+    let strict = KeyPolicy {
+        gate: Gate::Master,
+        retain: chaveiro_core::policy::Retention::Never,
+        max_retain: chaveiro_core::policy::Retention::Never,
+        ..KeyPolicy::vault_default()
+    };
+    for strict_item in ["a", "b"] {
+        let sandbox = Sandbox::new(&format!("policy-two-items-{strict_item}"), &vault_config());
+        let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+        let policy_of_item = |name: &str| {
+            if name == strict_item { strict.clone() } else { KeyPolicy::vault_default() }
+        };
+        // Listed by the server in the other order than the key list's, which is by name.
+        let account = FakeVaultAccount::locked()
+            .with_key("item-b", "b", policy_of_item("b"))
+            .with_key("item-a", "a", policy_of_item("a"));
+        let daemon = start_with_account(&sandbox, &dialog, Some(account));
+        let vault = daemon.state().default_vault().unwrap();
+        vault.service.prove_password(MASTER_PASSWORD).unwrap();
+        daemon.state().rebuild_keys();
+        let before = config_text(&sandbox);
+
+        let served = daemon.state().agent.statuses();
+        let limits = EditLimits::of(daemon.state()).for_key(&served[0]);
+        assert_eq!(
+            limits.ceiling,
+            Some(wire_policy(&strict)),
+            "(strict item {strict_item}): expected the ceiling of both items"
+        );
+        let response = set(&daemon, "a", with_gate(&daemon, "a", "confirm"), false, None);
+        expect_error(&response, ErrorCode::NotAllowed, "beyond-item");
+        assert_eq!(config_text(&sandbox), before, "(strict item {strict_item})");
+        assert_eq!(dialog.shown().len(), 0, "(strict item {strict_item}): expected no dialog");
+
+        // What an edit may do goes to the item the key is served from.
+        let gui_only = SshKeyPolicy { gui_only: true, ..policy_of(&daemon, "a") };
+        let response = set(&daemon, "a", gui_only, false, None);
+        assert!(matches!(response, Response::SshPolicySet { .. }), "received: {response:?}");
+        let text = config_text(&sandbox);
+        assert!(
+            text.contains("item_id = \"item-a\""),
+            "(strict item {strict_item}): expected the entry of item-a | received: {text}"
+        );
+    }
+}
+
+/// Regression: the ceiling was that of the first vault holding the key, not of the one
+/// serving it, whose entry claims it.
+#[test]
+fn the_ceiling_of_a_key_two_vaults_hold_is_that_of_the_one_serving_it() {
+    let sandbox = Sandbox::new(
+        "policy-two-vaults",
+        "[agent]\nprompter = \"{prompter}\"\n\n\
+         [vaults.home]\nserver = \"https://home.example.com\"\n\n\
+         [vaults.work]\nserver = \"https://work.example.com\"\n\n\
+         [keys.build]\nsource = \"vault\"\nvault = \"work\"\nitem_id = \"item-work\"\n",
+    );
+    let gui_only = KeyPolicy {
+        prompt: chaveiro_core::policy::PromptMode::GuiOnly,
+        ..KeyPolicy::vault_default()
+    };
+    let mut accounts: BTreeMap<String, Box<dyn crate::vault::VaultAccount>> = BTreeMap::new();
+    for (vault, policy) in [("home", KeyPolicy::vault_default()), ("work", gui_only.clone())] {
+        let account = FakeVaultAccount::locked().with_key(&format!("item-{vault}"), vault, policy);
+        accounts.insert(vault.to_owned(), Box::new(account));
+    }
+    let replacements = Replacements {
+        approver: Some(Box::new(ScriptedDialog::default())),
+        named_vault_accounts: accounts,
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    for vault in daemon.state().vaults().iter() {
+        vault.service.prove_password(MASTER_PASSWORD).unwrap();
+    }
+    daemon.state().rebuild_keys();
+
+    let served = daemon.state().agent.statuses();
+
+    assert_eq!(served[0].name, "build", "(served key): expected work's");
+    let limits = EditLimits::of(daemon.state()).for_key(&served[0]);
+    assert_eq!(limits.ceiling, Some(wire_policy(&gui_only)), "(ceiling): expected work's item");
+}
+
+/// Regression: the edit changed the first entry, and the second one kept the key as it was.
+#[test]
+fn an_edit_that_another_entry_of_the_key_holds_back_is_refused_before_the_dialog() {
+    let sandbox = Sandbox::new(
+        "policy-two-entries",
+        &format!(
+            "{}\n[keys.deploy]\nsource = \"vault\"\nitem_id = \"item-1\"\ngate = \"master\"\n\n\
+             [keys.strict]\nsource = \"vault\"\nitem = \"deploy\"\ngate = \"master\"\n",
+            vault_config()
+        ),
+    );
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let daemon = unlocked_vault(&sandbox, &dialog);
+    let before = config_text(&sandbox);
+
+    let response = set(&daemon, "deploy", with_gate(&daemon, "deploy", "confirm"), false, None);
+
+    expect_error(&response, ErrorCode::NotAllowed, "beyond-item");
+    let Response::Error(error) = &response else { unreachable!() };
+    assert!(
+        error.message.contains(
+            "(keys.deploy.gate): expected at most what every item and entry with this key allows, \
+             master | received: confirm"
+        ),
+        "received: {}",
+        error.message
+    );
+    assert_eq!(dialog.shown().len(), 0, "(dialog): expected none for a refused edit");
+    assert_eq!(config_text(&sandbox), before);
+}
+
 #[test]
 fn loosening_a_vault_entry_back_asks_for_the_master_password() {
     let sandbox = Sandbox::new("policy-vault-loosen", &vault_config());

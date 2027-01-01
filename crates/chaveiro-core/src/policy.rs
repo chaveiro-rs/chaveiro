@@ -527,6 +527,24 @@ pub struct PolicyOverride {
     pub sign_session: Option<Duration>,
 }
 
+/// Every field of a policy as an override: what makes another policy at least as strict.
+impl From<KeyPolicy> for PolicyOverride {
+    fn from(policy: KeyPolicy) -> Self {
+        let KeyPolicy { gate, retain, max_retain, relock_on, origins, prompt, burst, sign_session } =
+            policy;
+        Self {
+            gate: Some(gate),
+            retain: Some(retain),
+            max_retain: Some(max_retain),
+            relock_on: Some(relock_on),
+            origins: Some(origins),
+            prompt: Some(prompt),
+            burst: Some(burst),
+            sign_session: Some(sign_session),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,6 +821,28 @@ mod tests {
             sign_session: None,
         });
         assert_eq!(loosened, synced_policy());
+    }
+
+    #[test]
+    fn two_policies_combine_to_the_stricter_of_each_field_in_either_order() {
+        let signing = KeyPolicy { sign_session: Duration::from_secs(600), ..synced_policy() };
+        let other = KeyPolicy {
+            gate: Gate::None,
+            retain: "1h".parse().unwrap(),
+            max_retain: "4h".parse().unwrap(),
+            relock_on: BTreeSet::from([RelockEvent::ScreenLock]),
+            origins: vec![OriginRule::Local],
+            prompt: PromptMode::GuiOnly,
+            burst: false,
+            sign_session: Duration::from_secs(60),
+        };
+        let expected = KeyPolicy {
+            gate: signing.gate,
+            relock_on: BTreeSet::from([RelockEvent::ScreenLock, RelockEvent::Suspend]),
+            ..other.clone()
+        };
+        assert_eq!(signing.tightened_by(&other.clone().into()), expected, "(other on top)");
+        assert_eq!(other.tightened_by(&signing.into()), expected, "(other first)");
     }
 
     #[test]
