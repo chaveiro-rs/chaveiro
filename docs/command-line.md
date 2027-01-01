@@ -84,7 +84,9 @@ chaveiro-agent --check [--config <file>]
 Reads the configuration and opens the key files the way a start does, prints what a start
 would refuse or skip to standard output, and ends: nothing is served, no endpoint is
 opened, and an agent that runs is not touched. Exit status 0 when there is nothing to
-report, 1 otherwise.
+report, 1 when the agent would start but a key file or a database has a problem, and 4 when
+it would not start, because it refuses the configuration. Of a refused configuration it
+prints only why, without the blocks below.
 
 It lists the [certificate](configuration.md#certificates) of each key file that has one, or
 a certificate file that cannot be used, under `Certificates:`, with whether the agent would
@@ -2585,15 +2587,25 @@ not touch the network. In this order:
    Run it as yourself, not from an elevated shell: a process that is elevated would start
    the agent elevated too, so when an agent is running and `apply` is elevated it stops
    before it asks or stops anything, and says to run it from a normal terminal. The MSI
-   asks for its own elevation (step 4).
-3. It stops the agent as `chaveiro stop --force` does, after stopping the systemd user
+   asks for its own elevation (step 5).
+3. It unpacks a Linux archive or the macOS app into a private directory beside the install,
+   entry by entry (regular files and directories only, nothing outside the archive's top
+   directory, bounded entries and size). If an agent is running, it then runs the new
+   `chaveiro-agent --check` from there, with the `--config <file>` of the running agent if it
+   has one, and gives it 15 seconds. An agent that does not answer cannot say its file, and
+   the default one is taken. When the new version refuses the configuration, `apply` says why
+   and stops: the old agent keeps running and the unpacked files are removed. A key file or a
+   database with a problem does not stop the update. Neither does a check that cannot run or
+   gives no answer, since the update may be what repairs the agent, and `apply` says what
+   happened. With `"when-locked"` it makes sure again that nothing is unlocked. An MSI has no
+   such check, because its programs are not on the disk before they are installed: when the
+   new agent refuses the configuration, you learn it in step 6.
+4. It stops the agent as `chaveiro stop --force` does, after stopping the systemd user
    service on Linux (its `Restart=on-failure` would otherwise start a killed agent again in
    the middle of the swap; the service stays enabled), and checks that nothing answers on the
    control endpoint any more. A running agent is never replaced: if it is still there, the
    command stops and nothing is changed.
-4. It replaces the programs. A Linux archive is unpacked entry by entry into a private
-   directory beside the install (regular files and directories only, nothing outside the
-   archive's top directory, bounded entries and size), and each program is swapped with the
+5. It replaces the programs. Each program of a Linux archive is swapped with the
    old one in a single step where the system has one (Linux and macOS on most file systems),
    or renamed over the old one, which a second name keeps, so no program is ever missing.
    Only a file system that has neither an exchange nor hard links has the old program moved
@@ -2613,16 +2625,23 @@ not touch the network. In this order:
    Application log (Event Viewer, Windows Logs, Application), where Windows Installer says
    why; `chaveiro` asks for no log file, because one written by the elevated installer into
    a directory your own programs can write could be redirected. If this step fails the agent that was running is started again.
-5. It looks for the agent once more: one that came back by itself during the swap runs files
-   that were replaced under it, so it is stopped and counts as one that was running. It
-   starts the agent again, if one was running, and asks it: the update is reported as done
-   only when it answers with every key and vault locked. The staged files are deleted either
-   way. When the agent does not answer, such as when the new version refuses your
-   configuration, the error names `agent.log` and `chaveiro-agent --check`.
+6. It looks for the agent once more: one that came back by itself during the swap runs files
+   that were replaced under it, so it is stopped and counts as one that was running. If one
+   was running, it starts the agent again, with the configuration file the old one had. The
+   systemd user unit or the macOS registration starts it when that runs this program on the
+   same file (no `--config` means the default one) and there is a login session to start it in;
+   `apply` starts it itself otherwise, and
+   the registration takes over at the next login. A unit you wrote is not changed. The update
+   is reported as done only when the agent answers with every key and vault locked. The
+   staged files are deleted either way. When the agent does not answer, such as when the new
+   version refuses your configuration, the error names `agent.log` and `chaveiro-agent
+   --check`.
 
 With `--json` it prints `state` (`applied`), `version`, `previous`, `kind`,
-`agent_restarted`, `publisher_checked` and `restart_required`. The last is true when Windows
-Installer finished and asked for a restart of the machine (exit code 3010): the files are in
+`agent_restarted`, `publisher_checked`, `restart_required`, `configuration_checked` (the new
+agent loads the configuration it was then started with; false without an agent to stop and
+for an MSI) and `configuration_check_failure` (why it was not checked, or `null`).
+`restart_required` is true when Windows Installer finished and asked for a restart of the machine (exit code 3010): the files are in
 place and the agent runs from them, and the answer says so. The Windows `.zip` is refused before anything is
 stopped; the other kinds are described above.
 

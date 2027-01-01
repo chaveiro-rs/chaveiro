@@ -363,7 +363,7 @@ New-Item -ItemType Directory -Force $env:APPDATA\chaveiro         # Windows, in 
 Then, from any system with the file written:
 
 ```sh
-chaveiro-agent --check  # prints what is wrong with the file; exit status 1 if anything
+chaveiro-agent --check  # prints what is wrong with the file; exit status 0 if nothing is
 chaveiro-agent &
 chaveiro ssh setup      # prints the lines for ~/.ssh/config, SSH_AUTH_SOCK and git
 ```

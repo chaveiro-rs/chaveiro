@@ -5,7 +5,9 @@
 //!
 //! The order is the point. Nothing is modified before the staged file passes the manifest's
 //! signature, size and SHA-256 again, and before the install proves with its receipt that it
-//! is one of ours. The agent is stopped and seen gone before a single program is replaced: a
+//! is one of ours. An archive is unpacked, and the agent in it asked whether it loads the
+//! configuration, while the old agent still runs: one that refuses it ends the update there,
+//! and not after the old agent is gone. The agent is stopped and seen gone before a single program is replaced: a
 //! running agent is never replaced, and an agent that survives a stop request ends the
 //! update. If the replacement fails the old programs are back (see [`crate::replace`]) and
 //! the agent that was running is started again. The agent that comes up afterwards starts
@@ -21,7 +23,7 @@ use chaveiro_core::config::UpdateInstall;
 
 use crate::manifest::AssetKind;
 use crate::receipt::InstallReceipt;
-use crate::replace::{Limits, Placement, Replaced, replace_from_archive};
+use crate::replace::{Limits, Placement, Replaced, UnpackedArchive, unpack_archive};
 use crate::signers::TrustedSigners;
 use crate::stage::{StageError, Verified, verify_staged};
 use crate::store::UpdateStore;
@@ -58,6 +60,18 @@ impl AgentState {
     }
 }
 
+/// What the agent of the new version said of the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigurationCheck {
+    /// It loads it. A key file or a database in it may still have a problem, which the agent
+    /// starts with.
+    Loads,
+    /// It refuses it, for this reason: it would not start.
+    Refused(String),
+    /// It could not be asked, or gave no answer, for this reason.
+    NotChecked(String),
+}
+
 /// The agent of this user, which the update stops and starts.
 pub trait AgentControl {
     /// What it is doing now.
@@ -88,12 +102,29 @@ pub trait AgentControl {
         Ok(())
     }
 
-    /// Starts the agent of the install on disk now, and returns when it answers.
+    /// The configuration file the running agent was given, which the new one is checked and
+    /// started with. `None` for the default file, and for an agent that does not answer.
+    ///
+    /// # Errors
+    ///
+    /// Why the same file cannot be named to another agent.
+    fn configuration(&self) -> Result<Option<PathBuf>, String>;
+
+    /// Asks `agent_program`, the unpacked agent of the new version, whether it loads
+    /// `configuration`, or its default file for `None`. The running agent is not touched.
+    fn check_configuration(
+        &self,
+        agent_program: &Path,
+        configuration: Option<&Path>,
+    ) -> ConfigurationCheck;
+
+    /// Starts the agent of the install on disk now with `configuration`, or with its default
+    /// file for `None`, and returns when it answers.
     ///
     /// # Errors
     ///
     /// Why it could not be started.
-    fn start(&self) -> Result<(), String>;
+    fn start(&self, configuration: Option<&Path>) -> Result<(), String>;
 }
 
 /// Why a package was not installed, and whether the old install is still there.
@@ -145,19 +176,34 @@ pub trait Installer {
     /// Why it cannot.
     fn supports(&self, kind: AssetKind) -> Result<(), String>;
 
-    /// Installs `verified` over the install `executable` belongs to. On an error the old
-    /// install is still the one in place, unless the failure says otherwise. It installs the
-    /// bytes `verified` holds, or the file it keeps open, and never reopens the path to read
-    /// it again.
+    /// Makes `verified` ready to go over the install `executable` belongs to, and replaces
+    /// nothing: the agent still runs. It takes the bytes `verified` holds, or the file it
+    /// keeps open, and never reopens the path to read it again.
+    ///
+    /// # Errors
+    ///
+    /// Why it failed. The old install is as it was.
+    fn prepare<'a>(
+        &'a self,
+        verified: &'a Verified,
+        executable: &'a Path,
+    ) -> Result<Box<dyn ReadyPackage + 'a>, InstallFailure>;
+}
+
+/// A package that is ready to go in place. Dropping it without installing it leaves nothing
+/// behind.
+pub trait ReadyPackage {
+    /// The agent of the new version, when it can run before the install. Nothing of a
+    /// Windows Installer package is there until it is installed.
+    fn agent_program(&self) -> Option<PathBuf>;
+
+    /// Puts the package in place. On an error the old install is still the one in place,
+    /// unless the failure says otherwise.
     ///
     /// # Errors
     ///
     /// Why it failed, and whether the old install is as it was.
-    fn install(
-        &self,
-        verified: &Verified,
-        executable: &Path,
-    ) -> Result<InstallDone, InstallFailure>;
+    fn install(self: Box<Self>) -> Result<InstallDone, InstallFailure>;
 }
 
 /// What the person is told before an update that asked is installed.
@@ -261,6 +307,12 @@ pub struct Applied {
     pub publisher_checked: bool,
     /// Whether the installer asks for a restart of the machine to finish.
     pub restart_required: bool,
+    /// Whether the new agent said, before the old one was stopped, that it loads the
+    /// configuration. False without an agent to stop and for a package whose agent cannot run
+    /// before the install.
+    pub configuration_checked: bool,
+    /// Why that could not be found out, when it was tried.
+    pub configuration_check_failure: Option<String>,
 }
 
 /// Why the update was not installed, or not finished.
@@ -278,6 +330,14 @@ pub enum ApplyError {
     NotAsked(String),
     /// The answer was no.
     Declined,
+    /// The agent of the new version refuses the configuration; nothing was stopped or
+    /// replaced.
+    Configuration {
+        /// The version that refuses it.
+        version: Version,
+        /// What it said.
+        reason: String,
+    },
     /// The agent could not be stopped, or is still there after it was; nothing was replaced.
     Stop(String),
     /// An agent is running, and this process could not start it again as the user; nothing
@@ -329,6 +389,11 @@ impl fmt::Display for ApplyError {
                 f,
                 "(update apply): expected to be able to start the agent again after the update | \
                  received: {detail}; nothing was changed"
+            ),
+            Self::Configuration { version, reason } => write!(
+                f,
+                "(update apply): expected a configuration that chaveiro {version} loads | \
+                 received: {reason}\nNothing was changed, and the agent keeps running."
             ),
             Self::Stop(detail) => write!(
                 f,
@@ -412,8 +477,11 @@ pub fn apply(
     let before = agent.state();
     // An agent that is stopped for the update must be one this process can start again, and
     // before the person is asked or anything stopped.
+    let mut configuration = None;
     if before != AgentState::NotRunning {
         agent.can_start().map_err(ApplyError::CannotRestart)?;
+        // Asked now, because an agent that was stopped cannot say it any more.
+        configuration = agent.configuration().map_err(ApplyError::CannotRestart)?;
     }
     match plan.install {
         UpdateInstall::WhenLocked => {
@@ -436,6 +504,34 @@ pub fn apply(
     }
 
     let agent_was_up = before != AgentState::NotRunning;
+    let package =
+        installer.prepare(&verified, plan.executable).map_err(|failure| ApplyError::Install {
+            detail: failure.detail,
+            old_install_intact: failure.old_install_intact,
+            restart: None,
+        })?;
+    // Asked only when there is an agent to lose. `can_start` passed for it, so this process
+    // is not elevated and neither is the program it runs here.
+    let checked = package
+        .agent_program()
+        .filter(|_| agent_was_up)
+        .map(|program| agent.check_configuration(&program, configuration.as_deref()));
+    let (mut configuration_checked, mut configuration_check_failure) = match checked {
+        None => (false, None),
+        Some(ConfigurationCheck::Loads) => (true, None),
+        Some(ConfigurationCheck::Refused(reason)) => {
+            return Err(ApplyError::Configuration { version: staged.version, reason });
+        }
+        // It may be this update that repairs the agent, so it does not stop it.
+        Some(ConfigurationCheck::NotChecked(reason)) => (false, Some(reason)),
+    };
+    if agent_was_up && plan.install == UpdateInstall::WhenLocked {
+        // Unpacking and asking took a while, in which something may have been unlocked.
+        let now = agent.state();
+        if now.may_hold_unlocked() {
+            return Err(ApplyError::NotLocked(now));
+        }
+    }
     if agent_was_up {
         agent.stop().map_err(ApplyError::Stop)?;
     }
@@ -448,15 +544,18 @@ pub fn apply(
         )));
     }
 
-    let installed_now = installer.install(&verified, plan.executable);
+    let installed_now = package.install();
     // Let go of the download, which on Windows a handle kept open would otherwise hold.
     drop(verified);
     let done = match installed_now {
         Ok(done) => done,
         Err(failure) => {
             // An install that is neither the old one nor the new one is not started.
-            let restart =
-                if agent_was_up && failure.old_install_intact { agent.start().err() } else { None };
+            let restart = if agent_was_up && failure.old_install_intact {
+                agent.start(configuration.as_deref()).err()
+            } else {
+                None
+            };
             return Err(ApplyError::Install {
                 detail: failure.detail,
                 old_install_intact: failure.old_install_intact,
@@ -472,6 +571,9 @@ pub fn apply(
     // start it again below from the new files like the one that was stopped.
     let came_back = agent.state() != AgentState::NotRunning;
     if came_back {
+        if !agent_was_up {
+            configuration = agent.configuration().unwrap_or_default();
+        }
         agent.stop().map_err(|detail| {
             ApplyError::Start(format!(
                 "an agent that came back during the update could not be stopped: {detail}"
@@ -480,7 +582,14 @@ pub fn apply(
     }
     let agent_was_up = agent_was_up || came_back;
     if agent_was_up {
-        agent.start().map_err(ApplyError::Start)?;
+        agent.start(configuration.as_deref()).map_err(|detail| {
+            ApplyError::Start(match &configuration_check_failure {
+                Some(reason) => {
+                    format!("{detail}; the configuration was not checked before: {reason}")
+                }
+                None => detail,
+            })
+        })?;
         let started = agent.state();
         if started != (AgentState::Running { unlocked_keys: 0, unlocked_vaults: 0 }) {
             if started != AgentState::NotRunning {
@@ -493,6 +602,13 @@ pub fn apply(
             });
         }
     }
+    // What starts the agent can have a configuration of its own, such as a variable of the
+    // systemd unit: then the one that was checked says nothing of the agent that runs.
+    if configuration_checked && agent.configuration() != Ok(configuration) {
+        configuration_checked = false;
+        configuration_check_failure =
+            Some("the agent was started with another file than the one checked".to_owned());
+    }
     Ok(Applied {
         version: staged.version,
         previous: plan.installed.clone(),
@@ -500,10 +616,12 @@ pub fn apply(
         agent_restarted: agent_was_up,
         publisher_checked,
         restart_required: done.restart_required,
+        configuration_checked,
+        configuration_check_failure,
     })
 }
 
-/// Installs `tar.gz` and `app.tar.gz` packages by renaming, with [`replace_from_archive`].
+/// Installs `tar.gz` and `app.tar.gz` packages by renaming, as [`crate::replace`] does.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ArchiveInstaller {
     /// What an archive may unpack to.
@@ -535,11 +653,11 @@ impl Installer for ArchiveInstaller {
         }
     }
 
-    fn install(
-        &self,
-        verified: &Verified,
-        executable: &Path,
-    ) -> Result<InstallDone, InstallFailure> {
+    fn prepare<'a>(
+        &'a self,
+        verified: &'a Verified,
+        executable: &'a Path,
+    ) -> Result<Box<dyn ReadyPackage + 'a>, InstallFailure> {
         let staged = verified.staged();
         let archive = verified.bytes().ok_or_else(|| {
             format!(
@@ -579,12 +697,22 @@ impl Installer for ArchiveInstaller {
                     staged.path.display()
                 )
             })?;
-        replace_from_archive(archive, root, &placement, self.limits)
-            .map(|_: Replaced| InstallDone::default())
-            .map_err(|error| InstallFailure {
-                detail: error.to_string(),
-                old_install_intact: !error.leaves_old_files_elsewhere(),
-            })
+        unpack_archive(archive, root, &placement, self.limits)
+            .map(|unpacked| -> Box<dyn ReadyPackage> { Box::new(unpacked) })
+            .map_err(|error| InstallFailure::intact(error.to_string()))
+    }
+}
+
+impl ReadyPackage for UnpackedArchive {
+    fn agent_program(&self) -> Option<PathBuf> {
+        self.program("chaveiro-agent")
+    }
+
+    fn install(self: Box<Self>) -> Result<InstallDone, InstallFailure> {
+        self.swap_in().map(|_: Replaced| InstallDone::default()).map_err(|error| InstallFailure {
+            detail: error.to_string(),
+            old_install_intact: !error.leaves_old_files_elsewhere(),
+        })
     }
 }
 
@@ -897,6 +1025,138 @@ mod tests {
     }
 
     #[test]
+    fn a_configuration_the_new_agent_refuses_ends_the_update_with_the_old_agent_running() {
+        let run = Run::new("apply-configuration-refused");
+        let agent = ScriptedAgent::running(HOLDING)
+            .checking_as(ConfigurationCheck::Refused("unknown field `bogus`".to_owned()));
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let error = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(update apply): expected a configuration that chaveiro 0.2.0 loads | received: \
+             unknown field `bogus`\nNothing was changed, and the agent keeps running."
+        );
+        assert_eq!(
+            agent.calls(),
+            ["state", "can_start", "check /unpacked/chaveiro-agent"],
+            "(agent calls): expected no stop"
+        );
+        assert_eq!(installer.installed(), Vec::<String>::new());
+        assert_ne!(run.staged_files(), 0, "(staged download): expected it kept to try again");
+    }
+
+    #[test]
+    fn a_check_of_the_configuration_that_gives_no_answer_is_reported_and_blocks_nothing() {
+        let run = Run::new("apply-configuration-unchecked");
+        let unchecked = ConfigurationCheck::NotChecked("no answer".to_owned());
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let agent =
+            ScriptedAgent::running(LOCKED).starting_as(LOCKED).checking_as(unchecked.clone());
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(applied.agent_restarted && !applied.configuration_checked);
+        assert_eq!(applied.configuration_check_failure.as_deref(), Some("no answer"));
+
+        let run = Run::new("apply-configuration-unchecked-start");
+        let agent = ScriptedAgent::running(LOCKED).start_fails("silent").checking_as(unchecked);
+        let error = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert_eq!(
+            error,
+            ApplyError::Start(
+                "silent; the configuration was not checked before: no answer".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn the_configuration_is_checked_before_the_stop_and_only_for_an_agent_that_runs() {
+        let run = Run::new("apply-configuration-loads");
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let agent = ScriptedAgent::running(LOCKED).starting_as(LOCKED);
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(applied.configuration_checked && applied.configuration_check_failure.is_none());
+        assert_eq!(
+            agent.calls()[..4],
+            ["state", "can_start", "check /unpacked/chaveiro-agent", "stop"]
+        );
+
+        let run = Run::new("apply-configuration-no-agent");
+        let agent = ScriptedAgent::not_running();
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(!applied.configuration_checked);
+        assert_eq!(agent.calls(), ["state", "state", "state"], "(agent calls): expected no check");
+    }
+
+    #[test]
+    fn when_locked_does_not_stop_an_agent_that_was_unlocked_during_the_check() {
+        let mut run = Run::new("apply-unlocked-meanwhile");
+        run.install = UpdateInstall::WhenLocked;
+        let agent = ScriptedAgent::running(LOCKED).unlocked_during_the_check(HOLDING);
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let error = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap_err();
+        assert_eq!(error, ApplyError::NotLocked(HOLDING));
+        assert!(!agent.calls().contains(&"stop".to_owned()), "received: {:?}", agent.calls());
+        assert_eq!(installer.installed(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_agent_is_started_with_the_file_that_was_checked() {
+        let run = Run::new("apply-configuration-file");
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let agent =
+            ScriptedAgent::running(LOCKED).starting_as(LOCKED).with_file("/home/ana/alt.toml");
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(applied.configuration_checked);
+        assert_eq!(
+            agent.calls(),
+            [
+                "state",
+                "can_start",
+                "check /unpacked/chaveiro-agent --config /home/ana/alt.toml",
+                "stop",
+                "state",
+                "state",
+                "start --config /home/ana/alt.toml",
+                "state"
+            ]
+        );
+
+        // The old agent comes back with its file too when the install fails.
+        let failing = RecordingInstaller::failing("disk full");
+        let run = Run::new("apply-configuration-file-failed");
+        run.go(&agent, &failing, &FixedAnswer::yes()).unwrap_err();
+        assert_eq!(
+            agent.calls().last().map(String::as_str),
+            Some("start --config /home/ana/alt.toml")
+        );
+    }
+
+    #[test]
+    fn an_agent_started_with_another_file_than_the_checked_one_is_not_called_checked() {
+        let run = Run::new("apply-configuration-other-file");
+        let installer = RecordingInstaller::working().unpacking_an_agent();
+        let agent = ScriptedAgent::running(LOCKED)
+            .starting_as(LOCKED)
+            .with_file("/home/ana/alt.toml")
+            .starting_with_file("/etc/other.toml");
+        let applied = run.go(&agent, &installer, &FixedAnswer::yes()).unwrap();
+        assert!(!applied.configuration_checked);
+        assert_eq!(
+            applied.configuration_check_failure.as_deref(),
+            Some("the agent was started with another file than the one checked")
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_file_cannot_be_named_again_is_not_stopped() {
+        let run = Run::new("apply-configuration-unnamed");
+        let agent = ScriptedAgent::running(LOCKED).with_unnameable_file("a relative path");
+        let error =
+            run.go(&agent, &RecordingInstaller::working(), &FixedAnswer::yes()).unwrap_err();
+        assert_eq!(error, ApplyError::CannotRestart("a relative path".to_owned()));
+        assert_eq!(agent.calls(), ["state", "can_start"], "(agent calls): expected no stop");
+    }
+
+    #[test]
     fn a_failed_install_restarts_the_agent_that_was_running_and_says_so() {
         let run = Run::new("apply-install-fails");
         let agent = ScriptedAgent::running(HOLDING).starting_as(LOCKED);
@@ -1105,14 +1365,27 @@ mod tests {
         };
         // The path is only a name here: nothing is on disk, and the bytes are the archive.
         let verified = Verified::from_bytes(staged.clone(), bytes.clone());
-        let done = ArchiveInstaller::default().install(&verified, &bin.join("chaveiro")).unwrap();
+        let installer = ArchiveInstaller::default();
+        let executable = bin.join("chaveiro");
+        let package = installer.prepare(&verified, &executable).unwrap();
+        let agent = package.agent_program().unwrap();
+        assert_eq!(std::fs::read_to_string(&agent).unwrap(), "new agent");
+        assert_eq!(
+            std::fs::read_to_string(bin.join("chaveiro")).unwrap(),
+            "old cli",
+            "(install, once the package is ready): expected it untouched"
+        );
+        let done = package.install().unwrap();
+        assert!(!agent.exists(), "(unpacked agent): expected it gone after the install");
         assert!(!done.restart_required, "(archive install): expected no restart asked for");
         assert_eq!(std::fs::read_to_string(bin.join("chaveiro")).unwrap(), "new cli");
         assert_eq!(std::fs::read_to_string(bin.join("chaveiro-agent")).unwrap(), "new agent");
 
         let outside = Verified::from_bytes(Staged { kind: AssetKind::AppTarGz, ..staged }, bytes);
-        let error =
-            ArchiveInstaller::default().install(&outside, &bin.join("chaveiro")).unwrap_err();
+        let error = installer
+            .prepare(&outside, &bin.join("chaveiro"))
+            .err()
+            .expect("(bundle archive over plain programs): expected a refusal");
         assert!(error.detail.contains("Chaveiro.app/Contents/MacOS"), "{error:?}");
     }
 

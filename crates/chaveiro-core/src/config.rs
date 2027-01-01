@@ -26,6 +26,11 @@ use crate::policy_change::{PolicySetting, settings_at_odds};
 use crate::server_url_shape::{ServerUrlFault, split_server_url};
 use crate::shortcut::Shortcut;
 
+/// The exit status of `chaveiro-agent --check` for a configuration the agent refuses, with
+/// which it would not start. `chaveiro update apply` reads it of the version it is about to
+/// install.
+pub const EXIT_CONFIGURATION_REFUSED: u8 = 4;
+
 /// A validated configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {

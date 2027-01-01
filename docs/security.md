@@ -3676,10 +3676,10 @@ keeps leading to the bytes that were hashed; a test renames each of those direct
 the file is held, and again after it is released. `msiexec` gets no log file, since an
 elevated installer writing into a directory your own programs can write could be pointed at
 another file. It modifies only an install that carries
-an install receipt of one of our packages, stops the agent and sees it gone before it
-replaces a program (a running agent is never replaced), unpacks the archive with its own
-path checks (no links, nothing outside the archive's top directory, bounded size) and
-swaps each program with its new file in one step where the system can (a rename of the old
+an install receipt of one of our packages, unpacks the archive with its own path checks (no
+links, nothing outside the archive's top directory, bounded size) into a directory only you
+can enter, stops the agent and sees it gone before it replaces a program (a running agent is
+never replaced) and swaps each program with its new file in one step where the system can (a rename of the old
 one aside and of the new one in otherwise), undoing the steps if one fails, and keeps the old
 files and names where when even the undo fails. It holds the update lock for the whole run,
 so two applies never replace the programs at once, refuses to run elevated while an agent
@@ -3691,6 +3691,16 @@ runs `apply`: installing is always your command. `[update].install` is read from
 running agent, which reports the value you approved (`update_install` in its status), and not
 from `config.toml`, so a program that can write the file cannot make `apply` skip its
 question; with no agent to ask, `apply` asks.
+
+One program of the release runs before it is installed: the unpacked `chaveiro-agent`, as
+`--check` (with the running agent's `--config`) while the old agent still runs, so that a version that refuses your
+configuration does not leave you without an agent. By then the manifest's signature and the
+archive's hash were verified, and the install was confirmed or allowed by `"when-locked"`. It
+never runs elevated, because `apply` refuses to when an agent is running and only then is
+there anything to check. It gets only the environment variables the dialog and the window
+get, so none that a loader takes code from, no input, and 15 seconds. It serves nothing and
+asks for nothing; its control characters are removed before `apply` prints what it says. The
+programs of an MSI are not on the disk before the install, so this check is not made for one.
 
 The agent holds unlocked keys, so it has no network code for this. Once a day it starts
 `chaveiro update check`, which has the HTTPS client, and reads what that left in the state
