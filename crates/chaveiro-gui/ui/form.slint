@@ -5,7 +5,7 @@
 // The custom fields of the open form are `App.form-custom`, whichever form it is, and
 // their callbacks are the `form-*` ones; the host sends each to the open form.
 
-import { LineEdit } from "std-widgets.slint";
+import { LineEdit, TextEdit } from "std-widgets.slint";
 import { Theme } from "@chaveiro/theme.slint";
 import { Actions, App, CustomRow } from "globals.slint";
 import { EditorCheck, Segment, Setting } from "policy.slint";
@@ -134,26 +134,41 @@ export component FormHeading inherits VerticalLayout {
     }
 }
 
-// The input of a custom field's name or value, showing `held`, what the form holds for the
-// field on its row. Typing replaces a plain `text: held` binding, and the rows stay where
-// they are as the fields move through them, so after a move the row would keep showing
-// what was typed for the field that left it. A change of `held` is written over the text
-// instead; while typing, `held` follows the text and nothing is written.
-component CustomInput inherits FormLine {
+// A one-line input of a form that shows `held`, what the form holds for it. Typing replaces
+// a plain `text: held` binding, so the input would keep what was typed after Remove emptied
+// the value, or after another field took its row. A change of `held` is written over the
+// text instead; while typing, `held` follows the text and nothing is written.
+export component HeldLine inherits FormLine {
     in property <string> held;
     text: root.held;
-    // A LineEdit prefers a width that follows its text (a placeholder, then typed text), and
-    // a layout hands out the space left after the preferred widths by stretch: the two
-    // inputs would trade width as the user types. With the same preferred width, nothing
-    // of the content enters, and the stretch factors alone set the shares of the row.
-    // (A constant: binding it to the input's own width would be a binding loop.)
-    preferred-width: 0px;
 
     changed held => {
         if (self.text != root.held) {
             self.text = root.held;
         }
     }
+}
+
+// The same for text of several lines.
+export component HeldText inherits TextEdit {
+    in property <string> held;
+    text: root.held;
+
+    changed held => {
+        if (self.text != root.held) {
+            self.text = root.held;
+        }
+    }
+}
+
+// The input of a custom field's name or value.
+component CustomInput inherits HeldLine {
+    // A LineEdit prefers a width that follows its text (a placeholder, then typed text), and
+    // a layout hands out the space left after the preferred widths by stretch: the two
+    // inputs would trade width as the user types. With the same preferred width, nothing
+    // of the content enters, and the stretch factors alone set the shares of the row.
+    // (A constant: binding it to the input's own width would be a binding loop.)
+    preferred-width: 0px;
 }
 
 // Up and down for one custom field. The rows stay where they are as the fields move

@@ -451,7 +451,12 @@ impl CustomFields {
         let mut problems = Vec::new();
         for (index, field) in self.drafts.iter().enumerate() {
             let name = field.name.trim();
-            if name.is_empty() && !matches!(field.value, Secret::Unchanged) {
+            // A save leaves a field without a name out, so what was put in it would be lost. A
+            // new checkbox starts off: only one turned on says something.
+            let filled = !matches!(field.value, Secret::Unchanged)
+                || field.checked == Some(true)
+                || (field.existing && field.changed());
+            if name.is_empty() && filled {
                 problems.push(tr!(
                     "(custom field {number}): expected a name | received: an empty one",
                     number = index + 1

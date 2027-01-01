@@ -120,6 +120,21 @@ fn a_new_field_needs_a_name_of_its_own() {
     );
 }
 
+/// A save writes no field without a name, so a checkbox turned on needs one. Off, as it
+/// starts, it is a row nothing was put in.
+#[test]
+fn a_new_checkbox_turned_on_needs_a_name() {
+    let mut fields = CustomFields::listed(&visa()).taking_kinds(true);
+    fields.apply(CustomEdit::Add);
+    fields.apply(CustomEdit::Kind(3, 2));
+    assert_eq!(fields.problems(), [""; 0], "(unnamed, off)");
+
+    fields.apply(CustomEdit::Check(3, 1));
+
+    let expected = ["(custom field 4): expected a name | received: an empty one"];
+    assert_eq!(fields.problems(), expected, "(unnamed, on)");
+}
+
 #[test]
 fn the_windows_callback_names_read_as_custom_edits() {
     assert_eq!(
