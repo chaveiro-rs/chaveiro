@@ -1254,6 +1254,21 @@ fn a_write_with_a_lost_answer_and_no_sync_says_it_may_have_been_saved() {
     }
 }
 
+/// A renewal that gets no answer says nothing about the write, which was not sent: no sync
+/// looks for it, and the error does not say it may have been saved.
+#[test]
+fn a_renewal_with_a_lost_answer_leaves_the_write_unsent() {
+    let harness = Harness::new("write-renew-timeout");
+    let mut account = logged_in_with(&harness, &[]);
+    harness.clock.advance(7200);
+    harness.server.expect_failure(Method::Post, TOKEN, TransportError::Timeout);
+
+    let error = account.write(VaultWrite::CreateLogin(&sample_login())).unwrap_err();
+
+    assert_eq!(error, AccountError::Api(ApiError::Timeout), "(write): received: {error}");
+    harness.server.assert_done();
+}
+
 #[test]
 fn folders_are_made_renamed_and_deleted_with_their_names_encrypted() {
     let harness = Harness::new("write-folders");

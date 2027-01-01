@@ -12,13 +12,10 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use super::write::WriteFailure;
 use super::{
-    Account, AccountError, FetchedSync, HttpTransport, RENEW_MARGIN_SECONDS, Session, State,
-    SyncTicket, TokenStore, renew_session,
+    Account, AccountError, FetchFailure, HttpTransport, Session, State, SyncTicket, TokenStore,
 };
 use crate::account::Clock;
-use crate::api::{ApiClient, ApiError, ApiKey};
 use crate::crypto::EncString;
 use crate::crypto::keys::SymmetricKey;
 use crate::model::VaultError;
@@ -57,7 +54,7 @@ pub struct FetchedAttachment {
     origin: super::SyncOrigin,
     /// The session with a new access token, to persist.
     renewed: Option<Session>,
-    content: Result<Zeroizing<Vec<u8>>, WriteFailure>,
+    content: Result<Zeroizing<Vec<u8>>, FetchFailure>,
 }
 
 impl fmt::Debug for FetchedAttachment {
@@ -73,48 +70,20 @@ impl<T: HttpTransport> AttachmentTicket<T> {
     /// nor the token store.
     #[must_use]
     pub fn fetch(self) -> FetchedAttachment {
-        let Self { sync, item_id, attachment_id, key, limit } = self;
-        let SyncTicket { client, mut session, api_key, now, origin } = sync;
-        let mut renewed = false;
-        let content = download(
-            &client,
-            &mut session,
-            api_key.as_ref(),
-            now,
-            &mut renewed,
-            (&item_id, &attachment_id),
-            limit,
-        )
-        .and_then(|sealed| open(&sealed, &key).map_err(WriteFailure::Failed));
-        FetchedAttachment { origin, renewed: renewed.then_some(session), content }
+        let Self { mut sync, item_id, attachment_id, key, limit } = self;
+        let content = sync
+            .call(|client, token| client.attachment_url(token, &item_id, &attachment_id))
+            .map_err(FetchFailure::from)
+            .and_then(|url| {
+                sync.client
+                    .download(&url, limit)
+                    .map_err(AccountError::from)
+                    .and_then(|sealed| open(&sealed, &key))
+                    .map_err(FetchFailure::Failed)
+            });
+        let (origin, renewed) = sync.into_session();
+        FetchedAttachment { origin, renewed, content }
     }
-}
-
-/// The network part of a download. Sets `renewed` when `session` got a new access token.
-fn download<T: HttpTransport>(
-    client: &ApiClient<T>,
-    session: &mut Session,
-    api_key: Option<&ApiKey>,
-    now: u64,
-    renewed: &mut bool,
-    (item_id, attachment_id): (&str, &str),
-    limit: usize,
-) -> Result<Zeroizing<Vec<u8>>, WriteFailure> {
-    let failed = |error: ApiError| WriteFailure::Failed(error.into());
-    if session.expires_at <= now.saturating_add(RENEW_MARGIN_SECONDS) {
-        renew_session(client, session, api_key, now)?;
-        *renewed = true;
-    }
-    let ask = |token: &str| client.attachment_url(token, item_id, attachment_id);
-    let url = match ask(session.access_token.as_str()) {
-        Err(ApiError::Unauthorized) => {
-            renew_session(client, session, api_key, now)?;
-            *renewed = true;
-            ask(session.access_token.as_str()).map_err(failed)?
-        }
-        answer => answer.map_err(failed)?,
-    };
-    client.download(&url, limit).map_err(failed)
 }
 
 /// Opens a sealed file: the type byte 2, the IV, the MAC and the ciphertext, the layout the
@@ -188,7 +157,8 @@ where
     }
 
     /// Persists a renewed session and hands out the content, or ends a session the server
-    /// ended. A download started before the account last changed is refused.
+    /// ended. A download started before the account last changed is refused; tokens it
+    /// renewed are kept as [`Account::finish_sync`] keeps them.
     ///
     /// # Errors
     /// Why the download failed; [`AccountError::StaleSync`]; token store failures.
@@ -197,25 +167,6 @@ where
         fetched: FetchedAttachment,
     ) -> Result<Zeroizing<Vec<u8>>, AccountError> {
         let FetchedAttachment { origin, renewed, content } = fetched;
-        match content {
-            Ok(content) => {
-                self.check_sync_origin(&origin)?;
-                if let Some(session) = &renewed {
-                    self.save_session(session)?;
-                }
-                Ok(content)
-            }
-            // A failed download is handled as a failed sync, session and all.
-            Err(failure) => {
-                let outcome = failure.into_outcome();
-                Err(self.finish_sync(FetchedSync { origin, renewed, outcome }).err().unwrap_or(
-                    AccountError::Inconsistent {
-                        what: "attachment download",
-                        expected: "the download's failure".into(),
-                        received: "a sync".into(),
-                    },
-                ))
-            }
-        }
+        self.settle_fetch(&origin, renewed, content)
     }
 }
