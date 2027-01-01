@@ -1721,7 +1721,9 @@ a lock does, and a value asked for before it went is dropped when it arrives. A 
 copied is taken off the clipboard on time, as when the window is open. The list of items
 stays: names, user names and websites, which the window holds whenever the vault is
 unlocked. Hidden, the window holds the vault no longer than any client does: it forgets the
-items when the vault locks.
+items when the vault locks. A window closed where there is no tray forgets revealed and
+typed values in the same way, and its process ends at once, or when a secret it copied is
+cleared from the clipboard.
 
 What the window wipes is its own state. The toolkit that draws it keeps copies of the text
 it showed, which it frees without wiping, so a revealed value can stay in the heap of the

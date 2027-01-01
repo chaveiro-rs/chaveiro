@@ -249,7 +249,7 @@ fn the_program_is_forgotten_after_its_time_and_the_tray() {
 
     let (mut model, now) = shortcut_model(true, Some(browser()));
     model.hide_to_tray();
-    model.show_from_tray();
+    model.show_again();
     assert_eq!(offer(&model, now), None, "(after the tray): expected no offer");
 }
 

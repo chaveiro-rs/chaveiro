@@ -4139,6 +4139,69 @@ fn the_shortcut_leaves_the_keyboard_in_the_search() {
     window.settle("the search", |app| app.get_visible_count() == 1).or_panic();
 }
 
+/// The daemon's window over the `vault` fixture, with Ctrl+Alt+K as the shortcut in effect.
+struct ShortcutDaemon(FixtureDaemon);
+
+impl Daemon for ShortcutDaemon {
+    fn call(&self, request: &Request) -> Result<Response, DaemonError> {
+        let mut response = self.0.call(request)?;
+        if let Response::Status(status) = &mut response {
+            status.window_shortcut = Some("Ctrl+Alt+K".to_owned());
+        }
+        Ok(response)
+    }
+
+    fn watch(&self) -> Result<Box<dyn EventFeed>, DaemonError> {
+        self.0.watch()
+    }
+}
+
+/// A shortcut holder that notes what it is asked to hold.
+#[derive(Clone, Default)]
+struct NotedShortcut(Rc<RefCell<Option<Shortcut>>>);
+
+impl GlobalShortcut for NotedShortcut {
+    fn set(&mut self, wanted: Option<Shortcut>) {
+        self.0.replace(wanted);
+    }
+}
+
+/// Without a tray, a closed window may wait for the clipboard and be opened again. It wipes
+/// what was typed and lets the shortcut go meanwhile, and takes it back as it opens.
+#[test]
+fn a_window_closed_without_a_tray_holds_no_typed_secret_and_takes_the_shortcut_back() {
+    let display = HeadlessDisplay::install().or_panic();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vault");
+    let daemon = FixtureDaemon::with_scenario(&directory, |scenario| scenario.as_window = true);
+    let daemon = Arc::new(ShortcutDaemon(daemon.or_panic()));
+    let window = FixtureWindow::open_over(&display, "vault".into(), daemon).or_panic();
+    let held = NotedShortcut::default();
+    window.shell.set_shortcut(Box::new(held.clone()));
+    let wait_for_the_shortcut = |when: &str| {
+        let started = Instant::now();
+        while held.0.borrow().is_none() {
+            assert!(started.elapsed() < PATIENCE, "({when}): expected Ctrl+Alt+K | received: none");
+            window.pump(Duration::from_millis(5));
+        }
+    };
+    wait_for_the_shortcut("opened");
+    window.settle("vault list", |app| app.get_can_create()).or_panic();
+    let actions = window.window.global::<Actions>();
+    let app = window.window.global::<App>();
+    actions.invoke_new_login();
+    actions.invoke_form_text("password".into(), 0, "typed-secret".into());
+    assert_eq!(app.get_form_password(), "typed-secret", "(typed): expected it in the form");
+
+    window.shell.close();
+
+    assert_eq!(*held.0.borrow(), None, "(closed): expected the shortcut let go");
+    let left = (app.get_form_password(), app.get_form_open());
+    assert_eq!(left, (SharedString::new(), false), "(closed): expected the form wiped");
+
+    window.shell.raise();
+    wait_for_the_shortcut("opened again");
+}
+
 #[test]
 fn control_enter_in_the_search_types_the_selected_login_into_the_program_in_front() {
     use slint::platform::Key;
