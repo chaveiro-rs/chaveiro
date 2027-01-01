@@ -96,6 +96,10 @@ signers file) is never served: the run warns, naming it and why, and its channel
 next lower release that does verify. The run stays green, so read the warnings after
 publishing. A channel with no release that verifies has no file.
 
+A release whose manifest cannot be downloaded is not skipped, since a lower release would
+take its place in the feed: after three tries the run fails and the site stays as it is. Run
+it again.
+
 To rebuild the feed without publishing anything, run `gh workflow run
 publish-update-feed.yml`. It verifies every release it serves the same way and requires an
 `expires`, but it serves a manifest that has already expired: installs refuse it until you
