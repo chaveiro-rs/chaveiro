@@ -129,6 +129,40 @@ fn field_text(login: &LoginItem, name: &str) -> Option<String> {
     })
 }
 
+/// Regression: two opposite merges held one item each, so both could run, and each trashed
+/// its original into the other.
+#[test]
+fn a_merge_into_an_item_being_moved_is_refused() {
+    let moving = merging("merge-opposite");
+    let in_progress = || moving.daemon.state().moves_in_progress.lock().unwrap().clone();
+    // The opposite merge, entered as it would be while its dialog is open.
+    let target = ("work".to_owned(), TARGET_ID.to_owned());
+    moving.daemon.state().moves_in_progress.lock().unwrap().push(target.clone());
+
+    let error = refused(moving.merge_github_keeping_source("home", picks));
+
+    assert_eq!(error.reason.as_deref(), Some("move-in-progress"), "{}", error.message);
+    assert!(
+        error.message.contains("item work-1 of vault \"work\""),
+        "(refusal): expected the target item named | received: {}",
+        error.message
+    );
+    assert!(moving.shown().is_empty(), "(dialog): expected none for a refused merge");
+    for vault in ["home", "work"] {
+        let writes = moving.server(vault).writes();
+        assert!(writes.is_empty(), "({vault}): expected no write | received: {writes:?}");
+    }
+    assert_eq!(in_progress(), [target], "(after the refusal): expected the other move's alone");
+
+    moving.daemon.state().moves_in_progress.lock().unwrap().clear();
+    moved(moving.merge_github_keeping_source("home", picks));
+    assert!(
+        in_progress().is_empty(),
+        "(after the merge): expected neither item in progress | received: {:?}",
+        in_progress()
+    );
+}
+
 #[test]
 fn a_merge_keeps_exactly_the_values_picked_and_the_original_goes_to_the_trash() {
     let moving = merging("merge-picks");
