@@ -35,6 +35,8 @@ pub mod attention;
 pub mod banner;
 pub mod deadline;
 pub mod grace;
+#[path = "../../../shared/dialog-and-window/policy_terms.rs"]
+mod policy_terms;
 pub mod quick_unlock;
 #[path = "../../../shared/dialog-and-cli/rejection.rs"]
 mod rejection;

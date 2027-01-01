@@ -4595,6 +4595,34 @@ msgstr ""
 msgid "Left and Right resize the column, Enter puts its own width back"
 msgstr ""
 
+#: shared/dialog-and-window/policy_terms.rs
+msgid "screen lock"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "suspend"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "logout"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "this computer"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "containers"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "clients that do not say"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "forwarded from {host}"
+msgstr ""
+
 #: shared/window-and-cli/duration.rs
 msgid "{seconds}s"
 msgstr ""

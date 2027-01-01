@@ -22,6 +22,8 @@ use chaveiro_prompt_proto::{
     TransferLeft, TransferLoss, UnapprovedVaultSource,
 };
 
+use crate::policy_terms::{origin_rule_words, relock_event_words};
+
 /// The picture next to the headline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emblem {
@@ -2148,17 +2150,6 @@ fn setting_label(setting: &str) -> Option<&'static str> {
     })
 }
 
-/// A session event that locks the vault or the key, in words. An event this version does
-/// not know is shown as it came, with its dashes taken out.
-fn relock_event_words(event: &str) -> String {
-    match event {
-        "screen-lock" => tr!("screen lock").into(),
-        "suspend" => tr!("suspend").into(),
-        "logout" => tr!("logout").into(),
-        other => other.replace('-', " "),
-    }
-}
-
 /// A value of a policy setting, as the configuration writes it, in words. A value the
 /// dialog does not know is shown as it came.
 fn policy_value_words(setting: &str, value: &str) -> String {
@@ -2221,16 +2212,7 @@ fn policy_value_words(setting: &str, value: &str) -> String {
         }
         ("origins", origins) => list(origins)
             .iter()
-            .map(|origin| match origin.as_str() {
-                "local" => tr!("this computer").to_owned(),
-                "wsl" => "WSL".to_owned(),
-                "container" => tr!("containers").to_owned(),
-                "unknown" => tr!("clients that do not say").to_owned(),
-                other => other.strip_prefix("forwarded:").map_or_else(
-                    || other.to_owned(),
-                    |host| tr!("forwarded from {host}", host = host),
-                ),
-            })
+            .map(|origin| origin_rule_words(origin))
             .collect::<Vec<_>>()
             .join(", "),
         ("prompt", "gui-only") => tr!("dialog only").into(),

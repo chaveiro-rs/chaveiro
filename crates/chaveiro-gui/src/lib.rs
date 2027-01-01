@@ -77,6 +77,8 @@ pub mod model;
 pub mod offers;
 pub mod place_draft;
 pub mod policy_editor;
+#[path = "../../../shared/dialog-and-window/policy_terms.rs"]
+mod policy_terms;
 pub mod rows;
 pub mod settings_page;
 pub mod tray;

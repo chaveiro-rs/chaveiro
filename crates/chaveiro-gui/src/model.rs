@@ -1845,7 +1845,8 @@ impl AppModel {
         let Some(key) = self.key_creator.as_mut().and_then(|creator| creator.save(write)) else {
             return Vec::new();
         };
-        // An import reads and decrypts the private key in this process.
+        // An import reads the private key file into this process, which may hold it in the
+        // clear.
         self.held_secret |= matches!(key.source, NewKeySource::Import { .. });
         self.requests_made = write;
         self.keys_notice = None;
