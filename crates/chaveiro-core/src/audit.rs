@@ -135,6 +135,172 @@ const fn configured_by_default() -> bool {
     true
 }
 
+/// Every reason the agent writes in [`AuditEvent::reason`], sorted. People and scripts read
+/// the log, so a code never changes its name. A new one goes here, in the tables of
+/// `docs/command-line.md` and in the window's words; tests compare the three.
+pub const AUDIT_REASONS: &[&str] = &[
+    "agent-is-read-only",
+    "agent-stopped",
+    "ambiguous-attachment",
+    "ambiguous-collection",
+    "ambiguous-field",
+    "ambiguous-folder",
+    "ambiguous-item",
+    "ambiguous-login",
+    "ambiguous-organization",
+    "api-key-refused",
+    "bad-proof",
+    "baseline-mac",
+    "baseline-not-verified",
+    "baseline-unreadable",
+    "beyond-item",
+    "browser-name-taken",
+    "browser-not-paired",
+    "browser-pairings-changed",
+    "browser-pairings-unusable",
+    "browser-pairings-unwritten",
+    "browser-unavailable",
+    "cancelled",
+    "certificate-expired",
+    "certificate-not-yet-valid",
+    "changed-while-asked",
+    "config-changed",
+    "config-not-approved",
+    "config-unreadable",
+    "config-unwritable",
+    "conflict",
+    "corrupt-key",
+    "device-failed",
+    "device-missing",
+    "device-refused",
+    "device-timeout",
+    "duplicate-key",
+    "enclave-failed",
+    "enclave-key-refused",
+    "enclave-refused",
+    "entry-exists",
+    "expired",
+    "field-absent",
+    "folder-not-found",
+    "folder-not-trashed",
+    "folder-trashed",
+    "gate-tightened",
+    "gui-only",
+    "helper-changed",
+    "helper-traced",
+    "helper-unchecked",
+    "host-key-mismatch",
+    "idle",
+    "internal",
+    "invalid-collection",
+    "invalid-folder",
+    "invalid-folder-name",
+    "invalid-item",
+    "invalid-key",
+    "invalid-name",
+    "invalid-organization",
+    "invalid-pick",
+    "invalid-policy",
+    "invalid-public-key",
+    "invalid-setting",
+    "invalidated",
+    "io",
+    "item-missing",
+    "key-changed",
+    "key-gone",
+    "key-mismatch",
+    "key-unavailable",
+    "key-unusable",
+    "keyring-unavailable",
+    "locked",
+    "logged-out",
+    "login-required",
+    "logout",
+    "move-in-progress",
+    "name-taken",
+    "named-by-entry",
+    "no-challenge",
+    "no-enclave",
+    "no-entry",
+    "no-history",
+    "no-login",
+    "no-master-password",
+    "no-prompter",
+    "no-tpm",
+    "no-vault",
+    "not-a-keepass-database",
+    "not-a-login",
+    "not-a-server-account",
+    "not-a-web-page",
+    "not-asked",
+    "not-carried",
+    "not-mergeable",
+    "not-ssh-data",
+    "not-storable",
+    "nothing-to-change",
+    "nothing-to-empty",
+    "on-device",
+    "origin-not-allowed",
+    "outcome-unknown",
+    "password-hidden",
+    "prompter-failed",
+    "prompter-protocol",
+    "read-back-mismatch",
+    "read-only-collection",
+    "read-only-vault",
+    "recently-denied",
+    "refused",
+    "relative-path",
+    "reload-failed",
+    "retains-nothing",
+    "same-vault",
+    "screen-lock",
+    "sealing-source-changed",
+    "second-factor-unsupported",
+    "secret-required",
+    "session-mismatch",
+    "sha1-refused",
+    "sign-failed",
+    "source-changed",
+    "source-gone",
+    "source-not-removed",
+    "sources-unapproved",
+    "ssh-private-key",
+    "sso-not-completed",
+    "sso-refused",
+    "superseded",
+    "suspend",
+    "target-unanswered",
+    "terminal-needs-secret",
+    "timeout",
+    "too-many-attempts",
+    "too-many-browsers",
+    "tpm-failed",
+    "tpm-key-changed",
+    "tpm-key-exists",
+    "tpm-key-missing",
+    "tpm-key-refused",
+    "unapproved-source",
+    "unavailable",
+    "unknown-attachment",
+    "unknown-field",
+    "unknown-item",
+    "unknown-key",
+    "unknown-version",
+    "unprotected",
+    "unreadable-item",
+    "unsupported-algorithm",
+    "unsupported-key-type",
+    "unsupported-source",
+    "user",
+    "user-denied",
+    "vault-key",
+    "vault-locked",
+    "wrong-passphrase",
+    "wrong-secret",
+    "wrong-type",
+];
+
 /// One audit record. The sink that writes it adds the timestamp.
 ///
 /// Records hold names, fingerprints and hosts in clear text, and never a secret: they are
@@ -146,7 +312,8 @@ pub struct AuditEvent {
     /// How it ended.
     pub outcome: AuditOutcome,
     /// Why, for anything but a plain success: `origin-not-allowed`, `user-denied`,
-    /// `timeout`, `sha1-refused` and so on. Stable identifiers, not prose.
+    /// `timeout`, `sha1-refused` and so on. Stable identifiers, not prose: one of
+    /// [`AUDIT_REASONS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Name of the key or item.
@@ -214,6 +381,13 @@ impl AuditEvent {
             vault: None,
             detail: None,
         }
+    }
+
+    /// The reason, when it is none of [`AUDIT_REASONS`]: a code somebody forgot to list, or
+    /// one that a newer agent wrote.
+    #[must_use]
+    pub fn unlisted_reason(&self) -> Option<&str> {
+        self.reason.as_deref().filter(|reason| !AUDIT_REASONS.contains(reason))
     }
 }
 
@@ -520,22 +694,98 @@ mod tests {
         assert_eq!(serde_json::from_str::<AuditEvent>(&line).unwrap(), detailed);
     }
 
+    const ACTIONS: [AuditAction; 12] = [
+        AuditAction::Helper,
+        AuditAction::Lock,
+        AuditAction::Login,
+        AuditAction::Logout,
+        AuditAction::Mutate,
+        AuditAction::Policy,
+        AuditAction::Reveal,
+        AuditAction::Sign,
+        AuditAction::Sync,
+        AuditAction::Unlock,
+        AuditAction::Write,
+        AuditAction::Unknown,
+    ];
+
+    /// The codes in the first column of each table of `section`, table by table.
+    fn codes_of_tables(section: &str) -> Vec<Vec<&str>> {
+        section
+            .split("| --- | --- |\n")
+            .skip(1)
+            .map(|table| {
+                table
+                    .lines()
+                    .map_while(|line| line.strip_prefix("| `")?.split('`').next())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Asserts that the tables of `section` of the document hold `expected`, each code once,
+    /// and that each table is sorted.
+    fn assert_documented(heading: &str, next_heading: &str, expected: &[&str]) {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/command-line.md");
+        let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        let section = text
+            .split_once(&format!("\n{heading}\n"))
+            .and_then(|(_, rest)| rest.split_once(&format!("\n{next_heading}\n")))
+            .map(|(section, _)| section)
+            .unwrap_or_else(|| {
+                panic!("({path}): expected {heading:?} before {next_heading:?} | received: neither")
+            });
+        let tables = codes_of_tables(section);
+        for table in &tables {
+            assert!(
+                table.is_sorted(),
+                "({path}, {heading}): expected sorted rows | received: {table:?}"
+            );
+        }
+        let mut documented = tables.concat();
+        documented.sort_unstable();
+        let missing: Vec<_> = expected.iter().filter(|code| !documented.contains(code)).collect();
+        let unknown: Vec<_> = documented.iter().filter(|code| !expected.contains(code)).collect();
+        assert!(
+            missing.is_empty() && unknown.is_empty(),
+            "({path}, {heading}): expected a row for each code | received: none for {missing:?}, \
+             and rows for the unknown {unknown:?}"
+        );
+        assert_eq!(
+            documented.len(),
+            expected.len(),
+            "({path}, {heading}): expected each code once"
+        );
+    }
+
+    #[test]
+    fn the_documentation_says_what_each_reason_and_action_means() {
+        assert!(AUDIT_REASONS.is_sorted(), "expected sorted reasons | received: {AUDIT_REASONS:?}");
+        assert_documented("### Reasons", "### Details of some entries", AUDIT_REASONS);
+        let actions: Vec<&str> = ACTIONS
+            .into_iter()
+            .filter(|action| *action != AuditAction::Unknown)
+            .map(AuditAction::as_str)
+            .collect();
+        assert_documented("### Actions", "### Reasons", &actions);
+    }
+
+    #[test]
+    fn a_reason_that_is_not_in_the_list_is_told_apart() {
+        for (reason, unlisted) in
+            [(None, None), (Some("timeout"), None), (Some("time-out"), Some("time-out"))]
+        {
+            let event = AuditEvent {
+                reason: reason.map(str::to_owned),
+                ..AuditEvent::new(AuditAction::Sign, AuditOutcome::Denied)
+            };
+            assert_eq!(event.unlisted_reason(), unlisted, "(reason {reason:?})");
+        }
+    }
+
     #[test]
     fn names_are_the_ones_the_log_writes() {
-        for action in [
-            AuditAction::Sign,
-            AuditAction::Reveal,
-            AuditAction::Unlock,
-            AuditAction::Lock,
-            AuditAction::Login,
-            AuditAction::Logout,
-            AuditAction::Mutate,
-            AuditAction::Policy,
-            AuditAction::Write,
-            AuditAction::Sync,
-            AuditAction::Helper,
-            AuditAction::Unknown,
-        ] {
+        for action in ACTIONS {
             assert_eq!(
                 serde_json::to_string(&action).unwrap(),
                 format!("\"{}\"", action.as_str()),

@@ -2230,9 +2230,6 @@ msgstr "Nenhum diálogo pôde ser aberto"
 msgid "The dialog failed"
 msgstr "O diálogo falhou"
 
-msgid "The dialog was not available"
-msgstr "O diálogo não estava disponível"
-
 msgid "SHA-1 signatures are refused"
 msgstr "Assinaturas SHA-1 são recusadas"
 
@@ -2355,6 +2352,327 @@ msgstr "Não foi possível gravar a configuração"
 
 msgid "A vault's source was not approved, and a click cannot approve it"
 msgstr "A origem de um cofre não foi aprovada, e um clique não pode aprová-la"
+
+msgid "A terminal could not approve it: the key has no secret to type"
+msgstr "Um terminal não podia aprovar: a chave não tem segredo para digitar"
+
+msgid "The SSH certificate has expired"
+msgstr "O certificado SSH expirou"
+
+msgid "The SSH certificate is not valid yet"
+msgstr "O certificado SSH ainda não é válido"
+
+msgid "The key's policy asks for the master password now"
+msgstr "A política da chave agora pede a senha mestra"
+
+msgid "The login names another server than the connection"
+msgstr "O login indica um servidor diferente do da conexão"
+
+msgid "The request names one key and its data another"
+msgstr "A solicitação indica uma chave e os dados dela, outra"
+
+msgid "The login is for another session than the connection"
+msgstr "O login é de uma sessão diferente da conexão"
+
+msgid "The Secure Enclave failed"
+msgstr "O Secure Enclave falhou"
+
+msgid "The Secure Enclave's key could not be used"
+msgstr "Não foi possível usar a chave do Secure Enclave"
+
+msgid "The system's prompt was cancelled or did not accept you"
+msgstr "O pedido do sistema foi cancelado ou não aceitou você"
+
+msgid "This computer has no usable Secure Enclave"
+msgstr "Este computador não tem um Secure Enclave utilizável"
+
+msgid "This computer has no usable TPM 2.0"
+msgstr "Este computador não tem um TPM 2.0 utilizável"
+
+msgid "The TPM failed"
+msgstr "O TPM falhou"
+
+msgid "The TPM's key changed while you were asked"
+msgstr "A chave do TPM mudou enquanto você era consultado"
+
+msgid "The TPM already has a key of that name"
+msgstr "O TPM já tem uma chave com esse nome"
+
+msgid "The TPM does not have the key"
+msgstr "O TPM não tem a chave"
+
+msgid "The TPM's key could not be used"
+msgstr "Não foi possível usar a chave do TPM"
+
+msgid "The server did not accept the API key"
+msgstr "O servidor não aceitou a chave de API"
+
+msgid "The browser could not be opened"
+msgstr "Não foi possível abrir o navegador"
+
+msgid "Quick unlock has to be turned on again"
+msgstr "O desbloqueio rápido precisa ser ativado de novo"
+
+msgid "The system's keyring could not be used"
+msgstr "Não foi possível usar o chaveiro do sistema"
+
+msgid "The vault was locked"
+msgstr "O cofre estava bloqueado"
+
+msgid "The vault is logged out"
+msgstr "O cofre não tem uma conta conectada"
+
+msgid "The server asks for a new login"
+msgstr "O servidor pede um novo login"
+
+msgid "No such vault"
+msgstr "Cofre inexistente"
+
+msgid "The vault can only be read"
+msgstr "O cofre é somente leitura"
+
+msgid "The server wants a second step this login does not support"
+msgstr "O servidor quer uma segunda etapa que este login não aceita"
+
+msgid "The sign-in in the browser did not finish"
+msgstr "O login no navegador não terminou"
+
+msgid "The server refused the sign-in"
+msgstr "O servidor recusou o login"
+
+msgid "The vault changed while the prompt was open"
+msgstr "O cofre mudou enquanto o pedido estava aberto"
+
+msgid "No configuration you approved names the vault's source"
+msgstr "Nenhuma configuração aprovada por você indica a origem do cofre"
+
+msgid "More than one attachment has that name"
+msgstr "Mais de um anexo tem esse nome"
+
+msgid "More than one field has that name"
+msgstr "Mais de um campo tem esse nome"
+
+msgid "More than one login matches the address"
+msgstr "Mais de um login corresponde ao endereço"
+
+msgid "No login matches the address"
+msgstr "Nenhum login corresponde ao endereço"
+
+msgid "The organization hides the password from you"
+msgstr "A organização oculta a senha de você"
+
+msgid "No such attachment"
+msgstr "Anexo inexistente"
+
+msgid "No such version in the history"
+msgstr "Versão inexistente no histórico"
+
+msgid "A KeePass database keeps no list of earlier passwords"
+msgstr "Um banco KeePass não guarda uma lista de senhas anteriores"
+
+msgid "The browser did not prove its key"
+msgstr "O navegador não comprovou a chave dele"
+
+msgid "Another paired browser has that name"
+msgstr "Outro navegador pareado tem esse nome"
+
+msgid "The browser is not paired with the vault"
+msgstr "O navegador não está pareado com o cofre"
+
+msgid "The list of paired browsers was changed"
+msgstr "A lista de navegadores pareados foi alterada"
+
+msgid "The list of paired browsers could not be read"
+msgstr "Não foi possível ler a lista de navegadores pareados"
+
+msgid "The list of paired browsers could not be written"
+msgstr "Não foi possível gravar a lista de navegadores pareados"
+
+msgid "The browser skipped the start of the connection"
+msgstr "O navegador pulou o início da conexão"
+
+msgid "The vault has no master password"
+msgstr "O cofre não tem uma senha mestra"
+
+msgid "The page is not a web page"
+msgstr "O endereço não é de uma página da web"
+
+msgid "Too many browsers are paired"
+msgstr "Há navegadores pareados demais"
+
+msgid "More than one collection has that name"
+msgstr "Mais de uma coleção tem esse nome"
+
+msgid "More than one folder has that name"
+msgstr "Mais de uma pasta tem esse nome"
+
+msgid "More than one organization has that name"
+msgstr "Mais de uma organização tem esse nome"
+
+msgid "It changed meanwhile, so nothing was written"
+msgstr "Houve uma mudança nesse meio-tempo, e nada foi gravado"
+
+msgid "The key is there already"
+msgstr "A chave já existe"
+
+msgid "No such folder"
+msgstr "Pasta inexistente"
+
+msgid "The folder is not in the recycle bin"
+msgstr "A pasta não está na lixeira"
+
+msgid "The folder is in the recycle bin"
+msgstr "A pasta está na lixeira"
+
+msgid "No such collection"
+msgstr "Coleção inexistente"
+
+msgid "The folder cannot be used for this"
+msgstr "A pasta não pode ser usada para isso"
+
+msgid "A folder cannot have that name"
+msgstr "Uma pasta não pode ter esse nome"
+
+msgid "The item cannot be saved like that"
+msgstr "O item não pode ser salvo assim"
+
+msgid "The SSH key could not be read"
+msgstr "Não foi possível ler a chave SSH"
+
+msgid "No such organization"
+msgstr "Organização inexistente"
+
+msgid "The setting has a value it cannot have"
+msgstr "A configuração tem um valor inválido"
+
+msgid "The file could not be written"
+msgstr "Não foi possível gravar o arquivo"
+
+msgid "The item is no longer there"
+msgstr "O item não existe mais"
+
+msgid "The name is in use"
+msgstr "O nome já está em uso"
+
+msgid "The configuration names the SSH key"
+msgstr "A configuração cita a chave SSH"
+
+msgid "The item has no earlier versions"
+msgstr "O item não tem versões anteriores"
+
+msgid "Only a KeePass database can do this"
+msgstr "Só um banco KeePass permite isso"
+
+msgid "The item is not a login"
+msgstr "O item não é um login"
+
+msgid "Only an account on a server can do this"
+msgstr "Só uma conta em um servidor permite isso"
+
+msgid "There was nothing to change"
+msgstr "Não havia nada a alterar"
+
+msgid "There was nothing to delete"
+msgstr "Não havia nada a excluir"
+
+msgid "The server did not say whether it was saved"
+msgstr "O servidor não informou se a gravação foi feita"
+
+msgid "You may not add items to the collection"
+msgstr "Você não pode adicionar itens à coleção"
+
+msgid "The agent does not make keys of that type"
+msgstr "O agente não cria chaves desse tipo"
+
+msgid "The passphrase of the key file is wrong or missing"
+msgstr "A frase secreta do arquivo da chave está errada ou ausente"
+
+msgid "The item is of another kind"
+msgstr "O item é de outro tipo"
+
+msgid "Something changed while you were asked"
+msgstr "Algo mudou enquanto você era consultado"
+
+msgid "The choices do not fit the two items"
+msgstr "As escolhas não correspondem aos dois itens"
+
+msgid "Another move of the item is running"
+msgstr "O item já está sendo movido"
+
+msgid "The item has something a move does not carry"
+msgstr "O item tem algo que não pode ser movido"
+
+msgid "The two items cannot be merged"
+msgstr "Os dois itens não podem ser mesclados"
+
+msgid "The other vault cannot hold the item"
+msgstr "O outro cofre não pode guardar o item"
+
+msgid "The copy did not read back as written"
+msgstr "A cópia não corresponde ao que foi gravado"
+
+msgid "The item is in that vault already"
+msgstr "O item já está nesse cofre"
+
+msgid "The original changed and was kept"
+msgstr "O original mudou e foi mantido"
+
+msgid "The original was already gone"
+msgstr "O original já não existia"
+
+msgid "The original may not have been removed"
+msgstr "O original pode não ter sido removido"
+
+msgid "The other vault did not answer and may hold a copy"
+msgstr "O outro cofre não respondeu e pode ter uma cópia"
+
+msgid "The record of what you approved was changed by something else"
+msgstr "O registro do que você aprovou foi alterado por outra coisa"
+
+msgid "The record of what you approved is not verified"
+msgstr "O registro do que você aprovou não foi verificado"
+
+msgid "The record of what you approved could not be read"
+msgstr "Não foi possível ler o registro do que você aprovou"
+
+msgid "The configuration file waits for your approval"
+msgstr "O arquivo de configuração aguarda sua aprovação"
+
+msgid "The configuration has an entry of that name"
+msgstr "A configuração já tem uma entrada com esse nome"
+
+msgid "An entry cannot have that name"
+msgstr "Uma entrada não pode ter esse nome"
+
+msgid "The entry's public key could not be read"
+msgstr "Não foi possível ler a chave pública da entrada"
+
+msgid "The agent does not serve the key after the change"
+msgstr "O agente não oferece a chave após a alteração"
+
+msgid "The key file could not be loaded"
+msgstr "Não foi possível carregar o arquivo da chave"
+
+msgid "The configuration has no such entry"
+msgstr "A configuração não tem essa entrada"
+
+msgid "The path is not absolute"
+msgstr "O caminho não é absoluto"
+
+msgid "The agent could not load the changed configuration"
+msgstr "O agente não conseguiu carregar a configuração alterada"
+
+msgid "The vault that vouches for the configuration reads another source"
+msgstr "O cofre que garante a configuração lê outra origem"
+
+msgid "An error in the agent"
+msgstr "Um erro no agente"
+
+msgid "Not allowed"
+msgstr "Não permitido"
+
+msgid "It could not be done"
+msgstr "Não foi possível concluir"
 
 msgid "Sign with {key}"
 msgstr "Assinar com {key}"

@@ -285,6 +285,7 @@ impl RecordingAudit {
 
 impl AuditSink for RecordingAudit {
     fn record(&self, event: AuditEvent) {
+        assert_eq!(event.unlisted_reason(), None, "(audit reason): expected a listed one");
         self.0.lock().unwrap().push(event);
     }
 }

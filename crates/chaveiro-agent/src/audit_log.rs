@@ -531,6 +531,8 @@ impl AuditSink for AuditLog {
                 self.path.display()
             ));
         }
+        // Every daemon a test starts writes here, so a reason nobody listed fails its test.
+        debug_assert_eq!(event.unlisted_reason(), None, "(audit reason): expected a listed one");
     }
 }
 
