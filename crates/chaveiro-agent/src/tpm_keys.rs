@@ -19,7 +19,7 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Response, SshKey};
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_ssh::key::PublicKeyInfo;
 use chaveiro_ssh::tpm::{create_tpm_key, public_key_of_point, tpm_key_name};
 use zeroize::Zeroizing;
@@ -380,20 +380,7 @@ pub(crate) fn ask_in_dialog(
     action: prompt::Action,
     judge: &mut dyn FnMut(&prompt::PromptResponse) -> Judgement,
 ) -> QuestionOutcome {
-    let question = Question {
-        burst_seconds: None,
-        ask,
-        subject: subject.clone(),
-        action,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
-        unapproved_source: None,
-    };
+    let question = caller.question(ask, subject.clone(), action, None, None);
     state.agent.ask_question(question, None, caller.hung_up, judge)
 }
 

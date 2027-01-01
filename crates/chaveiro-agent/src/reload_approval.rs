@@ -20,7 +20,7 @@
 
 use std::sync::PoisonError;
 
-use chaveiro_core::audit::{AuditAction, AuditEvent, AuditSink};
+use chaveiro_core::audit::{AuditAction, AuditEvent};
 use chaveiro_core::config::Config;
 use chaveiro_core::config_loosening::{
     RELOAD_PURPOSE_PREFIX, SecuritySettings, SettingChange, new_key_changes, setting_changes,
@@ -29,14 +29,15 @@ use chaveiro_core::engine::{Prompter, Protection};
 use chaveiro_core::policy_change::{PolicyChange, changes_line, policy_changes};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, Response};
-use chaveiro_ssh::agent::{Judgement, KeyEntry, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, KeyEntry, QuestionOutcome};
 use chaveiro_ssh::key::UnlockError;
 
 use crate::control::{Caller, count, problems};
 use crate::daemon::{DaemonState, OpenVault};
 use crate::keys::in_configured_order;
+use crate::policy_edit::shown_change;
 use crate::vault::VaultState;
-use crate::vault::commands::{audit_outcome_of, judge_master_password, not_answered, vault_event};
+use crate::vault::commands::{judge_master_password, not_answered, record_question, vault_event};
 
 /// A key the new configuration serves with a looser policy than the one in force.
 struct LoosenedKey {
@@ -325,19 +326,10 @@ impl LooseningAsked {
     /// Records the dialog as a reload does: the loosened changes after `purpose_prefix`,
     /// the approval when accepted, and why not otherwise.
     pub(crate) fn record(&self, state: &DaemonState, caller: &Caller<'_>, purpose_prefix: &str) {
-        if !self.outcome.is_worth_recording() {
-            return;
-        }
-        state.audit.record(AuditEvent {
+        record_question(state, &self.outcome, |outcome| AuditEvent {
             purpose: Some(self.loosening.purpose(purpose_prefix)),
             approval: self.accepted().then(|| self.approval.to_owned()),
-            reason: self.outcome.audit_reason().map(str::to_owned),
-            ..vault_event(
-                AuditAction::Policy,
-                audit_outcome_of(&self.outcome),
-                &self.subject,
-                caller,
-            )
+            ..vault_event(AuditAction::Policy, outcome, &self.subject, caller)
         });
     }
 }
@@ -427,19 +419,10 @@ fn ask_about_reload(
     proof: &Proof<'_>,
     asking: Asking,
 ) -> QuestionOutcome {
-    let wire = |change: &PolicyChange| prompt::PolicyChange {
-        setting: change.setting.as_str().to_owned(),
-        from: change.from.clone(),
-        to: change.to.clone(),
-        loosens: change.loosens,
-    };
-    let question = Question {
-        burst_seconds: None,
-        ask: proof.ask(),
-        subject: prompt::Subject::Configuration {
-            path: state.options.config_file.display().to_string(),
-        },
-        action: prompt::Action::ReloadConfiguration {
+    let question = caller.question(
+        proof.ask(),
+        prompt::Subject::Configuration { path: state.options.config_file.display().to_string() },
+        prompt::Action::ReloadConfiguration {
             keys: loosening
                 .keys
                 .iter()
@@ -448,7 +431,7 @@ fn ask_about_reload(
                     fingerprint: key.entry.public.fingerprint.clone(),
                     source: key.entry.kind,
                     added: key.added,
-                    changes: key.changes.iter().map(wire).collect(),
+                    changes: key.changes.iter().map(shown_change).collect(),
                 })
                 .collect(),
             settings: loosening
@@ -467,15 +450,9 @@ fn ask_about_reload(
             },
             first_vault: asking == Asking::FirstVault,
         },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
-        unapproved_source: None,
-    };
+        None,
+        None,
+    );
     // No terminal: a loosening reload is approved in the daemon's own dialog or not at all.
     // The one thing a terminal may approve is the source of a vault the baseline does not
     // name, and only on the master password of the vault that verified the baseline

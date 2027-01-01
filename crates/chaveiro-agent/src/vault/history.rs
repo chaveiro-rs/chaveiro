@@ -32,12 +32,12 @@ use chaveiro_proto::{
     VaultHistoryWritten, rfc3339_utc, utc_time_words,
 };
 
-use super::commands::{logged_out, open_vault, unlock};
+use super::commands::{open_unlocked_vault, open_vault};
 use super::items::{Refusal, find_item, may_be_named, shown_name};
 use super::write::{
     Recheck, Target, WriteRecords, approve_about, check_keepass, check_unlocked, write_approved,
 };
-use super::{HistoryVersion, HistoryWrite, ITEM_HISTORY, PlannedWrite, VaultState};
+use super::{HistoryVersion, HistoryWrite, ITEM_HISTORY, PlannedWrite};
 use crate::control::{Caller, count};
 use crate::daemon::DaemonState;
 
@@ -104,25 +104,8 @@ pub(crate) fn list(
     item: &str,
     prompt: bool,
 ) -> Result<VaultHistory, ControlError> {
-    let vault = open_vault(state, caller)?;
-    match vault.service.state() {
-        VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list the history")),
-        VaultState::Locked { .. } if !prompt => {
-            return Err(ControlError::new(
-                ErrorCode::VaultLocked,
-                format!(
-                    "(vault {}): expected an unlocked vault to list the history without \
-                     asking | received: locked",
-                    vault.source
-                ),
-            )
-            .with_reason("vault-locked"));
-        }
-        VaultState::Locked { .. } => {
-            unlock(state, caller)?;
-        }
-        VaultState::Unlocked { .. } => {}
-    }
+    let locked = Some("vault-locked");
+    let vault = open_unlocked_vault(state, caller, prompt, "list the history", locked)?;
     let items = vault
         .service
         .items_matching(false, &may_be_named(item))

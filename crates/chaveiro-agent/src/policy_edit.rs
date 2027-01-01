@@ -20,7 +20,7 @@ use chaveiro_core::policy_change::{PolicyChange, PolicyText, changes_line, polic
 use chaveiro_platform::config_file::ConfigFile;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, Response, SshKey, SshKeyPolicy, SshKeyPolicyEdit};
-use chaveiro_ssh::agent::{Judgement, KeyStatus, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, KeyStatus, QuestionOutcome};
 use chaveiro_ssh::key::{PublicKeyInfo, UnlockError};
 
 use crate::control::{Caller, ssh_key, unknown_key, wire_policy};
@@ -511,41 +511,34 @@ fn ask_about_edit(
     ask: prompt::Ask,
     item: Option<&EditedItem<'_>>,
 ) -> QuestionOutcome {
-    let question = Question {
-        burst_seconds: None,
+    let question = caller.question(
         ask,
-        subject: prompt::Subject::SshKey {
+        prompt::Subject::SshKey {
             name: key.name.clone(),
             fingerprint: key.public.fingerprint.clone(),
             algorithm: key.public.algorithm.clone(),
             source: key.kind,
         },
-        action: prompt::Action::ChangePolicy {
-            changes: changes
-                .iter()
-                .map(|change| prompt::PolicyChange {
-                    setting: change.setting.as_str().to_owned(),
-                    from: change.from.clone(),
-                    to: change.to.clone(),
-                    loosens: change.loosens,
-                })
-                .collect(),
-        },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: None,
-        unapproved_source: None,
-    };
+        prompt::Action::ChangePolicy { changes: changes.iter().map(shown_change).collect() },
+        None,
+        None,
+    );
     // No terminal: a policy edit is approved in the daemon's own dialog or not at all.
     state.agent.ask_question(question, None, caller.hung_up, &mut |response| match (ask, item) {
         (prompt::Ask::MasterPassword, Some(item)) => judge_master_password(item.vault, response),
         (prompt::Ask::Passphrase, _) => judge_passphrase(state, &key.public.fingerprint, response),
         _ => Judgement::Accept,
     })
+}
+
+/// `change` as a dialog shows it.
+pub(crate) fn shown_change(change: &PolicyChange) -> prompt::PolicyChange {
+    prompt::PolicyChange {
+        setting: change.setting.as_str().to_owned(),
+        from: change.from.clone(),
+        to: change.to.clone(),
+        loosens: change.loosens,
+    }
 }
 
 /// What the passphrase typed for the key with `fingerprint` comes to.

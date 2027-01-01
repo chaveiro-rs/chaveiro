@@ -16,7 +16,7 @@ use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use chaveiro_core::engine::Prompter;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode};
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_vault::model::{FieldKind, SecretField};
 use zeroize::Zeroizing;
 
@@ -28,7 +28,7 @@ use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 use crate::unix_now;
 use crate::vault::commands::{
-    audit_outcome_of, judge_master_password, logged_out, not_answered, open_vault, vault_event,
+    judge_master_password, logged_out, not_answered, open_vault, record_question, vault_event,
 };
 use crate::vault::transfer::vault_subject;
 use crate::vault::{VaultItem, VaultState};
@@ -138,23 +138,13 @@ fn approve(
         )
         .with_reason(NOT_ASKED));
     }
-    let question = Question {
-        burst_seconds: None,
+    let question = caller.question(
         ask,
-        subject: vault_subject(vault),
-        action: prompt::Action::SearchSecrets { words: words.join(" ") },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault
-            .service
-            .unapproved_source_for_unlock()
-            .filter(|_| ask == prompt::Ask::MasterPassword),
-    };
+        vault_subject(vault),
+        prompt::Action::SearchSecrets { words: words.join(" ") },
+        state.vault_name_for_dialog(vault),
+        vault.service.unapproved_source_for_unlock().filter(|_| ask == prompt::Ask::MasterPassword),
+    );
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             if ask == prompt::Ask::MasterPassword {
@@ -166,12 +156,7 @@ fn approve(
     if outcome == QuestionOutcome::Accepted {
         return Ok(approval);
     }
-    if outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            reason: outcome.audit_reason().map(str::to_owned),
-            ..search_event(vault, caller, audit_outcome_of(&outcome))
-        });
-    }
+    record_question(state, &outcome, |outcome| search_event(vault, caller, outcome));
     let wanted = if ask == prompt::Ask::Confirm { "an approval" } else { "the master password" };
     let asker = state.agent.prompter_with(caller.terminal);
     Err(not_answered("vault search", wanted, outcome, asker))

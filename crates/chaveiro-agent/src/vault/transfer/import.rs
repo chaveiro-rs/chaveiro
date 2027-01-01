@@ -21,7 +21,7 @@ use chaveiro_proto::{
     ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferCounts, TransferLeft, TransferLoss,
     VaultImportColumn, VaultImportFormat, VaultImportReport, VaultKind, VaultTransferOmission,
 };
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_vault::account::PASSWORD_HISTORY_LIMIT;
 use chaveiro_vault::model::{CustomField, CustomValue, ItemType, ssh_key_policy};
 use zeroize::Zeroizing;
@@ -99,20 +99,13 @@ fn open_protected(
     file: &str,
     protected: &bitwarden_json::Protected,
 ) -> Result<ParsedFile, ControlError> {
-    let question = Question {
-        ask: prompt::Ask::Passphrase,
-        burst_seconds: None,
-        subject: database_subject(file),
-        action: prompt::Action::OpenImport,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: None,
-    };
+    let question = caller.question(
+        prompt::Ask::Passphrase,
+        database_subject(file),
+        prompt::Action::OpenImport,
+        state.vault_name_for_dialog(vault),
+        None,
+    );
     let mut opened = None;
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {

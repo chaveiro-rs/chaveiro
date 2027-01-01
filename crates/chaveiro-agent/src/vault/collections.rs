@@ -6,9 +6,9 @@
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultCollection};
 
-use super::commands::{logged_out, open_vault, unlock};
+use super::CollectionListing;
+use super::commands::open_unlocked_vault;
 use super::items::Refusal;
-use super::{CollectionListing, VaultState};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 
@@ -40,24 +40,7 @@ pub(crate) fn list(
     caller: &Caller<'_>,
     prompt: bool,
 ) -> Result<Vec<VaultCollection>, ControlError> {
-    let vault = open_vault(state, caller)?;
-    match vault.service.state() {
-        VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list its collections")),
-        VaultState::Locked { .. } if !prompt => {
-            return Err(ControlError::new(
-                ErrorCode::VaultLocked,
-                format!(
-                    "(vault {}): expected an unlocked vault to list its collections without \
-                     asking | received: locked",
-                    vault.source
-                ),
-            ));
-        }
-        VaultState::Locked { .. } => {
-            unlock(state, caller)?;
-        }
-        VaultState::Unlocked { .. } => {}
-    }
+    let vault = open_unlocked_vault(state, caller, prompt, "list its collections", None)?;
     let listed = vault
         .service
         .collections()

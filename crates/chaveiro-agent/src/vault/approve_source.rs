@@ -18,7 +18,7 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_core::source_words::Fit;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ApprovedVaultSource, ControlError, ErrorCode, VaultSourceApproved};
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 
 use super::commands::{audit_outcome_of, caller_event, not_answered};
 use super::{VaultError, VaultService, VaultState};
@@ -197,22 +197,15 @@ pub(crate) fn approve(
         .collect();
     let purpose = purpose_of(&candidates);
 
-    let question = Question {
-        burst_seconds: None,
-        ask: prompt::Ask::MasterPassword,
-        subject: sealing_vault.dialog_subject(&account),
-        action: prompt::Action::ApproveVaultSources { sources },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(sealing_vault),
+    let question = caller.question(
+        prompt::Ask::MasterPassword,
+        sealing_vault.dialog_subject(&account),
+        prompt::Action::ApproveVaultSources { sources },
+        state.vault_name_for_dialog(sealing_vault),
         // The password asked for is the one of a vault the baseline names, which is the
         // point: nothing here goes to the source being approved.
-        unapproved_source: None,
-    };
+        None,
+    );
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             let typed = response.secret.as_ref().map_or("", prompt::Secret::expose);

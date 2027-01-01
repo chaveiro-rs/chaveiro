@@ -37,8 +37,8 @@ pub(crate) use program::run;
 pub(crate) use search::search;
 
 use super::commands::{
-    audit_outcome_of, judge_master_password, logged_out, not_answered, open_vault, unlock,
-    vault_event,
+    audit_outcome_of, judge_master_password, logged_out, not_answered, open_unlocked_vault,
+    open_vault, record_question, unlock, vault_event,
 };
 use super::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultItem, VaultState};
 use crate::control::Caller;
@@ -380,24 +380,17 @@ fn ask_about_reveal(
     let mut remember = false;
     let question = Question {
         burst_seconds: offer,
-        ask,
-        subject: prompt::Subject::VaultField {
-            item: item.to_owned(),
-            field: field_label.to_owned(),
-        },
-        action,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        // A master password asked here unlocks a locked vault.
-        unapproved_source: vault
-            .service
-            .unapproved_source_for_unlock()
-            .filter(|_| ask == prompt::Ask::MasterPassword),
+        ..caller.question(
+            ask,
+            prompt::Subject::VaultField { item: item.to_owned(), field: field_label.to_owned() },
+            action,
+            state.vault_name_for_dialog(vault),
+            // A master password asked here unlocks a locked vault.
+            vault
+                .service
+                .unapproved_source_for_unlock()
+                .filter(|_| ask == prompt::Ask::MasterPassword),
+        )
     };
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
@@ -614,7 +607,7 @@ fn release(
             reason: Some(refusal.reason.to_owned()),
             ..reveal_event(caller, AuditOutcome::Refused, item, item_id, field)
         });
-        refusal.error.with_reason(refusal.reason)
+        refusal.into_error()
     };
     if asked_field.eq_ignore_ascii_case(PRIVATE_KEY_FIELD) {
         let refusal = Refusal::new("ssh-private-key", PRIVATE_KEY_REFUSAL.to_owned());
@@ -673,18 +666,9 @@ fn release(
                 None,
             );
             if outcome != QuestionOutcome::Accepted {
-                if outcome.is_worth_recording() {
-                    state.audit.record(AuditEvent {
-                        reason: outcome.audit_reason().map(str::to_owned),
-                        ..reveal_event(
-                            caller,
-                            audit_outcome_of(&outcome),
-                            asked_item,
-                            None,
-                            asked_field,
-                        )
-                    });
-                }
+                record_question(state, &outcome, |outcome| {
+                    reveal_event(caller, outcome, asked_item, None, asked_field)
+                });
                 let asker = state.agent.prompter_with(caller.terminal);
                 return Err(not_answered(command, "the master password", outcome, asker));
             }
@@ -847,12 +831,7 @@ fn release(
                     state.remember_reveal(remembered, lineage.clone());
                 }
                 if outcome != QuestionOutcome::Accepted {
-                    if outcome.is_worth_recording() {
-                        state.audit.record(AuditEvent {
-                            reason: outcome.audit_reason().map(str::to_owned),
-                            ..event(audit_outcome_of(&outcome))
-                        });
-                    }
+                    record_question(state, &outcome, event);
                     let wanted = if ask == prompt::Ask::Confirm {
                         "an approval"
                     } else {
@@ -897,7 +876,7 @@ fn release(
                 approval: Some(approval.to_owned()),
                 ..event(AuditOutcome::Failed)
             });
-            return Err(absent.error.with_reason(absent.reason));
+            return Err(absent.into_error());
         }
         Err(error) => {
             state.audit.record(AuditEvent {
@@ -965,24 +944,7 @@ fn list_from(
     prompt: bool,
     listing: Listing,
 ) -> Result<Vec<chaveiro_proto::VaultItem>, ControlError> {
-    let vault = open_vault(state, caller)?;
-    match vault.service.state() {
-        VaultState::LoggedOut { .. } => return Err(logged_out(vault, "list its items")),
-        VaultState::Locked { .. } if !prompt => {
-            return Err(ControlError::new(
-                ErrorCode::VaultLocked,
-                format!(
-                    "(vault {}): expected an unlocked vault to list its items without asking \
-                     | received: locked",
-                    vault.source
-                ),
-            ));
-        }
-        VaultState::Locked { .. } => {
-            unlock(state, caller)?;
-        }
-        VaultState::Unlocked { .. } => {}
-    }
+    let vault = open_unlocked_vault(state, caller, prompt, "list its items", None)?;
     let items = match listing {
         Listing::Active => vault.service.items(),
         Listing::Trash => vault.service.trashed_items(),
