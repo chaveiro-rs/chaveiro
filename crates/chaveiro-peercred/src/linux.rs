@@ -571,18 +571,22 @@ mod tests {
     }
 
     /// A program that runs its command line in a new user namespace, when this system lets
-    /// the user make one: no root, no container runtime.
+    /// the user make one: no root, no container runtime. Where it does not, the test prints
+    /// why and passes, unless `CHAVEIRO_TEST_USER_NAMESPACES` is set, as on CI.
     fn user_namespace_wrapper() -> Option<[&'static str; 2]> {
         let wrapper = ["unshare", "-Ur"];
-        let works = std::process::Command::new(wrapper[0])
-            .args(&wrapper[1..])
-            .arg("true")
-            .status()
-            .is_ok_and(|status| status.success());
-        if !works {
-            eprintln!("skipped: `unshare -Ur` cannot make a user namespace on this system");
+        let output =
+            std::process::Command::new(wrapper[0]).args(&wrapper[1..]).arg("true").output();
+        if output.as_ref().is_ok_and(|output| output.status.success()) {
+            return Some(wrapper);
         }
-        works.then_some(wrapper)
+        assert!(
+            std::env::var_os("CHAVEIRO_TEST_USER_NAMESPACES").is_none(),
+            "(CHAVEIRO_TEST_USER_NAMESPACES set): expected `unshare -Ur` to make a user namespace \
+             | received: {output:?}"
+        );
+        eprintln!("skipped: `unshare -Ur` cannot make a user namespace on this system: {output:?}");
+        None
     }
 
     #[test]
