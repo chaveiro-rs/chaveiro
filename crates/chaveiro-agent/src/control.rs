@@ -3195,6 +3195,39 @@ mod tests {
         assert_eq!(refused.reason.as_deref(), Some("not-asked"), "(after a lock): {refused}");
     }
 
+    /// Regression: an allowance to read a field again kept its time when a reload shortened
+    /// `[agent] burst`.
+    #[test]
+    fn a_reload_with_a_shorter_burst_ends_an_allowance_sooner() {
+        let with_burst =
+            |burst| vault_config().replace("[agent]", &format!("[agent]\nburst = \"{burst}\""));
+        let sandbox = Sandbox::new("control-remember-shorter", &with_burst("5m"));
+        let _daemon = start_with_vault(
+            &sandbox,
+            &script_confirming_with("approve+burst"),
+            account_with_items(),
+        );
+        let mut control = sandbox.control();
+        vault_of(control.call(&Request::VaultUnlock));
+        field_of(control.call(&get("item-2", "password")));
+        field_of(control.call(&get_quietly("item-2", "password")));
+
+        sandbox.write_config(&with_burst("1s"));
+        control.call(&Request::Reload).unwrap();
+        let reloaded = std::time::Instant::now();
+        let error = loop {
+            match control.call(&get_quietly("item-2", "password")) {
+                Ok(_) => assert!(
+                    reloaded.elapsed() < Duration::from_secs(30),
+                    "(allowance): expected it to end 1 s after the reload | received: still in force"
+                ),
+                refused => break refusal(refused),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(error.reason.as_deref(), Some("not-asked"), "received: {error}");
+    }
+
     /// Regression: the dialog of `git-credential` offered to allow the throwaway shell Git
     /// runs it in, and remembered the field for it.
     #[test]
