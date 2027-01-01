@@ -56,13 +56,21 @@ def main(arguments: list[str]) -> int:
         assets.mkdir(exist_ok=True)
         if command == "view":
             query = option_values(arguments, "--jq")[0]
-            if query.startswith("."):
+            if query == ".assets[].name":
+                print("\n".join(p.name for p in sorted(assets.iterdir())))
+            elif query.startswith("."):
                 print(json.dumps(release[query.lstrip(".")]))
             else:
                 # The one expression the scripts use for two fields at once.
                 assert query == '"\\(.isDraft) \\(.isPrerelease)"', f"FakeGithubCli: unsupported --jq {query}"
                 print(f"{json.dumps(release['isDraft'])} {json.dumps(release['isPrerelease'])}")
         elif command == "download":
+            # FAKE_GH_FAIL_DOWNLOADS="v0.2.0=2" fails the first two downloads of v0.2.0.
+            failing_tag, _, failures = os.environ.get("FAKE_GH_FAIL_DOWNLOADS", "").partition("=")
+            number = sum(1 for line in (store / "calls.log").read_text().splitlines() if line.startswith(f"release download {tag} "))
+            if tag == failing_tag and number <= int(failures):
+                print(f"HTTP 502: download of {tag} failed (FAKE_GH_FAIL_DOWNLOADS)", file=sys.stderr)
+                return 1
             patterns = option_values(arguments, "--pattern")
             target = Path(option_values(arguments, "--dir")[0])
             chosen = [p for p in sorted(assets.iterdir()) if not patterns or any(fnmatch.fnmatch(p.name, q) for q in patterns)]

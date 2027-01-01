@@ -109,6 +109,7 @@ class ReleaseScriptTestCase(unittest.TestCase):
         env["CHAVEIRO_UPDATE_SIGNERS"] = str(SIGNERS)
         env["CHAVEIRO_REPOSITORY"] = REPOSITORY
         env["GITHUB_REPOSITORY"] = REPOSITORY
+        env["CHAVEIRO_RETRY_SECONDS"] = "0"
         env.pop("GITHUB_STEP_SUMMARY", None)
         env.update(extra_env or {})
         completed = subprocess.run(
@@ -438,7 +439,7 @@ class PublishFeedTests(ReleaseScriptTestCase):
     def test_a_release_without_any_manifest_is_refused(self):
         directory = self.add_release("v0.1.0", draft=False)
         (directory / "update-manifest.json").unlink()
-        self.assertRefused(self.publish("v0.1.0"), "no assets match the file pattern", "(update-manifest.json.sig)")
+        self.assertRefused(self.publish("v0.1.0"), "(update-manifest.json.sig)")
 
     def test_a_channel_with_no_release_that_verifies_has_no_file_and_a_warning(self):
         self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
@@ -474,6 +475,20 @@ class PublishFeedTests(ReleaseScriptTestCase):
         for skipped in ("v0.3.0", "v0.2.0"):
             self.assertIn(f"received: {skipped}, skipped:", outcome.output)
         self.assertNotIn("received: v0.1.0, skipped", outcome.output)
+
+    def test_a_download_that_fails_once_is_tried_again(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        head = self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        outcome = self.rebuild(extra_env={"FAKE_GH_FAIL_DOWNLOADS": "v0.2.0=2"})
+        self.assertAccepted(outcome)
+        self.assertEqual(self.feed("stable.json"), (head / "update-manifest.json").read_bytes(), "(updates/stable.json): expected v0.2.0 | received: something else")
+
+    def test_a_release_that_cannot_be_downloaded_does_not_hand_its_channel_to_a_lower_one(self):
+        self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        outcome = self.rebuild(extra_env={"FAKE_GH_FAIL_DOWNLOADS": "v0.2.0=99"})
+        self.assertRefused(outcome, "(release v0.2.0): expected to download its update manifest", "HTTP 502")
+        self.assertIsNone(self.feed("stable.json"))
 
     def test_a_rebuild_with_no_release_named_verifies_every_release_it_serves(self):
         stable = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
@@ -590,6 +605,15 @@ class ResignFeedTests(ReleaseScriptTestCase):
         self.assertEqual(self.expiry_of(older), "2026-05-21T00:00:00Z")
         self.assertNotIn("v0.2.0", self.calls().split("release upload", 1)[-1])
         self.assertFalse((unsigned / "update-manifest.json.sig").exists())
+
+    def test_a_head_that_cannot_be_downloaded_does_not_get_a_lower_release_signed(self):
+        older = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
+        self.add_release("v0.2.0", draft=False, signed_by=PRIMARY)
+        before = self.manifest_pair(older)
+        outcome = self.resign(extra_env={"FAKE_GH_FAIL_DOWNLOADS": "v0.2.0=99"})
+        self.assertRefused(outcome, "(release v0.2.0): expected to download its update manifest")
+        self.assertEqual(self.manifest_pair(older), before)
+        self.assertNotIn("release upload", self.calls())
 
     def test_an_older_release_than_the_head_is_not_renewed_and_nothing_is_uploaded(self):
         older = self.add_release("v0.1.0", draft=False, signed_by=PRIMARY)
