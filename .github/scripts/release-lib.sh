@@ -2,8 +2,8 @@
 # SC2034 and SC2154: the script that sources this reads and sets variables used here.
 # shellcheck disable=SC2034,SC2154
 # What sign-release.sh, resign-feed.sh and publish-feed.sh share. Sourced, not run: the
-# script sets `here` to this directory first, and `work` (its scratch directory) and
-# `signer` before it calls the functions that use them. Works with the bash 3.2 of macOS.
+# script sets `here` to this directory first, and `work` (its scratch directory), `signer`
+# and `repository` before it calls the functions that use them. Works with the bash 3.2 of macOS.
 
 signers=${CHAVEIRO_UPDATE_SIGNERS:-$here/../../packaging/update-signers}
 namespace=chaveiro-update
@@ -55,12 +55,29 @@ require_signed_by_signer() {
     || die "(update-manifest.json.sig): expected signer: $signer | received: $signed_by"
 }
 
+# fetch_release <tag>: puts the manifest and the signature of a release in $work/<tag>, once.
+# A release that has neither leaves the directory without them, which verify_manifest then
+# reports. One that has them and cannot be downloaded stops the script after a few tries:
+# passing it over would make a lower release the head of its channel.
+fetch_release() {
+  local release=$1 directory=$work/$1 attempt assets
+  [[ -d "$directory" ]] && return 0
+  mkdir -p "$directory"
+  for attempt in 1 2 3; do
+    [[ "$attempt" -eq 1 ]] || sleep "${CHAVEIRO_RETRY_SECONDS:-10}"
+    assets=$(gh release view "$release" --repo "$repository" --json assets --jq '.assets[].name') || continue
+    grep -qE '^update-manifest\.json(\.sig)?$' <<< "$assets" || return 0
+    gh release download "$release" --repo "$repository" --dir "$directory" --clobber \
+      --pattern update-manifest.json --pattern update-manifest.json.sig && return 0
+  done
+  die "(release $release): expected to download its update manifest | received: $attempt failed tries; run this again"
+}
+
 # find_head <stable|beta>: which release the channel serves, out of $work/releases.json. Sets
 # `candidates` to the channel's published releases, highest first; `head_tag` to the first of
 # them that verifies, empty when none does; and `head_report` to what verify said of it.
 #
-# The script defines `fetch_release <tag>`, which puts that release's manifest and signature
-# in $work/<tag>, and `skipped_release <channel> <tag> <report>`, told of each release passed
+# The script defines `skipped_release <channel> <tag> <report>`, told of each release passed
 # over.
 find_head() {
   local channel=$1 is_prerelease=false candidate report

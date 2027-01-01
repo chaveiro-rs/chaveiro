@@ -14,7 +14,9 @@
 # updates/beta.json beside its .sig, byte for byte as the release has them. A release that
 # does not verify (published without sign-release.sh, or signed by a key since dropped
 # from the signers file) is skipped with a warning and never served; the channel falls back
-# to the next lower version, and has no file when none verifies. A beta head that the stable
+# to the next lower version, and has no file when none verifies. A release that cannot be
+# downloaded is not one of those: after a few tries this fails and the site stays as it is.
+# A beta head that the stable
 # release has caught up with (stable >= beta by version) is not served either: a beta
 # install reads stable.json too, so the beta file would only be one more signature to renew.
 #
@@ -37,17 +39,6 @@ repository=${GITHUB_REPOSITORY:?(GITHUB_REPOSITORY): expected owner/name | recei
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-
-# Downloads the manifest and the signature of a release into $work/<tag>. A release with
-# neither has nothing matching and gh says so; verify then reports what is missing.
-fetch_release() {
-  local release=$1 directory=$work/$1
-  [[ -d "$directory" ]] && return 0
-  mkdir -p "$directory"
-  gh release download "$release" --repo "$repository" --dir "$directory" \
-    --pattern update-manifest.json --pattern update-manifest.json.sig 2> "$directory/gh.err" \
-    || echo "::warning::(release $release): gh release download failed: $(tr '\n' ' ' < "$directory/gh.err")"
-}
 
 skipped_release() {
   local channel=$1 release=$2 report=$3

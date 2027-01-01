@@ -116,15 +116,6 @@ trap 'exit 130' INT TERM
 now_option=()
 [[ -z "${CHAVEIRO_RESIGN_NOW:-}" ]] || now_option=(--now "$CHAVEIRO_RESIGN_NOW")
 
-# Downloads the manifest and signature of a release into $work/<tag>, once.
-fetch_release() {
-  local release=$1 directory=$work/$1
-  [[ -d "$directory" ]] && return 0
-  mkdir -p "$directory/new"
-  gh release download "$release" --repo "$repository" --dir "$directory" \
-    --pattern update-manifest.json --pattern update-manifest.json.sig > /dev/null 2>&1 || true
-}
-
 # A release passed over in the search for a head goes unmentioned: publish-feed.sh warns.
 skipped_release() {
   :
@@ -167,7 +158,8 @@ for tag in "${tags[@]}"; do
   fi
   fetch_release "$tag"
   [[ -f "$directory/update-manifest.json" && -f "$directory/update-manifest.json.sig" ]] \
-    || die "(release $tag): expected update-manifest.json and its .sig | received: gh release download failed"
+    || die "(release $tag): expected update-manifest.json and its .sig | received: a release without them"
+  mkdir -p "$directory/new"
   # Fails unless the manifest verifies as signed, is this release's and gets a later expiry.
   "${tool[@]}" refresh --manifest "$directory/update-manifest.json" \
     --signature "$directory/update-manifest.json.sig" --signers "$signers" \
