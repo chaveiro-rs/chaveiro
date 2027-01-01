@@ -4,7 +4,7 @@
 //!
 //! A sign request never carries a host name, only host keys. The names come from the
 //! user's `known_hosts`: plain entries directly, `@cert-authority` entries through the
-//! principals of a host certificate, and hashed entries by testing candidate names taken
+//! principals of a host certificate `ssh` would accept, and hashed entries by testing candidate names taken
 //! from `~/.ssh/config` and from the policy's exact `forwarded:<host>` rules.
 
 use std::fs;
@@ -96,13 +96,17 @@ impl KnownHosts {
 
     /// The names `host` is known by. `candidates` are names to test against hashed
     /// entries, each either `name` or `[name]:port`.
+    ///
+    /// Entries other than an authority's are for a plain key, and so match the key of a
+    /// certificate: `ssh` falls back to that key when no authority vouches for the
+    /// certificate, and refuses a certificate when its key or its authority is revoked.
     #[must_use]
     pub fn names(&self, host: &HostKey, candidates: &[String]) -> Vec<String> {
         let authority_blob =
             host.certificate.as_ref().map(|certificate| &certificate.authority_blob);
         let revoked = self.entries.iter().any(|entry| {
             matches!(entry, Entry::Revoked { key_blob }
-                if *key_blob == host.blob || Some(key_blob) == authority_blob)
+                if *key_blob == host.key_blob || Some(key_blob) == authority_blob)
         });
         if revoked {
             return Vec::new();
@@ -116,10 +120,10 @@ impl KnownHosts {
         };
         for entry in &self.entries {
             match entry {
-                Entry::Plain { names: entry_names, key_blob } if *key_blob == host.blob => {
+                Entry::Plain { names: entry_names, key_blob } if *key_blob == host.key_blob => {
                     entry_names.iter().cloned().for_each(&mut add);
                 }
-                Entry::Hashed { salt, hash, key_blob } if *key_blob == host.blob => {
+                Entry::Hashed { salt, hash, key_blob } if *key_blob == host.key_blob => {
                     candidates
                         .iter()
                         .filter(|candidate| hashed_name_matches(salt, hash, candidate))
@@ -337,7 +341,7 @@ mod tests {
 
     fn host(name: &str) -> HostKey {
         let public = PublicKey::from_openssh(&fixture_line(name)).unwrap();
-        HostKey::parse(&public.to_bytes().unwrap()).unwrap()
+        HostKey::parse(&public.to_bytes().unwrap(), 0).unwrap()
     }
 
     /// Builds a hashed known_hosts name the way `ssh-keygen -H` does.
@@ -468,6 +472,40 @@ mod tests {
         assert_eq!(known.names(&certified, &[]), ["web1.example.com"]);
         // The same key without a certificate is not covered by the authority line.
         assert!(known.names(&host("host_ed25519"), &[]).is_empty());
+    }
+
+    /// Regression: these lines were compared with the whole certificate, which never equals a
+    /// plain key, so a host with a certificate had no name and could not be revoked.
+    #[test]
+    fn lines_for_a_plain_key_match_a_host_that_presents_a_certificate() {
+        let authority =
+            PublicKey::from_openssh(&fixture_line("host_rsa")).unwrap().to_bytes().unwrap();
+        let certified = HostKey {
+            blob: b"the certificate".to_vec(),
+            certificate: Some(HostCertificate {
+                authority_blob: authority,
+                principals: vec!["ca.example.com".to_owned()],
+            }),
+            ..host("host_ed25519")
+        };
+        let (key, authority) = (fixture_line("host_ed25519"), fixture_line("host_rsa"));
+        let hashed = hashed("hop.example.com", b"salt-one-salt-one-ab");
+        let cases: [(&str, String, &[&str]); 5] = [
+            ("plain", format!("web1.example.com {key}\n"), &["web1.example.com"]),
+            ("hashed", format!("{hashed} {key}\n"), &["hop.example.com"]),
+            (
+                "plain and authority",
+                format!("web1.example.com {key}\n@cert-authority * {authority}\n"),
+                &["web1.example.com", "ca.example.com"],
+            ),
+            ("key revoked", format!("@cert-authority * {authority}\n@revoked * {key}\n"), &[]),
+            ("authority revoked", format!("web1.example.com {key}\n@revoked * {authority}\n"), &[]),
+        ];
+        for (case, text, expected) in cases {
+            let received =
+                KnownHosts::parse(&text).names(&certified, &["hop.example.com".to_owned()]);
+            assert_eq!(received, expected, "({case})");
+        }
     }
 
     #[test]

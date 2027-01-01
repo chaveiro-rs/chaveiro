@@ -1204,6 +1204,7 @@ impl Agent {
             certificate_blob.unwrap_or(key_blob),
             &sign_data,
             context.requester.is_ssh_client,
+            self.clock.unix_now(),
         ) {
             Ok(classified) => classified,
             Err(violation) => {
@@ -2191,7 +2192,7 @@ impl Connection<'_> {
                 }
             }
             Request::Extension { name: SESSION_BIND_EXTENSION, contents } => {
-                match self.binds.record(contents) {
+                match self.binds.record(contents, self.agent.clock.unix_now()) {
                     Ok(()) => (Reply::Success, false),
                     Err(_) => (Reply::ExtensionFailure, false),
                 }

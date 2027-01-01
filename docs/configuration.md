@@ -378,6 +378,11 @@ agent looks that key up in `~/.ssh/known_hosts`. For hashed entries it tries the
 found in `~/.ssh/config` and in your exact `forwarded:<host>` rules. A host key it cannot
 name matches no host pattern, only a fingerprint rule.
 
+A host certificate gives the host the names it lists, where an `@cert-authority` line accepts
+them, and only if `ssh` would accept it when the session starts: signed by that authority, a
+host certificate, inside its validity window and without critical options. The other lines,
+`@revoked` ones included, are matched with the plain key the certificate is for.
+
 ### Signing sessions
 
 A [burst](approval-dialog.md) lasts minutes and covers one run of a tool. It does not cover

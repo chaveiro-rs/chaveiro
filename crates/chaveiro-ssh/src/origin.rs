@@ -16,7 +16,6 @@ use std::fmt;
 
 use chaveiro_ssh_parse::{SessionBind, SignData, is_certificate_algorithm, key_blob_algorithm};
 use signature::Verifier;
-use ssh_key::public::KeyData;
 use ssh_key::{Certificate, HashAlg, PublicKey, Signature};
 
 /// Most binds one connection may hold, the limit OpenSSH's agent uses.
@@ -36,25 +35,44 @@ pub enum Transport {
 pub struct HostKey {
     /// The key in SSH wire encoding. For a host certificate this is the certificate.
     pub blob: Vec<u8>,
+    /// The plain key in SSH wire encoding: the one a host certificate is for, and `blob`
+    /// for a key without one.
+    pub key_blob: Vec<u8>,
     /// `SHA256:...` fingerprint of the host's public key.
     pub fingerprint: String,
-    /// For a host certificate: the certificate authority's key in wire encoding and the
-    /// host names the certificate is valid for.
+    /// For a certificate: the key that is to have signed it, and the host names it gives.
     pub certificate: Option<HostCertificate>,
 }
 
-/// The parts of a host certificate that name the host.
+/// The parts of a certificate that name the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCertificate {
     /// The signing authority's public key in SSH wire encoding.
     pub authority_blob: Vec<u8>,
-    /// Host names the certificate lists.
+    /// Host names the certificate lists. Empty when `ssh` would not accept the certificate,
+    /// since anyone can write one that names an authority and a host: see `vouched_names`.
     pub principals: Vec<String>,
 }
 
+/// The host names `certificate` gives at `unix_now`, by the checks `ssh` makes when it parses
+/// one and in `sshkey_cert_check_host`: the signature is the authority's, it is a host
+/// certificate, the time is in its window, with no margin, and it has no critical option,
+/// none being defined for hosts. An authority's `ssh-rsa` (SHA-1) signature does not verify
+/// in this build, and `ssh` refuses it by default too.
+///
+/// This does not say that the user trusts the authority: `known_hosts` does.
+fn vouched_names(certificate: &Certificate, unix_now: u64) -> &[String] {
+    let authority = certificate.signature_key().fingerprint(HashAlg::Sha256);
+    let accepted = certificate.cert_type().is_host()
+        && certificate.critical_options().is_empty()
+        && certificate.validate_at(unix_now, [&authority]).is_ok();
+    if accepted { certificate.valid_principals() } else { &[] }
+}
+
 impl HostKey {
-    /// Parses a plain host key or a host certificate, without verifying anything.
-    pub fn parse(blob: &[u8]) -> Result<Self, BindError> {
+    /// Parses a plain host key or a certificate presented at `unix_now`. A certificate that
+    /// `ssh` would not accept at that time names no host, and leaves its plain key.
+    pub fn parse(blob: &[u8], unix_now: u64) -> Result<Self, BindError> {
         let unsupported = |error: ssh_key::Error| BindError::UnsupportedHostKey(error.to_string());
         let algorithm =
             key_blob_algorithm(blob).map_err(|error| BindError::Malformed(error.to_string()))?;
@@ -63,7 +81,7 @@ impl HostKey {
             let authority = PublicKey::from(certificate.signature_key().clone());
             let details = HostCertificate {
                 authority_blob: authority.to_bytes().map_err(unsupported)?,
-                principals: certificate.valid_principals().to_vec(),
+                principals: vouched_names(&certificate, unix_now).to_vec(),
             };
             (certificate.public_key().clone(), Some(details))
         } else {
@@ -72,17 +90,18 @@ impl HostKey {
         Ok(Self {
             blob: blob.to_vec(),
             fingerprint: key_data.fingerprint(HashAlg::Sha256).to_string(),
+            key_blob: PublicKey::from(key_data).to_bytes().map_err(unsupported)?,
             certificate,
         })
     }
 
-    fn key_data(&self) -> Result<KeyData, BindError> {
-        let unsupported = |error: ssh_key::Error| BindError::UnsupportedHostKey(error.to_string());
-        if self.certificate.is_some() {
-            Ok(Certificate::from_bytes(&self.blob).map_err(unsupported)?.public_key().clone())
-        } else {
-            Ok(PublicKey::from_bytes(&self.blob).map_err(unsupported)?.key_data().clone())
-        }
+    /// Whether the key made `signature` over `message`.
+    fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), BindError> {
+        PublicKey::from_bytes(&self.key_blob)
+            .map_err(|error| BindError::UnsupportedHostKey(error.to_string()))?
+            .key_data()
+            .verify(message, signature)
+            .map_err(|_| BindError::BadSignature)
     }
 }
 
@@ -207,9 +226,11 @@ pub struct SessionBinds {
 }
 
 impl SessionBinds {
-    /// Verifies and records a `session-bind@openssh.com` request body.
-    pub fn record(&mut self, contents: &[u8]) -> Result<(), BindError> {
-        let result = self.verify(contents);
+    /// Verifies and records a `session-bind@openssh.com` request body, received at `unix_now`.
+    /// A host certificate is judged at that time, as `ssh` judged it for the same session: one
+    /// that expires during the session does not take the host's name away.
+    pub fn record(&mut self, contents: &[u8], unix_now: u64) -> Result<(), BindError> {
+        let result = self.verify(contents, unix_now);
         match result {
             Ok(bind) => {
                 self.binds.push(bind);
@@ -222,7 +243,7 @@ impl SessionBinds {
         }
     }
 
-    fn verify(&self, contents: &[u8]) -> Result<Bind, BindError> {
+    fn verify(&self, contents: &[u8], unix_now: u64) -> Result<Bind, BindError> {
         let bind = SessionBind::parse(contents)
             .map_err(|error| BindError::Malformed(error.to_string()))?;
         if self.binds.len() >= MAX_BINDS {
@@ -234,12 +255,10 @@ impl SessionBinds {
         if self.binds.last().is_some_and(|last| !last.is_forwarding) {
             return Err(BindError::AfterDestination);
         }
-        let host = HostKey::parse(bind.host_key_blob)?;
+        let host = HostKey::parse(bind.host_key_blob, unix_now)?;
         let signature = Signature::try_from(bind.signature_blob)
             .map_err(|error| BindError::Malformed(error.to_string()))?;
-        host.key_data()?
-            .verify(bind.session_id, &signature)
-            .map_err(|_| BindError::BadSignature)?;
+        host.verify(bind.session_id, &signature)?;
         Ok(Bind { host, session_id: bind.session_id.to_vec(), is_forwarding: bind.is_forwarding })
     }
 
@@ -248,20 +267,23 @@ impl SessionBinds {
     /// `peer_is_ssh_client` says whether the connected process is an `ssh` client. Without
     /// binds it separates the two things an unbound signature request can be: a local tool
     /// such as `ssh-keygen -Y sign` talking to the agent directly, or an old `ssh` relaying
-    /// a request from a remote host.
+    /// a request from a remote host. `unix_now` judges the certificate of a host that only
+    /// the request names.
     pub fn classify(
         &self,
         transport: Transport,
         requested_key_blob: &[u8],
         data: &SignData<'_>,
         peer_is_ssh_client: bool,
+        unix_now: u64,
     ) -> Result<Classified, Violation> {
         if let SignData::UserAuth(login) = data
             && login.key_blob != requested_key_blob
         {
             return Err(Violation::KeyMismatch);
         }
-        let claimed_host = |blob: Option<&[u8]>| blob.and_then(|blob| HostKey::parse(blob).ok());
+        let claimed_host =
+            |blob: Option<&[u8]>| blob.and_then(|blob| HostKey::parse(blob, unix_now).ok());
 
         if self.tainted {
             return Ok(Classified {
@@ -346,8 +368,14 @@ pub(crate) mod tests {
     use signature::Signer;
     use ssh_key::PrivateKey;
 
+    use ssh_key::certificate::CertType;
+
     use super::*;
+    use crate::certificate::testing::{CertificateSpec, certificate_for, key_from_seed};
     use crate::key::tests::fixture_public_blob;
+
+    /// When the requests of these tests come.
+    const NOW: u64 = 5_000;
 
     pub(crate) fn host_private_key(name: &str) -> PrivateKey {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
@@ -357,11 +385,21 @@ pub(crate) mod tests {
     /// Builds a session-bind body the way `ssh` does: the host key, the session id and the
     /// host's signature over that id.
     pub(crate) fn bind_contents(host: &str, session_id: &[u8], is_forwarding: bool) -> Vec<u8> {
+        bind_contents_naming(&host_blob(host), host, session_id, is_forwarding)
+    }
+
+    /// [`bind_contents`] that presents `blob`, such as a certificate, as the key of `host`.
+    fn bind_contents_naming(
+        blob: &[u8],
+        host: &str,
+        session_id: &[u8],
+        is_forwarding: bool,
+    ) -> Vec<u8> {
         let host_key = host_private_key(host);
         let signature: Signature = host_key.key_data().try_sign(session_id).unwrap();
         let mut contents = Vec::new();
         Writer::new(&mut contents)
-            .string(&host_key.public_key().to_bytes().unwrap())
+            .string(blob)
             .string(session_id)
             .string(&Vec::try_from(signature).unwrap())
             .boolean(is_forwarding);
@@ -409,6 +447,22 @@ pub(crate) mod tests {
         fixture_public_blob("id_ed25519")
     }
 
+    /// A host certificate for the fixture `host`, valid at [`NOW`] for `web1.example.com`.
+    fn host_certificate_spec() -> CertificateSpec {
+        CertificateSpec {
+            principals: vec!["web1.example.com".to_owned()],
+            valid_after: NOW,
+            valid_before: NOW + 1,
+            cert_type: CertType::Host,
+            ..CertificateSpec::default()
+        }
+    }
+
+    fn host_certificate(host: &str, spec: &CertificateSpec) -> Vec<u8> {
+        let subject = host_private_key(host).public_key().clone();
+        certificate_for(&subject, spec).to_bytes().unwrap()
+    }
+
     fn host_blob(name: &str) -> Vec<u8> {
         host_private_key(name).public_key().to_bytes().unwrap()
     }
@@ -418,13 +472,13 @@ pub(crate) mod tests {
         data: &[u8],
         peer_is_ssh: bool,
     ) -> Result<Classified, Violation> {
-        binds.classify(Transport::Local, &user_key(), &SignData::classify(data), peer_is_ssh)
+        binds.classify(Transport::Local, &user_key(), &SignData::classify(data), peer_is_ssh, NOW)
     }
 
     #[test]
     fn local_login_is_a_direct_route_to_the_bound_host() {
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"session-1", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"session-1", false), NOW).unwrap();
         let host = host_blob("host_ed25519");
         let data = login_data(b"session-1", "deploy", &user_key(), Some(&host));
 
@@ -442,7 +496,7 @@ pub(crate) mod tests {
     #[test]
     fn login_without_the_hostbound_method_still_takes_the_host_from_the_bind() {
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_rsa", b"session-1", false)).unwrap();
+        binds.record(&bind_contents("host_rsa", b"session-1", false), NOW).unwrap();
         let data = login_data(b"session-1", "deploy", &user_key(), None);
         let classified = classify(&binds, &data, true).unwrap();
         assert!(matches!(
@@ -454,10 +508,11 @@ pub(crate) mod tests {
     #[test]
     fn wsl_transport_marks_a_direct_route_as_wsl() {
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"s", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"s", false), NOW).unwrap();
         let data = login_data(b"s", "deploy", &user_key(), None);
-        let classified =
-            binds.classify(Transport::Wsl, &user_key(), &SignData::classify(&data), true).unwrap();
+        let classified = binds
+            .classify(Transport::Wsl, &user_key(), &SignData::classify(&data), true, NOW)
+            .unwrap();
         assert_eq!(classified.route, Route::Direct(Transport::Wsl));
     }
 
@@ -465,8 +520,8 @@ pub(crate) mod tests {
     fn forwarded_login_lists_the_hops_and_the_destination() {
         // ssh -A hop, then ssh target on hop.
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"to-hop", true)).unwrap();
-        binds.record(&bind_contents("host_rsa", b"to-target", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"to-hop", true), NOW).unwrap();
+        binds.record(&bind_contents("host_rsa", b"to-target", false), NOW).unwrap();
         let data = login_data(b"to-target", "root", &user_key(), Some(&host_blob("host_rsa")));
 
         let classified = classify(&binds, &data, true).unwrap();
@@ -485,7 +540,7 @@ pub(crate) mod tests {
     fn forwarded_signature_is_attributed_to_the_hop() {
         // ssh -A hop, then ssh-keygen -Y sign on hop.
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"to-hop", true)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"to-hop", true), NOW).unwrap();
         let classified = classify(&binds, &sshsig_data("git"), true).unwrap();
         assert!(matches!(classified.route, Route::Forwarded { ref hops, .. } if hops.len() == 1));
         assert_eq!(classified.purpose, Purpose::Signature { namespace: "git".into() });
@@ -495,7 +550,7 @@ pub(crate) mod tests {
     fn forwarded_login_from_an_old_remote_client_has_an_unverified_destination() {
         // The hop's ssh predates session binds: only the forwarding bind exists.
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"to-hop", true)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"to-hop", true), NOW).unwrap();
         let data = login_data(b"elsewhere", "root", &user_key(), None);
         let classified = classify(&binds, &data, true).unwrap();
         assert!(matches!(classified.route, Route::Forwarded { .. }));
@@ -535,14 +590,14 @@ pub(crate) mod tests {
     #[test]
     fn signature_on_a_login_connection_has_an_unknown_route() {
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"s", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"s", false), NOW).unwrap();
         assert_eq!(classify(&binds, &sshsig_data("git"), true).unwrap().route, Route::Unknown);
     }
 
     #[test]
     fn login_for_another_key_session_or_host_is_a_violation() {
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"session-1", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"session-1", false), NOW).unwrap();
         let host = host_blob("host_ed25519");
 
         let other_key =
@@ -576,10 +631,10 @@ pub(crate) mod tests {
             .boolean(false);
 
         let mut binds = SessionBinds::default();
-        assert_eq!(binds.record(&contents), Err(BindError::BadSignature));
+        assert_eq!(binds.record(&contents, NOW), Err(BindError::BadSignature));
 
         // A later valid bind does not restore trust in the connection.
-        binds.record(&bind_contents("host_ed25519", b"session-2", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"session-2", false), NOW).unwrap();
         let data = login_data(b"session-2", "deploy", &user_key(), None);
         assert_eq!(classify(&binds, &data, true).unwrap().route, Route::Unknown);
     }
@@ -590,22 +645,93 @@ pub(crate) mod tests {
         // Flip one byte of the session id (after the host key string).
         let host_len = host_blob("host_ed25519").len();
         contents[4 + host_len + 4] ^= 1;
-        assert_eq!(SessionBinds::default().record(&contents), Err(BindError::BadSignature));
+        assert_eq!(SessionBinds::default().record(&contents, NOW), Err(BindError::BadSignature));
+    }
+
+    /// Regression: the names of a certificate counted whoever had signed it, so a host could
+    /// name itself after any other under an authority the user trusts.
+    #[test]
+    fn a_certificate_names_its_host_only_when_ssh_would_accept_it() {
+        let spec = host_certificate_spec();
+        let genuine = host_certificate("host_ed25519", &spec);
+        // The last byte belongs to the authority's signature.
+        let mut forged = genuine.clone();
+        *forged.last_mut().unwrap() ^= 1;
+        let user = CertificateSpec { cert_type: CertType::User, ..spec.clone() };
+        let every_host = CertificateSpec { principals: Vec::new(), ..spec.clone() };
+        let named: &[&str] = &["web1.example.com"];
+        let cases: [(&str, Vec<u8>, u64, &[&str]); 7] = [
+            ("accepted", genuine.clone(), NOW, named),
+            ("signed by another key", forged, NOW, &[]),
+            ("a user certificate", host_certificate("host_ed25519", &user), NOW, &[]),
+            ("one second early", genuine.clone(), NOW - 1, &[]),
+            ("at its end", genuine, NOW + 1, &[]),
+            ("no principals", host_certificate("host_ed25519", &every_host), NOW, &[]),
+            ("a critical option", certificate_with_critical_option(&spec), NOW, &[]),
+        ];
+        for (case, blob, now, principals) in cases {
+            let host = HostKey::parse(&blob, now).unwrap();
+            let plain = HostKey::parse(&host_blob("host_ed25519"), now).unwrap();
+            assert_eq!(host.blob, blob, "({case}): expected the certificate kept");
+            assert_eq!(host.key_blob, plain.blob, "({case}): expected the plain key");
+            assert_eq!(host.fingerprint, plain.fingerprint, "({case})");
+            assert_eq!(host.certificate.unwrap().principals, principals, "({case})");
+        }
+    }
+
+    fn certificate_with_critical_option(spec: &CertificateSpec) -> Vec<u8> {
+        let mut builder = ssh_key::certificate::Builder::new(
+            vec![0; 16],
+            host_private_key("host_ed25519").public_key().key_data().clone(),
+            spec.valid_after,
+            spec.valid_before,
+        )
+        .unwrap();
+        builder.cert_type(CertType::Host).unwrap();
+        builder.valid_principal("web1.example.com").unwrap();
+        builder.critical_option("force-command", "true").unwrap();
+        builder.sign(&key_from_seed(spec.authority_seed)).unwrap().to_bytes().unwrap()
+    }
+
+    #[test]
+    fn a_bind_with_a_certificate_is_verified_by_the_plain_key_and_keeps_its_names() {
+        let certificate = host_certificate("host_ed25519", &host_certificate_spec());
+        let mut binds = SessionBinds::default();
+        binds
+            .record(&bind_contents_naming(&certificate, "host_ed25519", b"s", false), NOW)
+            .unwrap();
+        // The login comes after the certificate's end; the session began before it.
+        let data = login_data(b"s", "deploy", &user_key(), Some(&certificate));
+        let classified = binds
+            .classify(Transport::Local, &user_key(), &SignData::classify(&data), true, NOW + 9)
+            .unwrap();
+        let Purpose::Login { host: Some(host), host_verified: true, .. } = classified.purpose
+        else {
+            panic!("expected a login to a verified host | received: {:?}", classified.purpose);
+        };
+        assert_eq!(host.certificate.unwrap().principals, ["web1.example.com"]);
+
+        let by_another = bind_contents_naming(&certificate, "host_rsa", b"s", false);
+        assert_eq!(
+            SessionBinds::default().record(&by_another, NOW),
+            Err(BindError::BadSignature),
+            "(signed by another host): expected the bind refused"
+        );
     }
 
     #[test]
     fn duplicate_session_and_binds_past_the_destination_are_refused() {
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"s1", true)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"s1", true), NOW).unwrap();
         assert_eq!(
-            binds.record(&bind_contents("host_rsa", b"s1", false)),
+            binds.record(&bind_contents("host_rsa", b"s1", false), NOW),
             Err(BindError::DuplicateSession)
         );
 
         let mut binds = SessionBinds::default();
-        binds.record(&bind_contents("host_ed25519", b"s1", false)).unwrap();
+        binds.record(&bind_contents("host_ed25519", b"s1", false), NOW).unwrap();
         assert_eq!(
-            binds.record(&bind_contents("host_rsa", b"s2", true)),
+            binds.record(&bind_contents("host_rsa", b"s2", true), NOW),
             Err(BindError::AfterDestination)
         );
     }
@@ -615,11 +741,11 @@ pub(crate) mod tests {
         let mut binds = SessionBinds::default();
         for index in 0..MAX_BINDS {
             binds
-                .record(&bind_contents("host_ed25519", format!("s{index}").as_bytes(), true))
+                .record(&bind_contents("host_ed25519", format!("s{index}").as_bytes(), true), NOW)
                 .unwrap();
         }
         assert_eq!(
-            binds.record(&bind_contents("host_ed25519", b"one-more", true)),
+            binds.record(&bind_contents("host_ed25519", b"one-more", true), NOW),
             Err(BindError::TooMany)
         );
     }
@@ -627,7 +753,7 @@ pub(crate) mod tests {
     #[test]
     fn malformed_bind_and_unsupported_host_key_are_refused() {
         let mut binds = SessionBinds::default();
-        assert!(matches!(binds.record(b"junk"), Err(BindError::Malformed(_))));
+        assert!(matches!(binds.record(b"junk", NOW), Err(BindError::Malformed(_))));
 
         let mut contents = Vec::new();
         Writer::new(&mut contents)
@@ -635,7 +761,7 @@ pub(crate) mod tests {
             .string(b"s")
             .string(b"sig")
             .boolean(false);
-        let error = SessionBinds::default().record(&contents).unwrap_err();
+        let error = SessionBinds::default().record(&contents, NOW).unwrap_err();
         assert!(
             matches!(error, BindError::UnsupportedHostKey(_) | BindError::Malformed(_)),
             "received: {error:?}"
