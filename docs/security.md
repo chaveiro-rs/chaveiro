@@ -2885,10 +2885,11 @@ What it does not cover:
   secret is ever left out or dropped by a pick of `target`. A pick of `source` on a card
   number, an identity's number, a TOTP secret or a hidden field overwrites the target's
   value. A KeePass entry's history keeps the old one, within the database's history
-  limits; where nothing does (a Bitwarden item, or a KeePass database that keeps no
-  history items) the dialog names each such field as "Replaced", with the old value not
-  kept anywhere, and the audit record writes `<name> replaced, old value not kept`, so
-  that the user approves the loss by name and never sees a value. With `both`
+  limits; where nothing does (a Bitwarden item, a KeePass database that keeps no history
+  items, or an entry larger on its own than the `HistoryMaxSize`) the dialog names each
+  such field as "Replaced", with the old value not kept anywhere, and the audit record
+  writes `<name> replaced, old value not kept`, so that the user approves the loss by name
+  and never sees a value. With `both`
   every value of the moved item stays, the secrets in hidden fields. Two SSH key items
   merge only when both hold the same private key, which the agent checks by comparing the
   public keys it derives from both, reading each key as a move does and never putting
@@ -3127,7 +3128,9 @@ than the agent understands. The rules, in the order a save follows them:
      follows the same rule: a rename stops when the other program gave the group another
      name, a move or a removal when it moved, binned or deleted the group (or deleted or
      binned the group a move goes into), a restore when it already restored it, and a
-     removal for good when what the group holds changed since the dialog showed it. A file
+     removal for good when what the group holds changed since the dialog showed it. A
+     removal of an entry or a group also stops when the other program turned the recycle bin
+     on or off, so a move to the bin you approved never becomes a deletion for good. A file
      saved under another password is never written over.
    - Just before the rename it compares the file's stamp once more, and refuses if it
      moved.

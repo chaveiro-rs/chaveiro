@@ -248,10 +248,15 @@ impl VaultWriting for KeePassAccount {
             .is_some_and(|editable| editable.remove_deletes_for_good)
     }
 
-    fn edit_keeps_old_values(&self) -> bool {
-        // An edit pushes the entry as it was into its history (see the editor), unless the
-        // database keeps no history items at all.
-        self.database_settings().is_ok_and(|settings| settings.history_max_items != 0)
+    fn edit_keeps_old_values(&self, id: &str) -> bool {
+        let Some(unlocked) = &self.unlocked else { return false };
+        // A file or an id that does not open refuses the write, whatever this says.
+        unlocked
+            .for_write()
+            .and_then(|read| read.open())
+            .ok()
+            .zip(uuid_of_id(id).ok())
+            .is_some_and(|(editor, uuid)| editor.edit_keeps_old_values(uuid))
     }
 
     /// A folder is a group path. Groups the path does not have yet are made by the write,
