@@ -470,10 +470,24 @@ pub fn approval_words(approval: &str) -> String {
     .to_owned()
 }
 
+/// The reason of a record, in words, or none when it has no reason. A reason means what the
+/// action makes of it: `user` is a lock or a logout you asked for.
+#[must_use]
+pub fn event_reason_words(event: &AuditEvent) -> Option<String> {
+    let words = match (event.action, event.reason.as_deref()?) {
+        (AuditAction::Logout, "user") => tr!("You logged out").to_owned(),
+        // Only a quick unlock fails with it.
+        (AuditAction::Unlock, "expired") => {
+            tr!("The master password was typed too long ago for quick unlock").to_owned()
+        }
+        (_, reason) => reason_words(reason),
+    };
+    Some(words)
+}
+
 /// Why a request was refused or did not go through, in words. A reason the window does not
 /// know is shown as written. Several are the ones `chaveiro log` prints raw.
-#[must_use]
-pub fn reason_words(reason: &str) -> String {
+fn reason_words(reason: &str) -> String {
     match reason {
         "origin-not-allowed" => tr!("The key does not allow requests from there"),
         "user-denied" => tr!("You said no in the dialog"),
@@ -650,7 +664,7 @@ pub fn reason_words(reason: &str) -> String {
 #[must_use]
 pub fn how_words(event: &AuditEvent) -> String {
     let approval = event.approval.as_deref().map(approval_words);
-    let reason = event.reason.as_deref().map(reason_words);
+    let reason = event_reason_words(event);
     match event.outcome {
         AuditOutcome::Allowed => approval.or(reason),
         _ => reason,
@@ -2563,6 +2577,34 @@ mod tests {
             // A word the window does not know passes through in every language.
             assert_eq!(reason_words("from-the-future"), "from-the-future");
         });
+    }
+
+    #[test]
+    fn a_reason_reads_by_the_action_it_explains() {
+        use AuditAction::{Lock, Logout, Unlock};
+        use AuditOutcome::{Allowed, Failed};
+        for (action, outcome, reason, english, portuguese) in [
+            (Lock, Allowed, "user", "Locked by you", "Bloqueada por você"),
+            (Logout, Allowed, "user", "You logged out", "Você saiu da conta"),
+            (
+                Lock,
+                Allowed,
+                "expired",
+                "Its time to stay unlocked ran out",
+                "O tempo de desbloqueio acabou",
+            ),
+            (
+                Unlock,
+                Failed,
+                "expired",
+                "The master password was typed too long ago for quick unlock",
+                "A senha mestra foi digitada há tempo demais para o desbloqueio rápido",
+            ),
+        ] {
+            let event = AuditEvent { reason: Some(reason.into()), ..event_of(action, outcome) };
+            assert_eq!(how_words(&event), english, "({action:?}, {reason})");
+            assert_eq!(in_portuguese(|| how_words(&event)), portuguese, "({action:?}, {reason})");
+        }
     }
 
     #[test]
