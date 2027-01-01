@@ -30,10 +30,10 @@ use zeroize::Zeroizing;
 
 use super::transfer::ImportedItem;
 use super::{
-    BrowserSignIn, ChosenFolder, CodeRequest, CollectionListing, DerivedPassword, DownloadUnlock,
-    EditableItem, FetchedLogin, FetchedVault, FolderListing, FolderWrite, ItemExtras, KeyDerive,
-    LoginCode, LoginError, LoginStep, PasswordDerive, PasswordFinishError, PendingLogin,
-    QuickUnlockEnrolment, QuickUnlockFailure, QuickUnlockHandoff, QuickUnlockPrompt,
+    BrowserSignIn, ChosenFolder, ClosedVault, CodeRequest, CollectionListing, DerivedPassword,
+    DownloadUnlock, EditableItem, FetchedLogin, FetchedVault, FolderListing, FolderWrite,
+    ItemExtras, KeyDerive, LoginCode, LoginError, LoginStep, PasswordDerive, PasswordFinishError,
+    PendingLogin, QuickUnlockEnrolment, QuickUnlockFailure, QuickUnlockHandoff, QuickUnlockPrompt,
     RevealedSecret, SentWrite, SsoStart, SyncError, VaultAccount, VaultError, VaultFetch,
     VaultItem, VaultLogin, VaultQuickUnlocking, VaultSshKey, VaultState, VaultSync, VaultWarning,
     VaultWriting, WriteDone, WriteError, WriteSend, foreign_derivation,
@@ -833,8 +833,10 @@ fn move_extras(extras: chaveiro_vault::model::ItemExtras) -> ItemExtras {
 
 impl VaultWriting for ClientAccount {
     fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        let vault =
-            self.account.vault().ok_or_else(|| WriteError::not_unlocked("vault folders"))?;
+        let vault = self
+            .account
+            .vault()
+            .ok_or_else(|| WriteError::not_unlocked("vault folders", &self.state()))?;
         let mut listings: Vec<FolderListing> = vault
             .folders()
             .iter()
@@ -890,7 +892,10 @@ impl VaultWriting for ClientAccount {
     }
 
     fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
-        let vault = self.account.vault().ok_or_else(|| WriteError::not_unlocked("collections"))?;
+        let vault = self
+            .account
+            .vault()
+            .ok_or_else(|| WriteError::not_unlocked("collections", &self.state()))?;
         Ok(vault
             .collections()
             .iter()
@@ -910,12 +915,18 @@ impl VaultWriting for ClientAccount {
     }
 
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
-        let vault = self.account.vault().ok_or_else(|| WriteError::not_unlocked("folder"))?;
+        let vault = self
+            .account
+            .vault()
+            .ok_or_else(|| WriteError::not_unlocked("folder", &self.state()))?;
         folder_named(name, vault.folders())
     }
 
     fn check_import(&self, item: &ImportedItem) -> Result<(), WriteError> {
-        let vault = self.account.vault().ok_or_else(|| WriteError::not_unlocked("vault import"))?;
+        let vault = self
+            .account
+            .vault()
+            .ok_or_else(|| WriteError::not_unlocked("vault import", &self.state()))?;
         check_new_item(vault, item.content.create()).map_err(|error| write_error(&error))
     }
 
@@ -1052,7 +1063,11 @@ fn write_error(error: &AccountError) -> WriteError {
         | AccountError::Vault(ModelError::ItemNotFound { .. }) => {
             WriteError::ItemMissing(error.to_string())
         }
-        AccountError::WrongState { .. } => WriteError::NotUnlocked(error.to_string()),
+        AccountError::WrongState { received, .. } => WriteError::NotUnlocked(
+            // The name `AccountState` gives the state.
+            if *received == "logged out" { ClosedVault::LoggedOut } else { ClosedVault::Locked },
+            error.to_string(),
+        ),
         AccountError::WriteRefused { .. } => WriteError::Refused(error.to_string()),
         AccountError::LoginRequired { .. }
         | AccountError::KdfDowngrade { .. }
@@ -2003,7 +2018,15 @@ mod tests {
         .unwrap();
         let refused =
             account.start_write(VaultWrite::Trash { id: "item-1" }).map(drop).unwrap_err();
-        assert!(matches!(refused, WriteError::NotUnlocked(_)), "received: {refused:?}");
+        assert!(
+            matches!(refused, WriteError::NotUnlocked(ClosedVault::LoggedOut, _)),
+            "(write to a logged-out account): received: {refused:?}"
+        );
+        let refused = account.folders().unwrap_err();
+        assert!(
+            matches!(refused, WriteError::NotUnlocked(ClosedVault::LoggedOut, _)),
+            "(folders of a logged-out account): received: {refused:?}"
+        );
         let refused = account.editable_item("item-1").unwrap_err();
         assert!(refused.to_string().contains("locked"), "received: {refused}");
         let refused = account.trashed_items().unwrap_err();

@@ -494,7 +494,7 @@ impl KeePassAccount {
 
     /// [`KeePassAccount::unlocked`], for a write and what is asked about one.
     fn unlocked_to_write(&self, what: &str) -> Result<&Unlocked, WriteError> {
-        self.unlocked.as_ref().ok_or_else(|| WriteError::not_unlocked(what))
+        self.unlocked.as_ref().ok_or_else(|| WriteError::not_unlocked(what, &self.state()))
     }
 
     fn entries(&self, what: &str) -> Result<&ReadEntries, VaultError> {

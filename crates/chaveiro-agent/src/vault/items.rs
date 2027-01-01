@@ -42,7 +42,7 @@ use super::commands::{
 };
 use super::{PRIVATE_KEY_REFUSAL, RevealedSecret, VaultItem, VaultState};
 use crate::control::Caller;
-use crate::daemon::{DaemonState, OpenVault, RevealedField};
+use crate::daemon::{DaemonState, OpenVault, RevealedField, VaultCommand};
 use crate::unix_now;
 
 /// The name the private key of an SSH key item would be asked for by. It is refused
@@ -201,8 +201,12 @@ fn starts_the_id(asked: &str, id: &str) -> bool {
 
 /// The item `asked` names: its id, the start of its id, or its name in any case. One that
 /// nothing can be read from is refused with the reason, before any dialog asks about it.
-pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, Refusal> {
-    let item = named_item(items, asked)?;
+pub(super) fn find_item<'a>(
+    items: &'a [VaultItem],
+    asked: &str,
+    command: VaultCommand<'_>,
+) -> Result<&'a VaultItem, Refusal> {
+    let item = named_item(items, asked, command)?;
     match &item.unreadable {
         Some(reason) => Err(Refusal::new(
             "unreadable-item",
@@ -212,7 +216,11 @@ pub(super) fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a V
     }
 }
 
-fn named_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, Refusal> {
+fn named_item<'a>(
+    items: &'a [VaultItem],
+    asked: &str,
+    command: VaultCommand<'_>,
+) -> Result<&'a VaultItem, Refusal> {
     if let Some(item) = items.iter().find(|item| item.id.eq_ignore_ascii_case(asked)) {
         return Ok(item);
     }
@@ -231,7 +239,8 @@ fn named_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, 
             "unknown-item",
             format!(
                 "(vault item): expected the id or the name of an item | received: {asked:?}; \
-                 `chaveiro vault list` shows them"
+                 {} shows them",
+                command("list")
             ),
         )),
         several => {
@@ -689,7 +698,7 @@ fn release(
     })?;
     let item = match asked {
         Asked::Field { .. } | Asked::Previous { .. } | Asked::Attachment { .. } => {
-            find_item(&items, asked_item)
+            find_item(&items, asked_item, &|next| vault.command(next))
         }
         Asked::Login(query) => login_match::find_login(&items, query),
     }
@@ -1075,6 +1084,7 @@ mod tests {
     use chaveiro_vault::model::FieldSummary;
 
     use super::*;
+    use crate::daemon::vault_command;
     use crate::vault::tests::login_item;
 
     fn item_of(item_type: ItemType, id: &str, name: &str) -> VaultItem {
@@ -1093,6 +1103,11 @@ mod tests {
 
     fn message(refusal: Refusal) -> (&'static str, String) {
         (refusal.reason, refusal.error.message)
+    }
+
+    /// [`super::find_item`] in the vault of a `[vault]` table.
+    fn find_item<'a>(items: &'a [VaultItem], asked: &str) -> Result<&'a VaultItem, Refusal> {
+        super::find_item(items, asked, &|command| vault_command(None, command))
     }
 
     #[test]

@@ -38,7 +38,7 @@ use chaveiro_ssh::agent::{
 use chaveiro_ssh::certificate::Validity;
 
 use crate::acceptor::accept_each;
-use crate::daemon::{DaemonState, ServedKeys, StopReason};
+use crate::daemon::{DaemonState, ServedKeys, StopReason, vault_command};
 use crate::diagnostics;
 use crate::enclave_keys;
 use crate::events::forward_events;
@@ -888,7 +888,12 @@ fn unlock_refused(
             ErrorCode::NotAllowed,
             format!(
                 "{operation}: expected a key file | received: a vault key, which unlocks with \
-                 the vault: run `chaveiro vault unlock`"
+                 the vault: run {}",
+                served
+                    .iter()
+                    .find(|served| served.name == name)
+                    .and_then(|served| state.vault_of_key(&served.public.fingerprint))
+                    .map_or_else(|| vault_command(None, "unlock"), |vault| vault.command("unlock"))
             ),
         ),
         KeyUnlockRefusal::Unprotected => (

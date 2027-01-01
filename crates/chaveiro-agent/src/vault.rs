@@ -1099,7 +1099,7 @@ pub enum WriteError {
     ItemMissing(String),
     /// The vault is not unlocked: it was locked or logged out since the write was asked
     /// for.
-    NotUnlocked(String),
+    NotUnlocked(ClosedVault, String),
     /// The client does not write this: an organization item, another kind of item, an
     /// account whose items are sealed blobs, an empty name.
     Refused(String),
@@ -1116,10 +1116,35 @@ pub enum WriteError {
     Unavailable(String),
 }
 
+/// Which way a vault is not unlocked. The two are opened by different commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedVault {
+    /// An unlock opens it.
+    Locked,
+    /// No account is on this device, which a login changes; or, for a database file, the file
+    /// cannot be read.
+    LoggedOut,
+}
+
 impl WriteError {
-    /// What a write, or a question about one, gets from a locked vault. `what` was asked for.
-    fn not_unlocked(what: &str) -> Self {
-        Self::NotUnlocked(format!("({what}): expected an unlocked vault | received: locked"))
+    /// What a write, or a question about one, gets from a vault in `state`, which is not
+    /// unlocked. `what` was asked for.
+    fn not_unlocked(what: &str, state: &VaultState) -> Self {
+        let (closed, received) = match state {
+            VaultState::LoggedOut { reason: Some(reason) } => {
+                (ClosedVault::LoggedOut, format!("logged out, {reason}"))
+            }
+            VaultState::LoggedOut { reason: None } => {
+                (ClosedVault::LoggedOut, "logged out".to_owned())
+            }
+            VaultState::Locked { .. } | VaultState::Unlocked { .. } => {
+                (ClosedVault::Locked, "locked".to_owned())
+            }
+        };
+        Self::NotUnlocked(
+            closed,
+            format!("({what}): expected an unlocked vault | received: {received}"),
+        )
     }
 }
 
@@ -1128,7 +1153,7 @@ impl fmt::Display for WriteError {
         match self {
             Self::Conflict(reason)
             | Self::ItemMissing(reason)
-            | Self::NotUnlocked(reason)
+            | Self::NotUnlocked(_, reason)
             | Self::Refused(reason)
             | Self::AmbiguousFolder(reason)
             | Self::LoginRequired(reason)
@@ -2651,7 +2676,7 @@ impl VaultService {
             writing(account.as_mut())?;
             let state = account.state();
             if !state.is_unlocked() {
-                return Err(WriteError::NotUnlocked(not_unlocked_for_write(&state)));
+                return Err(WriteError::not_unlocked("vault write", &state));
             }
             // The user approved a write to an item the device listed; a trash or a sync
             // since may have taken it away.
@@ -2815,8 +2840,9 @@ impl VaultService {
             key_changing(account.as_mut()).map_err(KeyChangeError::before_writing)?;
             let state = account.state();
             if !state.is_unlocked() {
-                return Err(KeyChangeError::before_writing(WriteError::NotUnlocked(
-                    not_unlocked_for_write(&state),
+                return Err(KeyChangeError::before_writing(WriteError::not_unlocked(
+                    "vault write",
+                    &state,
                 )));
             }
             key_changing(account.as_mut())
@@ -3835,16 +3861,6 @@ fn not_unlocked_for_sync(state: &VaultState) -> String {
         VaultState::Unlocked { .. } => "unlocked",
     };
     format!("(sync): expected the account unlocked | received: {received}")
-}
-
-/// What a write says of an account that is not unlocked when it starts.
-fn not_unlocked_for_write(state: &VaultState) -> String {
-    let received = match state {
-        VaultState::LoggedOut { .. } => "logged out; `chaveiro vault login` first",
-        VaultState::Locked { .. } => "locked; `chaveiro vault unlock` first",
-        VaultState::Unlocked { .. } => "unlocked",
-    };
-    format!("(vault write): expected the account unlocked | received: {received}")
 }
 
 /// The subject of a dialog about the KeePass database at `path`, in the words the source
@@ -6301,6 +6317,7 @@ pub(crate) mod tests {
         ) -> Result<WriteSend, WriteError> {
             if !self.unlocked {
                 return Err(WriteError::NotUnlocked(
+                    ClosedVault::Locked,
                     "(vault import): expected the account unlocked | received: locked".into(),
                 ));
             }
@@ -6310,6 +6327,7 @@ pub(crate) mod tests {
         fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
             if !self.unlocked {
                 return Err(WriteError::NotUnlocked(
+                    ClosedVault::Locked,
                     "(collections): expected the account unlocked | received: locked".into(),
                 ));
             }
@@ -6319,7 +6337,7 @@ pub(crate) mod tests {
         fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
             let items = self
                 .listed_items(false)
-                .map_err(|error| WriteError::NotUnlocked(error.to_string()))?;
+                .map_err(|error| WriteError::NotUnlocked(ClosedVault::Locked, error.to_string()))?;
             let named = self.folders.iter().map(|name| (name, name));
             let identified = self.identified_folders.iter().map(|(id, name)| (id, name));
             Ok(named
@@ -6460,6 +6478,7 @@ pub(crate) mod tests {
         fn start_write(&mut self, write: VaultWrite<'_>) -> Result<WriteSend, WriteError> {
             if !self.unlocked {
                 return Err(WriteError::NotUnlocked(
+                    ClosedVault::Locked,
                     "(vault write): expected the account unlocked | received: locked".into(),
                 ));
             }
@@ -8471,12 +8490,28 @@ pub(crate) mod tests {
         assert_eq!(
             error,
             WriteError::NotUnlocked(
-                "(vault write): expected the account unlocked | received: locked; `chaveiro \
-                 vault unlock` first"
-                    .into()
+                ClosedVault::Locked,
+                "(vault write): expected an unlocked vault | received: locked".into()
             )
         );
         assert_eq!(server.syncs_started(), 0);
+    }
+
+    #[test]
+    fn a_write_says_whether_the_vault_was_locked_or_logged_out() {
+        let state = |state: &VaultState| match WriteError::not_unlocked("vault write", state) {
+            WriteError::NotUnlocked(closed, reason) => (closed, reason),
+            other => panic!("(not unlocked): received: {other:?}"),
+        };
+        let words = |received: &str| {
+            format!("(vault write): expected an unlocked vault | received: {received}")
+        };
+        let locked = VaultState::Locked { email: "ana@example.com".into(), login_required: false };
+        assert_eq!(state(&locked), (ClosedVault::Locked, words("locked")));
+        let logged_out = VaultState::LoggedOut { reason: None };
+        assert_eq!(state(&logged_out), (ClosedVault::LoggedOut, words("logged out")));
+        let unreadable = VaultState::LoggedOut { reason: Some("no such file".into()) };
+        assert_eq!(state(&unreadable), (ClosedVault::LoggedOut, words("logged out, no such file")));
     }
 
     #[test]
@@ -8526,7 +8561,7 @@ pub(crate) mod tests {
         let server = account.server();
         let (service, _changes) = service(account);
         let outcome = |items: &[VaultItem], asked: &str| {
-            find_item(items, asked)
+            find_item(items, asked, &|command| crate::daemon::vault_command(None, command))
                 .map(|item| item.id.clone())
                 .map_err(|refusal| (refusal.reason, refusal.error.message))
         };

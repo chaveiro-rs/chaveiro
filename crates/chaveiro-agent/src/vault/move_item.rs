@@ -310,6 +310,7 @@ pub(crate) fn move_item(
                 target.kind,
                 keyring_problem.as_deref(),
                 &error,
+                &|command| target.command(command),
             );
             // A write that got no answer may have been taken: the target may hold it.
             let unanswered =
@@ -694,7 +695,7 @@ fn find<'a>(
         .service
         .items_matching(false, &may_be_named(asked))
         .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
-    let found = find_item(&items, asked)?.clone();
+    let found = find_item(&items, asked, &|next| source.command(next))?.clone();
     refuse_shared(&found)?;
     refusal_of(&found, OPERATION, WRITTEN_TYPES, found.trash_refusal.as_deref(), source.kind)?;
     // An account refuses an SSH key item's edit, which says nothing of whether its parts
@@ -708,7 +709,7 @@ fn find<'a>(
                 .service
                 .items_matching(false, &may_be_named(asked))
                 .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
-            let into = find_item(&items, asked)?.clone();
+            let into = find_item(&items, asked, &|next| target.command(next))?.clone();
             refuse_shared(&into)?;
             // An account lets no SSH key item be edited, and a merge edits the target's.
             if into.item_type == ItemType::SshKey

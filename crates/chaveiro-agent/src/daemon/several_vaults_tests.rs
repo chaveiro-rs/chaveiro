@@ -611,6 +611,70 @@ server = \"https://vault.example.com\"
     );
 }
 
+/// A command without the name acts on the default vault, which is not the one refused.
+#[test]
+fn a_refusal_of_a_locked_vault_names_it_in_the_command() {
+    for (table, vault, command) in [
+        ("vaults.work", Some("work"), "`chaveiro vault unlock --vault work`"),
+        ("vault", None, "`chaveiro vault unlock`"),
+    ] {
+        let config = format!("[{table}]\nserver = \"https://vault.example.com\"\n");
+        let sandbox = Sandbox::new(&format!("vaults-locked-hint-{table}"), &config);
+        let name = vault.unwrap_or("default").to_owned();
+        let replacements = Replacements {
+            named_vault_accounts: BTreeMap::from([(
+                name,
+                Box::new(FakeVaultAccount::locked()) as Box<dyn VaultAccount>,
+            )]),
+            ..Replacements::default()
+        };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        for request in [Request::VaultSync, Request::VaultTrash { item: "GitHub".into() }] {
+            let Response::Error(error) = call(&daemon, vault, &request) else {
+                panic!("({table}, {}): expected a refusal", request.name());
+            };
+            assert!(
+                error.message.ends_with(&format!("locked; {command} first")),
+                "({table}, {}): expected {command} | received: {}",
+                request.name(),
+                error.message
+            );
+        }
+    }
+}
+
+/// The other commands a refusal suggests. Emptying the trash of the default vault, for a
+/// delete refused in another one, would lose what is in it for good.
+#[test]
+fn what_a_refusal_suggests_is_for_the_vault_it_is_about() {
+    let sandbox = Sandbox::new("vaults-hints", &format!("{}{TWO_VAULTS}", config_with_key("file")));
+    let accounts: BTreeMap<String, Box<dyn VaultAccount>> = BTreeMap::from([
+        ("home".into(), Box::new(account_with("deploy", "id_ed25519_plain")) as Box<_>),
+        (
+            "work".into(),
+            Box::new(account_with("build", "id_ed25519_plain_second").already_unlocked()) as Box<_>,
+        ),
+    ]);
+    let replacements = Replacements { named_vault_accounts: accounts, ..Replacements::default() };
+    let daemon = start_with(&sandbox, &ScriptedDialog::default(), replacements);
+    for (vault, request, command) in [
+        (None, Request::SshUnlock { key: "deploy".into(), keep_for: None }, "unlock --vault home"),
+        (None, Request::SshUnlock { key: "build".into(), keep_for: None }, "unlock --vault work"),
+        (Some("work"), Request::VaultTrash { item: "gone".into() }, "list --vault work"),
+        (Some("work"), Request::VaultDelete { item: "gone".into() }, "trash empty --vault work"),
+    ] {
+        let Response::Error(error) = call(&daemon, vault, &request) else {
+            panic!("({}): expected a refusal", request.name());
+        };
+        assert!(
+            error.message.contains(&format!("`chaveiro vault {command}`")),
+            "({}): expected `chaveiro vault {command}` | received: {}",
+            request.name(),
+            error.message
+        );
+    }
+}
+
 /// #208: two logins to ana's account, `home` and `work` on one server, at once. The
 /// second starts while the first one's dialog is open, so it checks before the first
 /// holds the account. Checked apart from the login, both passed and both vaults held the

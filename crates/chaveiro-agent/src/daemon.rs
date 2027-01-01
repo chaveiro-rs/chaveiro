@@ -267,10 +267,27 @@ pub(crate) struct OpenVault {
     pub(crate) credential_store_in_files: bool,
 }
 
+/// [`OpenVault::command`] of one vault, for what words a refusal without the vault at hand.
+pub(crate) type VaultCommand<'a> = &'a dyn Fn(&str) -> String;
+
+/// [`OpenVault::command`] for the vault of the table `[vaults.<name>]`, or for `[vault]`.
+pub(crate) fn vault_command(name: Option<&str>, command: &str) -> String {
+    match name {
+        Some(name) => format!("`chaveiro vault {command} --vault {name}`"),
+        None => format!("`chaveiro vault {command}`"),
+    }
+}
+
 impl OpenVault {
     /// The name its audit records carry: see [`OpenVault::named_table`].
     pub(crate) fn audit_name(&self) -> Option<String> {
         self.named_table.then(|| self.name.clone())
+    }
+
+    /// `chaveiro vault <command>` for this vault, for the end of a message: it names the vault
+    /// when the configuration does, because without a name it is for the default one.
+    pub(crate) fn command(&self, command: &str) -> String {
+        vault_command(self.named_table.then_some(self.name.as_str()), command)
     }
 
     /// The subject of a dialog that takes the password of `account` in this vault, in the
@@ -1737,8 +1754,12 @@ fn open_vault(
                 }
                 state => diagnostics::info(format_args!("vault {source}: {state}")),
             }
+            let login = vault_command(
+                (configured.table != "vault").then_some(configured.name.as_str()),
+                "login",
+            );
             if let Some(note) =
-                empty_namespace_note(&source, &options.paths.credential_namespace, &state)
+                empty_namespace_note(&source, &options.paths.credential_namespace, &state, &login)
             {
                 diagnostics::info(format_args!("{note}"));
             }
@@ -1878,13 +1899,14 @@ fn empty_namespace_note(
     server: &str,
     namespace: &str,
     state: &crate::vault::VaultState,
+    login_command: &str,
 ) -> Option<String> {
     let derived = namespace != chaveiro_core::quick_unlock::LEGACY_NAMESPACE;
     (derived && matches!(state, crate::vault::VaultState::LoggedOut { .. })).then(|| {
         format!(
             "vault {server}: no session under the credential namespace {namespace}, which \
              CHAVEIRO_STATE_DIR or CHAVEIRO_PIPE_PREFIX selects; a session stored before \
-             they were set is under chaveiro, and `chaveiro vault login` starts one here"
+             they were set is under chaveiro, and {login_command} starts one here"
         )
     })
 }
@@ -3143,6 +3165,7 @@ pub(crate) mod tests {
             "https://vault.example.com",
             "chaveiro-f17d65b429037d5c",
             &logged_out,
+            "`chaveiro vault login --vault work`",
         )
         .expect("(note): expected a line for a derived namespace with no session");
         assert!(
@@ -3150,12 +3173,17 @@ pub(crate) mod tests {
             "(note): expected the namespace and the login command | received: {note}"
         );
         assert_eq!(
-            empty_namespace_note("https://vault.example.com", "chaveiro", &logged_out),
+            empty_namespace_note("https://vault.example.com", "chaveiro", &logged_out, ""),
             None,
             "(legacy namespace, logged out): expected no note"
         );
         assert_eq!(
-            empty_namespace_note("https://vault.example.com", "chaveiro-f17d65b429037d5c", &locked),
+            empty_namespace_note(
+                "https://vault.example.com",
+                "chaveiro-f17d65b429037d5c",
+                &locked,
+                ""
+            ),
             None,
             "(derived namespace, session found): expected no note"
         );

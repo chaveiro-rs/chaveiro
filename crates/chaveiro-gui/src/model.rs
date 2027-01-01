@@ -4004,8 +4004,9 @@ impl AppModel {
                 ));
             }
             Err(error) => {
-                self.vault_notice =
-                    Some(Notice::lasting(error.tone(), words::refusal_words(doing, &error)));
+                // The answer of another vault than the chosen one does not get here.
+                let words = words::refusal_words_in(self.chosen_vault_name(), doing, &error);
+                self.vault_notice = Some(Notice::lasting(error.tone(), words));
             }
         }
         vec![Effect::PollNow]

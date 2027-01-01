@@ -698,8 +698,8 @@ impl SavePlace<'_> {
                 opened: None,
                 notice: Some(format!(
                     "(database {}): expected the file chaveiro saved | received: another file; \
-                     another program saved right after, so the write may not be in it; \
-                     `chaveiro vault list` shows what is",
+                     another program saved right after, so the write may not be in it: \
+                     list the vault to see what is",
                     database.display()
                 )),
             }),
@@ -1241,8 +1241,7 @@ fn plan_folder(
             }
             Some(_) => Ok(uuid),
             None => Err(WriteError::ItemMissing(format!(
-                "(folder {id}): expected a folder of the database | received: none; `chaveiro \
-                 vault folder list` shows them"
+                "(folder {id}): expected a folder of the database | received: none"
             ))),
         }
     };

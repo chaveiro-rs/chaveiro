@@ -302,6 +302,17 @@ pub fn quick_unlock_turned(event: &AuditEvent) -> Option<bool> {
 /// own `message` stays as it sent it, in English.
 #[must_use]
 pub fn refusal_words(doing: &str, error: &DaemonError) -> String {
+    refusal_words_in(None, doing, error)
+}
+
+/// [`refusal_words`] for a request about `vault`, which the command to run then names:
+/// without the name it is for the default vault. `None` when the request named none.
+#[must_use]
+pub fn refusal_words_in(vault: Option<&str>, doing: &str, error: &DaemonError) -> String {
+    let in_vault = |command: &str| match vault {
+        Some(name) => format!("{command} --vault {name}"),
+        None => command.to_owned(),
+    };
     match error {
         DaemonError::NotRunning { .. } => {
             tr!("Could not {doing}: the agent is not running.", doing = doing)
@@ -315,8 +326,9 @@ pub fn refusal_words(doing: &str, error: &DaemonError) -> String {
         }
         DaemonError::Refused(ControlError { code: ErrorCode::KdfChanged, message, .. }) => tr!(
             "{message}\nNothing was sent to the server. If your account uses these settings because \
-             you set them in the web vault, run `chaveiro vault login --accept-kdf-change`.",
-            message = message
+             you set them in the web vault, run `{command}`.",
+            message = message,
+            command = in_vault("chaveiro vault login --accept-kdf-change")
         ),
         DaemonError::Refused(ControlError { code: ErrorCode::UnknownRequest, .. }) => tr!(
             "Could not {doing}: the agent is older than this window. Restart it: `chaveiro stop`, then start `chaveiro-agent`.",
@@ -330,7 +342,7 @@ pub fn refusal_words(doing: &str, error: &DaemonError) -> String {
                  this window has no button for. Run `{command}` in a terminal.",
                 doing = doing,
                 message = message,
-                command = sso_login_command(reason.as_deref()).unwrap_or_default()
+                command = in_vault(&sso_login_command(reason.as_deref()).unwrap_or_default())
             )
         }
         DaemonError::Refused(ControlError { message, .. })
@@ -1975,6 +1987,14 @@ mod tests {
             refusal_words("log in", &sso_required)
                 .contains("Run `chaveiro vault login --sso` in a terminal.")
         );
+        let kdf_changed = refused(ErrorCode::KdfChanged, "(server KDF): weaker");
+        for (error, command) in [
+            (&kdf_changed, "run `chaveiro vault login --accept-kdf-change --vault work`."),
+            (&sso_required, "Run `chaveiro vault login --sso --vault work` in a terminal."),
+        ] {
+            let words = refusal_words_in(Some("work"), "log in", error);
+            assert!(words.contains(command), "(work): expected {command:?} | received: {words}");
+        }
         assert!(
             refusal_words("sync", &refused(ErrorCode::UnknownRequest, "x"))
                 .contains("older than this window")
