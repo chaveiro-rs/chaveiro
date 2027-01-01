@@ -187,9 +187,12 @@ pub(crate) fn move_item(
     let route = find(source, target, item, into).map_err(|refusal| refuse(item, None, refusal))?;
     let name = shown_name(&route.found).to_owned();
     let id = route.found.id.clone();
-    // One move of an item at a time: a second would copy it twice.
-    let _moving = MoveInProgress::start(state, &source.name, &id)
-        .map_err(|refusal| refuse(&name, Some(&id), refusal))?;
+    // One move of an item at a time: a second would copy it twice, and two merges into each
+    // other's item would trash both originals.
+    let mut items = vec![(source.name.clone(), id.clone())];
+    items.extend(route.into.as_ref().map(|into| (target.name.clone(), into.id.clone())));
+    let _moving =
+        MoveInProgress::start(state, items).map_err(|refusal| refuse(&name, Some(&id), refusal))?;
     let config = state.config_in_effect();
     check_no_entry_names(&config, &route).map_err(|refusal| refuse(&name, Some(&id), refusal))?;
     let deletes_for_good = source.service.trash_deletes_for_good();
@@ -643,18 +646,18 @@ pub(crate) fn merge_preview(
     })
 }
 
-/// A move of one item, entered in [`DaemonState::moves_in_progress`] while it runs.
+/// The items of one move, entered in [`DaemonState::moves_in_progress`] while it runs.
 struct MoveInProgress<'a> {
     state: &'a DaemonState,
-    item: (String, String),
+    items: Vec<(String, String)>,
 }
 
 impl<'a> MoveInProgress<'a> {
-    /// Enters the move of item `id` of vault `vault`; refused while another move of it runs.
-    fn start(state: &'a DaemonState, vault: &str, id: &str) -> Result<Self, Refusal> {
-        let item = (vault.to_owned(), id.to_owned());
+    /// Enters a move of `items`, each a vault and an item id: the one moved and the one it
+    /// merges into. Refused, with none entered, while another move has one of them.
+    fn start(state: &'a DaemonState, items: Vec<(String, String)>) -> Result<Self, Refusal> {
         let mut moving = state.moves_in_progress.lock().unwrap_or_else(PoisonError::into_inner);
-        if moving.contains(&item) {
+        if let Some((vault, id)) = items.iter().find(|item| moving.contains(item)) {
             return Err(Refusal::new(
                 "move-in-progress",
                 format!(
@@ -663,8 +666,8 @@ impl<'a> MoveInProgress<'a> {
                 ),
             ));
         }
-        moving.push(item.clone());
-        Ok(Self { state, item })
+        moving.extend(items.iter().cloned());
+        Ok(Self { state, items })
     }
 }
 
@@ -672,7 +675,7 @@ impl Drop for MoveInProgress<'_> {
     fn drop(&mut self) {
         let mut moving =
             self.state.moves_in_progress.lock().unwrap_or_else(PoisonError::into_inner);
-        moving.retain(|item| *item != self.item);
+        moving.retain(|item| !self.items.contains(item));
     }
 }
 

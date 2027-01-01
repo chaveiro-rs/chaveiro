@@ -1771,8 +1771,8 @@ other write of the agent to that vault runs between that check and the trash. Th
 also has to go where the dialog said, and with what it said stays behind. When the
 original is kept that way or cannot be trashed, the answer says the item is in both
 vaults, with both ids. When it is already gone (another move or a trash elsewhere), the
-answer says the item is in the other vault only. A second move of an item is refused
-while the first runs.
+answer says the item is in the other vault only. While a move runs, a second move of its
+item is refused, and so is any move of or into the item it merges into.
 
 ##### Merging into an item of the other vault
 

@@ -439,8 +439,8 @@ pub(crate) struct DaemonState {
     /// Whether a suspend waits for the session event's lock, read from the session monitor
     /// the [`Daemon`] owns. Unset when the monitor did not start.
     pub(crate) suspend_wait: OnceLock<SuspendWaitReader>,
-    /// The items a `vault-move` is moving, as (vault, item id): a second move of one is
-    /// refused while the first runs.
+    /// The items a `vault-move` is moving or merging into, as (vault, item id): a second
+    /// move of or into one is refused while the first runs.
     pub(crate) moves_in_progress: Mutex<Vec<(String, String)>>,
     /// The browser profiles paired with each vault, and what each may fill unasked.
     pub(crate) browser_pairings: BrowserPairings,
