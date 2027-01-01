@@ -410,15 +410,16 @@ fn two_untrusted_vaults(label: &str) -> Sandbox {
 }
 
 /// A first session that unlocked only the key file `work`, which seals the baseline, then
-/// a restart. The baseline waits for that key, so the vault's source is not trusted; the
-/// master password a save's dialog takes unlocks the vault, which does not check a
-/// baseline sealed by a key file. Nothing but the save's approval can trust the source.
+/// a restart. The baseline waits for that key, so neither vault's source is trusted; the
+/// master password of `home` a save's dialog takes unlocks it, which does not check a
+/// baseline sealed by a key file. The warning of that dialog, once approved, trusts the
+/// source of `home`, and nothing but the save's approval can trust the one of `work`.
 fn sealed_by_a_key_file(label: &str) -> Sandbox {
     let config =
-        format!("{}\n[keys.work]\npath = \"~/id_ed25519\"\ngate = \"confirm\"\n", config_with(""));
+        format!("{HEADER}{TWO_VAULTS}\n[keys.work]\npath = \"~/id_ed25519\"\ngate = \"confirm\"\n");
     let sandbox = Sandbox::new(label, &config);
     let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(PASSPHRASE)]);
-    let first = start(&sandbox, &dialog);
+    let first = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
     let unlocked = call(&first, &Request::SshUnlock { key: "work".into(), keep_for: None });
     assert!(
         matches!(unlocked, Response::SshUnlocked { .. }),
@@ -457,47 +458,60 @@ fn an_approved_save_that_trusts_sources_names_them_in_its_record() {
     }
 }
 
+/// What an approved save that wrote nothing leaves: `home`, whose password the dialog took
+/// past a warning about its source, approved as by any warned dialog, and `work` not.
+fn assert_only_the_warned_source_is_trusted(daemon: &Daemon, dialog: &ScriptedDialog) {
+    let warned: Vec<_> =
+        dialog.shown().into_iter().map(|shown| (shown.vault, shown.unapproved_source)).collect();
+    let [(Some(vault), Some(source))] = warned.as_slice() else {
+        panic!("(save dialog): expected one, naming home and its source | received: {warned:?}");
+    };
+    assert_eq!((vault.as_str(), source.source.as_str()), ("home", "home.example.com"));
+    assert!(trusted(daemon, "home"), "(nothing written): expected the warned source trusted");
+    assert!(!trusted(daemon, "work"), "(nothing written): expected work's source untrusted");
+}
+
 #[test]
-fn a_file_changed_under_an_approved_dialog_trusts_no_source() {
+fn a_file_changed_under_an_approved_dialog_trusts_no_source_it_only_listed() {
     let sandbox = sealed_by_a_key_file("settings-untrusted-changed");
     let dialog = ScriptedDialog::answering(&[
         DialogAnswer::Secret(MASTER_PASSWORD),
         DialogAnswer::Secret(MASTER_PASSWORD),
     ]);
-    let daemon = start(&sandbox, &dialog);
-    assert!(!trusted(&daemon, "default"), "(restarted): expected the source not trusted yet");
+    let daemon = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
+    assert!(!trusted(&daemon, "home"), "(restarted): expected the source not trusted yet");
     let original = config_text(&sandbox);
     let path = sandbox.options.config_file.clone();
     let during = format!("{original}# edited while the dialog was open\n");
     dialog.while_open(move || fs::write(path, during).unwrap());
 
-    let error = refusal(set(&daemon, vec![text("vault.lock_after", "5m")]));
+    let error = refusal(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
 
     assert_eq!(error.reason.as_deref(), Some("config-changed"), "received: {error:?}");
-    assert!(!trusted(&daemon, "default"), "(nothing written): expected the source untrusted");
+    assert_only_the_warned_source_is_trusted(&daemon, &dialog);
     sandbox.write_config(&original);
-    applied(set(&daemon, vec![text("vault.lock_after", "5m")]));
+    applied(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
     assert_eq!(dialog.shown().len(), 2, "(next save): expected the dialog again");
 }
 
 #[test]
-fn a_failed_write_under_an_approved_dialog_trusts_no_source() {
+fn a_failed_write_under_an_approved_dialog_trusts_no_source_it_only_listed() {
     let sandbox = sealed_by_a_key_file("settings-untrusted-unwritable");
     let dialog = ScriptedDialog::answering(&[
         DialogAnswer::Secret(MASTER_PASSWORD),
         DialogAnswer::Secret(MASTER_PASSWORD),
     ]);
-    let daemon = start(&sandbox, &dialog);
-    assert!(!trusted(&daemon, "default"), "(restarted): expected the source not trusted yet");
+    let daemon = start_with_accounts(&sandbox, &dialog, &["home", "work"]);
+    assert!(!trusted(&daemon, "home"), "(restarted): expected the source not trusted yet");
 
     super::TEST_RENAME.set(Some(failing_rename));
-    let response = set(&daemon, vec![text("vault.lock_after", "5m")]);
+    let response = set(&daemon, vec![text("vaults.home.lock_after", "5m")]);
     super::TEST_RENAME.set(None);
 
     let error = refusal(response);
     assert_eq!(error.reason.as_deref(), Some("config-unwritable"), "received: {error:?}");
-    assert!(!trusted(&daemon, "default"), "(nothing written): expected the source untrusted");
-    applied(set(&daemon, vec![text("vault.lock_after", "5m")]));
+    assert_only_the_warned_source_is_trusted(&daemon, &dialog);
+    applied(set(&daemon, vec![text("vaults.home.lock_after", "5m")]));
     assert_eq!(dialog.shown().len(), 2, "(next save): expected the dialog again");
 }
 

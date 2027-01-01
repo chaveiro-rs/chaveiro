@@ -549,6 +549,8 @@ fn ask_about_edit(
     ask: prompt::Ask,
     item: Option<&EditedItem<'_>>,
 ) -> QuestionOutcome {
+    // The vault whose master password the dialog takes, when it takes one.
+    let asked_of = item.filter(|_| ask == prompt::Ask::MasterPassword).map(|edited| edited.vault);
     let question = caller.question(
         ask,
         prompt::Subject::SshKey {
@@ -558,8 +560,8 @@ fn ask_about_edit(
             source: key.kind,
         },
         prompt::Action::ChangePolicy { changes: changes.iter().map(shown_change).collect() },
-        None,
-        None,
+        asked_of.and_then(|vault| state.vault_name_for_dialog(vault)),
+        asked_of.and_then(|vault| vault.service.unapproved_source()),
     );
     // No terminal: a policy edit is approved in the daemon's own dialog or not at all.
     state.agent.ask_question(question, None, caller.hung_up, &mut |response| match (ask, item) {

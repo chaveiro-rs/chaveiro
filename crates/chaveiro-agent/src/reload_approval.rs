@@ -419,6 +419,10 @@ fn ask_about_reload(
     proof: &Proof<'_>,
     asking: Asking,
 ) -> QuestionOutcome {
+    let asked_of = match proof {
+        Proof::MasterPassword(vault) => Some(*vault),
+        Proof::Passphrase(..) | Proof::Click => None,
+    };
     let question = caller.question(
         proof.ask(),
         prompt::Subject::Configuration { path: state.options.config_file.display().to_string() },
@@ -450,8 +454,9 @@ fn ask_about_reload(
             },
             first_vault: asking == Asking::FirstVault,
         },
-        None,
-        None,
+        asked_of.and_then(|vault| state.vault_name_for_dialog(vault)),
+        // The password unlocks a locked vault.
+        asked_of.and_then(|vault| vault.service.unapproved_source_for_unlock()),
     );
     // No terminal: a loosening reload is approved in the daemon's own dialog or not at all.
     // The one thing a terminal may approve is the source of a vault the baseline does not
