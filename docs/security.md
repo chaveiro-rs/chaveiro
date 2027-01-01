@@ -2981,6 +2981,15 @@ What it does not cover:
   is never served more loosely than the entry says. When two entries name the same item,
   one by name and one by `item_id`, say, the agent reports the second one and serves the
   key under the first one's name with the restrictions of both.
+- When several items of one vault hold the same key, the agent serves it once, from the
+  first item by name, and reports the others. The key gets the stricter of every setting
+  the items carry, and the restrictions of every entry that names one of them. A policy
+  edit that one of these would hold back is refused before any dialog. None of it
+  reaches across vaults: a key that two vaults hold is served from one of them
+  ([Vault keys](configuration.md#vault-keys)) under that vault's item and entries alone.
+  What the other vault's item or a second entry asks for does not apply, so give both the
+  same settings or keep the key in one vault. The same goes for a key that a file entry
+  serves and a vault holds too: the file's entry decides.
 - The vault stores the private key of an SSH key item as an unencrypted OpenSSH key,
   encrypted under the item's key like every other field, which is what the official
   clients write and read; a passphrase of its own would make it unusable to them. The
@@ -3012,8 +3021,8 @@ What it does not cover:
   to edit anything but personal logins, secure notes, cards and identities, and to
   create, trash or restore anything but those and personal SSH key items. A trashed SSH
   key stops being served at once: when the sync after the trash fails, the agent keeps
-  the item out of its key list anyway, until a sync that goes through says what the
-  server holds. A restored one is served again after the restore's sync, under the
+  the item out of its key list anyway, until a sync, or a login begun since, goes
+  through and says what the server holds. A restored one is served again after the restore's sync, under the
   policy it carries, so its restore asks as a new key's save does: "Restore the SSH key
   “deploy” from the trash and serve it again?", with the key type, the fingerprint and
   every setting of the policy it will be served with (an entry of the configuration that
