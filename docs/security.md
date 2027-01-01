@@ -133,7 +133,10 @@ password of a login that waits for its code, and a new quick unlock PIN.
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
-the hibernation file written after that. Each system waits for the lock in its own way:
+the hibernation file written after that. A signature that waits for your click holds no
+opened key ([When a lock comes during a request](#when-a-lock-comes-during-a-request)).
+What you typed just before the lock can still be there: a passphrase, and the key it opens,
+stay in memory until the check under way ends. Each system waits for the lock in its own way:
 macOS until the agent acknowledges the sleep, which it does after locking; Windows for the
 short time it gives a suspend notification. On Linux the agent holds a logind `delay`
 inhibitor for sleep and shutdown, which `systemd-inhibit --list` shows as `chaveiro`, and
@@ -448,6 +451,30 @@ session for a forwarded origin covers whatever the remote host sends over that c
 Use a separate key for commits, and end a session early with `chaveiro ssh lock`.
 
 The audit log records such a signature with the approval `sign-session`.
+
+### When a lock comes during a request
+
+Whether a key is at hand is decided without opening it. A retained key or a vault's key is
+opened after your click, for that one signature, and a request that you refuse or leave
+unanswered never opens it. A lock that reaches the key meanwhile, from `relock_on`, the
+window, `chaveiro ssh lock` or a vault that locks, does this:
+
+- **A dialog that asks for a click** closes, and the signature is refused. A click that was
+  already on its way is refused too. This also holds for a key file without a passphrase
+  and for a key a device keeps.
+- **A device that waits for a touch or a PIN** is told to stop, and a signature it makes all
+  the same is thrown away.
+- **A passphrase being checked** comes too late: nothing is signed, the key is not kept, and
+  no burst or signing session starts. The same goes for `chaveiro ssh unlock`, in the dialog
+  and in a terminal.
+- **A dialog that asks for a passphrase or the master password** stays open, since the key
+  needs it after the lock as before. What you type after the lock unlocks the key again.
+
+The first three are in the audit log with the reason `locked-meanwhile`. A master password
+whose check a lock of the vault ends is there as `key-unavailable`. A key whose time to stay
+unlocked runs out while its dialog waits for a click was not locked by anyone: after your
+click the agent asks for the passphrase. A lock of another key changes nothing. A key that a
+reload drops and another brings back during a request counts as locked.
 
 ### After you say no
 

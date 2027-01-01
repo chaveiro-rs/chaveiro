@@ -2750,6 +2750,7 @@ The codes do not change, so a script can rely on them. `chaveiro log` prints the
 | `key-changed` | The key behind the entry is no longer the one the agent listed, such as a key file replaced by another. |
 | `key-mismatch` | The data to sign names another key than the request. An honest client does not send this. |
 | `key-unavailable` | The key could not be read, such as a deleted key file; or a `chaveiro ssh unlock` was approved and the key was not kept, because a reload removed it or changed its policy. |
+| `locked-meanwhile` | The key was locked while the request waited for a click, a touch or a PIN, or while a typed passphrase was being checked. Nothing was signed or kept unlocked. Run the command again. |
 | `on-device` | `chaveiro ssh unlock` named a key that signs on its device, so there is nothing to unlock. |
 | `origin-not-allowed` | The key's `origins` do not list where the request came from. |
 | `retains-nothing` | `chaveiro ssh unlock` named a key whose policy keeps nothing unlocked. |

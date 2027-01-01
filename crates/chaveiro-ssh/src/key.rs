@@ -219,13 +219,14 @@ pub trait KeySource: Send + Sync {
     }
 
     /// The private key, if the source can give it right now without a secret. A vault key
-    /// returns it while the vault is unlocked; a file key never does.
+    /// returns it while the vault is unlocked; a file key never does. The agent asks only for
+    /// a signature that was allowed, so a source may count each call as a use of the key.
     fn ready(&self) -> Option<SecretBytes> {
         None
     }
 
-    /// Whether [`KeySource::ready`] would return a key, without materializing it. Used for
-    /// status displays.
+    /// Whether [`KeySource::ready`] is expected to return a key, without materializing it or
+    /// counting a use. Status displays show it, and requests are decided with it.
     fn is_ready(&self) -> bool {
         false
     }
