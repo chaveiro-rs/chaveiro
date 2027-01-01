@@ -20,7 +20,7 @@ use chaveiro_proto::{
     ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferLeft, TransferLoss, VaultExportFormat,
     VaultExportReport, VaultTransferOmission,
 };
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_vault::account::system_rng;
 use chaveiro_vault::crypto::export_file::{EXPORT_KDF, seal_export};
 use chaveiro_vault::model::SshKeyItem;
@@ -251,20 +251,13 @@ fn ask_password(
 ) -> Result<Zeroizing<String>, ControlError> {
     let WriteRecords { state, caller } = records;
     let file = target.name.as_str();
-    let question = Question {
-        ask: prompt::Ask::NewPassword,
-        burst_seconds: None,
-        subject: crate::vault::database_subject(file),
-        action: prompt::Action::ExportPassword,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: None,
-    };
+    let question = caller.question(
+        prompt::Ask::NewPassword,
+        crate::vault::database_subject(file),
+        prompt::Action::ExportPassword,
+        state.vault_name_for_dialog(vault),
+        None,
+    );
     let mut chosen = None;
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
@@ -278,7 +271,7 @@ fn ask_password(
     match chosen {
         Some(password) if outcome == QuestionOutcome::Accepted => Ok(password),
         _ => {
-            records.unanswered(target, Some(approval), &outcome);
+            records.unanswered(target, approval, &outcome);
             let asker = state.agent.prompter_with(caller.terminal);
             Err(not_answered(OPERATION, "a password for the file", outcome, asker))
         }

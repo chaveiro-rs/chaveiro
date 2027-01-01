@@ -244,33 +244,18 @@ pub(crate) fn pair(
     check_room(&others, &name).map_err(Refusal::into_error)?;
 
     let fingerprint = fingerprint(&key.public_key);
-    let question = Question {
-        burst_seconds: None,
-        ask: prompt::Ask::Confirm,
-        subject: vault.dialog_subject(&account),
-        action: prompt::Action::PairBrowser {
-            profile: name.clone(),
-            fingerprint: fingerprint.clone(),
-        },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: None,
-    };
+    let question = caller.question(
+        prompt::Ask::Confirm,
+        vault.dialog_subject(&account),
+        prompt::Action::PairBrowser { profile: name.clone(), fingerprint: fingerprint.clone() },
+        state.vault_name_for_dialog(vault),
+        None,
+    );
     let outcome =
         state.agent.ask_question(question, None, caller.hung_up, &mut |_| Judgement::Accept);
     let event = |outcome| pairing_event(caller, outcome, "paired a browser", &name, &fingerprint);
     if outcome != QuestionOutcome::Accepted {
-        if outcome.is_worth_recording() {
-            state.audit.record(AuditEvent {
-                reason: outcome.audit_reason().map(str::to_owned),
-                ..event(audit_outcome_of(&outcome))
-            });
-        }
+        record_question(state, &outcome, event);
         let asker = state.agent.prompter_with(None);
         return Err(not_answered("browser pair", "an approval", outcome, asker));
     }

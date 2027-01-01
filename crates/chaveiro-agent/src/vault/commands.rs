@@ -172,6 +172,21 @@ pub(crate) const fn audit_outcome_of(outcome: &QuestionOutcome) -> AuditOutcome 
     }
 }
 
+/// Records how a question ended, as the `event` of its outcome with the reason added. A
+/// question that leaves no record ([`QuestionOutcome::is_worth_recording`]) gets none here.
+pub(crate) fn record_question(
+    state: &DaemonState,
+    outcome: &QuestionOutcome,
+    event: impl FnOnce(AuditOutcome) -> AuditEvent,
+) {
+    if outcome.is_worth_recording() {
+        state.audit.record(AuditEvent {
+            reason: outcome.audit_reason().map(str::to_owned),
+            ..event(audit_outcome_of(outcome))
+        });
+    }
+}
+
 /// Why `operation` did not happen, when the question for `wanted` that `asker` asked
 /// ended with anything but an accepted answer. The error carries the audit log's reason.
 pub(crate) fn not_answered(
@@ -358,6 +373,41 @@ pub(crate) fn sync_unattended(vault: &OpenVault) {
     }
 }
 
+/// The vault `caller` asks about, unlocked `to` do something with it: a locked one is
+/// unlocked first when `prompt` allows a dialog, and refused with `locked_reason` otherwise.
+/// A list has no such reason.
+pub(super) fn open_unlocked_vault<'state>(
+    state: &'state DaemonState,
+    caller: &Caller<'_>,
+    prompt: bool,
+    to: &str,
+    locked_reason: Option<&str>,
+) -> Result<&'state OpenVault, ControlError> {
+    let vault = open_vault(state, caller)?;
+    match vault.service.state() {
+        VaultState::LoggedOut { .. } => return Err(logged_out(vault, to)),
+        VaultState::Locked { .. } if !prompt => {
+            let error = ControlError::new(
+                ErrorCode::VaultLocked,
+                format!(
+                    "(vault {}): expected an unlocked vault to {to} without asking | received: \
+                     locked",
+                    vault.source
+                ),
+            );
+            return Err(match locked_reason {
+                Some(reason) => error.with_reason(reason),
+                None => error,
+            });
+        }
+        VaultState::Locked { .. } => {
+            unlock(state, caller)?;
+        }
+        VaultState::Unlocked { .. } => {}
+    }
+    Ok(vault)
+}
+
 /// Answers `vault-unlock`: asks the user for the master password and unlocks with it.
 pub(crate) fn unlock(
     state: &DaemonState,
@@ -393,18 +443,15 @@ pub(crate) fn unlock(
         None => (None, None),
     };
     let question = Question {
-        burst_seconds: None,
-        ask: prompt::Ask::MasterPassword,
-        subject: vault.dialog_subject(&account),
-        action: prompt::Action::Unlock,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
         quick_unlock: check,
         quick_unlock_notice: notice,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault.service.unapproved_source_for_unlock(),
+        ..caller.question(
+            prompt::Ask::MasterPassword,
+            vault.dialog_subject(&account),
+            prompt::Action::Unlock,
+            state.vault_name_for_dialog(vault),
+            vault.service.unapproved_source_for_unlock(),
+        )
     };
     let mut quick_unlocked = false;
     let outcome =
@@ -444,12 +491,9 @@ pub(crate) fn unlock(
     } else if vault.service.state().is_unlocked() {
         // Unlocked by the dialog in front of this one, which has its own record.
     } else {
-        if outcome.is_worth_recording() {
-            state.audit.record(AuditEvent {
-                reason: outcome.audit_reason().map(str::to_owned),
-                ..vault_event(AuditAction::Unlock, audit_outcome_of(&outcome), &account, caller)
-            });
-        }
+        record_question(state, &outcome, |outcome| {
+            vault_event(AuditAction::Unlock, outcome, &account, caller)
+        });
         let asker = state.agent.prompter_with(caller.terminal);
         return Err(not_answered("vault unlock", "the master password", outcome, asker));
     }
@@ -563,20 +607,13 @@ fn pin_question(
     caller: &Caller<'_>,
     action: prompt::Action,
 ) -> Question {
-    Question {
-        ask: prompt::Ask::Pin,
-        burst_seconds: None,
-        subject: vault.dialog_subject(account),
+    caller.question(
+        prompt::Ask::Pin,
+        vault.dialog_subject(account),
         action,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault.service.unapproved_source_for_unlock(),
-    }
+        state.vault_name_for_dialog(vault),
+        vault.service.unapproved_source_for_unlock(),
+    )
 }
 
 /// [`unlock_with_local_quick_unlock`] for a system that takes a PIN: the daemon's dialog
@@ -891,24 +928,20 @@ pub(crate) fn enable_quick_unlock(
         .start_enable_quick_unlock()
         .map_err(|failure| refused(&failure.to_string()))?;
     let question = Question {
-        burst_seconds: None,
-        ask: prompt::Ask::MasterPassword,
-        subject: vault.dialog_subject(&account),
-        action: prompt::Action::EnableQuickUnlock {
-            max_age_seconds: settings.limits.max_age_seconds,
-            password_after_restart: !settings.after_restart,
-            login_password: settings.login_password,
-        },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
         quick_unlock: local.is_none().then(|| {
             check(prompt::QuickUnlockMode::Enrol, credential.clone(), pending.challenge())
         }),
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault.service.unapproved_source_for_unlock(),
+        ..caller.question(
+            prompt::Ask::MasterPassword,
+            vault.dialog_subject(&account),
+            prompt::Action::EnableQuickUnlock {
+                max_age_seconds: settings.limits.max_age_seconds,
+                password_after_restart: !settings.after_restart,
+                login_password: settings.login_password,
+            },
+            state.vault_name_for_dialog(vault),
+            vault.service.unapproved_source_for_unlock(),
+        )
     };
     let mut pending = Some(pending);
     let mut enabled = false;
@@ -949,13 +982,10 @@ pub(crate) fn enable_quick_unlock(
         });
         return quick_unlock_status_of(state, vault);
     }
-    if outcome.is_worth_recording() {
-        state.audit.record(AuditEvent {
-            purpose: Some(QUICK_UNLOCK_ON.to_owned()),
-            reason: outcome.audit_reason().map(str::to_owned),
-            ..vault_event(AuditAction::Policy, audit_outcome_of(&outcome), &account, caller)
-        });
-    }
+    record_question(state, &outcome, |outcome| AuditEvent {
+        purpose: Some(QUICK_UNLOCK_ON.to_owned()),
+        ..vault_event(AuditAction::Policy, outcome, &account, caller)
+    });
     let asker = state.agent.prompter_with(None);
     let answer = format!("the master password and {}", mechanism.name());
     Err(not_answered("turn quick unlock on", &answer, outcome, asker))
@@ -1223,6 +1253,83 @@ mod tests {
     use chaveiro_vault::account::{FakeQuickUnlockProvider, ProviderError, QuickUnlockKeyProvider};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    /// A daemon over a locked fake vault whose dialog gives `answers`.
+    fn locked_vault(name: &str, answers: &[DialogAnswer]) -> (Sandbox, Daemon, ScriptedDialog) {
+        let sandbox = Sandbox::new(name, VAULT_SECTION);
+        let dialog = ScriptedDialog::answering(answers);
+        let replacements = Replacements {
+            approver: Some(Box::new(dialog.clone())),
+            vault_account: Some(Box::new(FakeVaultAccount::locked())),
+            ..Replacements::default()
+        };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        (sandbox, daemon, dialog)
+    }
+
+    #[test]
+    fn a_locked_vault_is_unlocked_for_a_request_only_when_it_may_ask() {
+        let (_sandbox, daemon, dialog) =
+            locked_vault("open-unlocked", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+        let requester = Requester::default();
+        let caller = client_caller(&requester);
+        let open = |prompt, reason| {
+            open_unlocked_vault(daemon.state(), &caller, prompt, "list its items", reason)
+        };
+
+        for reason in [None, Some("vault-locked")] {
+            let refused = open(false, reason).err().unwrap();
+            assert_eq!(
+                (refused.code, refused.reason.as_deref()),
+                (ErrorCode::VaultLocked, reason),
+                "{refused:?}"
+            );
+            assert!(
+                refused.message.ends_with(
+                    "expected an unlocked vault to list its items without asking | received: \
+                     locked"
+                ),
+                "received: {}",
+                refused.message
+            );
+        }
+        assert!(dialog.shown().is_empty(), "(may not ask): expected no dialog");
+
+        assert!(
+            open(true, None).unwrap().service.state().is_unlocked(),
+            "(may ask): expected it open"
+        );
+        assert_eq!(dialog.shown().len(), 1, "(may ask): expected one dialog");
+    }
+
+    #[test]
+    fn a_question_is_recorded_with_its_reason_unless_it_was_a_later_paused_retry() {
+        use chaveiro_core::refusal_pause::PausedRetry;
+
+        let (sandbox, daemon, _dialog) = locked_vault("record-question", &[]);
+        for outcome in [
+            QuestionOutcome::TimedOut,
+            QuestionOutcome::RecentlyDenied(PausedRetry::First),
+            QuestionOutcome::RecentlyDenied(PausedRetry::Later),
+        ] {
+            record_question(daemon.state(), &outcome, |outcome| {
+                AuditEvent::new(AuditAction::Unlock, outcome)
+            });
+        }
+
+        let log = std::fs::read_to_string(sandbox.options.paths.audit_log()).unwrap();
+        let recorded: Vec<(String, String)> = log
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|event| {
+                let text = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
+                (text("outcome"), text("reason"))
+            })
+            .collect();
+        let expected = [("denied", "timeout"), ("refused", "recently-denied")]
+            .map(|(outcome, reason)| (outcome.to_owned(), reason.to_owned()));
+        assert_eq!(recorded, expected, "(audit log)");
+    }
 
     /// An audit sink that keeps what it is given.
     #[derive(Default)]

@@ -48,7 +48,7 @@ use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::Gate;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultMergePick, VaultMergePreview, VaultMoved};
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_vault::model::{
     CustomField, CustomValue, FieldKind, IdentityItem, ItemType, NoteItem, SecretField, SshKeyItem,
 };
@@ -155,7 +155,7 @@ pub(crate) fn move_item(
             reason: Some(refusal.reason.to_owned()),
             ..record(AuditOutcome::Refused, subject, id, to_words.clone())
         });
-        refusal.error.with_reason(refusal.reason)
+        refusal.into_error()
     };
     if into.is_none() && !picks.is_empty() {
         let refusal = Refusal::new(
@@ -219,7 +219,7 @@ pub(crate) fn move_item(
             approval: Some(approval.to_owned()),
             ..record(AuditOutcome::Refused, &name, Some(&id), to_words.clone())
         });
-        refusal.error.with_reason(refusal.reason)
+        refusal.into_error()
     };
     for vault in [source, target] {
         check_unlocked(vault).map_err(&refuse_approved)?;
@@ -609,7 +609,7 @@ pub(crate) fn merge_preview(
     to: &str,
     into: &str,
 ) -> Result<VaultMergePreview, ControlError> {
-    let as_error = |refusal: Refusal| refusal.error.with_reason(refusal.reason);
+    let as_error = Refusal::into_error;
     let source = state.vault_for(caller.vault)?;
     let target = state.vault_for(Some(to))?;
     if target.name == source.name {
@@ -1357,26 +1357,16 @@ fn approve(
     {
         (ask, approval) = (prompt::Ask::MasterPassword, "master-password");
     }
-    let question = Question {
-        burst_seconds: None,
+    let question = caller.question(
         ask,
-        subject: prompt::Subject::VaultItem { item: shown_name(&route.found).to_owned() },
+        prompt::Subject::VaultItem { item: shown_name(&route.found).to_owned() },
         action,
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
         // The vault whose master password is asked for; a click names both in the action.
-        vault: (ask == prompt::Ask::MasterPassword).then(|| asked_of.name.clone()),
+        (ask == prompt::Ask::MasterPassword).then(|| asked_of.name.clone()),
         // A master password typed for a source the user did not approve: said so, as a
         // write in that vault says it.
-        unapproved_source: asked_of
-            .service
-            .unapproved_source()
-            .filter(|_| ask == prompt::Ask::MasterPassword),
-    };
+        asked_of.service.unapproved_source().filter(|_| ask == prompt::Ask::MasterPassword),
+    );
     let outcome =
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             match ask {

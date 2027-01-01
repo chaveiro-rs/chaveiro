@@ -14,7 +14,7 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, MAX_RUN_FIELDS, SecretText, VaultFieldValue, VaultRunField,
 };
-use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
+use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 
 use super::super::commands::{
     audit_outcome_of, judge_master_password, logged_out, not_answered, open_vault,
@@ -259,23 +259,13 @@ fn ask(
     fields: Vec<prompt::ProgramField>,
     ask: prompt::Ask,
 ) -> QuestionOutcome {
-    let question = Question {
+    let question = caller.question(
         ask,
-        burst_seconds: None,
-        subject: prompt::Subject::Program { program: program.to_owned() },
-        action: prompt::Action::RunProgram { fields },
-        origin: prompt::Origin::Local,
-        process: caller.requester.process.clone(),
-        asker: caller.asker(),
-        code_source: None,
-        quick_unlock: None,
-        quick_unlock_notice: None,
-        vault: state.vault_name_for_dialog(vault),
-        unapproved_source: vault
-            .service
-            .unapproved_source_for_unlock()
-            .filter(|_| ask == prompt::Ask::MasterPassword),
-    };
+        prompt::Subject::Program { program: program.to_owned() },
+        prompt::Action::RunProgram { fields },
+        state.vault_name_for_dialog(vault),
+        vault.service.unapproved_source_for_unlock().filter(|_| ask == prompt::Ask::MasterPassword),
+    );
     state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| match ask {
         prompt::Ask::MasterPassword => judge_master_password(vault, response),
         _ => Judgement::Accept,

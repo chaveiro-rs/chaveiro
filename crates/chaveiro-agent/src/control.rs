@@ -24,6 +24,7 @@ use chaveiro_core::sign_session::SessionInForce;
 use chaveiro_core::timestamp::{rfc3339_utc, utc_time_words};
 use chaveiro_platform::ipc::{Listener, Stream};
 use chaveiro_platform::machine_settings::read_machine_settings;
+use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, DaemonStatus, ErrorCode, Problem, ProblemKind, Request, RequestScope, Response,
     SignSessionStatus, SshKey, SshKeyCertificate, SshKeyCertificateDetails, SshKeyCertificateState,
@@ -32,7 +33,7 @@ use chaveiro_proto::{
 use chaveiro_session::SuspendWait;
 use chaveiro_ssh::agent::{
     Approver, CertificateStatus, KeyState, KeyStatus, KeyUnlockRefusal, KeyUnlocked,
-    LOCKED_BY_USER, Requester,
+    LOCKED_BY_USER, Question, Requester,
 };
 use chaveiro_ssh::certificate::Validity;
 
@@ -110,6 +111,34 @@ impl Caller<'_> {
             return None;
         }
         self.requester.lineage.as_ref().map(|lineage| lineage.process)
+    }
+
+    /// A question of this client's request, with no code, system check or burst offer.
+    /// `vault` is the name the dialog shows: [`DaemonState::vault_name_for_dialog`].
+    /// `unapproved_source` is for every caller to decide: a question that takes the secret
+    /// of a vault warns when the user never approved where that vault is.
+    pub(crate) fn question(
+        &self,
+        ask: prompt::Ask,
+        subject: prompt::Subject,
+        action: prompt::Action,
+        vault: Option<String>,
+        unapproved_source: Option<prompt::UnapprovedVaultSource>,
+    ) -> Question {
+        Question {
+            ask,
+            subject,
+            action,
+            origin: prompt::Origin::Local,
+            process: self.requester.process.clone(),
+            asker: self.asker(),
+            code_source: None,
+            quick_unlock: None,
+            quick_unlock_notice: None,
+            vault,
+            unapproved_source,
+            burst_seconds: None,
+        }
     }
 }
 
@@ -4249,6 +4278,32 @@ mod tests {
         let caller = |window| Caller { window, ..crate::test_support::client_caller(&requester) };
         assert_eq!(caller(false).asker(), Some(process), "(client): expected its process");
         assert_eq!(caller(true).asker(), None, "(window): expected no process to pause");
+
+        let question = caller(false).question(
+            prompt::Ask::Pin,
+            prompt::Subject::Program { program: "deploy".into() },
+            prompt::Action::Unlock,
+            Some("work".into()),
+            None,
+        );
+        assert_eq!(
+            question,
+            Question {
+                ask: prompt::Ask::Pin,
+                subject: prompt::Subject::Program { program: "deploy".into() },
+                action: prompt::Action::Unlock,
+                origin: prompt::Origin::Local,
+                process: None,
+                asker: Some(process),
+                code_source: None,
+                quick_unlock: None,
+                quick_unlock_notice: None,
+                vault: Some("work".into()),
+                unapproved_source: None,
+                burst_seconds: None,
+            },
+            "(question of a client)"
+        );
     }
 
     #[test]
