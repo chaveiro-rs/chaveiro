@@ -48,21 +48,13 @@ impl Default for AuditLimits {
 
 struct OpenLog {
     file: File,
-    size: u64,
+    /// A second handle on the same file, to cut it with: an append-only handle may not
+    /// truncate on Windows, and by now the path may lead to another file.
+    cutter: File,
     /// The hash of the line written last, which the next line carries as `prev`. Kept in
     /// memory, not read back from the file: a line cut off the end of the file by someone
     /// else then shows at the next one the agent writes.
     head: String,
-}
-
-impl OpenLog {
-    /// Starts on the file at `path` again, after it was moved or emptied. The chain goes on.
-    fn reopen(&mut self, path: &Path) -> io::Result<()> {
-        let (file, size) = open_for_append(path)?;
-        self.file = file;
-        self.size = size;
-        Ok(())
-    }
 }
 
 /// A record as written: the record and the hash of the line before it.
@@ -88,6 +80,8 @@ pub struct AuditLog {
     /// The last copy failed. A system log that stays down is reported once, not at every
     /// record.
     mirror_failing: AtomicBool,
+    /// The last rotation failed, and is likewise reported once.
+    rotation_failing: AtomicBool,
 }
 
 impl std::fmt::Debug for AuditLog {
@@ -116,20 +110,20 @@ impl AuditLog {
         if let Some(directory) = path.parent() {
             create_private_directory(directory)?;
         }
-        let (mut file, mut size) = open_for_append(path)?;
+        let (mut file, cutter) = open_handles(path)?;
         // A crash can leave the last line without its end. Without one here, the next record
         // would be glued to it and neither would read.
-        if size > 0 && !ends_in_line_end(path)? {
+        if !ends_in_line_end(path)? {
             file.write_all(b"\n")?;
-            size += 1;
         }
         let mut log = Self {
             path: path.to_owned(),
             limits,
-            open: Mutex::new(OpenLog { file, size, head: GENESIS.to_owned() }),
+            open: Mutex::new(OpenLog { file, cutter, head: GENESIS.to_owned() }),
             on_append: OnceLock::new(),
             mirror,
             mirror_failing: AtomicBool::new(false),
+            rotation_failing: AtomicBool::new(false),
         };
         log.delete_expired(SystemTime::now());
         let head = log.head_on_disk()?;
@@ -162,7 +156,9 @@ impl AuditLog {
         let _ = self.on_append.set(Box::new(listener));
     }
 
-    /// Appends `event`, stamped with `time`.
+    /// Appends `event`, stamped with `time`. The system log gets its copy even when the file
+    /// does not take the line, and a log that cannot be rotated grows past its limit: a
+    /// record is worth more than the size of the file.
     pub fn append(&self, event: &AuditEvent, time: SystemTime) -> io::Result<()> {
         let record = AuditRecord { time: rfc3339_utc(time), event: event.clone() };
 
@@ -173,17 +169,16 @@ impl AuditLog {
             // The hash is of the line without its end, which is what a reader splits on.
             let hash = line_hash(&line);
             line.push(b'\n');
-            let length = line.len() as u64;
-            if open.size > 0 && open.size + length > self.limits.max_file_bytes {
-                self.rotate(&mut open, time)?;
+            self.rotate_if_full(&mut open, line.len() as u64, time);
+            let OpenLog { file, cutter, .. } = &mut *open;
+            let written = write_whole(file, cutter, &line);
+            if written.is_ok() {
+                open.head.clone_from(&hash);
             }
-            // One write per record: with the file in append mode the line lands whole.
-            open.file.write_all(&line)?;
-            open.size += length;
-            open.head.clone_from(&hash);
             // Under the lock, so the system log hears the lines in the order the file does.
             let json = line.strip_suffix(b"\n").unwrap_or(&line);
             self.copy_to_system_log(event, &hash, &String::from_utf8_lossy(json));
+            written?;
         }
         // After the lock, so a listener that reads the log back does not wait for itself.
         if let Some(listener) = self.on_append.get() {
@@ -192,9 +187,8 @@ impl AuditLog {
         Ok(())
     }
 
-    /// Copies the line just written, whose hash is `hash`, to the system log. The copy is
-    /// best effort: the file has the line already, and a system log that is down must not
-    /// stop a signature.
+    /// Copies the line of `event`, whose hash is `hash`, to the system log. The copy is best
+    /// effort: a system log that is down must not stop a signature.
     fn copy_to_system_log(&self, event: &AuditEvent, hash: &str, json: &str) {
         let Some(mirror) = &self.mirror else { return };
         let message = system_log_message(event);
@@ -230,20 +224,52 @@ impl AuditLog {
         PathBuf::from(name)
     }
 
+    /// Starts a new file when a line of `length` bytes would not fit in the current one. A
+    /// failure is reported once, and the record goes into the current file.
+    fn rotate_if_full(&self, open: &mut OpenLog, length: u64, now: SystemTime) {
+        let size = open.file.metadata().map_or(0, |metadata| metadata.len());
+        if size == 0 || size + length <= self.limits.max_file_bytes {
+            return;
+        }
+        match self.rotate(open, now) {
+            Ok(()) => self.rotation_failing.store(false, Ordering::Relaxed),
+            Err(error) => {
+                if !self.rotation_failing.swap(true, Ordering::Relaxed) {
+                    diagnostics::warning(format_args!(
+                        "{} not rotated, and growing past its limit until it is: {error}",
+                        self.path.display()
+                    ));
+                }
+            }
+        }
+    }
+
     /// Shifts `audit.jsonl.N` to `N+1`, dropping the oldest, and starts a new file.
+    ///
+    /// Each record tries again after a failure, so a try must not cost history: the files
+    /// move up only as far as the first free place, and the place an earlier try freed is
+    /// still free at the next one.
     fn rotate(&self, open: &mut OpenLog, now: SystemTime) -> io::Result<()> {
         if self.limits.rotated_files == 0 {
-            // Nothing is kept: start over in place. An append-only handle may not
-            // truncate on Windows, so the file is emptied through a handle of its own.
-            OpenOptions::new().write(true).truncate(true).open(&self.path)?;
-            return open.reopen(&self.path);
+            // Nothing is kept: start over in place.
+            open.cutter.set_len(0)?;
+        } else if fs::symlink_metadata(&self.path).is_ok() {
+            // Without a current file there is nothing to make room for: someone deleted it,
+            // or the last try moved it and could not open the new one.
+            let oldest = self.limits.rotated_files;
+            let free = (1..=oldest).find(|&index| {
+                fs::symlink_metadata(self.rotated_path(index))
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            });
+            if free.is_none() {
+                fs::remove_file(self.rotated_path(oldest))?;
+            }
+            for index in (1..free.unwrap_or(oldest)).rev() {
+                fs::rename(self.rotated_path(index), self.rotated_path(index + 1))?;
+            }
+            fs::rename(&self.path, self.rotated_path(1))?;
         }
-        let _ = fs::remove_file(self.rotated_path(self.limits.rotated_files));
-        for index in (1..self.limits.rotated_files).rev() {
-            let _ = fs::rename(self.rotated_path(index), self.rotated_path(index + 1));
-        }
-        fs::rename(&self.path, self.rotated_path(1))?;
-        open.reopen(&self.path)?;
+        (open.file, open.cutter) = open_handles(&self.path)?;
         self.delete_expired(now);
         Ok(())
     }
@@ -508,8 +534,18 @@ impl AuditSink for AuditLog {
     }
 }
 
-/// The file at `path` open for appending, and its size.
-fn open_for_append(path: &Path) -> io::Result<(File, u64)> {
+/// Writes `line` to the end of `file`. When that fails, whatever part of it landed is cut off
+/// through `cutter`, or the next record would be glued to it and neither would read.
+fn write_whole(file: &mut impl Write, cutter: &File, line: &[u8]) -> io::Result<()> {
+    let length_before = cutter.metadata()?.len();
+    // One write per record: with the file in append mode the line lands whole.
+    file.write_all(line).inspect_err(|_| {
+        let _ = cutter.set_len(length_before);
+    })
+}
+
+/// The file at `path`, created if there is none: a handle that appends, and one to cut with.
+fn open_handles(path: &Path) -> io::Result<(File, File)> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -517,9 +553,7 @@ fn open_for_append(path: &Path) -> io::Result<(File, u64)> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(path)?;
-    let size = file.metadata()?.len();
-    Ok((file, size))
+    Ok((options.open(path)?, OpenOptions::new().write(true).open(path)?))
 }
 
 #[cfg(unix)]
@@ -931,24 +965,17 @@ mod tests {
         );
     }
 
+    /// A log whose file takes no write: the handle is open for reading only.
+    fn unwritable_log(temporary: &TemporaryLog, mirror: Option<Box<dyn SystemLog>>) -> AuditLog {
+        let log = AuditLog::open_mirrored(&temporary.path, AuditLimits::default(), mirror).unwrap();
+        log.open.lock().unwrap().file = File::open(&temporary.path).unwrap();
+        log
+    }
+
     #[test]
     fn a_record_that_could_not_be_written_is_not_announced() {
         let temporary = TemporaryLog::new("unwritten");
-        let writable = AuditLog::open(&temporary.path, AuditLimits::default()).unwrap();
-        drop(writable);
-        // The same file opened for reading only: every write to it fails.
-        let unwritable = AuditLog {
-            path: temporary.path.clone(),
-            limits: AuditLimits::default(),
-            open: Mutex::new(OpenLog {
-                file: File::open(&temporary.path).unwrap(),
-                size: 0,
-                head: GENESIS.to_owned(),
-            }),
-            on_append: OnceLock::new(),
-            mirror: None,
-            mirror_failing: AtomicBool::new(false),
-        };
+        let unwritable = unwritable_log(&temporary, None);
         let heard = Arc::new(Mutex::new(0_u32));
         let counter = Arc::clone(&heard);
         unwritable.on_append(move || *counter.lock().unwrap() += 1);
@@ -957,6 +984,103 @@ mod tests {
             "(append to a read-only handle): expected an error"
         );
         assert_eq!(*heard.lock().unwrap(), 0, "(announcements after a failed write): expected 0");
+    }
+
+    #[test]
+    fn a_record_the_file_did_not_take_still_reaches_the_system_log() {
+        let temporary = TemporaryLog::new("unwritten-mirrored");
+        let copies = Arc::new(Mutex::new(Vec::new()));
+        let mirror = Box::new(RecordingSystemLog(Arc::clone(&copies)));
+        let log = unwritable_log(&temporary, Some(mirror));
+
+        assert!(
+            log.append(&sign_event("lost"), at(1)).is_err(),
+            "(append to a read-only handle): expected an error"
+        );
+        assert_eq!(copies.lock().unwrap().len(), 1, "(copies of the lost record): expected 1");
+
+        // The file never had the line, so the next one does not name it.
+        log.open.lock().unwrap().file = open_handles(&temporary.path).unwrap().0;
+        log.append(&sign_event("kept"), at(2)).unwrap();
+        assert_eq!(log.verify_chain().unwrap(), []);
+    }
+
+    /// Takes the first half of what is written to it, then has no room, as a full disk does.
+    struct HalfFullFile(File);
+
+    impl Write for HalfFullFile {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.0.write_all(&buffer[..buffer.len() / 2])?;
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_written_in_part_is_cut_off_again() {
+        let temporary = TemporaryLog::new("partial");
+        let log = AuditLog::open(&temporary.path, AuditLimits::default()).unwrap();
+        log.append(&sign_event("one"), at(1)).unwrap();
+        let length = fs::metadata(&temporary.path).unwrap().len();
+
+        let (file, cutter) = open_handles(&temporary.path).unwrap();
+        let error =
+            write_whole(&mut HalfFullFile(file), &cutter, b"a line cut short\n").unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull, "(write): {error}");
+        assert_eq!(fs::metadata(&temporary.path).unwrap().len(), length, "(length after the cut)");
+        log.append(&sign_event("two"), at(2)).unwrap();
+        assert_eq!(subjects(&log.recent(10).unwrap()), ["one", "two"]);
+        assert_eq!(log.verify_chain().unwrap(), []);
+    }
+
+    #[test]
+    fn a_rotation_that_fails_keeps_the_history_and_the_new_records() {
+        let temporary = TemporaryLog::new("rotation-fails");
+        // Each record fills the file, so each one rotates it.
+        let limits = AuditLimits { max_file_bytes: 1, rotated_files: 3, ..AuditLimits::default() };
+        let log = AuditLog::open(&temporary.path, limits).unwrap();
+        for (second, subject) in (1..).zip(["one", "two", "three"]) {
+            log.append(&sign_event(subject), at(second)).unwrap();
+        }
+        // A directory with something in it where the oldest file goes can be neither
+        // deleted nor replaced.
+        let blocked = log.rotated_path(3);
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("in-the-way"), "").unwrap();
+
+        for (second, subject) in (4..).zip(["four", "five", "six", "seven"]) {
+            log.append(&sign_event(subject), at(second)).unwrap();
+        }
+        let all = ["one", "two", "three", "four", "five", "six", "seven"];
+        let recent = log.recent(7).unwrap();
+        assert_eq!(subjects(&recent), all, "(records while the rotation fails): expected all");
+
+        fs::remove_dir_all(&blocked).unwrap();
+        log.append(&sign_event("eight"), at(8)).unwrap();
+        assert!(blocked.is_file(), "(rotation after the obstacle is gone): expected a file");
+        assert_eq!(log.verify_chain().unwrap(), []);
+    }
+
+    #[test]
+    fn a_rotation_goes_on_when_the_current_file_is_gone() {
+        let temporary = TemporaryLog::new("rotation-missing");
+        let limits = AuditLimits { max_file_bytes: 1, rotated_files: 2, ..AuditLimits::default() };
+        let log = AuditLog::open(&temporary.path, limits).unwrap();
+        for (second, subject) in (1..).zip(["one", "two"]) {
+            log.append(&sign_event(subject), at(second)).unwrap();
+        }
+        // What a rotation that moved the files and could not open the new one leaves: every
+        // place is taken, and the oldest file is not in the way of anything.
+        fs::rename(log.rotated_path(1), log.rotated_path(2)).unwrap();
+        fs::rename(&temporary.path, log.rotated_path(1)).unwrap();
+
+        log.append(&sign_event("three"), at(3)).unwrap();
+        assert_eq!(subjects(&log.recent(10).unwrap()), ["one", "two", "three"]);
+        assert_eq!(log.verify_chain().unwrap(), []);
     }
 
     #[test]
