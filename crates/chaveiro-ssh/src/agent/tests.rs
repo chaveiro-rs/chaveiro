@@ -1589,7 +1589,7 @@ fn every_hop_of_a_forwarded_path_has_to_be_allowed() {
         harness.approver.requests()[0].origin,
         proto::Origin::Forwarded {
             host: Some("inner.example.com".into()),
-            host_key_fingerprint: HostKey::parse(&host_blob("host_rsa")).unwrap().fingerprint,
+            host_key_fingerprint: HostKey::parse(&host_blob("host_rsa"), 0).unwrap().fingerprint,
             through: vec!["hop.example.com".into()],
         }
     );
