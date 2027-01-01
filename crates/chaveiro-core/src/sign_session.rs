@@ -30,11 +30,13 @@ pub struct SessionAnchor {
 /// forks to start a program), so there the shell is the `bash.exe` above the first one.
 ///
 /// `None`, so that no session is offered, when there is no such process, when its identity
-/// cannot be told from a recycled process id, or when it is one that everything of the user's
-/// runs under.
+/// cannot be told from a recycled process id, or when unrelated programs of the user's run
+/// under it. That is a process known by name, one in another terminal session than the
+/// request, as `tmux` is for a program it starts in a pane, and the leader of a session
+/// without a terminal, as a desktop is.
 #[must_use]
 pub fn session_anchor(lineage: &Lineage) -> Option<SessionAnchor> {
-    let mut chain = lineage.ancestors.iter().skip_while(|ancestor| ancestor.plain_name() == "git");
+    let mut chain = lineage.ancestors.iter().skip_while(|ancestor| ancestor.is_git());
     let mut found = chain.next()?;
     if ["bash.exe", "sh.exe"].iter().any(|shell| found.name.eq_ignore_ascii_case(shell))
         && let Some(above) =
@@ -42,8 +44,11 @@ pub fn session_anchor(lineage: &Lineage) -> Option<SessionAnchor> {
     {
         found = above;
     }
-    (!found.is_shared() && found.identity.start_time.is_some())
-        .then(|| SessionAnchor { identity: found.identity, program: found.name.clone() })
+    (!found.is_shared()
+        && found.session.is_same(lineage.session)
+        && !found.leads_a_session_without_a_terminal()
+        && found.identity.start_time.is_some())
+    .then(|| SessionAnchor { identity: found.identity, program: found.name.clone() })
 }
 
 /// What one session allows.
@@ -180,7 +185,7 @@ impl<K: PartialEq + Clone> SignSessions<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burst::{Ancestor, ProcessSystem};
+    use crate::burst::{Ancestor, ProcessSystem, TerminalSession};
 
     const UNIX: u64 = 1_000_000;
 
@@ -197,11 +202,13 @@ mod tests {
             system: ProcessSystem::Host,
             process: process(900),
             process_group: None,
+            session: TerminalSession::NotOnThisSystem,
             ancestors: ancestors
                 .iter()
                 .map(|&(pid, name)| Ancestor {
                     identity: process(pid),
                     process_group: None,
+                    session: TerminalSession::NotOnThisSystem,
                     name: name.to_owned(),
                 })
                 .collect(),
@@ -248,7 +255,6 @@ mod tests {
     fn no_session_is_anchored_on_what_every_program_runs_under() {
         for chain in [
             vec![(5_u32, "git"), (4, "explorer.exe")],
-            vec![(5, "git"), (4, "systemd")],
             vec![(5, "git"), (1, "bash")],
             vec![(5, "git")],
         ] {
@@ -257,6 +263,25 @@ mod tests {
                 None,
                 "({chain:?}): expected no anchor"
             );
+        }
+        // On a system with terminal sessions: the request is in session 7, with a terminal.
+        let read = |id, has_terminal| TerminalSession::Read { id, has_terminal };
+        for (case, request, above, expected) in [
+            ("the shell of the terminal", read(7, true), read(7, true), true),
+            // Regression: `tmux new-window 'git commit'` has the server above it, and a session
+            // anchored there covered every pane.
+            ("the tmux server above a pane", read(7, true), read(5, false), false),
+            ("a terminal emulator", read(7, true), read(4, false), false),
+            ("systemd above a program of the desktop", read(4, false), read(5, false), false),
+            ("an editor of the desktop", read(4, false), read(4, false), true),
+            ("a desktop that leads its session", read(5, false), read(5, false), false),
+            ("an unread session", TerminalSession::Unread, TerminalSession::Unread, false),
+        ] {
+            let mut lineage = lineage(&[5]);
+            lineage.session = request;
+            lineage.ancestors[0].session = above;
+            let anchored = session_anchor(&lineage).is_some();
+            assert_eq!(anchored, expected, "({case}): expected an anchor: {expected}");
         }
         let mut unread = lineage(&[5]);
         unread.ancestors[0].identity.start_time = None;

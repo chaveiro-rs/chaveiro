@@ -4272,6 +4272,7 @@ mod tests {
                 system: chaveiro_core::burst::ProcessSystem::Host,
                 process,
                 process_group: None,
+                session: chaveiro_core::burst::TerminalSession::NotOnThisSystem,
                 ancestors: Vec::new(),
             }),
             ..Requester::default()

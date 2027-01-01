@@ -71,6 +71,13 @@ pub struct HelloProcess {
     /// Process group id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_group: Option<u32>,
+    /// Session id. An older listener sends neither this nor the next, and a grant then covers
+    /// only the process it was given to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<u32>,
+    /// Whether the process has a controlling terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_terminal: Option<bool>,
     /// The directory the process works in, as a Linux path. Only the client that connected
     /// carries it, and only the listener's own reading of `/proc`: a claim like the rest
     /// of the hello, which the dialog shows as a hint and never decides on. An older
@@ -257,6 +264,8 @@ mod tests {
             executable: Some(format!("/usr/bin/{name}")),
             start_time: Some(u64::from(pid) * 10),
             process_group: Some(7),
+            session: Some(7),
+            has_terminal: Some(true),
             working_directory: None,
         }
     }
@@ -292,6 +301,17 @@ mod tests {
         let before = br#"{"version":1,"process":{"pid":30,"name":"ssh","start_time":300}}"#;
         let decoded = Hello::decode(before).unwrap();
         assert_eq!(decoded.process.unwrap().working_directory, None);
+    }
+
+    #[test]
+    fn a_session_and_its_terminal_survive_the_round_trip_and_may_be_missing() {
+        let decoded = Hello::decode(&hello().encode().unwrap()).unwrap();
+        for process in decoded.process.iter().chain(&decoded.ancestors) {
+            assert_eq!((process.session, process.has_terminal), (Some(7), Some(true)));
+        }
+        let before = br#"{"version":1,"process":{"pid":30,"name":"ssh","process_group":7}}"#;
+        let process = Hello::decode(before).unwrap().process.unwrap();
+        assert_eq!((process.session, process.has_terminal), (None, None), "(older listener)");
     }
 
     #[test]

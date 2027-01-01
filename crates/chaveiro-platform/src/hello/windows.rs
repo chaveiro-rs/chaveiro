@@ -557,6 +557,7 @@ mod tests {
             start_time: None,
             process_group_id: None,
             session_id: Some(1),
+            has_controlling_terminal: None,
         }
     }
 

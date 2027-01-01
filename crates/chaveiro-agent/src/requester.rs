@@ -2,7 +2,7 @@
 
 //! Who is on the other end of a connection, for the dialog, the audit log and burst grants.
 
-use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity, ProcessSystem};
+use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity, ProcessSystem, TerminalSession};
 use chaveiro_core::wsl_hello::{Hello, HelloProcess};
 use chaveiro_peercred::{Isolation, Peer, ProcessInfo};
 use chaveiro_prompt_proto::Process;
@@ -80,11 +80,13 @@ pub fn describe(process: &ProcessInfo, ancestors: &[ProcessInfo]) -> Requester {
             system: ProcessSystem::Host,
             process: identity(process),
             process_group: process.process_group_id,
+            session: session_of(process),
             ancestors: ancestors
                 .iter()
                 .map(|ancestor| Ancestor {
                     identity: identity(ancestor),
                     process_group: ancestor.process_group_id,
+                    session: session_of(ancestor),
                     name: ancestor.name.clone(),
                 })
                 .collect(),
@@ -96,6 +98,16 @@ pub fn describe(process: &ProcessInfo, ancestors: &[ProcessInfo]) -> Requester {
         // showing that one would present a guess as the repository.
         working_directory: Some(WorkingDirectory::from_source(ProcessDirectory(process.clone()))),
         container: None,
+    }
+}
+
+/// The terminal session of a process of this system. Windows numbers its logon sessions, and
+/// those say nothing about terminals.
+fn session_of(process: &ProcessInfo) -> TerminalSession {
+    if cfg!(windows) {
+        TerminalSession::NotOnThisSystem
+    } else {
+        TerminalSession::read(process.session_id, process.has_controlling_terminal)
     }
 }
 
@@ -136,12 +148,14 @@ pub fn requester_from_hello(hello: &Hello) -> Requester {
             system: ProcessSystem::Wsl(hello.distribution.clone()),
             process: identity(process),
             process_group: process.process_group,
+            session: TerminalSession::read(process.session, process.has_terminal),
             ancestors: hello
                 .ancestors
                 .iter()
                 .map(|ancestor| Ancestor {
                     identity: identity(ancestor),
                     process_group: ancestor.process_group,
+                    session: TerminalSession::read(ancestor.session, ancestor.has_terminal),
                     name: ancestor.name.clone(),
                 })
                 .collect(),
@@ -182,6 +196,7 @@ mod tests {
             start_time: Some(u64::from(process_id) * 10),
             process_group_id: Some(7),
             session_id: Some(1),
+            has_controlling_terminal: Some(true),
         }
     }
 
@@ -193,20 +208,28 @@ mod tests {
         assert_eq!(PathBuf::from(shown.executable.unwrap()), PathBuf::from("/usr/bin").join("ssh"));
         assert_eq!(shown.ancestors, ["git", "bash"]);
 
+        let session = if cfg!(windows) {
+            TerminalSession::NotOnThisSystem
+        } else {
+            TerminalSession::Read { id: 1, has_terminal: true }
+        };
         let lineage = requester.lineage.unwrap();
         assert_eq!(lineage.process, ProcessIdentity { pid: 30, start_time: Some(300) });
         assert_eq!(lineage.process_group, Some(7));
+        assert_eq!(lineage.session, session);
         assert_eq!(
             lineage.ancestors,
             [
                 Ancestor {
                     identity: ProcessIdentity { pid: 29, start_time: Some(290) },
                     process_group: Some(7),
+                    session,
                     name: "git".to_owned()
                 },
                 Ancestor {
                     identity: ProcessIdentity { pid: 28, start_time: Some(280) },
                     process_group: Some(7),
+                    session,
                     name: "bash".to_owned()
                 }
             ]
@@ -221,6 +244,8 @@ mod tests {
             executable: Some(format!("/usr/bin/{name}")),
             start_time: Some(u64::from(pid) * 10),
             process_group: Some(7),
+            session: Some(1),
+            has_terminal: Some(true),
             working_directory: None,
         }
     }
@@ -285,6 +310,10 @@ mod tests {
             .map(|ancestor| (ancestor.identity.pid, ancestor.process_group, ancestor.name.as_str()))
             .collect();
         assert_eq!(ancestors, [(29, Some(7), "git"), (28, Some(7), "bash")]);
+        // The claim is of Linux processes, whatever the agent runs on.
+        let session = TerminalSession::Read { id: 1, has_terminal: true };
+        assert_eq!(lineage.session, session);
+        assert!(lineage.ancestors.iter().all(|ancestor| ancestor.session == session));
     }
 
     #[test]

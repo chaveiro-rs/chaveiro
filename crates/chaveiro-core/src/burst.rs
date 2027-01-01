@@ -33,50 +33,76 @@ impl ProcessIdentity {
     }
 }
 
-/// Programs every other program of the user descends from. Two processes that share one
-/// have nothing else in common, so neither a burst nor a signing session reaches from one to
-/// the other through it.
+/// The terminal session of a process, as `setsid` makes them. A terminal emulator and `tmux`
+/// put each tab and pane in a session of its own, so the session tells one from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalSession {
+    /// The system has none: Windows.
+    NotOnThisSystem,
+    /// The system has them, and this one could not be read.
+    Unread,
+    /// The session whose leader has the process id `id`.
+    Read {
+        /// The process id of the leader.
+        id: u32,
+        /// Whether the process has a controlling terminal: somebody can type at it.
+        has_terminal: bool,
+    },
+}
+
+impl TerminalSession {
+    /// The session of a process on a system that has them, from what could be read of it.
+    #[must_use]
+    pub const fn read(id: Option<u32>, has_terminal: Option<bool>) -> Self {
+        match (id, has_terminal) {
+            (Some(id), Some(has_terminal)) => Self::Read { id, has_terminal },
+            _ => Self::Unread,
+        }
+    }
+
+    /// Whether two processes of one tree are in the same session. Always on a system without
+    /// them, and never when one could not be read.
+    pub(crate) fn is_same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::NotOnThisSystem, Self::NotOnThisSystem) => true,
+            (Self::Read { id: mine, .. }, Self::Read { id: theirs, .. }) => mine == theirs,
+            _ => false,
+        }
+    }
+}
+
+/// Programs that start unrelated programs of the user's, where the sessions and terminals of
+/// the processes do not tell: two processes under one of these have nothing else in common.
 ///
-/// Names of executables in lowercase, without `.exe`, several to a line. Only what starts
-/// programs itself belongs here: `dmenu` prints the choice for a shell to run, and `qtile` runs
-/// as the Python interpreter.
+/// Names of executables in lowercase, without `.exe`, several to a line.
+///
+/// A Linux desktop that `systemd` or a display manager starts would need no name: it has no
+/// controlling terminal, and neither does what it starts.
 const SHARED_ANCESTORS: &[&str] = &[
-    // Windows: the session, the desktop, services and scheduled tasks.
+    // Windows has no terminal sessions, so names are all there is. First the session, the
+    // desktop, services and scheduled tasks.
     "wininit winlogon userinit sihost explorer services svchost taskhostw runtimebroker",
     "startmenuexperiencehost shellexperiencehost searchhost",
     // Windows: launchers and window managers.
     "powertoys powertoys.powerlauncher microsoft.cmdpal.ui flow.launcher glazewm whkd",
-    // macOS: the session and the desktop, then launchers and window managers.
+    // Windows: terminals and multiplexers, the parent of each tab or pane that runs a program
+    // without a shell.
+    "windowsterminal openconsole conhost wezterm-gui alacritty mintty tmux",
+    // macOS: the session, the desktop, launchers and window managers. A signing session may
+    // be anchored on a program without a terminal, as an editor is, and so are these.
     "launchd loginwindow finder dock spotlight",
     "raycast alfred hammerspoon skhd yabai aerospace",
-    // Linux: the service manager, D-Bus activation, scheduled jobs and logins.
-    "init systemd dbus-daemon dbus-broker-launch cron crond atd anacron",
-    "gdm-wayland-session gdm-x-session sddm-helper lightdm greetd",
-    // GNOME and Budgie.
-    "gnome-shell gnome-panel gnome-session-binary gnome-session-service",
-    "gnome-session-init-worker gsd-media-keys",
-    "budgie-session-binary budgie-wm budgie-panel budgie-daemon",
-    // KDE Plasma.
-    "startplasma-wayland startplasma-x11 plasma_session ksmserver kwin_wayland kwin_x11",
-    "plasmashell krunner kded5 kded6 kdeinit5 kglobalaccel5 kglobalacceld",
-    // Xfce, whose panel plugins run in `wrapper-2.0`.
+    // Linux desktops started from a console, with `startx` or by typing `sway`. They have the
+    // controlling terminal of that console, as the shell typed at has. First X11.
+    "gnome-session-binary gnome-shell ksmserver kwin_x11 plasmashell krunner",
     "xfce4-session xfwm4 xfce4-panel wrapper-2.0 xfdesktop xfsettingsd xfce4-appfinder",
-    // Cinnamon and MATE.
-    "cinnamon cinnamon-session cinnamon-session-binary nemo-desktop",
-    "mate-session marco mate-panel mate-settings-daemon caja",
-    // LXQt and LXDE.
-    "lxqt-session lxqt-panel lxqt-runner lxqt-globalkeysd pcmanfm-qt",
-    "lxsession lxpanel pcmanfm",
-    // COSMIC, Pantheon and Enlightenment.
+    "cinnamon-session-binary cinnamon nemo-desktop mate-session marco mate-panel caja",
+    "lxqt-session lxqt-panel lxqt-runner pcmanfm-qt lxsession lxpanel pcmanfm",
+    "i3 bspwm sxhkd herbstluftwm awesome openbox fluxbox icewm jwm dwm spectrwm",
+    "xmonad xmonad-x86_64-linux fvwm2 fvwm3 wmaker",
+    // Then Wayland, and the bars and launchers of either.
+    "kwin_wayland sway hyprland start-hyprland niri river labwc wayfire weston dwl cage",
     "cosmic-session cosmic-comp cosmic-panel cosmic-launcher cosmic-app-library pop-launcher",
-    "gala io.elementary.wingpanel io.elementary.dock plank",
-    "enlightenment_start enlightenment",
-    // Wayland compositors.
-    "sway hyprland start-hyprland niri river labwc wayfire weston dwl cage",
-    // X11 window managers and their key daemon.
-    "i3 bspwm sxhkd herbstluftwm awesome openbox fluxbox icewm icewm-session jwm dwm",
-    "dwm.default spectrwm xmonad xmonad-x86_64-linux fvwm2 fvwm3 wmaker",
-    // Bars, docks and launchers of any of them.
     "waybar swaybar i3bar polybar tint2 quickshell rofi wofi fuzzel tofi albert synapse gmrun",
 ];
 
@@ -91,6 +117,8 @@ pub struct Ancestor {
     pub identity: ProcessIdentity,
     /// Its process group, on systems that have them.
     pub process_group: Option<u32>,
+    /// Its terminal session.
+    pub session: TerminalSession,
     /// Its name, as the system reports it.
     pub name: String,
 }
@@ -102,7 +130,7 @@ impl Ancestor {
         name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name)
     }
 
-    /// Whether it is a process that everything of the user's runs under.
+    /// Whether it is a process that unrelated programs of the user's run under.
     pub(crate) fn is_shared(&self) -> bool {
         let name = self.plain_name();
         self.identity.pid <= 1
@@ -110,10 +138,20 @@ impl Ancestor {
                 |shared| shared == name || shared.get(..KERNEL_NAME_LENGTH) == Some(name.as_str()),
             )
     }
+
+    /// Whether it leads a session nobody can type at, as a desktop, a service and the `tmux`
+    /// server do.
+    pub(crate) fn leads_a_session_without_a_terminal(&self) -> bool {
+        self.session == TerminalSession::Read { id: self.identity.pid, has_terminal: false }
+    }
+
+    pub(crate) fn is_git(&self) -> bool {
+        self.plain_name() == "git"
+    }
 }
 
-/// The system that gave the process and group ids of a [`Lineage`]. Each WSL distribution
-/// numbers its own, so the same id in two of them is not the same process or group.
+/// The system that gave the process ids of a [`Lineage`]. Each WSL distribution numbers its
+/// own, so the same id in two of them is not the same process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ProcessSystem {
     /// The one the agent runs on.
@@ -132,6 +170,8 @@ pub struct Lineage {
     pub process: ProcessIdentity,
     /// Its process group, on systems that have them.
     pub process_group: Option<u32>,
+    /// Its terminal session.
+    pub session: TerminalSession,
     /// Parent, grandparent and so on, nearest first.
     pub ancestors: Vec<Ancestor>,
 }
@@ -144,46 +184,89 @@ impl Lineage {
     /// approved for:
     ///
     /// - it is the same process;
-    /// - it is in the same process group, which covers a shell pipeline or job. A group that
-    ///   the desktop's shell is in does not count: programs it starts may keep its group. Nor
-    ///   does one of an unnamed WSL distribution: a group has no start time to tell it from
-    ///   the group of the same id in another;
-    /// - the approved process's parent is among its nearest ancestors, which covers the
-    ///   helpers one tool spawns in a row (`git` starting an `ssh-keygen` per commit). A
-    ///   parent that everything of the user's runs under, such as the desktop's shell, makes
-    ///   no family.
+    /// - it belongs to the same job, a command line typed in a shell;
+    /// - it runs under the same `git` command or the same parent, which covers the helpers one
+    ///   tool spawns in a row (`git` starting an `ssh-keygen` per commit).
+    ///
+    /// What could not be read of a process counts against it.
     #[must_use]
     pub fn covers(&self, later: &Self) -> bool {
-        if self.system != later.system {
-            return false;
+        let same_job = || {
+            self.job_leader()
+                .zip(later.job_leader())
+                .is_some_and(|(mine, theirs)| mine.is_same_process(&theirs))
+        };
+        self.system == later.system
+            && (self.process.is_same_process(&later.process)
+                || same_job()
+                || self.family_parent().is_some_and(|parent| later.runs_under(parent)))
+    }
+
+    /// The leader of the process's group, when that group is one job of a shell.
+    ///
+    /// A program started by a desktop, a service or a file manager keeps the group of what
+    /// started it, so an equal group id alone joins programs that share nothing. Such a group
+    /// is led by the leader of a session, or by a process that is not above this one: a
+    /// helper that started the program and exited leaves `systemd` in its place. The leader
+    /// also has the start time that a group id lacks, which tells a recycled one apart.
+    ///
+    /// Without a controlling terminal no shell made the group. A panel such as Waybar gives
+    /// each program it starts a group, so an editor leads one with all it ever starts in it.
+    fn job_leader(&self) -> Option<ProcessIdentity> {
+        let group = self.process_group?;
+        let TerminalSession::Read { id: session, has_terminal: true } = self.session else {
+            return None;
+        };
+        let holds_a_shared_process = self
+            .ancestors
+            .iter()
+            .any(|ancestor| ancestor.process_group == Some(group) && ancestor.is_shared());
+        if group == session || holds_a_shared_process {
+            return None;
         }
-        if self.process.is_same_process(&later.process) {
-            return true;
-        }
-        if let (Some(mine), Some(theirs)) = (self.process_group, later.process_group)
-            && mine == theirs
-            && self.system != ProcessSystem::Wsl(None)
-            && !self.is_in_a_shared_group()
-            && !later.is_in_a_shared_group()
-        {
-            return true;
-        }
-        let family_parent = self.ancestors.first().filter(|parent| !parent.is_shared());
-        family_parent.is_some_and(|approved_parent| {
-            later
-                .ancestors
-                .iter()
-                .take(Self::FAMILY_DEPTH)
-                .any(|ancestor| ancestor.identity.is_same_process(&approved_parent.identity))
+        std::iter::once(self.process)
+            .chain(self.ancestors.iter().map(|ancestor| ancestor.identity))
+            .find(|process| process.pid == group)
+    }
+
+    /// The process whose other children are the same run as this one.
+    ///
+    /// - Under `git` it is the first of the `git` processes in a row above this one, as `git
+    ///   rebase`, `git fetch --all` and `git submodule update` start a `git` for each step.
+    ///   It never goes on to what started that command, a shell or an editor.
+    /// - Otherwise it is the parent, when somebody can type at it: without a controlling
+    ///   terminal nothing tells a script from a desktop, a service or the `tmux` server.
+    ///
+    /// Both have to be in this process's session. A terminal emulator or `tmux` that starts a
+    /// program in a pane of its own is not.
+    fn family_parent(&self) -> Option<&Ancestor> {
+        let top_git = self
+            .ancestors
+            .iter()
+            .take_while(|ancestor| ancestor.is_git() && ancestor.session.is_same(self.session))
+            .last();
+        top_git.or_else(|| {
+            self.ancestors.first().filter(|parent| {
+                let can_be_typed_at = matches!(
+                    parent.session,
+                    TerminalSession::NotOnThisSystem
+                        | TerminalSession::Read { has_terminal: true, .. }
+                );
+                can_be_typed_at && parent.session.is_same(self.session) && !parent.is_shared()
+            })
         })
     }
 
-    /// Whether a process that everything of the user's runs under is in the same process group.
-    fn is_in_a_shared_group(&self) -> bool {
-        self.process_group.is_some()
-            && self.ancestors.iter().any(|ancestor| {
-                ancestor.process_group == self.process_group && ancestor.is_shared()
-            })
+    /// Whether `parent` is close above this process and in its session. Every `git` in a row
+    /// counts as close: submodules of submodules nest them.
+    fn runs_under(&self, parent: &Ancestor) -> bool {
+        let gits = self.ancestors.iter().take_while(|ancestor| ancestor.is_git()).count();
+        self.session.is_same(parent.session)
+            && self
+                .ancestors
+                .iter()
+                .take(gits.max(Self::FAMILY_DEPTH))
+                .any(|ancestor| ancestor.identity.is_same_process(&parent.identity))
     }
 }
 
@@ -255,20 +338,50 @@ mod tests {
         ProcessIdentity { pid, start_time: Some(pid as u64 * 10) }
     }
 
-    fn lineage(pid: u32, group: Option<u32>, ancestors: &[u32]) -> Lineage {
+    /// The session of a terminal whose shell is `id`.
+    const fn terminal(id: u32) -> TerminalSession {
+        TerminalSession::Read { id, has_terminal: true }
+    }
+
+    /// A session nobody can type at: a desktop, a service, the `tmux` server.
+    const fn headless(id: u32) -> TerminalSession {
+        TerminalSession::Read { id, has_terminal: false }
+    }
+
+    fn program(pid: u32, group: u32, session: TerminalSession, name: &str) -> Ancestor {
+        Ancestor {
+            identity: process(pid),
+            process_group: Some(group),
+            session,
+            name: name.to_owned(),
+        }
+    }
+
+    /// The lineage of `requester` under `ancestors`, nearest first.
+    fn tree(requester: Ancestor, ancestors: &[Ancestor]) -> Lineage {
         Lineage {
             system: ProcessSystem::Host,
-            process: process(pid),
-            process_group: group,
-            ancestors: ancestors
-                .iter()
-                .map(|&pid| Ancestor {
-                    identity: process(pid),
-                    process_group: Some(pid),
-                    name: "git".to_owned(),
-                })
-                .collect(),
+            process: requester.identity,
+            process_group: requester.process_group,
+            session: requester.session,
+            ancestors: ancestors.to_vec(),
         }
+    }
+
+    /// A program `pid` under `ancestors`, in a terminal, each a job of its own.
+    fn lineage(pid: u32, ancestors: &[u32]) -> Lineage {
+        let program = |pid| program(pid, pid, terminal(1000), "bash");
+        tree(program(pid), &ancestors.iter().map(|&pid| program(pid)).collect::<Vec<_>>())
+    }
+
+    #[track_caller]
+    fn expect_covered(case: &str, approved: &Lineage, later: &Lineage, expected: bool) {
+        let received = approved.covers(later);
+        assert_eq!(
+            received, expected,
+            "({case}): expected covered: {expected} | received: {received}"
+        );
+        assert!(approved.covers(approved), "({case}): expected the process itself covered");
     }
 
     #[test]
@@ -286,113 +399,267 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_read_only_with_its_id_and_its_terminal() {
+        assert_eq!(TerminalSession::read(Some(7), Some(true)), terminal(7));
+        assert_eq!(TerminalSession::read(Some(7), None), TerminalSession::Unread);
+        assert_eq!(TerminalSession::read(None, Some(true)), TerminalSession::Unread);
+    }
+
+    #[test]
     fn a_grant_does_not_pass_to_a_process_whose_start_time_is_unread() {
-        let approved = lineage(10, None, &[2, 1]);
-        let mut same_pid = lineage(10, None, &[7, 1]);
+        let approved = lineage(10, &[2]);
+        let mut same_pid = lineage(10, &[7]);
         same_pid.process.start_time = None;
-        assert!(!approved.covers(&same_pid), "(same pid, start time unread)");
-        let mut same_parent_pid = lineage(11, None, &[2, 1]);
+        expect_covered("same pid, start time unread", &approved, &same_pid, false);
+        let mut same_parent_pid = lineage(11, &[2]);
         same_parent_pid.ancestors[0].identity.start_time = None;
-        assert!(!approved.covers(&same_parent_pid), "(parent's start time unread)");
+        expect_covered("parent's start time unread", &approved, &same_parent_pid, false);
     }
 
     #[test]
-    fn lineage_covers_the_same_process() {
-        let approved = lineage(10, None, &[2, 1]);
-        assert!(approved.covers(&lineage(10, None, &[2, 1])));
+    fn programs_typed_in_one_shell_are_covered_down_to_a_depth() {
+        let approved = lineage(10, &[2]);
+        expect_covered("sibling", &approved, &lineage(11, &[2]), true);
+        expect_covered("two levels deeper", &approved, &lineage(12, &[51, 50, 2]), true);
+        expect_covered("too deep", &approved, &lineage(13, &[52, 51, 50, 2]), false);
+        expect_covered("another shell", &approved, &lineage(20, &[3]), false);
+        let mut recycled = lineage(11, &[2]);
+        recycled.ancestors[0].identity.start_time = Some(999);
+        expect_covered("the parent's pid recycled", &approved, &recycled, false);
     }
 
     #[test]
-    fn lineage_covers_siblings_spawned_by_the_same_parent() {
-        // git (pid 2) starts ssh-keygen 10, then 11, then 12.
-        let approved = lineage(10, None, &[2, 1]);
-        assert!(approved.covers(&lineage(11, None, &[2, 1])));
-        // A helper one level deeper, such as git -> sh -> ssh-keygen.
-        assert!(approved.covers(&lineage(12, None, &[50, 2, 1])));
-        // Too deep to count as the same run.
-        assert!(!approved.covers(&lineage(13, None, &[52, 51, 50, 2, 1])));
+    fn a_process_with_no_known_parent_covers_only_itself() {
+        expect_covered("no parent", &lineage(10, &[]), &lineage(11, &[]), false);
     }
 
-    /// Regression: programs started from the desktop share its shell as their parent, so a
-    /// burst approved for one let every other sign.
+    /// What one command typed in a terminal starts, under one approval.
     #[test]
-    fn a_parent_everything_runs_under_makes_no_family() {
-        for (pid, name) in [(2, "explorer.exe"), (2, "Explorer.EXE"), (2, "systemd"), (1, "sh")] {
-            let under = |process_id, group| {
-                let mut lineage = lineage(process_id, group, &[pid]);
-                lineage.ancestors[0].name = name.to_owned();
-                lineage
+    fn one_git_command_in_a_terminal_is_one_job() {
+        let shell = || program(100, 100, terminal(100), "zsh");
+        let git = |pid| program(pid, 200, terminal(100), "git");
+        let step = |pid, name: &str| program(pid, 200, terminal(100), name);
+        // `git rebase` with a `git commit` for each step.
+        let rebase = |pid| tree(step(pid + 1, "ssh-keygen"), &[git(pid), git(200), shell()]);
+        expect_covered("rebase", &rebase(210), &rebase(220), true);
+        // `git fetch --all`.
+        let fetch = |pid| tree(step(pid + 1, "ssh"), &[git(pid), git(200), shell()]);
+        expect_covered("fetch --all", &fetch(210), &fetch(220), true);
+        // `git submodule update`, a script: `git fetch` under the helper under the script.
+        let submodule = |pid| {
+            let script = step(201, "sh");
+            tree(step(pid + 1, "ssh"), &[git(pid), git(202), script, git(200), shell()])
+        };
+        expect_covered("submodules", &submodule(210), &submodule(220), true);
+        // A submodule of a submodule sits far below the approved one.
+        let nested = tree(
+            step(240, "ssh"),
+            &[git(236), git(235), git(234), step(233, "sh"), git(232), git(200), shell()],
+        );
+        expect_covered("nested submodule", &submodule(210), &nested, true);
+
+        // The next command typed is another job.
+        let next = tree(
+            program(301, 300, terminal(100), "ssh-keygen"),
+            &[program(300, 300, terminal(100), "git"), shell()],
+        );
+        expect_covered("the next command", &rebase(210), &next, false);
+    }
+
+    /// An editor has no terminal, so only its `git` joins what it starts.
+    #[test]
+    fn one_git_command_of_an_editor_is_one_run_and_the_next_is_not() {
+        let desktop = headless(50);
+        let editor = || program(60, 50, desktop, "code");
+        let git = |pid| program(pid, 50, desktop, "git");
+        let under = |pid, gits: &[u32]| {
+            let chain: Vec<_> = gits.iter().map(|&pid| git(pid)).chain([editor()]).collect();
+            tree(program(pid, 50, desktop, "ssh"), &chain)
+        };
+        expect_covered("fetch --all", &under(81, &[80, 70]), &under(83, &[82, 70]), true);
+        expect_covered("rebase", &under(81, &[70]), &under(82, &[70]), true);
+        expect_covered("nested", &under(81, &[80, 70]), &under(86, &[85, 84, 83, 82, 70]), true);
+        expect_covered("the next command", &under(81, &[70]), &under(91, &[90]), false);
+        expect_covered("the editor's own ssh", &under(81, &[70]), &under(92, &[]), false);
+        expect_covered("two of the editor's own", &under(92, &[]), &under(93, &[]), false);
+    }
+
+    /// Regression: Waybar gives what it starts a process group and no session, so a burst
+    /// approved for the `git` of an editor covered everything else the editor started.
+    #[test]
+    fn an_editor_that_leads_a_group_without_a_terminal_makes_no_job() {
+        let inside = |pid, name| program(pid, 60, headless(50), name);
+        let above = || [inside(60, "code"), program(50, 50, headless(50), "waybar")];
+        let commit = |keygen, git| {
+            let [editor, panel] = above();
+            tree(inside(keygen, "ssh-keygen"), &[inside(git, "git"), editor, panel])
+        };
+        expect_covered("the same git", &commit(71, 70), &commit(72, 70), true);
+        expect_covered("a second git", &commit(71, 70), &commit(81, 80), false);
+        let direct = tree(inside(90, "ssh"), &above());
+        expect_covered("an ssh of the editor", &commit(71, 70), &direct, false);
+        let [editor, panel] = above();
+        let extension = tree(inside(92, "ssh"), &[inside(91, "node"), editor, panel]);
+        expect_covered("an ssh of an extension", &commit(71, 70), &extension, false);
+    }
+
+    /// Regression: GLib starts a program through a helper that exits, so two programs opened
+    /// from a file manager keep its process group and have only `systemd` above them.
+    #[test]
+    fn programs_orphaned_by_their_launcher_do_not_share_its_group() {
+        let systemd = || program(40, 40, headless(40), "systemd");
+        let orphan = |pid| tree(program(pid, 50, headless(50), "ssh"), &[systemd()]);
+        expect_covered("two orphans", &orphan(70), &orphan(80), false);
+        let helper = |pid| {
+            let editor = program(pid, 50, headless(50), "emacs");
+            tree(program(pid + 1, 50, headless(50), "ssh"), &[editor, systemd()])
+        };
+        expect_covered("under two orphans", &helper(70), &helper(80), false);
+        expect_covered("an orphan and the other's helper", &orphan(70), &helper(80), false);
+    }
+
+    /// Regression: programs started from the desktop share its shell as their parent, and its
+    /// process group, so a burst approved for one let every other sign.
+    #[test]
+    fn programs_started_by_a_desktop_share_nothing() {
+        for (case, desktop) in [
+            ("a session leader", program(50, 50, headless(50), "anydesktop")),
+            ("a panel under one", program(51, 50, headless(50), "anypanel")),
+            ("startx", program(51, 51, terminal(50), "openbox")),
+            ("sway typed at a console", program(51, 51, terminal(50), "sway")),
+            ("a name cut at 15 bytes", program(51, 51, terminal(50), "cosmic-app-libr")),
+            ("systemd", program(40, 40, headless(40), "systemd")),
+        ] {
+            let group = desktop.process_group.unwrap();
+            let child = |pid| {
+                tree(program(pid, group, desktop.session, "ssh"), std::slice::from_ref(&desktop))
             };
-            let approved = under(10, Some(10));
-            let parent = &approved.ancestors[0];
-            assert!(parent.is_shared(), "({parent:?}): expected a shared ancestor");
-            assert!(
-                !approved.covers(&under(11, Some(11))),
-                "(sibling under {name}, pid {pid}): expected not covered | received: covered"
-            );
-            assert!(approved.covers(&approved), "({name}): expected the process itself covered");
-            assert!(
-                approved.covers(&under(12, Some(10))),
-                "({name}): expected the group the program made covered"
-            );
+            expect_covered(case, &child(70), &child(80), false);
         }
     }
 
-    /// Regression: GNOME Shell starts programs without a process group of their own, so a burst
-    /// approved for one let every other sign.
+    /// Regression: `tmux new-window 'ssh host'` has the server as its parent, so a burst
+    /// approved there covered every pane.
     #[test]
-    fn a_group_the_desktops_shell_is_in_makes_no_family() {
-        let started_by = |desktop: &str, pid| {
-            let mut lineage = lineage(pid, Some(2), &[pid + 1, 2, 1]);
-            lineage.ancestors[0].process_group = Some(2);
-            lineage.ancestors[1].name = desktop.to_owned();
+    fn a_pane_of_tmux_is_not_covered_by_another() {
+        let server = || program(50, 50, headless(50), "tmux: server");
+        let ssh = tree(program(60, 60, terminal(60), "ssh"), &[server()]);
+        let shell = || program(70, 70, terminal(70), "bash");
+        let typed = tree(program(71, 71, terminal(70), "ssh"), &[shell(), server()]);
+        expect_covered("another pane's shell", &ssh, &typed, false);
+        let second = tree(program(80, 80, terminal(80), "ssh"), &[server()]);
+        expect_covered("another window", &ssh, &second, false);
+        let again = tree(program(72, 72, terminal(70), "ssh"), &[shell(), server()]);
+        expect_covered("the same pane", &typed, &again, true);
+    }
+
+    /// An emulator typed in a shell has the terminal of that shell, unlike its tabs.
+    #[test]
+    fn a_tab_of_an_emulator_started_from_a_terminal_is_not_covered_by_another() {
+        let emulator = || program(50, 50, terminal(40), "anyterm");
+        let tab = |pid| tree(program(pid, pid, terminal(pid), "ssh"), &[emulator()]);
+        expect_covered("another tab", &tab(60), &tab(70), false);
+        let outside = tree(program(80, 80, terminal(40), "ssh"), &[emulator()]);
+        expect_covered("a tab, then the emulator's own ssh", &tab(60), &outside, false);
+        expect_covered("the emulator's own ssh, then a tab", &outside, &tab(60), false);
+    }
+
+    /// Regression: every WSL distribution numbers its own processes and groups, and a burst
+    /// approved in one covered the same ids in another.
+    #[test]
+    fn a_grant_does_not_reach_another_wsl_distribution() {
+        let in_wsl = |distribution: Option<&str>, pid| Lineage {
+            system: ProcessSystem::Wsl(distribution.map(str::to_owned)),
+            ..lineage(pid, &[2])
+        };
+        let approved = in_wsl(Some("Ubuntu"), 10);
+        expect_covered("same distribution", &approved, &in_wsl(Some("Ubuntu"), 11), true);
+        expect_covered("another", &approved, &in_wsl(Some("Debian"), 11), false);
+        expect_covered("another, the same ids", &approved, &in_wsl(Some("Debian"), 10), false);
+        expect_covered("one with no name", &approved, &in_wsl(None, 11), false);
+        expect_covered("the host", &approved, &lineage(11, &[2]), false);
+    }
+
+    #[test]
+    fn a_recycled_group_id_is_not_the_approved_job() {
+        let job = |pid, leader_started| {
+            let mut leader = program(200, 200, terminal(100), "make");
+            leader.identity.start_time = Some(leader_started);
+            let shell = program(pid + 1, 200, terminal(100), "sh");
+            tree(program(pid, 200, terminal(100), "ssh"), &[shell, leader])
+        };
+        expect_covered("the same job", &job(210, 5), &job(220, 5), true);
+        expect_covered("the id of a job that ended", &job(210, 5), &job(220, 9), false);
+    }
+
+    #[test]
+    fn a_process_whose_session_is_unread_covers_only_itself() {
+        let unread = |mut lineage: Lineage| {
+            lineage.session = TerminalSession::Unread;
             lineage
         };
-        let approved = started_by("gnome-shell", 10);
-        let other = started_by("gnome-shell", 20);
-        assert!(!approved.covers(&other), "(another program): expected not covered");
-        assert!(approved.covers(&approved), "(same process): expected covered");
+        let parent_unread = |mut lineage: Lineage| {
+            lineage.ancestors[0].session = TerminalSession::Unread;
+            lineage
+        };
+        let first = || lineage(10, &[2]);
+        let second = || lineage(11, &[2]);
+        expect_covered("both read", &first(), &second(), true);
+        expect_covered("approved unread", &unread(first()), &second(), false);
+        expect_covered("later unread", &first(), &unread(second()), false);
+        expect_covered("parent unread", &parent_unread(first()), &second(), false);
+        let job = |pid| {
+            let leader = program(200, 200, TerminalSession::Unread, "git");
+            tree(program(pid, 200, TerminalSession::Unread, "ssh"), &[leader])
+        };
+        expect_covered("a job and its git unread", &job(210), &job(220), false);
+    }
 
-        // The same tree under a shell of the user's: one job.
-        assert!(started_by("bash", 10).covers(&started_by("bash", 20)), "(job): expected covered");
+    /// Windows has neither sessions of terminals nor process groups, only the names.
+    #[test]
+    fn on_windows_the_name_of_the_parent_decides() {
+        let under = |pid, parent: &str| {
+            let program = |pid, name: &str| Ancestor {
+                process_group: None,
+                ..program(pid, 0, TerminalSession::NotOnThisSystem, name)
+            };
+            tree(program(pid, "ssh.exe"), &[program(50, parent)])
+        };
+        for (parent, expected) in [
+            ("pwsh.exe", true),
+            ("git.exe", true),
+            ("explorer.exe", false),
+            ("Explorer.EXE", false),
+            ("WindowsTerminal.exe", false),
+            ("mintty.exe", false),
+        ] {
+            expect_covered(parent, &under(70, parent), &under(80, parent), expected);
+        }
     }
 
     fn ancestor_named(name: &str) -> Ancestor {
-        Ancestor { identity: process(2), process_group: None, name: name.to_owned() }
+        program(2, 2, terminal(2), name)
     }
 
     #[test]
     fn an_ancestor_is_named_without_case_or_extension() {
         let ancestor = ancestor_named("Git.EXE");
         assert_eq!(ancestor.plain_name(), "git");
+        assert!(ancestor.is_git());
         assert!(!ancestor.is_shared(), "({ancestor:?}): expected a program of the user");
+        assert!(program(1, 1, terminal(1), "sh").is_shared(), "(pid 1): expected it shared");
     }
 
-    /// Regression: only GNOME and Plasma were known among the Linux desktops.
     #[test]
-    fn programs_that_start_everything_else_are_shared_ancestors() {
-        for name in [
-            "explorer.exe",
-            "PowerToys.PowerLauncher.exe",
-            "Finder",
-            "Raycast",
-            "sway",
-            "Hyprland",
-            "i3",
-            "xfce4-panel",
-            "wrapper-2.0",
-            "lxqt-panel",
-            "cinnamon",
-            "mate-panel",
-            "rofi",
-            // As Linux reports it when the executable cannot be read: cut at 15 bytes.
-            "gnome-session-b",
-            "cosmic-app-libr",
+    fn only_the_leader_of_a_session_without_a_terminal_leads_one() {
+        for (pid, session, expected) in [
+            (50, headless(50), true),
+            (51, headless(50), false),
+            (50, terminal(50), false),
+            (50, TerminalSession::Unread, false),
         ] {
-            assert!(ancestor_named(name).is_shared(), "({name}): expected a shared ancestor");
-        }
-        for name in ["bash", "code", "tmux: server", "swaylock", "gnome-session", "gnome"] {
-            assert!(!ancestor_named(name).is_shared(), "({name}): expected a program of the user");
+            let received = program(pid, pid, session, "x").leads_a_session_without_a_terminal();
+            assert_eq!(received, expected, "(pid {pid}, {session:?})");
         }
     }
 
@@ -410,65 +677,17 @@ mod tests {
     }
 
     #[test]
-    fn lineage_does_not_cover_an_unrelated_process() {
-        let approved = lineage(10, Some(10), &[2, 1]);
-        assert!(!approved.covers(&lineage(20, Some(20), &[3, 1])));
-        // Sharing only a distant ancestor (the session leader) is not enough.
-        assert!(!approved.covers(&lineage(21, None, &[3, 1])));
-    }
-
-    #[test]
-    fn lineage_covers_the_same_process_group() {
-        let approved = lineage(10, Some(77), &[2, 1]);
-        assert!(approved.covers(&lineage(30, Some(77), &[9, 8])));
-        assert!(!approved.covers(&lineage(30, None, &[9, 8])));
-    }
-
-    /// Regression: every WSL distribution numbers its own process groups, and a burst approved
-    /// in one covered the group of the same id in another.
-    #[test]
-    fn a_group_is_not_matched_across_wsl_distributions() {
-        let in_wsl = |distribution: Option<&str>, pid| Lineage {
-            system: ProcessSystem::Wsl(distribution.map(str::to_owned)),
-            ..lineage(pid, Some(77), &[pid + 1])
-        };
-        let approved = in_wsl(Some("Ubuntu"), 10);
-        assert!(approved.covers(&in_wsl(Some("Ubuntu"), 30)), "(same distribution)");
-        assert!(!approved.covers(&in_wsl(Some("Debian"), 30)), "(another distribution)");
-        assert!(!approved.covers(&in_wsl(None, 30)), "(a distribution with no name)");
-
-        let unnamed = in_wsl(None, 10);
-        assert!(!unnamed.covers(&in_wsl(None, 30)), "(two with no name): expected no group rule");
-        assert!(unnamed.covers(&unnamed), "(no name): expected the process itself covered");
-    }
-
-    #[test]
-    fn a_recycled_parent_pid_is_not_the_approved_parent() {
-        let approved = lineage(10, None, &[2, 1]);
-        let mut impostor = lineage(11, None, &[2, 1]);
-        impostor.ancestors[0].identity.start_time = Some(999);
-        assert!(!approved.covers(&impostor));
-    }
-
-    #[test]
-    fn a_process_with_no_known_parent_covers_only_itself() {
-        let approved = lineage(10, None, &[]);
-        assert!(approved.covers(&lineage(10, None, &[])));
-        assert!(!approved.covers(&lineage(11, None, &[])));
-    }
-
-    #[test]
     fn grant_is_scoped_to_key_origin_and_family_until_it_expires() {
         let now = Instant::now();
         let mut grants = BurstGrants::default();
-        let approved = lineage(10, None, &[2, 1]);
+        let approved = lineage(10, &[2]);
         grants.grant("infra", Origin::Local, approved.clone(), now, Duration::from_secs(30));
 
-        let sibling = lineage(11, None, &[2, 1]);
+        let sibling = lineage(11, &[2]);
         assert!(grants.covers(&"infra", &Origin::Local, &sibling, now + Duration::from_secs(29)));
         assert!(!grants.covers(&"git", &Origin::Local, &sibling, now));
         assert!(!grants.covers(&"infra", &Origin::Wsl, &sibling, now));
-        assert!(!grants.covers(&"infra", &Origin::Local, &lineage(40, None, &[4]), now));
+        assert!(!grants.covers(&"infra", &Origin::Local, &lineage(40, &[4]), now));
         assert!(!grants.covers(&"infra", &Origin::Local, &sibling, now + Duration::from_secs(30)));
     }
 
@@ -477,7 +696,7 @@ mod tests {
     fn an_unrepresentable_expiry_lasts_until_revoked() {
         let now = Instant::now();
         let mut grants = BurstGrants::default();
-        let approved = lineage(10, None, &[2]);
+        let approved = lineage(10, &[2]);
         grants.grant("a", Origin::Local, approved.clone(), now, Duration::MAX);
         let much_later = now + Duration::from_secs(10 * 365 * 24 * 3600);
         assert!(grants.covers(&"a", &Origin::Local, &approved, much_later));
@@ -489,7 +708,7 @@ mod tests {
     fn revoke_and_clear_drop_grants() {
         let now = Instant::now();
         let mut grants = BurstGrants::default();
-        let approved = lineage(10, None, &[2]);
+        let approved = lineage(10, &[2]);
         for key in ["a", "b", "c"] {
             grants.grant(key, Origin::Local, approved.clone(), now, Duration::from_secs(30));
         }

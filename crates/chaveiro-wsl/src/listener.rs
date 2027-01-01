@@ -397,6 +397,8 @@ fn claim(process: &ProcessInfo) -> HelloProcess {
         executable: process.executable.as_ref().map(|path| path.display().to_string()),
         start_time: process.start_time,
         process_group: process.process_group_id,
+        session: process.session_id,
+        has_terminal: process.has_controlling_terminal,
         working_directory: None,
     }
 }
@@ -770,6 +772,8 @@ mod tests {
         let process = hello.process.unwrap();
         assert_eq!(process.pid, std::process::id());
         assert!(!process.name.is_empty());
+        assert!(process.session.is_some(), "(client's session): expected one | received: none");
+        assert_eq!(process.has_terminal.is_some(), cfg!(unix), "(client's terminal)");
         assert!(hello.ancestors.len() <= MAX_HELLO_ANCESTORS);
         // Only the client carries its directory, not the programs that started it.
         let folder =
@@ -803,6 +807,7 @@ mod tests {
             start_time: None,
             process_group_id: None,
             session_id: None,
+            has_controlling_terminal: None,
         }
     }
 
