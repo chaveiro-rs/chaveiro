@@ -1386,15 +1386,6 @@ msgstr "Desbloqueio rápido após reiniciar"
 msgid "Login password unlock"
 msgstr "Desbloqueio com senha de login"
 
-msgid "screen lock"
-msgstr "bloqueio de tela"
-
-msgid "suspend"
-msgstr "suspensão"
-
-msgid "logout"
-msgstr "saída da sessão"
-
 msgid "no approval"
 msgstr "sem aprovação"
 
@@ -1444,15 +1435,6 @@ msgstr "nada"
 
 msgid "the bundled dialog"
 msgstr "o diálogo incluído"
-
-msgid "this computer"
-msgstr "este computador"
-
-msgid "containers"
-msgstr "contêineres"
-
-msgid "clients that do not say"
-msgstr "clientes que não informam"
 
 msgid "dialog only"
 msgstr "somente diálogo"
@@ -1770,3 +1752,21 @@ msgstr "O TPM não desbloqueou: o PIN estava errado."
 
 msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
 msgstr "Esta conta precisa usar o login único (SSO). Feche esta janela e execute `chaveiro vault login --sso`, com o identificador da sua organização se o servidor precisar."
+
+msgid "screen lock"
+msgstr "bloqueio de tela"
+
+msgid "suspend"
+msgstr "suspensão"
+
+msgid "logout"
+msgstr "saída da sessão"
+
+msgid "this computer"
+msgstr "este computador"
+
+msgid "containers"
+msgstr "contêineres"
+
+msgid "clients that do not say"
+msgstr "clientes que não informam"

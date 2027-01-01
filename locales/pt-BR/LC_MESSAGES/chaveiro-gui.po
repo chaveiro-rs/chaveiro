@@ -2036,7 +2036,7 @@ msgid "{program} signs without asking for {time} more"
 msgstr "{program} assina sem perguntar por mais {time}"
 
 msgid "{policy} · locks on {events}"
-msgstr "{policy} · bloqueia em {events}"
+msgstr "{policy} · bloqueia em caso de {events}"
 
 msgid "nowhere"
 msgstr "lugar nenhum"
@@ -3475,6 +3475,27 @@ msgstr "Procurando o agente…"
 
 msgid "Left and Right resize the column, Enter puts its own width back"
 msgstr "Esquerda e Direita mudam a largura da coluna, Enter volta à largura própria dela"
+
+msgid "screen lock"
+msgstr "bloqueio de tela"
+
+msgid "suspend"
+msgstr "suspensão"
+
+msgid "logout"
+msgstr "saída da sessão"
+
+msgid "this computer"
+msgstr "este computador"
+
+msgid "containers"
+msgstr "contêineres"
+
+msgid "clients that do not say"
+msgstr "clientes que não informam"
+
+msgid "forwarded from {host}"
+msgstr "encaminhado de {host}"
 
 msgid "{seconds}s"
 msgstr "{seconds}s"
