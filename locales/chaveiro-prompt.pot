@@ -87,6 +87,1874 @@ msgstr ""
 msgid "Refused. Close the Touch ID prompt to finish."
 msgstr ""
 
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "user name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the user name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "URIs"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the URIs"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "password history"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the password history"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "private key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the private key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "TOTP code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the TOTP code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "card number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the card number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "card security code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the card security code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "social security number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the social security number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "passport number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the passport number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "licence number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the licence number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "cardholder name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the cardholder name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "brand"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the brand"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "expiry date"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the expiry date"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "title"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the title"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "first name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the first name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "middle name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the middle name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "last name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the last name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "address line 1"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the address line 1"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "address line 2"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the address line 2"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "address line 3"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the address line 3"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "city"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the city"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "state"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the state"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "postal code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the postal code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "country"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the country"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "company"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the company"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "email"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the email"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "phone"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the phone"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "account number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the account number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view/controls.rs crates/chaveiro-prompt/src/view.rs
+msgid "PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "public key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the public key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "fingerprint"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the fingerprint"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "notes"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the notes"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the {field}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "hidden field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the hidden field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the checkbox “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "now hidden"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "now a checkbox"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "now shown"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "now a text field"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{field}, {now}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "URI order"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "custom field order"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "removal of field “{name}”"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "no longer a favorite"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "policy"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Field"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "User name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "removed"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Add URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Remove URI"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Brand"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Number"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "ending {last_four}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Expires"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Person"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Email"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "no folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view/item_facts.rs crates/chaveiro-prompt/src/view.rs
+msgid "Folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "and {hidden} more"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Also"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Collection"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Collections"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · key file · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · key file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · vault · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · security key · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · security key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · TPM key · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · TPM key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · Secure Enclave key · new, compared with the defaults"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "{name} · Secure Enclave key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view.rs
+msgid "Key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Setting"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Description"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Cipher"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Compression"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Key derivation"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Recycle bin"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Recycle bin folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Versions kept"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "History size"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view.rs
+msgid "Type"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs crates/chaveiro-prompt/src/view.rs
+msgid "Fingerprint"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "made when you save"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Approval"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Kept for"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "At most"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Locks on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Answers"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Dialog"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Burst"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Signing session"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Burst lasts"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Vault reads"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Vault idle"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Vault locks"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Clipboard"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Screen capture"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Auto-type"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Approval program"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Update check"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Update channel"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Update install"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Vault source"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Quick unlock lasts"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Quick unlock after restart"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "Login password unlock"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "no approval"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "one click per use"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "passphrase every use"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "master password every use"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "not kept unlocked"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "until logout"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "never locks"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "not offered"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "off"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgctxt "update channel"
+msgid "stable"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgctxt "update channel"
+msgid "beta"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "asks first"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "on its own, while locked"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs shared/dialog-and-window/policy_terms.rs
+msgid "nothing"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "the bundled dialog"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "allowed"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "blocked"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/changes.rs
+msgid "offered"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Allow {program} for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Allow for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Let {program} sign Git commits for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Let {program} sign “{namespace}” files for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Windows Hello · allow {program} for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Windows Hello · allow for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Touch ID · allow {program} for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Touch ID · allow for {span}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Cancel"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs crates/chaveiro-prompt/ui/prompt.slint
+msgid "Deny"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Passphrase for {name}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Password of the export file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Passphrase"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Password for the export file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "New master password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "PIN for {name} ({count} try left)"
+msgid_plural "PIN for {name} ({count} tries left)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "New PIN for {name}, again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "New PIN for {name}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "PIN for {name}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "TPM PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "New TPM PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "New TPM PIN, again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Master password for {account}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Master password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Current master password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Code from your authenticator app"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Code sent to {address}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Code sent to your email"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Code from the email about a new device"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Touch your YubiKey to type its code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Code"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Just once"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "Until locked"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "{amount} s"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "{amount} min"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs crates/chaveiro-prompt/src/view/warnings.rs
+msgid "{amount} hour"
+msgid_plural "{amount} hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs crates/chaveiro-prompt/src/view/warnings.rs
+msgid "{amount} day"
+msgid_plural "{amount} days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/controls.rs
+msgid "{word} · {seconds} s"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Open the protected export file?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Export {count} item to a file?"
+msgid_plural "Export {count} items to a file?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Choose a password for the export file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Search the notes and fields of the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Import {count} item into the vault?"
+msgid_plural "Import {count} items into the vault?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Log in to {host} as {user}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Log in to an unknown server as {user}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Sign a Git commit or tag?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Sign a file?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Sign data for “{namespace}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Sign unrecognized data?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Reveal the private key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Reveal {field} of “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Reveal “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Reveal the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Give Git the password of “{item}” for {server}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Give Git a password for {server}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Fill “{item}” on {site}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Fill a login on {site}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Pair the browser “{profile}” with the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Unlock the key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Unlock {item}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Unlock the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Log in to {server}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Log in?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Change the policy of {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Change a policy?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Start {program} with these values from the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Start a program with values from the vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore “{item}” from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore an item from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore the SSH key “{item}” from the trash and serve it again?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore an SSH key from the trash and serve it again?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new SSH key “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save a new SSH key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move “{item}” to the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move an item to the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete “{item}” for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete an item for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Set up this vault?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Load a configuration that loosens {key}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Load a configuration that loosens the agent's settings?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Load a configuration that loosens several keys or settings?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Approve the source of the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Approve the sources of several vaults?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create the KeePass database {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create a KeePass database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Change the master key of {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Change the master key of the database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Merge “{item}” into “{into}” in the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Merge an item into “{into}” in the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move “{item}” to the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move an item to the vault {vault}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Rename the folder “{folder}” to “{name}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Rename a folder to “{name}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move the folder “{folder}” into “{into}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move the folder “{folder}” to the top level?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move a folder?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move the folder “{folder}” and its items to the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Move a folder to the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete the folder “{folder}” and its items for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete a folder for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create the folder “{folder}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create a folder?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete the folder “{folder}” and keep its items?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete a folder and keep its items?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore the folder “{folder}” from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore a folder from the trash?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Change the settings of {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Change the settings of a database?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Empty the recycle bin of {name} for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Empty the recycle bin for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore version {number} of “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Restore an earlier version of an item?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete version {number} of “{item}” for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete an earlier version of an item for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete the earlier versions of “{item}” for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete the earlier versions of an item for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Unlock with the TPM PIN"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Choose a TPM PIN for quick unlock"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Type the new TPM PIN again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Type the PIN of the new TPM key {name} again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Type the PIN of the new TPM key again"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create the TPM key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create a TPM key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete the TPM key {name} for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete a TPM key for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Remove the entry of the TPM key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Remove the entry of a TPM key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create the Secure Enclave key {name}?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Create a Secure Enclave key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete the Secure Enclave key {name} for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Delete a Secure Enclave key for good?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new login “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new login?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to login “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to login?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new secure note “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new secure note?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to secure note “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to secure note?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new card “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new card?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to card “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to card?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new identity “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the new identity?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to identity “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to identity?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to SSH key “{item}”?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Save the changes to SSH key?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{name} · {algorithm} · key file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{name} · {algorithm} · vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{name} · {algorithm} · security key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{name} · {algorithm} · TPM key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{name} · {algorithm} · Secure Enclave key"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{item} · vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{item} · organization {organization}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "{folder} · folder"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Turn on quick unlock with Touch ID?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Turn on quick unlock with Windows Hello?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/headline.rs
+msgid "Turn on quick unlock with a TPM PIN?"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{number}, saved {saved}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Version"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Items deleted"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Folders deleted"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "File"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Logins"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Secure notes"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Cards"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Identities"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "SSH keys"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "New folders"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Already there, left out"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "not encrypted"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "encrypted with a password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Protection"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Folders"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Not carried"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{what} ({count})"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "attachments"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "passkeys"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the master password re-prompt"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "linked custom fields"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "checkbox fields, kept as text"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the favorite mark"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "URI match types"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "organization ownership"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "items in the trash"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "items of an unsupported type"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "CSV columns"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "items holding a field reference"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "items the vault does not take"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "SSH key settings looser than the default"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "items of an organization"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "items with the id of another item"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "something a newer agent names"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Holds"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "New name"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Into"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the top level"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "From vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "To vault"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Into item"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Replaced"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{field}; the old value is not kept anywhere"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{count} earlier version"
+msgid_plural "{count} earlier versions"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{count} tag"
+msgid_plural "{count} tags"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the folder {folder}; the new item is in none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the key's passphrase; the key arrives without one"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the auto-type settings"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "autofill on page load"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "when the password last changed; the new item dates none"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the icon"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{count} entry that refers to this one; it will point at the original in the trash"
+msgid_plural "{count} entries that refer to this one; they will point at the original in the trash"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the colours"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the data plugins keep on the entry"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the password quality check, turned off; the new entry has it on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "the protection of {string}; the new entry keeps it unprotected"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{field}; the item it merges into keeps its own"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Not moved"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "{path} (made now)"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Key file"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "changes"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "stays"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "none from now on"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "unchanged"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/item_facts.rs
+msgid "Password"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "This computer"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Unknown host {fingerprint}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "{host}, through {chain}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Unknown"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "From"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Container · {container} · {namespace}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Container · {only}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Container · namespaces unreadable"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "{requester} (pid {pid})"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Carried by"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Asked by"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Working in"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Certificate"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "Set up by"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "any user"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "until {moment}"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/origin.rs
+msgid "no expiry"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This request comes from another machine through agent forwarding. Allow it only if you started it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The client did not say where this request comes from. It may come from another machine."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This request comes from inside a container, not from a program on this computer. Allow it only if you started it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This is neither a login nor a file signature. Deny it unless you know what is asking."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This change makes the key ask for less or answer more places. Save it only if you are changing this key's policy yourself, now."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Once restored, this key asks for less or answers more places than a vault key does by default. Restore it only if you are bringing it back yourself, now."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This key will ask for less or answer more places than a vault key does by default. Save it only if you are creating this key yourself, now."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This database has its recycle bin turned off, so the item is deleted for good and cannot be restored."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The item as it is now goes into its history, so restoring that version brings it back."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The key is made in the TPM and cannot be copied out of it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The item belongs to an organization: the change reaches its other members."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Everybody with access to this collection will see the item."
+msgid_plural "Everybody with access to these collections will see the item."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The security key plugged in does not say whether it holds this key. Check that it is the right one: a wrong PIN costs it a try."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Reads now"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Approved"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Keep a copy of the key file somewhere safe: without it the database does not open."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Afterwards only the new key opens the database, and quick unlock turns off."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Pair only if you just asked for it in the chaveiro extension of this browser. It will see which logins a page has, and tell the agent which page is open."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "The file is not encrypted. Anyone and any program that can read it can read every password, key and card in it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Your Windows PIN also unlocks the vault."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Anyone who knows the PIN unlocks the vault on this computer."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "Any program you run can try PINs; enough wrong ones lock the TPM for everything that uses it."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "It turns off after {age} and at logout until turned on again, and a restart needs the password first."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "It turns off after {age} and at logout until turned on again."
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view/warnings.rs
+msgid "{amount} minute"
+msgid_plural "{amount} minutes"
+msgstr[0] ""
+msgstr[1] ""
+
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Scroll to the end of the list to enable {button}."
 msgstr ""
@@ -112,140 +1980,6 @@ msgid "Keys held for a moment, so a stray key can’t answer"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "This request comes from another machine through agent forwarding. Allow it only if you started it."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The client did not say where this request comes from. It may come from another machine."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This request comes from inside a container, not from a program on this computer. Allow it only if you started it."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This is neither a login nor a file signature. Deny it unless you know what is asking."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This change makes the key ask for less or answer more places. Save it only if you are changing this key's policy yourself, now."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Once restored, this key asks for less or answers more places than a vault key does by default. Restore it only if you are bringing it back yourself, now."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This key will ask for less or answer more places than a vault key does by default. Save it only if you are creating this key yourself, now."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This database has its recycle bin turned off, so the item is deleted for good and cannot be restored."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The item as it is now goes into its history, so restoring that version brings it back."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The key is made in the TPM and cannot be copied out of it."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The item belongs to an organization: the change reaches its other members."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Everybody with access to this collection will see the item."
-msgid_plural "Everybody with access to these collections will see the item."
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The security key plugged in does not say whether it holds this key. Check that it is the right one: a wrong PIN costs it a try."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Reads now"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Approved"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "Settings"
 msgstr ""
 
@@ -262,10 +1996,6 @@ msgid "{vault} reads {identity}"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Folder"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "Browser"
 msgstr ""
 
@@ -275,10 +2005,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "on this site until the vault locks"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Key"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -302,15 +2028,7 @@ msgid "Versions deleted"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Type"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "ECDSA P-256, made in the TPM"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "PIN"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -335,10 +2053,6 @@ msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "Touch ID only"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Fingerprint"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -482,1721 +2196,7 @@ msgid "Export"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "Allow {program} for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Allow for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Let {program} sign Git commits for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Let {program} sign “{namespace}” files for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Windows Hello · allow {program} for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Windows Hello · allow for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Touch ID · allow {program} for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Touch ID · allow for {span}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Open the protected export file?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Export {count} item to a file?"
-msgid_plural "Export {count} items to a file?"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Choose a password for the export file"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Search the notes and fields of the vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Import {count} item into the vault?"
-msgid_plural "Import {count} items into the vault?"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Log in to {host} as {user}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Log in to an unknown server as {user}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Sign a Git commit or tag?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Sign a file?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Sign data for “{namespace}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Sign unrecognized data?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Reveal the private key {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Reveal {field} of “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Reveal “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Reveal the vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Give Git the password of “{item}” for {server}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Give Git a password for {server}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Fill “{item}” on {site}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Fill a login on {site}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Pair the browser “{profile}” with the vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Unlock the key {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Unlock {item}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Unlock the vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Log in to {server}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Log in?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Change the policy of {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Change a policy?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Start {program} with these values from the vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Start a program with values from the vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore “{item}” from the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore an item from the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore the SSH key “{item}” from the trash and serve it again?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore an SSH key from the trash and serve it again?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new SSH key “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save a new SSH key?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move “{item}” to the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move an item to the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete “{item}” for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete an item for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Set up this vault?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Load a configuration that loosens {key}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Load a configuration that loosens the agent's settings?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Load a configuration that loosens several keys or settings?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Approve the source of the vault {vault}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Approve the sources of several vaults?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create the KeePass database {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create a KeePass database?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Change the master key of {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Change the master key of the database?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Merge “{item}” into “{into}” in the vault {vault}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Merge an item into “{into}” in the vault {vault}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move “{item}” to the vault {vault}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move an item to the vault {vault}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Rename the folder “{folder}” to “{name}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Rename a folder to “{name}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move the folder “{folder}” into “{into}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move the folder “{folder}” to the top level?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move a folder?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move the folder “{folder}” and its items to the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Move a folder to the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete the folder “{folder}” and its items for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete a folder for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create the folder “{folder}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create a folder?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete the folder “{folder}” and keep its items?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete a folder and keep its items?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore the folder “{folder}” from the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore a folder from the trash?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Change the settings of {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Change the settings of a database?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Empty the recycle bin of {name} for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Empty the recycle bin for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore version {number} of “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Restore an earlier version of an item?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete version {number} of “{item}” for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete an earlier version of an item for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete the earlier versions of “{item}” for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete the earlier versions of an item for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Unlock with the TPM PIN"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Choose a TPM PIN for quick unlock"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the new TPM PIN again"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the PIN of the new TPM key {name} again"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Type the PIN of the new TPM key again"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create the TPM key {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create a TPM key?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete the TPM key {name} for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete a TPM key for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Remove the entry of the TPM key {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Remove the entry of a TPM key?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create the Secure Enclave key {name}?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Create a Secure Enclave key?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete the Secure Enclave key {name} for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Delete a Secure Enclave key for good?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{number}, saved {saved}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Version"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Items deleted"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Folders deleted"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "File"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Logins"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Secure notes"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Cards"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Identities"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "SSH keys"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New folders"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Already there, left out"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "not encrypted"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "encrypted with a password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Protection"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Folders"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Not carried"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{what} ({count})"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "attachments"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "passkeys"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "password history"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the master password re-prompt"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "linked custom fields"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "checkbox fields, kept as text"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the favorite mark"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "URI match types"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "organization ownership"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "items in the trash"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "items of an unsupported type"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "CSV columns"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "items holding a field reference"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "items the vault does not take"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "SSH key settings looser than the default"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "items of an organization"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "items with the id of another item"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "something a newer agent names"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Holds"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{count} item"
-msgid_plural "{count} items"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Into"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the top level"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "From vault"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "To vault"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Into item"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Replaced"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{field}; the old value is not kept anywhere"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{count} earlier version"
-msgid_plural "{count} earlier versions"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{count} tag"
-msgid_plural "{count} tags"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the folder {folder}; the new item is in none"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the key's passphrase; the key arrives without one"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the expiry date"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the auto-type settings"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "autofill on page load"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "when the password last changed; the new item dates none"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the icon"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{count} entry that refers to this one; it will point at the original in the trash"
-msgid_plural "{count} entries that refer to this one; they will point at the original in the trash"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the colours"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the data plugins keep on the entry"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the password quality check, turned off; the new entry has it on"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the protection of {string}; the new entry keeps it unprotected"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{field}; the item it merges into keeps its own"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Not moved"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "The two passwords differ. Type the same password in both fields."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{path} (made now)"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Key file"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Key derivation"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "changes"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "stays"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "none from now on"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "unchanged"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Keep a copy of the key file somewhere safe: without it the database does not open."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Afterwards only the new key opens the database, and quick unlock turns off."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new login “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new login?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to login “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to login?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new secure note “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new secure note?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to secure note “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to secure note?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new card “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new card?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to card “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to card?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new identity “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the new identity?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to identity “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to identity?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to SSH key “{item}”?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Save the changes to SSH key?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "user name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the user name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "URIs"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the URIs"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "URI"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the URI"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the password history"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "favorite"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the favorite"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "private key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the private key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "TOTP code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the TOTP code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "card number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the card number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "card security code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the card security code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "social security number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the social security number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "passport number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the passport number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "licence number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the licence number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "cardholder name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the cardholder name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "brand"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the brand"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "expiry date"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "title"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the title"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "first name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the first name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "middle name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the middle name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "last name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the last name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "address line 1"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the address line 1"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "address line 2"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the address line 2"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "address line 3"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the address line 3"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "city"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the city"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "state"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the state"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "postal code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the postal code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "country"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the country"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "company"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the company"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "email"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the email"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "phone"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the phone"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "account number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the account number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the PIN"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "public key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the public key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "fingerprint"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the fingerprint"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "notes"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the notes"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "field “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the field “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the {field}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "hidden field “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the hidden field “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "checkbox “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the checkbox “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "now hidden"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "now a checkbox"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "now shown"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "now a text field"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{field}, {now}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "URI order"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "custom field order"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "removal of field “{name}”"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "no longer a favorite"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "policy"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Cancel"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs crates/chaveiro-prompt/ui/prompt.slint
-msgid "Deny"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Field"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "User name"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "removed"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Add URI"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Remove URI"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Brand"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Number"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "ending {last_four}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Expires"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Person"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Email"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "no folder"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "and {hidden} more"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Also"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Collection"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Collections"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · key file · new, compared with the defaults"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · key file"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · vault · new, compared with the defaults"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · vault"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · security key · new, compared with the defaults"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · security key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · TPM key · new, compared with the defaults"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · TPM key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · Secure Enclave key · new, compared with the defaults"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · Secure Enclave key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Setting"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Description"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Cipher"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Compression"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Recycle bin"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Recycle bin folder"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Versions kept"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "History size"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "made when you save"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Approval"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Kept for"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "At most"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Locks on"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Answers"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Dialog"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Burst"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Signing session"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Burst lasts"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Vault reads"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Vault idle"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Vault locks"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Clipboard"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Screen capture"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Auto-type"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Approval program"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Update check"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Update channel"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Update install"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Vault source"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Quick unlock lasts"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Quick unlock after restart"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Login password unlock"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "no approval"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "one click per use"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "passphrase every use"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "master password every use"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "not kept unlocked"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "until logout"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "never locks"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "not offered"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "on"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "off"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgctxt "update channel"
-msgid "stable"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgctxt "update channel"
-msgid "beta"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "asks first"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "on its own, while locked"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs shared/dialog-and-window/policy_terms.rs
-msgid "nothing"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "the bundled dialog"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "allowed"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "blocked"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "offered"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · {algorithm} · key file"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · {algorithm} · vault"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · {algorithm} · security key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · {algorithm} · TPM key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{name} · {algorithm} · Secure Enclave key"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{item} · vault"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{item} · organization {organization}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{folder} · folder"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "This computer"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Unknown host {fingerprint}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{host}, through {chain}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Unknown"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "From"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Container · {container} · {namespace}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Container · {only}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Container · namespaces unreadable"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{requester} (pid {pid})"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Carried by"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Asked by"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Working in"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Certificate"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Set up by"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "any user"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "until {moment}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "no expiry"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Pair only if you just asked for it in the chaveiro extension of this browser. It will see which logins a page has, and tell the agent which page is open."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "The file is not encrypted. Anyone and any program that can read it can read every password, key and card in it."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Turn on quick unlock with Touch ID?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Turn on quick unlock with Windows Hello?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Turn on quick unlock with a TPM PIN?"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Any fingerprint enrolled on this Mac unlocks the vault; one enrolled later turns quick unlock off."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Any program you run can start the Touch ID prompt, which does not say who asks. Touch the sensor only after you asked chaveiro to unlock."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Your Windows PIN also unlocks the vault."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Any program you run can ask Windows Hello for the key; a face needs no click. Approve only while chaveiro's banner shows."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Anyone who knows the PIN unlocks the vault on this computer."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Any program you run can try PINs; enough wrong ones lock the TPM for everything that uses it."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "It turns off after {age} and at logout until turned on again, and a restart needs the password first."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "It turns off after {age} and at logout until turned on again."
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{amount} day"
-msgid_plural "{amount} days"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{amount} hour"
-msgid_plural "{amount} hours"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{amount} minute"
-msgid_plural "{amount} minutes"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Passphrase for {name}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Password of the export file"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Passphrase"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Password for the export file"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New master password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "PIN for {name} ({count} try left)"
-msgid_plural "PIN for {name} ({count} tries left)"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New PIN for {name}, again"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New PIN for {name}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "PIN for {name}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "TPM PIN"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New TPM PIN"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "New TPM PIN, again"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Master password for {account}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Master password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Current master password"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Code from your authenticator app"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Code sent to {address}"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Code sent to your email"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Code from the email about a new device"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Touch your YubiKey to type its code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Code"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Just once"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "Until locked"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{amount} s"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{amount} min"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "{word} · {seconds} s"
 msgstr ""
 
 #: crates/chaveiro-prompt/ui/prompt.slint
