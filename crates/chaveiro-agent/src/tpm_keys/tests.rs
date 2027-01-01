@@ -3,7 +3,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use chaveiro_platform::tpm::{TpmFailure, TpmKeyStore};
+use chaveiro_platform::tpm::{TpmFailure, TpmKeyDescription, TpmKeyStore};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ErrorCode, Request, Response, SshKeySource};
 use chaveiro_ssh::agent::Requester;
@@ -316,6 +316,63 @@ fn a_file_edited_while_the_dialog_was_open_is_not_overwritten_and_the_key_goes_a
     assert_eq!(config_text(&sandbox), edited, "(file): expected the hand edit kept");
     assert!(tpm.key_names().is_empty(), "(TPM keys): expected the new key deleted again");
     assert_eq!(tpm.deleted_key_names(), [provider_name("laptop")]);
+}
+
+/// A TPM that makes keys and then deletes none.
+struct TpmThatDeletesNothing(FakeTpmKeyStore);
+
+impl TpmKeyStore for TpmThatDeletesNothing {
+    fn create_key(
+        &self,
+        key_name: &str,
+        pin: Option<&str>,
+    ) -> Result<TpmKeyDescription, TpmFailure> {
+        self.0.create_key(key_name, pin)
+    }
+
+    fn open_key(&self, key_name: &str) -> Result<TpmKeyDescription, TpmFailure> {
+        self.0.open_key(key_name)
+    }
+
+    fn sign_digest(
+        &self,
+        key_name: &str,
+        digest: &[u8; 32],
+        pin: Option<&str>,
+    ) -> Result<Vec<u8>, TpmFailure> {
+        self.0.sign_digest(key_name, digest, pin)
+    }
+
+    fn delete_key(&self, _key_name: &str) -> Result<(), TpmFailure> {
+        Err(TpmFailure::LockedOut)
+    }
+}
+
+/// A key left behind takes its name: the next try is refused because the key exists, so the
+/// first refusal has to say where it came from.
+#[test]
+fn a_new_key_that_could_not_be_deleted_again_is_named_in_the_refusal() {
+    let sandbox = Sandbox::new("tpm-create-stranded", PLAIN_CONFIG);
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+    let replacements = Replacements {
+        approver: Some(Box::new(dialog.clone())),
+        tpm: Some(Arc::new(TpmThatDeletesNothing(FakeTpmKeyStore::new()))),
+        ..Replacements::default()
+    };
+    let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+    let path = sandbox.options.config_file.clone();
+    dialog.while_open(move || fs::write(&path, format!("{PLAIN_CONFIG}# edited\n")).unwrap());
+
+    let response = ask(&daemon, &create_request("laptop", false));
+
+    expect_error(&response, ErrorCode::Failed, "config-changed");
+    let Response::Error(error) = response else { unreachable!("checked above") };
+    let expected = format!("The key {}, made for this entry, could not", provider_name("laptop"));
+    assert!(
+        error.message.contains(&expected),
+        "(refusal): expected {expected:?} | received: {}",
+        error.message
+    );
 }
 
 #[test]

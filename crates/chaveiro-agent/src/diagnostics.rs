@@ -9,7 +9,7 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
@@ -19,7 +19,45 @@ use chaveiro_core::timestamp::rfc3339_utc;
 /// A log file is started over once it is this large, keeping the previous one.
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
-static LOG_FILE: Mutex<Option<File>> = Mutex::new(None);
+static LOG_FILE: Mutex<Option<LogFile>> = Mutex::new(None);
+
+/// The log file and how much it holds.
+struct LogFile {
+    path: PathBuf,
+    file: File,
+    bytes: u64,
+}
+
+impl LogFile {
+    /// Opens `path` to append to. A file over the size limit is first moved aside to
+    /// `<path>.old`, replacing the one from before.
+    fn open(path: &Path) -> std::io::Result<Self> {
+        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
+            let mut previous = path.as_os_str().to_owned();
+            previous.push(".old");
+            fs::rename(path, previous)?;
+        }
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let bytes = file.metadata()?.len();
+        Ok(Self { path: path.to_owned(), file, bytes })
+    }
+
+    /// Appends `line`, starting the file over first when it is over the size limit.
+    fn write(&mut self, line: &[u8]) {
+        if self.bytes > MAX_LOG_BYTES {
+            match Self::open(&self.path) {
+                Ok(started_over) => *self = started_over,
+                // The lines go on into the file there is. Trying again at the next one would
+                // fail for each line; after as many bytes again is soon enough.
+                Err(_) => self.bytes = 0,
+            }
+        }
+        // Nowhere to report a failure to log: best effort.
+        if self.file.write_all(line).is_ok() {
+            self.bytes += line.len() as u64;
+        }
+    }
+}
 
 /// Whether debug lines are written: off unless the environment asks for them.
 static DEBUG: AtomicBool = AtomicBool::new(false);
@@ -52,19 +90,13 @@ impl Level {
     }
 }
 
-/// Also writes log lines to `path`, appending. A file over the size limit is first moved
-/// aside to `<path>.old`, replacing the one from before.
+/// Also writes log lines to `path`, appending. Each time the file is over the size limit it
+/// is moved aside to `<path>.old`, replacing the one from before, and a new one started.
 pub fn log_to_file(path: &Path) -> std::io::Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
-    if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
-        let mut previous = path.as_os_str().to_owned();
-        previous.push(".old");
-        fs::rename(path, previous)?;
-    }
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
-    *LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner) = Some(file);
+    *LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner) = Some(LogFile::open(path)?);
     Ok(())
 }
 
@@ -91,10 +123,10 @@ pub fn log(level: Level, message: fmt::Arguments<'_>) {
         return;
     }
     let line = format_line(SystemTime::now(), level, message);
-    // Nowhere to report a failure to log; both writes are best effort.
+    // Nowhere to report a failure to log: best effort.
     let _ = std::io::stderr().write_all(line.as_bytes());
     if let Some(file) = LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-        let _ = file.write_all(line.as_bytes());
+        file.write(line.as_bytes());
     }
 }
 
@@ -124,7 +156,7 @@ mod tests {
 
     use super::*;
 
-    fn temporary_file(label: &str) -> std::path::PathBuf {
+    fn temporary_file(label: &str) -> PathBuf {
         std::env::temp_dir()
             .join(format!("chaveiro-agent-log-{label}-{}", std::process::id()))
             .join("agent.log")
@@ -181,6 +213,49 @@ mod tests {
         assert!(fs::read_to_string(&path).unwrap().ends_with(" info  fresh\n"));
         let old = path.with_extension("log.old");
         assert_eq!(fs::metadata(&old).unwrap().len(), MAX_LOG_BYTES + 1);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The agent runs for weeks: a fault it logs in a loop must not fill the disk.
+    #[test]
+    fn a_log_file_that_grows_past_the_limit_while_it_is_written_is_moved_aside() {
+        let path = temporary_file("grow");
+        log_to_file(&path).unwrap();
+        let long = "x".repeat(usize::try_from(MAX_LOG_BYTES).unwrap());
+        for message in [long.as_str(), "after the limit", "and again"] {
+            log(Level::Info, format_args!("{message}"));
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let messages: Vec<&str> =
+            text.lines().filter_map(|line| Some(line.split_once(" info  ")?.1)).collect();
+        assert_eq!(
+            messages.iter().map(|message| &message[..message.len().min(20)]).collect::<Vec<_>>(),
+            ["after the limit", "and again"],
+            "(log file past its limit): expected only the lines after it"
+        );
+        let old = fs::read_to_string(path.with_extension("log.old")).unwrap();
+        assert!(
+            old.ends_with(&format!("{long}\n")),
+            "(moved file): expected the long line | received: {} bytes",
+            old.len()
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_log_file_that_cannot_be_moved_aside_is_still_written() {
+        let path = temporary_file("stuck");
+        // A directory with something in it where the old file goes: no rename replaces it.
+        fs::create_dir_all(path.with_extension("log.old").join("taken")).unwrap();
+        log_to_file(&path).unwrap();
+        log(Level::Info, format_args!("{}", "x".repeat(usize::try_from(MAX_LOG_BYTES).unwrap())));
+        log(Level::Info, format_args!("after the limit"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with(" info  after the limit\n"),
+            "(log file that stays): expected the last line in it | received: {} bytes",
+            text.len()
+        );
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

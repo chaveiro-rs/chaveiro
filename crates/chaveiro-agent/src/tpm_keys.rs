@@ -206,8 +206,14 @@ fn make(
     attempt.fingerprint = Some(created.public.fingerprint.clone());
     attempt.purpose = Some(format!("created the TPM key {key_name}"));
     // From here a refusal leaves a key in the TPM that nothing lists: it goes again.
-    let undo = |refused: Refused| {
-        let _ = tpm.delete_key(&key_name);
+    let undo = |mut refused: Refused| {
+        match tpm.delete_key(&key_name) {
+            Ok(()) | Err(TpmFailure::KeyMissing) => {}
+            Err(failure) => refused.error.message.push_str(&format!(
+                "\nThe key {key_name}, made for this entry, could not be deleted again: {failure}. \
+                 It stays in the TPM with no entry, and its name is taken."
+            )),
+        }
         refused
     };
 
