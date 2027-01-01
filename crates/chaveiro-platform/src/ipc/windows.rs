@@ -153,8 +153,15 @@ fn accept_loop(
                 continue;
             }
         };
-        match wait_for_client(&instance) {
-            _ if shared.closing.load(Ordering::Acquire) => return,
+        let connected = wait_for_client(&instance);
+        if shared.closing.load(Ordering::Acquire) {
+            return;
+        }
+        // Made while this instance is still open: the pipe's name lasts as long as any
+        // instance, and without one a client finds no pipe and another program can take the
+        // name. A failure is reported by the next turn, which tries again.
+        ready = shared.create_instance(false).ok();
+        match connected {
             Ok(()) => {
                 if accepted.send(Ok(instance)).is_err() {
                     return;
@@ -519,7 +526,34 @@ impl Write for Stream {
 mod tests {
     use super::*;
     use crate::ipc::CONNECT_WAIT;
-    use crate::ipc::tests::{unique_endpoint, wait_until};
+    use crate::ipc::tests::unique_endpoint;
+
+    /// Regression: an acceptor handed its instance over before it made the next one. With
+    /// all of them in between and the connections closed, no instance was left, and a
+    /// client was told that the pipe of a running agent does not exist.
+    #[test]
+    fn the_name_exists_while_quick_connections_come_and_go() {
+        let endpoint = unique_endpoint("always-there");
+        let listener = Listener::bind(&endpoint).unwrap();
+        let refused = thread::scope(|scope| {
+            scope.spawn(|| while listener.accept().is_ok() {});
+            let clients: Vec<_> = (0..ACCEPTORS * 2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..500).find_map(|_| Stream::connect(&endpoint, CONNECT_WAIT).err())
+                    })
+                })
+                .collect();
+            let refused: Vec<_> =
+                clients.into_iter().filter_map(|client| client.join().unwrap()).collect();
+            listener.close();
+            refused
+        });
+        assert!(
+            refused.is_empty(),
+            "(connections to a running listener): expected every one taken | received: {refused:?}"
+        );
+    }
 
     #[test]
     fn pipe_created_without_the_owner_rule_is_still_ours_and_passes_the_check() {
@@ -554,7 +588,7 @@ mod tests {
     /// Regression: an instance on which the wait for a client fails was replaced at once, so
     /// a lasting failure span.
     #[test]
-    fn a_failed_wait_for_a_client_pauses_before_the_next_instance() {
+    fn a_failed_wait_for_a_client_pauses_before_the_next_wait() {
         let endpoint = unique_endpoint("accept-error");
         let path = pipe_path(&endpoint).unwrap();
         let shared = Arc::new(Shared::for_current_user(&path).unwrap());
@@ -572,12 +606,13 @@ mod tests {
         };
         let error = listener.accept().unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::BrokenPipe, "(accept): received: {error}");
-        // The name exists once the next instance does.
-        wait_until("the next pipe instance", || Stream::connect(&endpoint, CONNECT_WAIT).is_ok());
+        // The next instance takes a client at once, and is waited on after the pause.
+        let _client = Stream::connect(&endpoint, CONNECT_WAIT).unwrap();
+        listener.accept().unwrap();
         let waited = started.elapsed();
         assert!(
             waited >= crate::ipc::ACCEPT_ERROR_PAUSE,
-            "(instance after {error}): expected a pause of {:?} | received: {waited:?}",
+            "(client after {error}): expected a pause of {:?} | received: {waited:?}",
             crate::ipc::ACCEPT_ERROR_PAUSE
         );
     }
