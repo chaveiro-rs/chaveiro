@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity};
+use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity, ProcessSystem};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent, Retention};
 use chaveiro_prompt_proto as proto;
@@ -401,6 +401,7 @@ fn requester(pid: u32, name: &str, is_ssh_client: bool) -> Requester {
             working_directory: None,
         }),
         lineage: Some(Lineage {
+            system: ProcessSystem::Host,
             process: ProcessIdentity { pid, start_time: Some(u64::from(pid)) },
             process_group: None,
             ancestors: Vec::new(),
@@ -881,6 +882,7 @@ fn an_entry_is_found_and_a_burst_grant_covers_only_the_lineage_that_holds_it() {
     let entry = harness.agent.entry_where(|_| true).unwrap();
 
     let lineage = Lineage {
+        system: ProcessSystem::Host,
         process: ProcessIdentity { pid: 7, start_time: Some(7) },
         process_group: None,
         ancestors: Vec::new(),
@@ -5607,6 +5609,7 @@ fn committing(keygen: u32, shell: u32) -> Requester {
     };
     let mut requester = requester(keygen, "ssh-keygen", false);
     requester.lineage = Some(Lineage {
+        system: ProcessSystem::Host,
         process: identity(keygen),
         process_group: Some(keygen),
         ancestors: vec![ancestor(keygen - 1, "git"), ancestor(shell, "bash")],

@@ -502,7 +502,7 @@ pub(crate) mod tests {
     use std::sync::{Arc, mpsc};
     use std::thread;
 
-    use chaveiro_core::burst::Lineage;
+    use chaveiro_core::burst::{Lineage, ProcessSystem};
 
     use super::*;
 
@@ -642,7 +642,12 @@ pub(crate) mod tests {
 
     fn requester_as(process: ProcessIdentity) -> Requester {
         Requester {
-            lineage: Some(Lineage { process, process_group: None, ancestors: Vec::new() }),
+            lineage: Some(Lineage {
+                system: ProcessSystem::Host,
+                process,
+                process_group: None,
+                ancestors: Vec::new(),
+            }),
             ..Requester::default()
         }
     }

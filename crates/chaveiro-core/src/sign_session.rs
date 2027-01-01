@@ -180,7 +180,7 @@ impl<K: PartialEq + Clone> SignSessions<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burst::Ancestor;
+    use crate::burst::{Ancestor, ProcessSystem};
 
     const UNIX: u64 = 1_000_000;
 
@@ -194,6 +194,7 @@ mod tests {
 
     fn named_lineage(ancestors: &[(u32, &str)]) -> Lineage {
         Lineage {
+            system: ProcessSystem::Host,
             process: process(900),
             process_group: None,
             ancestors: ancestors
