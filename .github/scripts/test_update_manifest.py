@@ -215,18 +215,8 @@ class VersionTests(unittest.TestCase):
         ordered = ["0.2.0-alpha", "0.2.0-beta.2", "0.2.0-beta.10", "0.2.0", "0.10.0", "1.0.0"]
         self.assertEqual(sorted(reversed(ordered), key=um.precedence), ordered)
 
-    def test_latest_picks_the_highest_version_of_each_channel_not_the_newest_publication(self):
-        # Listed newest first, as gh does: 0.1.1 was published after 0.2.0.
-        releases = [
-            {"tagName": "v0.1.1", "isPrerelease": False, "isDraft": False},
-            {"tagName": "v0.3.0-beta.2", "isPrerelease": True, "isDraft": False},
-            {"tagName": "v0.2.0", "isPrerelease": False, "isDraft": False},
-            {"tagName": "v0.3.0-beta.10", "isPrerelease": True, "isDraft": False},
-            {"tagName": "v0.4.0", "isPrerelease": False, "isDraft": True},
-        ]
-        self.assertEqual(um.latest_tags(releases), {"stable": "v0.2.0", "beta": "v0.3.0-beta.10"})
-
     def test_candidates_list_each_channel_from_the_highest_version_down(self):
+        # Listed newest first, as gh does: 0.1.1 was published after 0.2.0.
         releases = [
             {"tagName": "v0.1.1", "isPrerelease": False, "isDraft": False},
             {"tagName": "v0.3.0-beta.2", "isPrerelease": True, "isDraft": False},
@@ -239,12 +229,12 @@ class VersionTests(unittest.TestCase):
             {"stable": ["v0.2.0", "v0.1.1"], "beta": ["v0.3.0-beta.10", "v0.3.0-beta.2"]},
         )
 
-    def test_latest_skips_a_release_whose_flag_disagrees_with_its_tag_and_other_tags(self):
+    def test_candidates_skip_a_release_whose_flag_disagrees_with_its_tag_and_other_tags(self):
         releases = [
             {"tagName": "v0.5.0", "isPrerelease": True, "isDraft": False},
             {"tagName": "nightly", "isPrerelease": True, "isDraft": False},
         ]
-        self.assertEqual(um.latest_tags(releases), {"stable": None, "beta": None})
+        self.assertEqual(um.channel_candidates(releases), {"stable": [], "beta": []})
 
 
 class VerifyTests(ManifestTestCase):

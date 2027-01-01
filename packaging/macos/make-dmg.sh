@@ -21,6 +21,7 @@ output=$2
 identity=${CHAVEIRO_SIGNING_IDENTITY:--}
 
 if [[ ! -d "$folder/Chaveiro.app" ]]; then
+  # shellcheck disable=SC2012 # Names for a message or a comparison with fixed names.
   echo "::error::(disk image folder): expected Chaveiro.app in it | received: $(ls -A "$folder" | paste -s -d ' ' -)" >&2
   exit 1
 fi

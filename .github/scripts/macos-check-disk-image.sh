@@ -25,6 +25,7 @@ trap 'hdiutil detach "$mount" -quiet || hdiutil detach "$mount" -force -quiet ||
 
 app="$mount/Chaveiro.app"
 if [[ ! -d "$app" ]]; then
+  # shellcheck disable=SC2012 # Names for a message or a comparison with fixed names.
   echo "::error::(disk image contents): expected Chaveiro.app | received: $(ls -A "$mount" | paste -s -d ' ' -)" >&2
   exit 1
 fi
@@ -34,6 +35,7 @@ if [[ "$link" != /Applications ]]; then
   exit 1
 fi
 expected=$(tr ' ' '\n' <<< "$programs" | sort | paste -s -d ' ' -)
+# shellcheck disable=SC2012 # Names for a message or a comparison with fixed names.
 received=$(ls -A "$app/Contents/MacOS" | sort | paste -s -d ' ' -)
 if [[ "$received" != "$expected" ]]; then
   echo "::error::(Contents/MacOS in the disk image): expected $expected | received: $received" >&2
