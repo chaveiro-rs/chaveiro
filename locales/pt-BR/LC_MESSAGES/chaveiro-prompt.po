@@ -70,301 +70,517 @@ msgstr "Cancele o pedido do Touch ID para digitar a senha mestra"
 msgid "Refused. Close the Touch ID prompt to finish."
 msgstr "Recusado. Feche o pedido do Touch ID para concluir."
 
-msgid "Scroll to the end of the list to enable {button}."
-msgstr "Role até o fim da lista para habilitar {button}."
+msgid "user name"
+msgstr "nome de usuário"
 
-msgid "End shows the rest · Esc to {decline}"
-msgstr "End mostra o restante · Esc para {decline}"
+msgid "the user name"
+msgstr "o nome de usuário"
 
-msgid "Enter or Esc to {decline}"
-msgstr "Enter ou Esc para {decline}"
+msgid "URIs"
+msgstr "URIs"
 
-msgid "Enter to {approve} · Esc to {decline}"
-msgstr "Enter para {approve} · Esc para {decline}"
+msgid "the URIs"
+msgstr "os URIs"
 
-msgid "Held for a moment, so a stray key or click can’t answer"
-msgstr "Bloqueado um instante contra clique ou tecla acidental"
+msgid "URI"
+msgstr "URI"
 
-msgid "Keys held for a moment, so a stray key can’t answer"
-msgstr "Teclas bloqueadas um instante contra tecla acidental"
+msgid "the URI"
+msgstr "o URI"
 
-msgid "This request comes from another machine through agent forwarding. Allow it only if you started it."
-msgstr "Esta solicitação vem de outra máquina por encaminhamento do agente. Permita somente se foi você quem a iniciou."
+msgid "password"
+msgstr "senha"
 
-msgid "The client did not say where this request comes from. It may come from another machine."
-msgstr "O cliente não informou de onde vem esta solicitação. Ela pode vir de outra máquina."
+msgid "the password"
+msgstr "a senha"
 
-msgid "This request comes from inside a container, not from a program on this computer. Allow it only if you started it."
-msgstr "Esta solicitação vem de dentro de um contêiner, não de um programa deste computador. Permita somente se foi você quem a iniciou."
+msgid "password history"
+msgstr "histórico de senhas"
 
-msgid "This is neither a login nor a file signature. Deny it unless you know what is asking."
-msgstr "Isto não é nem um login nem uma assinatura de arquivo. Negue, a menos que você saiba quem ou o que está pedindo."
+msgid "the password history"
+msgstr "o histórico de senhas"
 
-msgid "This change makes the key ask for less or answer more places. Save it only if you are changing this key's policy yourself, now."
-msgstr "Esta alteração faz a chave pedir menos aprovação ou responder em mais lugares. Salve somente se você mesmo estiver alterando a política desta chave, agora."
+msgid "favorite"
+msgstr "favorito"
 
-msgid "Once restored, this key asks for less or answers more places than a vault key does by default. Restore it only if you are bringing it back yourself, now."
-msgstr "Depois de restaurada, esta chave pede menos aprovação ou responde em mais lugares do que uma chave do cofre por padrão. Restaure somente se você mesmo estiver trazendo-a de volta, agora."
+msgid "the favorite"
+msgstr "o favorito"
 
-msgid "This key will ask for less or answer more places than a vault key does by default. Save it only if you are creating this key yourself, now."
-msgstr "Esta chave vai pedir menos aprovação ou responder em mais lugares do que uma chave do cofre por padrão. Salve somente se você mesmo estiver criando esta chave, agora."
+msgid "private key"
+msgstr "chave privada"
 
-msgid "This database has its recycle bin turned off, so the item is deleted for good and cannot be restored."
-msgstr "Este banco de dados está com a lixeira desativada, então o item é apagado de vez e não pode ser restaurado."
+msgid "the private key"
+msgstr "a chave privada"
 
-msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
-msgstr "Este banco de dados está com a lixeira desativada, então a pasta e todos os itens e pastas dentro dela são apagados de vez e não podem ser restaurados."
+msgid "TOTP code"
+msgstr "código TOTP"
 
-msgid "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
-msgstr "A pasta é apagada e não pode ser restaurada. Os itens dela não são apagados: ficam fora de qualquer pasta."
+msgid "the TOTP code"
+msgstr "o código TOTP"
 
-msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
-msgstr "A nova derivação de chave custa menos para executar, então a senha mestra fica mais barata de adivinhar para quem obtiver o arquivo. Altere apenas se for você mesmo, agora."
+msgid "card number"
+msgstr "número do cartão"
 
-msgid "The item as it is now goes into its history, so restoring that version brings it back."
-msgstr "O item como está agora vai para o histórico; restaurar essa versão depois o traz de volta."
+msgid "the card number"
+msgstr "o número do cartão"
 
-msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
-msgstr "As versões excluídas somem de vez, e as senhas nelas também. Nada as restaura."
+msgid "card security code"
+msgstr "código de segurança do cartão"
 
-msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
-msgstr "O TPM guarda, com este nome, uma chave que não é a que esta entrada lista. Ela continua no TPM; só a entrada é removida."
+msgid "the card security code"
+msgstr "o código de segurança do cartão"
 
-msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
-msgstr "A chave é excluída de vez do TPM. Não dá para refazê-la, e um servidor que aceita a chave pública dela deixa de aceitar você."
+msgid "social security number"
+msgstr "número do seguro social"
 
-msgid "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
-msgstr "A chave é criada no TPM e não pode ser copiada para fora dele. Ninguém consegue ler o PIN de volta, e cada PIN errado conta para o bloqueio do TPM, que por um tempo trava os PINs de todos os programas deste computador."
+msgid "the social security number"
+msgstr "o número do seguro social"
 
-msgid "The key is made in the TPM and cannot be copied out of it."
-msgstr "A chave é criada no TPM e não pode ser copiada para fora dele."
+msgid "passport number"
+msgstr "número do passaporte"
 
-msgid "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
-msgstr "A entrada guarda a única cópia protegida da chave e é removida com ela. A chave não pode ser criada de novo, e um servidor que aceita a chave pública deixa de aceitar você."
+msgid "the passport number"
+msgstr "o número do passaporte"
 
-msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
-msgstr "A chave é criada no Secure Enclave e não pode ser copiada para fora dele. A configuração guarda uma cópia protegida que só o chip deste Mac abre, então a chave não funciona em outro Mac."
+msgid "licence number"
+msgstr "número da carteira de motorista"
 
-msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
-msgstr "A chave é criada no Secure Enclave e não pode ser copiada para fora dele. A configuração guarda uma cópia protegida que só o chip deste Mac abre. Cadastrar outro dedo no Touch ID torna a chave inutilizável para sempre."
+msgid "the licence number"
+msgstr "o número da carteira de motorista"
 
-msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
-msgstr "Tudo na lixeira é excluído de vez e não pode ser restaurado. O arquivo registra as exclusões, então um programa que o sincroniza também as exclui."
+msgid "cardholder name"
+msgstr "nome do titular"
 
-msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
-msgstr "O banco de dados de onde o item sai está com a lixeira desativada, então, depois que a cópia for conferida, o original é apagado de vez."
+msgid "the cardholder name"
+msgstr "o nome do titular"
 
-msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
-msgstr "O cofre para onde o item vai pede menos aprovação antes de liberar um segredo do que o cofre de onde ele sai. Mova somente se for essa a sua intenção."
+msgid "brand"
+msgstr "bandeira"
 
-msgid "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
-msgstr "O chaveiro acrescenta este cofre ao arquivo de configuração e o abre. Configure só se você acabou de pedir isso e o servidor ou o arquivo abaixo é o que você escolheu. Cancelar não grava nada."
+msgid "the brand"
+msgstr "a bandeira"
 
-msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
-msgstr "O arquivo de configuração foi editado e faz estas chaves ou configurações pedirem menos aprovação ou responderem em mais lugares. Carregue somente se você mesmo o editou, agora. Cancelar mantém a configuração em vigor."
+msgid "expiry date"
+msgstr "data de expiração"
 
-msgid "The item belongs to an organization: the change reaches its other members."
-msgstr "O item pertence a uma organização: a alteração chega aos outros membros."
+msgid "the expiry date"
+msgstr "a data de expiração"
 
-msgid "Everybody with access to this collection will see the item."
-msgid_plural "Everybody with access to these collections will see the item."
-msgstr[0] "Todos com acesso a esta coleção verão o item."
-msgstr[1] "Todos com acesso a estas coleções verão o item."
+msgid "title"
+msgstr "tratamento"
 
-msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
-msgstr "O arquivo de configuração agora aponta este cofre para outro lugar que não o que você aprovou, e quem fez isso pode estar esperando a sua senha. Continue somente se você mesmo fez essa mudança."
+msgid "the title"
+msgstr "o tratamento"
 
-msgid "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
-msgstr "O arquivo de configuração cita este cofre, mas o agente ainda não conferiu que você o aprovou, e um programa pode tê-lo escrito. Continue somente se você esperava digitar esta senha aqui."
+msgid "first name"
+msgstr "nome"
 
-msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
-msgstr "Nenhuma configuração que você aprovou cita este cofre, e quem o adicionou pode estar esperando a sua senha. Continue somente se você mesmo o adicionou."
+msgid "the first name"
+msgstr "o nome"
 
-msgid "The security key plugged in does not say whether it holds this key. Check that it is the right one: a wrong PIN costs it a try."
-msgstr "A chave de segurança conectada não informa se guarda esta chave. Confira se é a certa: um PIN errado custa uma tentativa a ela."
+msgid "middle name"
+msgstr "nome do meio"
 
-msgid "Reads now"
-msgstr "Lê agora"
+msgid "the middle name"
+msgstr "o nome do meio"
 
-msgid "Approved"
-msgstr "Aprovado"
+msgid "last name"
+msgstr "sobrenome"
 
-msgid "Settings"
-msgstr "Ajustes"
+msgid "the last name"
+msgstr "o sobrenome"
 
-msgid "the agent and the vault"
-msgstr "o agente e o cofre"
+msgid "address line 1"
+msgstr "endereço, linha 1"
 
-msgid "Vault"
-msgstr "Cofre"
+msgid "the address line 1"
+msgstr "o endereço, linha 1"
 
-msgid "{vault} reads {identity}"
-msgstr "{vault} lê {identity}"
+msgid "address line 2"
+msgstr "endereço, linha 2"
 
-msgid "Folder"
-msgstr "Pasta"
+msgid "the address line 2"
+msgstr "o endereço, linha 2"
 
-msgid "Browser"
-msgstr "Navegador"
+msgid "address line 3"
+msgstr "endereço, linha 3"
 
-msgid "Allowed"
-msgstr "Permitido"
+msgid "the address line 3"
+msgstr "o endereço, linha 3"
 
-msgid "on this site until the vault locks"
-msgstr "neste site até o cofre ser bloqueado"
+msgid "city"
+msgstr "cidade"
 
-msgid "Key"
-msgstr "Chave"
+msgid "the city"
+msgstr "a cidade"
 
-msgid "Value"
-msgstr "Valor"
+msgid "state"
+msgstr "estado"
 
-msgid "{field} of “{item}” as {variable}"
-msgstr "{field} de “{item}” como {variable}"
+msgid "the state"
+msgstr "o estado"
 
-msgid "Searching for"
-msgstr "Pesquisando por"
+msgid "postal code"
+msgstr "código postal"
 
-msgid "Changes"
-msgstr "Alterações"
+msgid "the postal code"
+msgstr "o código postal"
 
-msgid "Versions deleted"
-msgstr "Versões excluídas"
+msgid "country"
+msgstr "país"
 
-msgid "Type"
-msgstr "Tipo"
+msgid "the country"
+msgstr "o país"
 
-msgid "ECDSA P-256, made in the TPM"
-msgstr "ECDSA P-256, criada no TPM"
+msgid "company"
+msgstr "empresa"
+
+msgid "the company"
+msgstr "a empresa"
+
+msgid "email"
+msgstr "e-mail"
+
+msgid "the email"
+msgstr "o e-mail"
+
+msgid "phone"
+msgstr "telefone"
+
+msgid "the phone"
+msgstr "o telefone"
+
+msgid "account number"
+msgstr "número da conta"
+
+msgid "the account number"
+msgstr "o número da conta"
 
 msgid "PIN"
 msgstr "PIN"
 
-msgid "asked for at each signature"
-msgstr "pedido a cada assinatura"
+msgid "the PIN"
+msgstr "o PIN"
 
-msgid "none"
-msgstr "nenhum"
+msgid "public key"
+msgstr "chave pública"
 
-msgid "ECDSA P-256, made in the Secure Enclave"
-msgstr "ECDSA P-256, criada no Secure Enclave"
+msgid "the public key"
+msgstr "a chave pública"
 
-msgid "Each signature asks for"
-msgstr "Cada assinatura pede"
+msgid "fingerprint"
+msgstr "impressão digital"
 
-msgid "Touch ID or the login password"
-msgstr "Touch ID ou a senha de login"
+msgid "the fingerprint"
+msgstr "a impressão digital"
 
-msgid "Touch ID only"
-msgstr "só o Touch ID"
+msgid "notes"
+msgstr "notas"
+
+msgid "the notes"
+msgstr "as notas"
+
+msgid "field “{name}”"
+msgstr "campo “{name}”"
+
+msgid "the field “{name}”"
+msgstr "o campo “{name}”"
+
+msgid "the {field}"
+msgstr "o {field}"
+
+msgid "hidden field “{name}”"
+msgstr "campo oculto “{name}”"
+
+msgid "the hidden field “{name}”"
+msgstr "o campo oculto “{name}”"
+
+msgid "checkbox “{name}”"
+msgstr "caixa de seleção “{name}”"
+
+msgid "the checkbox “{name}”"
+msgstr "a caixa de seleção “{name}”"
+
+msgid "now hidden"
+msgstr "agora oculto"
+
+msgid "now a checkbox"
+msgstr "agora uma caixa de seleção"
+
+msgid "now shown"
+msgstr "agora visível"
+
+msgid "now a text field"
+msgstr "agora um campo de texto"
+
+msgid "{field}, {now}"
+msgstr "{field}, {now}"
+
+msgid "URI order"
+msgstr "ordem dos URIs"
+
+msgid "custom field order"
+msgstr "ordem dos campos personalizados"
+
+msgid "removal of field “{name}”"
+msgstr "remoção do campo “{name}”"
+
+msgid "no longer a favorite"
+msgstr "não é mais favorito"
+
+msgid "policy"
+msgstr "política"
+
+msgid "Field"
+msgstr "Campo"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "User name"
+msgstr "Nome de usuário"
+
+msgid "removed"
+msgstr "removido"
+
+msgid "Add URI"
+msgstr "Adicionar URI"
+
+msgid "Remove URI"
+msgstr "Remover URI"
+
+msgid "Brand"
+msgstr "Bandeira"
+
+msgid "Number"
+msgstr "Número"
+
+msgid "ending {last_four}"
+msgstr "final {last_four}"
+
+msgid "Expires"
+msgstr "Validade"
+
+msgid "Person"
+msgstr "Pessoa"
+
+msgid "Email"
+msgstr "E-mail"
+
+msgid "no folder"
+msgstr "nenhuma pasta"
+
+msgid "Folder"
+msgstr "Pasta"
+
+msgid "and {hidden} more"
+msgstr "e mais {hidden}"
+
+msgid "Also"
+msgstr "Também"
+
+msgid "Collection"
+msgstr "Coleção"
+
+msgid "Collections"
+msgstr "Coleções"
+
+msgid "{name} · key file · new, compared with the defaults"
+msgstr "{name} · arquivo de chave · nova, em relação aos padrões"
+
+msgid "{name} · key file"
+msgstr "{name} · arquivo de chave"
+
+msgid "{name} · vault · new, compared with the defaults"
+msgstr "{name} · cofre · nova, em relação aos padrões"
+
+msgid "{name} · vault"
+msgstr "{name} · cofre"
+
+msgid "{name} · security key · new, compared with the defaults"
+msgstr "{name} · chave de segurança · nova, em relação aos padrões"
+
+msgid "{name} · security key"
+msgstr "{name} · chave de segurança"
+
+msgid "{name} · TPM key · new, compared with the defaults"
+msgstr "{name} · chave TPM · nova, em relação aos padrões"
+
+msgid "{name} · TPM key"
+msgstr "{name} · chave TPM"
+
+msgid "{name} · Secure Enclave key · new, compared with the defaults"
+msgstr "{name} · chave Secure Enclave · nova, comparada com os padrões"
+
+msgid "{name} · Secure Enclave key"
+msgstr "{name} · chave Secure Enclave"
+
+msgid "Key"
+msgstr "Chave"
+
+msgid "Setting"
+msgstr "Ajuste"
+
+msgid "Description"
+msgstr "Descrição"
+
+msgid "Cipher"
+msgstr "Cifra"
+
+msgid "Compression"
+msgstr "Compressão"
+
+msgid "Key derivation"
+msgstr "Derivação de chave"
+
+msgid "Recycle bin"
+msgstr "Lixeira"
+
+msgid "Recycle bin folder"
+msgstr "Pasta da lixeira"
+
+msgid "Versions kept"
+msgstr "Versões guardadas"
+
+msgid "History size"
+msgstr "Tamanho do histórico"
+
+msgid "Type"
+msgstr "Tipo"
 
 msgid "Fingerprint"
 msgstr "Impressão digital"
 
-msgid "Security key"
-msgstr "Chave de segurança"
+msgid "made when you save"
+msgstr "gerada ao salvar"
 
-msgid "after Log in, touch it: it signs in to {relying_party}"
-msgstr "depois de Entrar, toque nela: ela entra em {relying_party}"
+msgid "Approval"
+msgstr "Aprovação"
 
-msgid "the client, not chaveiro"
-msgstr "o cliente, não o chaveiro"
+msgid "Kept for"
+msgstr "Mantida por"
 
-msgid "Server key"
-msgstr "Chave do servidor"
+msgid "At most"
+msgstr "No máximo"
 
-msgid "The same password again"
-msgstr "A mesma senha novamente"
+msgid "Locks on"
+msgstr "Bloqueia em"
 
-msgid "The new master password again"
-msgstr "A nova senha mestra de novo"
+msgid "Answers"
+msgstr "Responde em"
 
-msgid "Log in"
-msgstr "Entrar"
+msgid "Dialog"
+msgstr "Diálogo"
 
-msgid "Sign"
-msgstr "Assinar"
+msgid "Burst"
+msgstr "Rajada"
 
-msgid "Unlock"
-msgstr "Desbloquear"
+msgid "Signing session"
+msgstr "Sessão de assinatura"
 
-msgid "Reveal"
-msgstr "Revelar"
+msgid "Burst lasts"
+msgstr "Duração da rajada"
 
-msgid "Search"
-msgstr "Pesquisar"
+msgid "Vault reads"
+msgstr "Leituras do cofre"
 
-msgid "Allow"
-msgstr "Permitir"
+msgid "Vault idle"
+msgstr "Cofre ocioso"
 
-msgid "Fill"
-msgstr "Preencher"
+msgid "Vault locks"
+msgstr "Cofre bloqueia em"
 
-msgid "Pair"
-msgstr "Parear"
+msgid "Clipboard"
+msgstr "Área de transferência"
 
-msgid "Save"
-msgstr "Salvar"
+msgid "Screen capture"
+msgstr "Captura de tela"
 
-msgid "Set up"
-msgstr "Configurar"
+msgid "Auto-type"
+msgstr "Digitação automática"
 
-msgid "Load"
-msgstr "Carregar"
+msgid "Approval program"
+msgstr "Programa de aprovação"
 
-msgid "Approve"
-msgstr "Aprovar"
+msgid "Update check"
+msgstr "Busca de atualizações"
 
-msgid "Move to trash"
-msgstr "Mover para a lixeira"
+msgid "Update channel"
+msgstr "Canal de atualizações"
 
-msgid "Delete folder"
-msgstr "Apagar pasta"
+msgid "Update install"
+msgstr "Instalação de atualizações"
 
-msgid "Delete for good"
-msgstr "Apagar de vez"
+msgid "Vault source"
+msgstr "Origem do cofre"
 
-msgid "Remove the entry"
-msgstr "Remover a entrada"
+msgid "Quick unlock lasts"
+msgstr "Desbloqueio rápido dura"
 
-msgid "Empty for good"
-msgstr "Esvaziar de vez"
+msgid "Quick unlock after restart"
+msgstr "Desbloqueio rápido após reiniciar"
 
-msgid "Restore"
-msgstr "Restaurar"
+msgid "Login password unlock"
+msgstr "Desbloqueio com senha de login"
 
-msgid "Rename"
-msgstr "Renomear"
+msgid "no approval"
+msgstr "sem aprovação"
 
-msgid "Turn on"
-msgstr "Ativar"
+msgid "one click per use"
+msgstr "um clique por uso"
 
-msgid "Create"
-msgstr "Criar"
+msgid "passphrase every use"
+msgstr "frase secreta a cada uso"
 
-msgid "Confirm"
-msgstr "Confirmar"
+msgid "master password every use"
+msgstr "senha mestra a cada uso"
 
-msgid "Continue"
-msgstr "Continuar"
+msgid "not kept unlocked"
+msgstr "não mantida desbloqueada"
 
-msgid "Change key"
-msgstr "Trocar a chave"
+msgid "until logout"
+msgstr "até sair da sessão"
 
-msgid "Merge"
-msgstr "Mesclar"
+msgid "never locks"
+msgstr "nunca bloqueia"
 
-msgid "Move"
-msgstr "Mover"
+msgid "not offered"
+msgstr "não oferecida"
 
-msgid "Open"
-msgstr "Abrir"
+msgid "on"
+msgstr "ativado"
 
-msgid "Import"
-msgstr "Importar"
+msgid "off"
+msgstr "desativado"
 
-msgid "Export"
-msgstr "Exportar"
+msgctxt "update channel"
+msgid "stable"
+msgstr "estável"
+
+msgctxt "update channel"
+msgid "beta"
+msgstr "beta"
+
+msgid "asks first"
+msgstr "pergunta antes"
+
+msgid "on its own, while locked"
+msgstr "sozinha, com o cofre bloqueado"
+
+msgid "nothing"
+msgstr "nada"
+
+msgid "the bundled dialog"
+msgstr "o diálogo incluído"
+
+msgid "allowed"
+msgstr "permitida"
+
+msgid "blocked"
+msgstr "bloqueada"
+
+msgid "offered"
+msgstr "oferecida"
 
 msgid "Allow {program} for {span}"
 msgstr "Permitir {program} por {span}"
@@ -389,6 +605,102 @@ msgstr "Touch ID · permitir {program} por {span}"
 
 msgid "Touch ID · allow for {span}"
 msgstr "Touch ID · permitir por {span}"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Deny"
+msgstr "Negar"
+
+msgid "Passphrase for {name}"
+msgstr "Frase secreta de {name}"
+
+msgid "Password of the export file"
+msgstr "Senha do arquivo de exportação"
+
+msgid "Passphrase"
+msgstr "Frase secreta"
+
+msgid "Password for the export file"
+msgstr "Senha do arquivo de exportação"
+
+msgid "New master password"
+msgstr "Nova senha mestra"
+
+msgid "PIN for {name} ({count} try left)"
+msgid_plural "PIN for {name} ({count} tries left)"
+msgstr[0] "PIN de {name} ({count} tentativa restante)"
+msgstr[1] "PIN de {name} ({count} tentativas restantes)"
+
+msgid "New PIN for {name}, again"
+msgstr "Novo PIN de {name}, de novo"
+
+msgid "New PIN for {name}"
+msgstr "Novo PIN de {name}"
+
+msgid "PIN for {name}"
+msgstr "PIN de {name}"
+
+msgid "TPM PIN"
+msgstr "PIN do TPM"
+
+msgid "New TPM PIN"
+msgstr "Novo PIN do TPM"
+
+msgid "New TPM PIN, again"
+msgstr "Novo PIN do TPM, de novo"
+
+msgid "Master password for {account}"
+msgstr "Senha mestra de {account}"
+
+msgid "Master password"
+msgstr "Senha mestra"
+
+msgid "Current master password"
+msgstr "Senha mestra atual"
+
+msgid "Code from your authenticator app"
+msgstr "Código do seu aplicativo autenticador"
+
+msgid "Code sent to {address}"
+msgstr "Código enviado para {address}"
+
+msgid "Code sent to your email"
+msgstr "Código enviado para o seu e-mail"
+
+msgid "Code from the email about a new device"
+msgstr "Código do e-mail sobre um novo dispositivo"
+
+msgid "Touch your YubiKey to type its code"
+msgstr "Toque na sua YubiKey para digitar o código dela"
+
+msgid "Code"
+msgstr "Código"
+
+msgid "Just once"
+msgstr "Só desta vez"
+
+msgid "Until locked"
+msgstr "Até bloquear"
+
+msgid "{amount} s"
+msgstr "{amount} s"
+
+msgid "{amount} min"
+msgstr "{amount} min"
+
+msgid "{amount} hour"
+msgid_plural "{amount} hours"
+msgstr[0] "{amount} hora"
+msgstr[1] "{amount} horas"
+
+msgid "{amount} day"
+msgid_plural "{amount} days"
+msgstr[0] "{amount} dia"
+msgstr[1] "{amount} dias"
+
+msgid "{word} · {seconds} s"
+msgstr "{word} · {seconds} s"
 
 msgid "Open the protected export file?"
 msgstr "Abrir o arquivo de exportação protegido?"
@@ -673,6 +985,93 @@ msgstr "Excluir de vez a chave Secure Enclave {name}?"
 msgid "Delete a Secure Enclave key for good?"
 msgstr "Excluir de vez uma chave Secure Enclave?"
 
+msgid "Save the new login “{item}”?"
+msgstr "Salvar o novo login “{item}”?"
+
+msgid "Save the new login?"
+msgstr "Salvar o novo login?"
+
+msgid "Save the changes to login “{item}”?"
+msgstr "Salvar as alterações no login “{item}”?"
+
+msgid "Save the changes to login?"
+msgstr "Salvar as alterações no login?"
+
+msgid "Save the new secure note “{item}”?"
+msgstr "Salvar a nova nota segura “{item}”?"
+
+msgid "Save the new secure note?"
+msgstr "Salvar a nova nota segura?"
+
+msgid "Save the changes to secure note “{item}”?"
+msgstr "Salvar as alterações na nota segura “{item}”?"
+
+msgid "Save the changes to secure note?"
+msgstr "Salvar as alterações na nota segura?"
+
+msgid "Save the new card “{item}”?"
+msgstr "Salvar o novo cartão “{item}”?"
+
+msgid "Save the new card?"
+msgstr "Salvar o novo cartão?"
+
+msgid "Save the changes to card “{item}”?"
+msgstr "Salvar as alterações no cartão “{item}”?"
+
+msgid "Save the changes to card?"
+msgstr "Salvar as alterações no cartão?"
+
+msgid "Save the new identity “{item}”?"
+msgstr "Salvar a nova identidade “{item}”?"
+
+msgid "Save the new identity?"
+msgstr "Salvar a nova identidade?"
+
+msgid "Save the changes to identity “{item}”?"
+msgstr "Salvar as alterações na identidade “{item}”?"
+
+msgid "Save the changes to identity?"
+msgstr "Salvar as alterações na identidade?"
+
+msgid "Save the changes to SSH key “{item}”?"
+msgstr "Salvar as alterações na chave SSH “{item}”?"
+
+msgid "Save the changes to SSH key?"
+msgstr "Salvar as alterações na chave SSH?"
+
+msgid "{name} · {algorithm} · key file"
+msgstr "{name} · {algorithm} · arquivo de chave"
+
+msgid "{name} · {algorithm} · vault"
+msgstr "{name} · {algorithm} · cofre"
+
+msgid "{name} · {algorithm} · security key"
+msgstr "{name} · {algorithm} · chave de segurança"
+
+msgid "{name} · {algorithm} · TPM key"
+msgstr "{name} · {algorithm} · chave TPM"
+
+msgid "{name} · {algorithm} · Secure Enclave key"
+msgstr "{name} · {algorithm} · chave Secure Enclave"
+
+msgid "{item} · vault"
+msgstr "{item} · cofre"
+
+msgid "{item} · organization {organization}"
+msgstr "{item} · organização {organization}"
+
+msgid "{folder} · folder"
+msgstr "{folder} · pasta"
+
+msgid "Turn on quick unlock with Touch ID?"
+msgstr "Ativar desbloqueio por Touch ID?"
+
+msgid "Turn on quick unlock with Windows Hello?"
+msgstr "Ativar desbloqueio por Windows Hello?"
+
+msgid "Turn on quick unlock with a TPM PIN?"
+msgstr "Ativar o desbloqueio rápido com um PIN do TPM?"
+
 msgid "{number}, saved {saved}"
 msgstr "{number}, salva em {saved}"
 
@@ -732,9 +1131,6 @@ msgstr "anexos"
 
 msgid "passkeys"
 msgstr "passkeys"
-
-msgid "password history"
-msgstr "histórico de senhas"
 
 msgid "the master password re-prompt"
 msgstr "o novo pedido da senha mestra"
@@ -829,9 +1225,6 @@ msgstr "a pasta {folder}; o novo item fica sem pasta"
 msgid "the key's passphrase; the key arrives without one"
 msgstr "a frase secreta da chave; a chave chega sem ela"
 
-msgid "the expiry date"
-msgstr "a data de expiração"
-
 msgid "the auto-type settings"
 msgstr "as configurações de digitação automática"
 
@@ -867,17 +1260,11 @@ msgstr "{field}; o item em que é mesclado mantém o seu"
 msgid "Not moved"
 msgstr "Não movido"
 
-msgid "The two passwords differ. Type the same password in both fields."
-msgstr "As duas senhas são diferentes. Digite a mesma senha nos dois campos."
-
 msgid "{path} (made now)"
 msgstr "{path} (criado agora)"
 
 msgid "Key file"
 msgstr "Arquivo de chave"
-
-msgid "Key derivation"
-msgstr "Derivação de chave"
 
 msgid "changes"
 msgstr "muda"
@@ -893,584 +1280,6 @@ msgstr "sem mudança"
 
 msgid "Password"
 msgstr "Senha"
-
-msgid "Keep a copy of the key file somewhere safe: without it the database does not open."
-msgstr "Guarde uma cópia do arquivo de chave em lugar seguro: sem ele o banco de dados não abre."
-
-msgid "Afterwards only the new key opens the database, and quick unlock turns off."
-msgstr "Depois disso só a nova chave abre o banco de dados, e o desbloqueio rápido é desativado."
-
-msgid "Save the new login “{item}”?"
-msgstr "Salvar o novo login “{item}”?"
-
-msgid "Save the new login?"
-msgstr "Salvar o novo login?"
-
-msgid "Save the changes to login “{item}”?"
-msgstr "Salvar as alterações no login “{item}”?"
-
-msgid "Save the changes to login?"
-msgstr "Salvar as alterações no login?"
-
-msgid "Save the new secure note “{item}”?"
-msgstr "Salvar a nova nota segura “{item}”?"
-
-msgid "Save the new secure note?"
-msgstr "Salvar a nova nota segura?"
-
-msgid "Save the changes to secure note “{item}”?"
-msgstr "Salvar as alterações na nota segura “{item}”?"
-
-msgid "Save the changes to secure note?"
-msgstr "Salvar as alterações na nota segura?"
-
-msgid "Save the new card “{item}”?"
-msgstr "Salvar o novo cartão “{item}”?"
-
-msgid "Save the new card?"
-msgstr "Salvar o novo cartão?"
-
-msgid "Save the changes to card “{item}”?"
-msgstr "Salvar as alterações no cartão “{item}”?"
-
-msgid "Save the changes to card?"
-msgstr "Salvar as alterações no cartão?"
-
-msgid "Save the new identity “{item}”?"
-msgstr "Salvar a nova identidade “{item}”?"
-
-msgid "Save the new identity?"
-msgstr "Salvar a nova identidade?"
-
-msgid "Save the changes to identity “{item}”?"
-msgstr "Salvar as alterações na identidade “{item}”?"
-
-msgid "Save the changes to identity?"
-msgstr "Salvar as alterações na identidade?"
-
-msgid "Save the changes to SSH key “{item}”?"
-msgstr "Salvar as alterações na chave SSH “{item}”?"
-
-msgid "Save the changes to SSH key?"
-msgstr "Salvar as alterações na chave SSH?"
-
-msgid "user name"
-msgstr "nome de usuário"
-
-msgid "the user name"
-msgstr "o nome de usuário"
-
-msgid "URIs"
-msgstr "URIs"
-
-msgid "the URIs"
-msgstr "os URIs"
-
-msgid "URI"
-msgstr "URI"
-
-msgid "the URI"
-msgstr "o URI"
-
-msgid "password"
-msgstr "senha"
-
-msgid "the password"
-msgstr "a senha"
-
-msgid "the password history"
-msgstr "o histórico de senhas"
-
-msgid "favorite"
-msgstr "favorito"
-
-msgid "the favorite"
-msgstr "o favorito"
-
-msgid "private key"
-msgstr "chave privada"
-
-msgid "the private key"
-msgstr "a chave privada"
-
-msgid "TOTP code"
-msgstr "código TOTP"
-
-msgid "the TOTP code"
-msgstr "o código TOTP"
-
-msgid "card number"
-msgstr "número do cartão"
-
-msgid "the card number"
-msgstr "o número do cartão"
-
-msgid "card security code"
-msgstr "código de segurança do cartão"
-
-msgid "the card security code"
-msgstr "o código de segurança do cartão"
-
-msgid "social security number"
-msgstr "número do seguro social"
-
-msgid "the social security number"
-msgstr "o número do seguro social"
-
-msgid "passport number"
-msgstr "número do passaporte"
-
-msgid "the passport number"
-msgstr "o número do passaporte"
-
-msgid "licence number"
-msgstr "número da carteira de motorista"
-
-msgid "the licence number"
-msgstr "o número da carteira de motorista"
-
-msgid "cardholder name"
-msgstr "nome do titular"
-
-msgid "the cardholder name"
-msgstr "o nome do titular"
-
-msgid "brand"
-msgstr "bandeira"
-
-msgid "the brand"
-msgstr "a bandeira"
-
-msgid "expiry date"
-msgstr "data de expiração"
-
-msgid "title"
-msgstr "tratamento"
-
-msgid "the title"
-msgstr "o tratamento"
-
-msgid "first name"
-msgstr "nome"
-
-msgid "the first name"
-msgstr "o nome"
-
-msgid "middle name"
-msgstr "nome do meio"
-
-msgid "the middle name"
-msgstr "o nome do meio"
-
-msgid "last name"
-msgstr "sobrenome"
-
-msgid "the last name"
-msgstr "o sobrenome"
-
-msgid "address line 1"
-msgstr "endereço, linha 1"
-
-msgid "the address line 1"
-msgstr "o endereço, linha 1"
-
-msgid "address line 2"
-msgstr "endereço, linha 2"
-
-msgid "the address line 2"
-msgstr "o endereço, linha 2"
-
-msgid "address line 3"
-msgstr "endereço, linha 3"
-
-msgid "the address line 3"
-msgstr "o endereço, linha 3"
-
-msgid "city"
-msgstr "cidade"
-
-msgid "the city"
-msgstr "a cidade"
-
-msgid "state"
-msgstr "estado"
-
-msgid "the state"
-msgstr "o estado"
-
-msgid "postal code"
-msgstr "código postal"
-
-msgid "the postal code"
-msgstr "o código postal"
-
-msgid "country"
-msgstr "país"
-
-msgid "the country"
-msgstr "o país"
-
-msgid "company"
-msgstr "empresa"
-
-msgid "the company"
-msgstr "a empresa"
-
-msgid "email"
-msgstr "e-mail"
-
-msgid "the email"
-msgstr "o e-mail"
-
-msgid "phone"
-msgstr "telefone"
-
-msgid "the phone"
-msgstr "o telefone"
-
-msgid "account number"
-msgstr "número da conta"
-
-msgid "the account number"
-msgstr "o número da conta"
-
-msgid "the PIN"
-msgstr "o PIN"
-
-msgid "public key"
-msgstr "chave pública"
-
-msgid "the public key"
-msgstr "a chave pública"
-
-msgid "fingerprint"
-msgstr "impressão digital"
-
-msgid "the fingerprint"
-msgstr "a impressão digital"
-
-msgid "notes"
-msgstr "notas"
-
-msgid "the notes"
-msgstr "as notas"
-
-msgid "field “{name}”"
-msgstr "campo “{name}”"
-
-msgid "the field “{name}”"
-msgstr "o campo “{name}”"
-
-msgid "the {field}"
-msgstr "o {field}"
-
-msgid "hidden field “{name}”"
-msgstr "campo oculto “{name}”"
-
-msgid "the hidden field “{name}”"
-msgstr "o campo oculto “{name}”"
-
-msgid "checkbox “{name}”"
-msgstr "caixa de seleção “{name}”"
-
-msgid "the checkbox “{name}”"
-msgstr "a caixa de seleção “{name}”"
-
-msgid "now hidden"
-msgstr "agora oculto"
-
-msgid "now a checkbox"
-msgstr "agora uma caixa de seleção"
-
-msgid "now shown"
-msgstr "agora visível"
-
-msgid "now a text field"
-msgstr "agora um campo de texto"
-
-msgid "{field}, {now}"
-msgstr "{field}, {now}"
-
-msgid "URI order"
-msgstr "ordem dos URIs"
-
-msgid "custom field order"
-msgstr "ordem dos campos personalizados"
-
-msgid "removal of field “{name}”"
-msgstr "remoção do campo “{name}”"
-
-msgid "no longer a favorite"
-msgstr "não é mais favorito"
-
-msgid "policy"
-msgstr "política"
-
-msgid "Cancel"
-msgstr "Cancelar"
-
-msgid "Deny"
-msgstr "Negar"
-
-msgid "Field"
-msgstr "Campo"
-
-msgid "Name"
-msgstr "Nome"
-
-msgid "User name"
-msgstr "Nome de usuário"
-
-msgid "removed"
-msgstr "removido"
-
-msgid "Add URI"
-msgstr "Adicionar URI"
-
-msgid "Remove URI"
-msgstr "Remover URI"
-
-msgid "Brand"
-msgstr "Bandeira"
-
-msgid "Number"
-msgstr "Número"
-
-msgid "ending {last_four}"
-msgstr "final {last_four}"
-
-msgid "Expires"
-msgstr "Validade"
-
-msgid "Person"
-msgstr "Pessoa"
-
-msgid "Email"
-msgstr "E-mail"
-
-msgid "no folder"
-msgstr "nenhuma pasta"
-
-msgid "and {hidden} more"
-msgstr "e mais {hidden}"
-
-msgid "Also"
-msgstr "Também"
-
-msgid "Collection"
-msgstr "Coleção"
-
-msgid "Collections"
-msgstr "Coleções"
-
-msgid "{name} · key file · new, compared with the defaults"
-msgstr "{name} · arquivo de chave · nova, em relação aos padrões"
-
-msgid "{name} · key file"
-msgstr "{name} · arquivo de chave"
-
-msgid "{name} · vault · new, compared with the defaults"
-msgstr "{name} · cofre · nova, em relação aos padrões"
-
-msgid "{name} · vault"
-msgstr "{name} · cofre"
-
-msgid "{name} · security key · new, compared with the defaults"
-msgstr "{name} · chave de segurança · nova, em relação aos padrões"
-
-msgid "{name} · security key"
-msgstr "{name} · chave de segurança"
-
-msgid "{name} · TPM key · new, compared with the defaults"
-msgstr "{name} · chave TPM · nova, em relação aos padrões"
-
-msgid "{name} · TPM key"
-msgstr "{name} · chave TPM"
-
-msgid "{name} · Secure Enclave key · new, compared with the defaults"
-msgstr "{name} · chave Secure Enclave · nova, comparada com os padrões"
-
-msgid "{name} · Secure Enclave key"
-msgstr "{name} · chave Secure Enclave"
-
-msgid "Setting"
-msgstr "Ajuste"
-
-msgid "Description"
-msgstr "Descrição"
-
-msgid "Cipher"
-msgstr "Cifra"
-
-msgid "Compression"
-msgstr "Compressão"
-
-msgid "Recycle bin"
-msgstr "Lixeira"
-
-msgid "Recycle bin folder"
-msgstr "Pasta da lixeira"
-
-msgid "Versions kept"
-msgstr "Versões guardadas"
-
-msgid "History size"
-msgstr "Tamanho do histórico"
-
-msgid "made when you save"
-msgstr "gerada ao salvar"
-
-msgid "Approval"
-msgstr "Aprovação"
-
-msgid "Kept for"
-msgstr "Mantida por"
-
-msgid "At most"
-msgstr "No máximo"
-
-msgid "Locks on"
-msgstr "Bloqueia em"
-
-msgid "Answers"
-msgstr "Responde em"
-
-msgid "Dialog"
-msgstr "Diálogo"
-
-msgid "Burst"
-msgstr "Rajada"
-
-msgid "Signing session"
-msgstr "Sessão de assinatura"
-
-msgid "Burst lasts"
-msgstr "Duração da rajada"
-
-msgid "Vault reads"
-msgstr "Leituras do cofre"
-
-msgid "Vault idle"
-msgstr "Cofre ocioso"
-
-msgid "Vault locks"
-msgstr "Cofre bloqueia em"
-
-msgid "Clipboard"
-msgstr "Área de transferência"
-
-msgid "Screen capture"
-msgstr "Captura de tela"
-
-msgid "Auto-type"
-msgstr "Digitação automática"
-
-msgid "Approval program"
-msgstr "Programa de aprovação"
-
-msgid "Update check"
-msgstr "Busca de atualizações"
-
-msgid "Update channel"
-msgstr "Canal de atualizações"
-
-msgid "Update install"
-msgstr "Instalação de atualizações"
-
-msgid "Vault source"
-msgstr "Origem do cofre"
-
-msgid "Quick unlock lasts"
-msgstr "Desbloqueio rápido dura"
-
-msgid "Quick unlock after restart"
-msgstr "Desbloqueio rápido após reiniciar"
-
-msgid "Login password unlock"
-msgstr "Desbloqueio com senha de login"
-
-msgid "no approval"
-msgstr "sem aprovação"
-
-msgid "one click per use"
-msgstr "um clique por uso"
-
-msgid "passphrase every use"
-msgstr "frase secreta a cada uso"
-
-msgid "master password every use"
-msgstr "senha mestra a cada uso"
-
-msgid "not kept unlocked"
-msgstr "não mantida desbloqueada"
-
-msgid "until logout"
-msgstr "até sair da sessão"
-
-msgid "never locks"
-msgstr "nunca bloqueia"
-
-msgid "not offered"
-msgstr "não oferecida"
-
-msgid "on"
-msgstr "ativado"
-
-msgid "off"
-msgstr "desativado"
-
-msgctxt "update channel"
-msgid "stable"
-msgstr "estável"
-
-msgctxt "update channel"
-msgid "beta"
-msgstr "beta"
-
-msgid "asks first"
-msgstr "pergunta antes"
-
-msgid "on its own, while locked"
-msgstr "sozinha, com o cofre bloqueado"
-
-msgid "nothing"
-msgstr "nada"
-
-msgid "the bundled dialog"
-msgstr "o diálogo incluído"
-
-msgid "allowed"
-msgstr "permitida"
-
-msgid "blocked"
-msgstr "bloqueada"
-
-msgid "offered"
-msgstr "oferecida"
-
-msgid "{name} · {algorithm} · key file"
-msgstr "{name} · {algorithm} · arquivo de chave"
-
-msgid "{name} · {algorithm} · vault"
-msgstr "{name} · {algorithm} · cofre"
-
-msgid "{name} · {algorithm} · security key"
-msgstr "{name} · {algorithm} · chave de segurança"
-
-msgid "{name} · {algorithm} · TPM key"
-msgstr "{name} · {algorithm} · chave TPM"
-
-msgid "{name} · {algorithm} · Secure Enclave key"
-msgstr "{name} · {algorithm} · chave Secure Enclave"
-
-msgid "{item} · vault"
-msgstr "{item} · cofre"
-
-msgid "{item} · organization {organization}"
-msgstr "{item} · organização {organization}"
-
-msgid "{folder} · folder"
-msgstr "{folder} · pasta"
 
 msgid "This computer"
 msgstr "Este computador"
@@ -1523,20 +1332,118 @@ msgstr "até {moment}"
 msgid "no expiry"
 msgstr "sem validade"
 
+msgid "This request comes from another machine through agent forwarding. Allow it only if you started it."
+msgstr "Esta solicitação vem de outra máquina por encaminhamento do agente. Permita somente se foi você quem a iniciou."
+
+msgid "The client did not say where this request comes from. It may come from another machine."
+msgstr "O cliente não informou de onde vem esta solicitação. Ela pode vir de outra máquina."
+
+msgid "This request comes from inside a container, not from a program on this computer. Allow it only if you started it."
+msgstr "Esta solicitação vem de dentro de um contêiner, não de um programa deste computador. Permita somente se foi você quem a iniciou."
+
+msgid "This is neither a login nor a file signature. Deny it unless you know what is asking."
+msgstr "Isto não é nem um login nem uma assinatura de arquivo. Negue, a menos que você saiba quem ou o que está pedindo."
+
+msgid "This change makes the key ask for less or answer more places. Save it only if you are changing this key's policy yourself, now."
+msgstr "Esta alteração faz a chave pedir menos aprovação ou responder em mais lugares. Salve somente se você mesmo estiver alterando a política desta chave, agora."
+
+msgid "Once restored, this key asks for less or answers more places than a vault key does by default. Restore it only if you are bringing it back yourself, now."
+msgstr "Depois de restaurada, esta chave pede menos aprovação ou responde em mais lugares do que uma chave do cofre por padrão. Restaure somente se você mesmo estiver trazendo-a de volta, agora."
+
+msgid "This key will ask for less or answer more places than a vault key does by default. Save it only if you are creating this key yourself, now."
+msgstr "Esta chave vai pedir menos aprovação ou responder em mais lugares do que uma chave do cofre por padrão. Salve somente se você mesmo estiver criando esta chave, agora."
+
+msgid "This database has its recycle bin turned off, so the item is deleted for good and cannot be restored."
+msgstr "Este banco de dados está com a lixeira desativada, então o item é apagado de vez e não pode ser restaurado."
+
+msgid "This database has its recycle bin turned off, so the folder and every item and folder in it are deleted for good and cannot be restored."
+msgstr "Este banco de dados está com a lixeira desativada, então a pasta e todos os itens e pastas dentro dela são apagados de vez e não podem ser restaurados."
+
+msgid "The folder is deleted and cannot be restored. Its items are not deleted: they stay, in no folder."
+msgstr "A pasta é apagada e não pode ser restaurada. Os itens dela não são apagados: ficam fora de qualquer pasta."
+
+msgid "The new key derivation costs less to run, so the master password is cheaper to guess for whoever gets the file. Change it only if you are doing it yourself, now."
+msgstr "A nova derivação de chave custa menos para executar, então a senha mestra fica mais barata de adivinhar para quem obtiver o arquivo. Altere apenas se for você mesmo, agora."
+
+msgid "The item as it is now goes into its history, so restoring that version brings it back."
+msgstr "O item como está agora vai para o histórico; restaurar essa versão depois o traz de volta."
+
+msgid "The versions deleted are gone for good, and so are the passwords in them. Nothing restores them."
+msgstr "As versões excluídas somem de vez, e as senhas nelas também. Nada as restaura."
+
+msgid "The TPM holds a key under this name that is not the one this entry lists. It stays in the TPM; only the entry is removed."
+msgstr "O TPM guarda, com este nome, uma chave que não é a que esta entrada lista. Ela continua no TPM; só a entrada é removida."
+
+msgid "The key is deleted from the TPM for good. It cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr "A chave é excluída de vez do TPM. Não dá para refazê-la, e um servidor que aceita a chave pública dela deixa de aceitar você."
+
+msgid "The key is made in the TPM and cannot be copied out of it. Nobody can read the PIN back, and each wrong PIN counts toward the TPM's lockout, which blocks the PINs of every program on this computer for a while."
+msgstr "A chave é criada no TPM e não pode ser copiada para fora dele. Ninguém consegue ler o PIN de volta, e cada PIN errado conta para o bloqueio do TPM, que por um tempo trava os PINs de todos os programas deste computador."
+
+msgid "The key is made in the TPM and cannot be copied out of it."
+msgstr "A chave é criada no TPM e não pode ser copiada para fora dele."
+
+msgid "The entry holds the only wrapped copy of the key, and it is removed with it. The key cannot be made again, and a server that lets its public key in stops letting you in."
+msgstr "A entrada guarda a única cópia protegida da chave e é removida com ela. A chave não pode ser criada de novo, e um servidor que aceita a chave pública deixa de aceitar você."
+
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open, so the key does not work on another Mac."
+msgstr "A chave é criada no Secure Enclave e não pode ser copiada para fora dele. A configuração guarda uma cópia protegida que só o chip deste Mac abre, então a chave não funciona em outro Mac."
+
+msgid "The key is made in the Secure Enclave and cannot be copied out of it. The configuration keeps a wrapped copy that only this Mac's chip can open. Enrolling another finger in Touch ID makes the key unusable for good."
+msgstr "A chave é criada no Secure Enclave e não pode ser copiada para fora dele. A configuração guarda uma cópia protegida que só o chip deste Mac abre. Cadastrar outro dedo no Touch ID torna a chave inutilizável para sempre."
+
+msgid "Everything in the recycle bin is deleted for good and cannot be restored. The file records the deletions, so a program that syncs it deletes them too."
+msgstr "Tudo na lixeira é excluído de vez e não pode ser restaurado. O arquivo registra as exclusões, então um programa que o sincroniza também as exclui."
+
+msgid "The database the item leaves has its recycle bin turned off, so once the copy reads back the original is deleted for good."
+msgstr "O banco de dados de onde o item sai está com a lixeira desativada, então, depois que a cópia for conferida, o original é apagado de vez."
+
+msgid "The vault the item goes to asks less before it releases a secret than the one it leaves. Move it only if you meant to."
+msgstr "O cofre para onde o item vai pede menos aprovação antes de liberar um segredo do que o cofre de onde ele sai. Mova somente se for essa a sua intenção."
+
+msgid "chaveiro adds this vault to the configuration file and opens it. Set it up only if you asked for this just now and the server or file below is the one you chose. Cancel writes nothing."
+msgstr "O chaveiro acrescenta este cofre ao arquivo de configuração e o abre. Configure só se você acabou de pedir isso e o servidor ou o arquivo abaixo é o que você escolheu. Cancelar não grava nada."
+
+msgid "The configuration file was edited, and it makes these keys or settings ask for less or answer more places. Load it only if you edited it yourself, now. Cancel keeps the configuration in force."
+msgstr "O arquivo de configuração foi editado e faz estas chaves ou configurações pedirem menos aprovação ou responderem em mais lugares. Carregue somente se você mesmo o editou, agora. Cancelar mantém a configuração em vigor."
+
+msgid "The item belongs to an organization: the change reaches its other members."
+msgstr "O item pertence a uma organização: a alteração chega aos outros membros."
+
+msgid "Everybody with access to this collection will see the item."
+msgid_plural "Everybody with access to these collections will see the item."
+msgstr[0] "Todos com acesso a esta coleção verão o item."
+msgstr[1] "Todos com acesso a estas coleções verão o item."
+
+msgid "The configuration file now points this vault elsewhere than you approved, and whoever did may be waiting for your password. Go on only if you made this change yourself."
+msgstr "O arquivo de configuração agora aponta este cofre para outro lugar que não o que você aprovou, e quem fez isso pode estar esperando a sua senha. Continue somente se você mesmo fez essa mudança."
+
+msgid "The configuration file names this vault, but the agent has not yet checked that you approved it, and a program could have written it. Go on only if you expected to type this password here."
+msgstr "O arquivo de configuração cita este cofre, mas o agente ainda não conferiu que você o aprovou, e um programa pode tê-lo escrito. Continue somente se você esperava digitar esta senha aqui."
+
+msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
+msgstr "Nenhuma configuração que você aprovou cita este cofre, e quem o adicionou pode estar esperando a sua senha. Continue somente se você mesmo o adicionou."
+
+msgid "The security key plugged in does not say whether it holds this key. Check that it is the right one: a wrong PIN costs it a try."
+msgstr "A chave de segurança conectada não informa se guarda esta chave. Confira se é a certa: um PIN errado custa uma tentativa a ela."
+
+msgid "Reads now"
+msgstr "Lê agora"
+
+msgid "Approved"
+msgstr "Aprovado"
+
+msgid "Keep a copy of the key file somewhere safe: without it the database does not open."
+msgstr "Guarde uma cópia do arquivo de chave em lugar seguro: sem ele o banco de dados não abre."
+
+msgid "Afterwards only the new key opens the database, and quick unlock turns off."
+msgstr "Depois disso só a nova chave abre o banco de dados, e o desbloqueio rápido é desativado."
+
 msgid "Pair only if you just asked for it in the chaveiro extension of this browser. It will see which logins a page has, and tell the agent which page is open."
 msgstr "Pareie apenas se você acabou de pedir isso na extensão chaveiro deste navegador. Ela verá quais logins uma página tem e dirá ao agente qual página está aberta."
 
 msgid "The file is not encrypted. Anyone and any program that can read it can read every password, key and card in it."
 msgstr "O arquivo não é cifrado. Qualquer pessoa ou programa que consiga lê-lo lê todas as senhas, chaves e cartões nele."
-
-msgid "Turn on quick unlock with Touch ID?"
-msgstr "Ativar desbloqueio por Touch ID?"
-
-msgid "Turn on quick unlock with Windows Hello?"
-msgstr "Ativar desbloqueio por Windows Hello?"
-
-msgid "Turn on quick unlock with a TPM PIN?"
-msgstr "Ativar o desbloqueio rápido com um PIN do TPM?"
 
 msgid "Any fingerprint enrolled on this Mac, and anyone who knows its login password, unlocks the vault without the master password. A new fingerprint no longer turns quick unlock off."
 msgstr "Qualquer digital cadastrada neste Mac, e quem souber a senha de login dele, desbloqueia o cofre sem a senha mestra. Uma digital nova não desativa mais o desbloqueio rápido."
@@ -1565,100 +1472,193 @@ msgstr "Desativa-se após {age} e ao sair da sessão, até ser ativado de novo, 
 msgid "It turns off after {age} and at logout until turned on again."
 msgstr "Desativa-se após {age} e ao sair da sessão, até ser ativado de novo."
 
-msgid "{amount} day"
-msgid_plural "{amount} days"
-msgstr[0] "{amount} dia"
-msgstr[1] "{amount} dias"
-
-msgid "{amount} hour"
-msgid_plural "{amount} hours"
-msgstr[0] "{amount} hora"
-msgstr[1] "{amount} horas"
-
 msgid "{amount} minute"
 msgid_plural "{amount} minutes"
 msgstr[0] "{amount} minuto"
 msgstr[1] "{amount} minutos"
 
-msgid "Passphrase for {name}"
-msgstr "Frase secreta de {name}"
+msgid "Scroll to the end of the list to enable {button}."
+msgstr "Role até o fim da lista para habilitar {button}."
 
-msgid "Password of the export file"
-msgstr "Senha do arquivo de exportação"
+msgid "End shows the rest · Esc to {decline}"
+msgstr "End mostra o restante · Esc para {decline}"
 
-msgid "Passphrase"
-msgstr "Frase secreta"
+msgid "Enter or Esc to {decline}"
+msgstr "Enter ou Esc para {decline}"
 
-msgid "Password for the export file"
-msgstr "Senha do arquivo de exportação"
+msgid "Enter to {approve} · Esc to {decline}"
+msgstr "Enter para {approve} · Esc para {decline}"
 
-msgid "New master password"
-msgstr "Nova senha mestra"
+msgid "Held for a moment, so a stray key or click can’t answer"
+msgstr "Bloqueado um instante contra clique ou tecla acidental"
 
-msgid "PIN for {name} ({count} try left)"
-msgid_plural "PIN for {name} ({count} tries left)"
-msgstr[0] "PIN de {name} ({count} tentativa restante)"
-msgstr[1] "PIN de {name} ({count} tentativas restantes)"
+msgid "Keys held for a moment, so a stray key can’t answer"
+msgstr "Teclas bloqueadas um instante contra tecla acidental"
 
-msgid "New PIN for {name}, again"
-msgstr "Novo PIN de {name}, de novo"
+msgid "Settings"
+msgstr "Ajustes"
 
-msgid "New PIN for {name}"
-msgstr "Novo PIN de {name}"
+msgid "the agent and the vault"
+msgstr "o agente e o cofre"
 
-msgid "PIN for {name}"
-msgstr "PIN de {name}"
+msgid "Vault"
+msgstr "Cofre"
 
-msgid "TPM PIN"
-msgstr "PIN do TPM"
+msgid "{vault} reads {identity}"
+msgstr "{vault} lê {identity}"
 
-msgid "New TPM PIN"
-msgstr "Novo PIN do TPM"
+msgid "Browser"
+msgstr "Navegador"
 
-msgid "New TPM PIN, again"
-msgstr "Novo PIN do TPM, de novo"
+msgid "Allowed"
+msgstr "Permitido"
 
-msgid "Master password for {account}"
-msgstr "Senha mestra de {account}"
+msgid "on this site until the vault locks"
+msgstr "neste site até o cofre ser bloqueado"
 
-msgid "Master password"
-msgstr "Senha mestra"
+msgid "Value"
+msgstr "Valor"
 
-msgid "Current master password"
-msgstr "Senha mestra atual"
+msgid "{field} of “{item}” as {variable}"
+msgstr "{field} de “{item}” como {variable}"
 
-msgid "Code from your authenticator app"
-msgstr "Código do seu aplicativo autenticador"
+msgid "Searching for"
+msgstr "Pesquisando por"
 
-msgid "Code sent to {address}"
-msgstr "Código enviado para {address}"
+msgid "Changes"
+msgstr "Alterações"
 
-msgid "Code sent to your email"
-msgstr "Código enviado para o seu e-mail"
+msgid "Versions deleted"
+msgstr "Versões excluídas"
 
-msgid "Code from the email about a new device"
-msgstr "Código do e-mail sobre um novo dispositivo"
+msgid "ECDSA P-256, made in the TPM"
+msgstr "ECDSA P-256, criada no TPM"
 
-msgid "Touch your YubiKey to type its code"
-msgstr "Toque na sua YubiKey para digitar o código dela"
+msgid "asked for at each signature"
+msgstr "pedido a cada assinatura"
 
-msgid "Code"
-msgstr "Código"
+msgid "none"
+msgstr "nenhum"
 
-msgid "Just once"
-msgstr "Só desta vez"
+msgid "ECDSA P-256, made in the Secure Enclave"
+msgstr "ECDSA P-256, criada no Secure Enclave"
 
-msgid "Until locked"
-msgstr "Até bloquear"
+msgid "Each signature asks for"
+msgstr "Cada assinatura pede"
 
-msgid "{amount} s"
-msgstr "{amount} s"
+msgid "Touch ID or the login password"
+msgstr "Touch ID ou a senha de login"
 
-msgid "{amount} min"
-msgstr "{amount} min"
+msgid "Touch ID only"
+msgstr "só o Touch ID"
 
-msgid "{word} · {seconds} s"
-msgstr "{word} · {seconds} s"
+msgid "Security key"
+msgstr "Chave de segurança"
+
+msgid "after Log in, touch it: it signs in to {relying_party}"
+msgstr "depois de Entrar, toque nela: ela entra em {relying_party}"
+
+msgid "the client, not chaveiro"
+msgstr "o cliente, não o chaveiro"
+
+msgid "Server key"
+msgstr "Chave do servidor"
+
+msgid "The same password again"
+msgstr "A mesma senha novamente"
+
+msgid "The new master password again"
+msgstr "A nova senha mestra de novo"
+
+msgid "Log in"
+msgstr "Entrar"
+
+msgid "Sign"
+msgstr "Assinar"
+
+msgid "Unlock"
+msgstr "Desbloquear"
+
+msgid "Reveal"
+msgstr "Revelar"
+
+msgid "Search"
+msgstr "Pesquisar"
+
+msgid "Allow"
+msgstr "Permitir"
+
+msgid "Fill"
+msgstr "Preencher"
+
+msgid "Pair"
+msgstr "Parear"
+
+msgid "Save"
+msgstr "Salvar"
+
+msgid "Set up"
+msgstr "Configurar"
+
+msgid "Load"
+msgstr "Carregar"
+
+msgid "Approve"
+msgstr "Aprovar"
+
+msgid "Move to trash"
+msgstr "Mover para a lixeira"
+
+msgid "Delete folder"
+msgstr "Apagar pasta"
+
+msgid "Delete for good"
+msgstr "Apagar de vez"
+
+msgid "Remove the entry"
+msgstr "Remover a entrada"
+
+msgid "Empty for good"
+msgstr "Esvaziar de vez"
+
+msgid "Restore"
+msgstr "Restaurar"
+
+msgid "Rename"
+msgstr "Renomear"
+
+msgid "Turn on"
+msgstr "Ativar"
+
+msgid "Create"
+msgstr "Criar"
+
+msgid "Confirm"
+msgstr "Confirmar"
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "Change key"
+msgstr "Trocar a chave"
+
+msgid "Merge"
+msgstr "Mesclar"
+
+msgid "Move"
+msgstr "Mover"
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Export"
+msgstr "Exportar"
+
+msgid "The two passwords differ. Type the same password in both fields."
+msgstr "As duas senhas são diferentes. Digite a mesma senha nos dois campos."
 
 msgid "Keep unlocked"
 msgstr "Manter desbloqueada"
