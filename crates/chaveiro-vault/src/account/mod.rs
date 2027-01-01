@@ -1230,6 +1230,7 @@ where
         Ok(SyncTicket {
             client: Arc::clone(&self.client),
             session,
+            renewed: false,
             api_key,
             now: self.clock.now_unix(),
             origin: SyncOrigin {
@@ -1254,32 +1255,35 @@ where
     /// [`AccountError::StaleSync`] for such a result; otherwise as [`Account::sync`].
     pub fn finish_sync(&mut self, fetched: FetchedSync) -> Result<Report, AccountError> {
         let FetchedSync { origin, renewed, outcome } = fetched;
-        if let Err(stale) = self.check_sync_origin(&origin) {
-            // A session the server ended is not ended here: the next sync finds out.
-            if origin.session_generation == self.session_generation
-                && !matches!(outcome, SyncFetchOutcome::SessionEnded { .. })
-                && let Some(session) = &renewed
-            {
-                self.save_session(session)?;
-            }
-            return Err(stale);
+        let DownloadedVault { bytes, sync } = self.settle_fetch(&origin, renewed, outcome)?;
+        self.apply_sync_response(&bytes, *sync)
+    }
+
+    /// Settles the session after network calls made without the account: keeps the session
+    /// they renewed while the stored one is the one it replaces, even when the account
+    /// changed since (see [`Account::finish_sync`]), and ends one the server ended. Gives
+    /// what was fetched only when the account is as it was when the calls started.
+    fn settle_fetch<V>(
+        &mut self,
+        origin: &SyncOrigin,
+        renewed: Option<Session>,
+        outcome: Result<V, FetchFailure>,
+    ) -> Result<V, AccountError> {
+        // Before the session is saved, which changes the generation this compares.
+        let unchanged = self.check_sync_origin(origin);
+        if origin.session_generation == self.session_generation
+            && !matches!(outcome, Err(FetchFailure::SessionEnded(_)))
+            && let Some(session) = &renewed
+        {
+            self.save_session(session)?;
         }
-        match outcome {
-            // The renewed session, if any, is deleted with the rest.
-            SyncFetchOutcome::SessionEnded { reason } => Err(self.end_session(reason)),
-            SyncFetchOutcome::Failed(error) => {
-                if let Some(session) = &renewed {
-                    self.save_session(session)?;
-                }
-                Err(*error)
-            }
-            SyncFetchOutcome::Fetched { bytes, sync } => {
-                if let Some(session) = &renewed {
-                    self.save_session(session)?;
-                }
-                self.apply_sync_response(&bytes, *sync)
-            }
-        }
+        // On a changed account, a session the server ended is not ended here: the next
+        // sync finds out.
+        unchanged?;
+        outcome.map_err(|failure| match failure {
+            FetchFailure::SessionEnded(reason) => self.end_session(reason),
+            FetchFailure::Failed(error) => error,
+        })
     }
 
     /// Refuses a sync result fetched for another generation of the account.
@@ -1563,6 +1567,8 @@ struct SyncOrigin {
 pub struct SyncTicket<T> {
     client: Arc<ApiClient<T>>,
     session: Session,
+    /// Whether `session` got a new access token since the ticket was taken.
+    renewed: bool,
     /// The key of an API key login, to renew with when there is no refresh token or the
     /// server refuses it.
     api_key: Option<ApiKey>,
@@ -1587,11 +1593,85 @@ impl<T: HttpTransport> SyncTicket<T> {
     /// but decrypts nothing, and touches neither the account nor the token store; what
     /// happened, a renewed session included, goes to [`Account::finish_sync`].
     #[must_use]
-    pub fn fetch(self) -> FetchedSync {
-        let Self { client, mut session, api_key, now, origin } = self;
-        let mut renewed = false;
-        let outcome = fetch_sync(&client, &mut session, api_key.as_ref(), now, &mut renewed);
-        FetchedSync { origin, renewed: renewed.then_some(session), outcome }
+    pub fn fetch(mut self) -> FetchedSync {
+        let outcome = self.download_vault();
+        self.finished(outcome)
+    }
+
+    fn download_vault(&mut self) -> Result<DownloadedVault, FetchFailure> {
+        let bytes = self.call(|client, token| client.sync(token))?;
+        let sync = parse_sync(&bytes).map_err(|error| FetchFailure::Failed(error.into()))?;
+        Ok(DownloadedVault { bytes, sync: Box::new(sync) })
+    }
+
+    /// The result to hand to the account, with the session when it was renewed.
+    fn finished(self, outcome: Result<DownloadedVault, FetchFailure>) -> FetchedSync {
+        let (origin, renewed) = self.into_session();
+        FetchedSync { origin, renewed, outcome }
+    }
+
+    /// Which account the ticket was taken on, and the session when it was renewed.
+    fn into_session(self) -> (SyncOrigin, Option<Session>) {
+        (self.origin, self.renewed.then_some(self.session))
+    }
+
+    /// Runs `request` with the session's access token: renews it first when it is about to
+    /// expire, and after a 401 renews it once and runs `request` again. A 401 means the
+    /// server did not act on the request, so a write can be sent again too.
+    fn call<V>(
+        &mut self,
+        request: impl Fn(&ApiClient<T>, &str) -> Result<V, ApiError>,
+    ) -> Result<V, CallFailure> {
+        if self.session.expires_at <= self.now.saturating_add(RENEW_MARGIN_SECONDS) {
+            self.renew()?;
+        }
+        let mut answer = request(&self.client, self.session.access_token.as_str());
+        if matches!(answer, Err(ApiError::Unauthorized)) {
+            self.renew()?;
+            answer = request(&self.client, self.session.access_token.as_str());
+        }
+        answer.map_err(|error| match error {
+            ApiError::Unauthorized => {
+                CallFailure::SessionEnded("the server refused a fresh access token")
+            }
+            error => CallFailure::Request(error),
+        })
+    }
+
+    /// Gets the session a new access token with its refresh token, and with the API key
+    /// when there is no refresh token or the server refuses it.
+    fn renew(&mut self) -> Result<(), CallFailure> {
+        let api_key = self.api_key.as_ref();
+        let refreshed = match &self.session.refresh_token {
+            // A dead refresh token is no reason to give up while the key can log in again.
+            Some(refresh) => match self.client.refresh(refresh.as_str()) {
+                Err(error) if is_refusal(&error) && api_key.is_some() => None,
+                result => Some(result),
+            },
+            None => None,
+        };
+        let (result, by_key) = match (refreshed, api_key) {
+            (Some(result), _) => (result, false),
+            (None, Some(key)) => (self.client.login_with_api_key(key), true),
+            (None, None) => {
+                return Err(CallFailure::SessionEnded("the session has no way to renew"));
+            }
+        };
+        let tokens = result.map_err(|error| match error {
+            error if !is_refusal(&error) => CallFailure::Renewal(error),
+            _ if by_key => CallFailure::SessionEnded("the server refused the API key"),
+            _ => CallFailure::SessionEnded("the server refused to renew the session"),
+        })?;
+        self.session.expires_at = self.now.saturating_add(tokens.expires_in);
+        self.session.access_token = PinnedToken::new(&tokens.access_token);
+        // A key login replaces the session whole, so a refresh token the server no longer
+        // takes is not tried again; a refresh keeps the old one unless it got a new one.
+        if by_key || tokens.refresh_token.is_some() {
+            self.session.refresh_token =
+                tokens.refresh_token.as_deref().map(|token| PinnedToken::new(token));
+        }
+        self.renewed = true;
+        Ok(())
     }
 }
 
@@ -1602,15 +1682,15 @@ pub struct FetchedSync {
     origin: SyncOrigin,
     /// The session with a new access token, to persist.
     renewed: Option<Session>,
-    outcome: SyncFetchOutcome,
+    outcome: Result<DownloadedVault, FetchFailure>,
 }
 
 impl fmt::Debug for FetchedSync {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let outcome = match &self.outcome {
-            SyncFetchOutcome::Fetched { .. } => "fetched",
-            SyncFetchOutcome::SessionEnded { .. } => "session ended",
-            SyncFetchOutcome::Failed(_) => "failed",
+            Ok(_) => "fetched",
+            Err(FetchFailure::SessionEnded(_)) => "session ended",
+            Err(FetchFailure::Failed(_)) => "failed",
         };
         f.debug_struct("FetchedSync")
             .field("user_id", &self.origin.user_id)
@@ -1620,109 +1700,43 @@ impl fmt::Debug for FetchedSync {
     }
 }
 
-enum SyncFetchOutcome {
-    /// The raw answer, for the cache, and its parse.
-    Fetched {
-        bytes: Zeroizing<Vec<u8>>,
-        sync: Box<SyncResponse>,
-    },
-    /// The server refused the session or its renewal; the session must be ended.
-    SessionEnded {
-        reason: &'static str,
-    },
-    Failed(Box<AccountError>),
+/// A sync answer: the raw bytes, for the cache, and their parse.
+struct DownloadedVault {
+    bytes: Zeroizing<Vec<u8>>,
+    sync: Box<SyncResponse>,
 }
 
-/// The network part of a sync. Sets `renewed` when `session` got a new access token.
-fn fetch_sync<T: HttpTransport>(
-    client: &ApiClient<T>,
-    session: &mut Session,
-    api_key: Option<&ApiKey>,
-    now: u64,
-    renewed: &mut bool,
-) -> SyncFetchOutcome {
-    let failed = |error: AccountError| SyncFetchOutcome::Failed(Box::new(error));
-    if session.expires_at <= now.saturating_add(RENEW_MARGIN_SECONDS) {
-        if let Err(outcome) = renew_session(client, session, api_key, now) {
-            return outcome;
+/// Why network calls made on a [`SyncTicket`] got nothing.
+#[derive(Clone)]
+enum FetchFailure {
+    /// The server refused the session or its renewal; the session must be ended.
+    SessionEnded(&'static str),
+    Failed(AccountError),
+}
+
+/// Why [`SyncTicket::call`] got no answer to its request.
+enum CallFailure {
+    /// As [`FetchFailure::SessionEnded`].
+    SessionEnded(&'static str),
+    /// The session could not be renewed, so the request was not sent, or was sent and
+    /// refused with a 401.
+    Renewal(ApiError),
+    /// The request itself failed.
+    Request(ApiError),
+}
+
+impl From<CallFailure> for FetchFailure {
+    fn from(failure: CallFailure) -> Self {
+        match failure {
+            CallFailure::SessionEnded(reason) => Self::SessionEnded(reason),
+            CallFailure::Renewal(error) | CallFailure::Request(error) => Self::Failed(error.into()),
         }
-        *renewed = true;
-    }
-    let bytes = match client.sync(session.access_token.as_str()) {
-        Err(ApiError::Unauthorized) => {
-            if let Err(outcome) = renew_session(client, session, api_key, now) {
-                return outcome;
-            }
-            *renewed = true;
-            match client.sync(session.access_token.as_str()) {
-                Err(ApiError::Unauthorized) => {
-                    return SyncFetchOutcome::SessionEnded {
-                        reason: "the server refused a fresh access token",
-                    };
-                }
-                Err(error) => return failed(error.into()),
-                Ok(bytes) => bytes,
-            }
-        }
-        Err(error) => return failed(error.into()),
-        Ok(bytes) => bytes,
-    };
-    match parse_sync(&bytes) {
-        Ok(sync) => SyncFetchOutcome::Fetched { bytes, sync: Box::new(sync) },
-        Err(error) => failed(error.into()),
     }
 }
 
 /// Whether the token endpoint refused the credentials themselves, as opposed to failing.
 const fn is_refusal(error: &ApiError) -> bool {
     matches!(error, ApiError::LoginRequired | ApiError::Unauthorized | ApiError::WrongCredentials)
-}
-
-/// Gets `session` a new access token with its refresh token, and with `api_key` when there
-/// is no refresh token or the server refuses it.
-///
-/// # Errors
-/// The outcome to report instead: the session ended, or another failure.
-fn renew_session<T: HttpTransport>(
-    client: &ApiClient<T>,
-    session: &mut Session,
-    api_key: Option<&ApiKey>,
-    now: u64,
-) -> Result<(), SyncFetchOutcome> {
-    let ended = |reason| Err(SyncFetchOutcome::SessionEnded { reason });
-    let refreshed = match &session.refresh_token {
-        // A dead refresh token is no reason to give up while the key can log in again.
-        Some(refresh) => match client.refresh(refresh.as_str()) {
-            Err(error) if is_refusal(&error) && api_key.is_some() => None,
-            result => Some(result),
-        },
-        None => None,
-    };
-    let (result, by_key) = match (refreshed, api_key) {
-        (Some(result), _) => (result, false),
-        (None, Some(key)) => (client.login_with_api_key(key), true),
-        (None, None) => return ended("the session has no way to renew"),
-    };
-    let tokens = match result {
-        Ok(tokens) => tokens,
-        Err(error) if is_refusal(&error) => {
-            return ended(if by_key {
-                "the server refused the API key"
-            } else {
-                "the server refused to renew the session"
-            });
-        }
-        Err(other) => return Err(SyncFetchOutcome::Failed(Box::new(other.into()))),
-    };
-    session.expires_at = now.saturating_add(tokens.expires_in);
-    session.access_token = PinnedToken::new(&tokens.access_token);
-    // A key login replaces the session whole, so a refresh token the server no longer
-    // takes is not tried again; a refresh keeps the old one unless it got a new one.
-    if by_key || tokens.refresh_token.is_some() {
-        session.refresh_token =
-            tokens.refresh_token.as_deref().map(|token| PinnedToken::new(token));
-    }
-    Ok(())
 }
 
 /// An API key login halfway: the server took the key and the encrypted vault is

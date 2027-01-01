@@ -2164,3 +2164,57 @@ fn a_changed_attachment_an_oversized_one_and_a_plain_http_address_are_refused() 
     assert!(error.contains("at most 10485760"), "(too large): received: {error}");
     large.server.assert_done();
 }
+
+/// Regression: a lock while an attachment was downloading threw away the tokens the
+/// download had renewed, and the next sync asked for a login.
+#[test]
+fn a_stale_attachment_download_keeps_the_tokens_it_renewed() {
+    let harness = Harness::new("attachment-stale-renewed");
+    let sealed = attach(&harness, b"content", 100);
+    let mut account = harness.logged_in();
+    harness.clock.advance(3600 - 30);
+    harness
+        .server
+        .expect(Method::Post, TOKEN, 200, &tokens("access-2", Some("refresh-2")))
+        .expect(Method::Get, ATTACHMENT, 200, &json!({"url": format!("{BASE}{FILE}")}).to_string())
+        .expect_bytes(Method::Get, FILE, sealed);
+    let fetched = account.start_attachment("ssh-1", "att-1").unwrap().fetch();
+    account.lock();
+
+    let error = account.finish_attachment(fetched).unwrap_err();
+
+    assert!(
+        matches!(error, AccountError::StaleSync { .. }),
+        "(finish_attachment): expected a stale download refused | received: {error}"
+    );
+    let stored = stored_access_token(&harness);
+    assert_eq!(
+        stored.as_deref(),
+        Some("access-2"),
+        "(stored access token): expected the renewed one | received: {stored:?}"
+    );
+    harness.server.assert_done();
+}
+
+/// Regression: a download whose renewed access token was refused too reported a plain
+/// failure, and the account went on as if it were logged in.
+#[test]
+fn an_attachment_download_refused_twice_ends_the_session() {
+    let harness = Harness::new("attachment-session-end");
+    attach(&harness, b"content", 100);
+    let mut account = harness.logged_in();
+    harness
+        .server
+        .expect(Method::Get, ATTACHMENT, 401, "")
+        .expect(Method::Post, TOKEN, 200, &tokens("access-2", Some("refresh-2")))
+        .expect(Method::Get, ATTACHMENT, 401, "");
+    let fetched = account.start_attachment("ssh-1", "att-1").unwrap().fetch();
+
+    assert_eq!(
+        account.finish_attachment(fetched).unwrap_err(),
+        AccountError::LoginRequired { reason: "the server refused a fresh access token".into() }
+    );
+    assert_eq!(account.status(), unlocked(true));
+    assert_eq!(harness.store.get(SESSION).unwrap(), None, "the ended session must be deleted");
+    harness.server.assert_done();
+}
