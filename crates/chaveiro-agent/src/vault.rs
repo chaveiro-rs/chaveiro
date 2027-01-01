@@ -3825,8 +3825,6 @@ impl VaultService {
     }
 }
 
-/// The policy of a vault key: what the item carries, or the default of a vault key while
-/// nothing vouches for the item (`None`), made stricter by the local entry.
 /// What a sync says of an account that is not unlocked when it starts. The email stays
 /// out: the text goes to the log.
 fn not_unlocked_for_sync(state: &VaultState) -> String {
@@ -3888,6 +3886,8 @@ pub(crate) fn served_policy(
     effective_policy(item.policy.clone(), &tighten)
 }
 
+/// The policy of a vault key: what the item carries, or the default of a vault key while
+/// nothing vouches for the item (`None`), made stricter by the local entries.
 fn effective_policy(carried: Option<KeyPolicy>, tighten: &[PolicyOverride]) -> KeyPolicy {
     tighten.iter().fold(carried.unwrap_or_else(KeyPolicy::vault_default), |policy, entry| {
         policy.tightened_by(entry)
@@ -3900,8 +3900,8 @@ pub struct VaultKeySource {
     service: Arc<VaultService>,
     item_id: String,
     public_blob: Vec<u8>,
-    /// What the local entries naming this item restrict, each in turn: the one entry that
-    /// claims it, or every entry that names it among others. None without an entry.
+    /// What the local entries naming this item restrict, each in turn: the entry that
+    /// claims it, and every other entry that names it. None without an entry.
     tighten: Vec<PolicyOverride>,
     /// What the key's dialog needs to offer Windows Hello for a locked vault. `None`
     /// offers the master password alone.
@@ -4170,10 +4170,11 @@ pub fn load_scoped_vault_keys(
     let mut loaded = LoadedKeys::default();
     // Which entry of the configuration claims each item, by item id.
     let mut claimed: BTreeMap<String, &chaveiro_core::config::KeyConfig> = BTreeMap::new();
-    // The entries that name an item among others, by item id. Such an entry claims none
-    // of them, but its restrictions hold for each: an item that takes another's name,
-    // say through `ssh new deploy`, must not free the key the entry meant from them.
-    let mut named_among_others: BTreeMap<String, Vec<PolicyOverride>> = BTreeMap::new();
+    // What the entries that name an item without claiming it restrict, by item id. An entry
+    // that names several items claims none of them, but its restrictions hold for each: an
+    // item that takes another's name, say through `ssh new deploy`, must not free the key
+    // the entry meant from them. So do those of a second entry for a claimed item.
+    let mut also_named_by: BTreeMap<String, Vec<PolicyOverride>> = BTreeMap::new();
 
     for key in config.keys.iter().filter(|key| scope.holds(&key.source)) {
         let ConfiguredSource::Vault { selector, tighten, .. } = &key.source else { continue };
@@ -4191,17 +4192,20 @@ pub fn load_scoped_vault_keys(
                 },
             ))),
             [item] => {
-                if let Some(earlier) = claimed.insert(item.id.clone(), key) {
+                if let Some(earlier) = claimed.get(&item.id) {
+                    also_named_by.entry(item.id.clone()).or_default().push(tighten.clone());
                     loaded.problems.push(problem(format!(
-                        "(vault item \"{}\"): expected one entry per item | received: also named by \"{}\"",
+                        "(vault item \"{}\"): expected one entry per item | received: also named \
+                         by \"{}\", whose name it keeps; the restrictions of both apply",
                         item.name, earlier.name
                     )));
-                    claimed.insert(item.id.clone(), earlier);
+                } else {
+                    claimed.insert(item.id.clone(), key);
                 }
             }
             several => {
                 for item in several {
-                    named_among_others.entry(item.id.clone()).or_default().push(tighten.clone());
+                    also_named_by.entry(item.id.clone()).or_default().push(tighten.clone());
                 }
                 loaded.problems.push(problem(format!(
                     "(vault item): expected {} to name one SSH key | received: {} of them, each \
@@ -4232,7 +4236,7 @@ pub fn load_scoped_vault_keys(
             }
         };
         if entry.is_none()
-            && !named_among_others.contains_key(&item.id)
+            && !also_named_by.contains_key(&item.id)
             && left_to_others.contains(&public.fingerprint)
         {
             continue;
@@ -4254,7 +4258,7 @@ pub fn load_scoped_vault_keys(
             Some(ConfiguredSource::Vault { tighten, .. }) => vec![tighten.clone()],
             _ => Vec::new(),
         };
-        tighten.extend(named_among_others.get(&item.id).cloned().unwrap_or_default());
+        tighten.extend(also_named_by.get(&item.id).cloned().unwrap_or_default());
         let policy = effective_policy(item.policy.clone(), &tighten);
         let taken = |candidate: &str| {
             served.iter().chain(&loaded.entries).any(|other| other.name == candidate)
@@ -9151,6 +9155,36 @@ pub(crate) mod tests {
         // Both items are still served, under their own names made distinct.
         let names: Vec<&str> = loaded.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["deploy", "deploy (vault)"]);
+    }
+
+    /// Regression: the restrictions of the second entry were dropped with a warning, while
+    /// the restore dialog showed them as applied.
+    #[test]
+    fn a_second_entry_for_the_same_item_still_restricts_its_key() {
+        let carried = KeyPolicy { gate: Gate::None, ..KeyPolicy::vault_default() };
+        let (service, _changes) =
+            service(FakeVaultAccount::locked().with_key("item-1", "deploy", carried));
+        let config = config(&format!(
+            "{SERVER}[keys.infra]\nsource = \"vault\"\nitem = \"deploy\"\norigins = [\"local\"]\n\
+             [keys.strict]\nsource = \"vault\"\nitem_id = \"item-1\"\ngate = \"master\"\n"
+        ));
+        service.prove_password(MASTER_PASSWORD).unwrap();
+
+        let loaded = load_vault_keys(&service, &config, &[], None);
+
+        let [entry] = loaded.entries.as_slice() else {
+            panic!("(served keys): expected one | received: {}", loaded.entries.len());
+        };
+        let shown = served_policy(&service.ssh_keys()[0], &config, VaultScope::EVERY_ENTRY);
+        assert_eq!(shown.gate, Gate::Master, "(policy a dialog shows): received {shown:?}");
+        assert_eq!(entry.policy, shown, "(listed policy): expected the one a dialog shows");
+        assert_eq!(entry.source.policy_now(), Some(shown), "(policy of a signature)");
+        assert_eq!(entry.name, "infra", "(key name): expected the first entry's");
+        assert_eq!(
+            loaded.problems.iter().map(|problem| problem.message.as_str()).collect::<Vec<_>>(),
+            ["(vault item \"deploy\"): expected one entry per item | received: also named by \
+              \"infra\", whose name it keeps; the restrictions of both apply"]
+        );
     }
 
     #[test]

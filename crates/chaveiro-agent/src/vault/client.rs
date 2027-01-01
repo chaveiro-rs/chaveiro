@@ -327,6 +327,25 @@ fn served_policy(carried: &KeyPolicy, reprompt: bool) -> KeyPolicy {
     })
 }
 
+/// The policy SSH key `item` of `vault` is served under, in the trash or not. `None` for an
+/// item that is no SSH key.
+fn item_policy(vault: &Vault, item: &ItemSummary) -> Option<KeyPolicy> {
+    let ssh_key = item.ssh_key.as_ref()?;
+    Some(served_policy(&ssh_key.policy, vault.asks_reprompt(&item.id)))
+}
+
+/// SSH key item `item_id` in the trash of `vault`, with the policy a restore would serve it
+/// under. `None` for an item outside the trash and for one that is no SSH key.
+fn trashed_key(vault: &Vault, item_id: &str) -> Option<VaultSshKey> {
+    let item = vault.item(item_id).filter(|item| item.deleted)?;
+    Some(VaultSshKey {
+        id: item.id.clone(),
+        name: item.name.clone(),
+        public_key: item.ssh_key.as_ref()?.public_key.clone(),
+        policy: item_policy(vault, item),
+    })
+}
+
 /// An item of the client's vault, in the daemon's terms: what a list shows. `folders` are
 /// the vault's folders, to name the item's own.
 fn vault_item(vault: &Vault, summary: &ItemSummary, folders: &[Folder]) -> VaultItem {
@@ -481,10 +500,7 @@ impl VaultAccount for ClientAccount {
             .ssh_keys()
             .into_iter()
             .map(|key| {
-                let policy = vault.and_then(|vault| {
-                    let ssh_key = vault.item(&key.id)?.ssh_key.as_ref()?;
-                    Some(served_policy(&ssh_key.policy, vault.asks_reprompt(&key.id)))
-                });
+                let policy = vault.and_then(|vault| item_policy(vault, vault.item(&key.id)?));
                 VaultSshKey { id: key.id, name: key.name, public_key: key.public_key, policy }
             })
             .collect()
@@ -493,8 +509,7 @@ impl VaultAccount for ClientAccount {
     fn ssh_key_policy(&self, item_id: &str) -> Option<KeyPolicy> {
         // Listed are the SSH key items outside the trash; a locked vault knows no policy.
         let vault = self.account.vault()?;
-        let item = vault.item(item_id).filter(|item| !item.deleted)?;
-        Some(served_policy(&item.ssh_key.as_ref()?.policy, vault.asks_reprompt(item_id)))
+        item_policy(vault, vault.item(item_id).filter(|item| !item.deleted)?)
     }
 
     fn ssh_key_certificates(&self) -> BTreeMap<String, String> {
@@ -595,14 +610,7 @@ impl VaultAccount for ClientAccount {
 
     fn trashed_ssh_key(&self, item_id: &str) -> Result<Option<VaultSshKey>, VaultError> {
         let vault = self.account.vault().ok_or_else(|| locked("vault trash"))?;
-        Ok(vault.item(item_id).filter(|item| item.deleted).and_then(|item| {
-            item.ssh_key.as_ref().map(|ssh_key| VaultSshKey {
-                id: item.id.clone(),
-                name: item.name.clone(),
-                public_key: ssh_key.public_key.clone(),
-                policy: Some(ssh_key.policy.clone()),
-            })
-        }))
+        Ok(trashed_key(vault, item_id))
     }
 
     fn reveal(
@@ -1200,6 +1208,9 @@ mod tests {
     use std::path::PathBuf;
 
     use chaveiro_platform::credentials::FileCredentialStore;
+    use chaveiro_vault::crypto::cipher::encrypt_field;
+    use chaveiro_vault::crypto::keys::SymmetricKey;
+    use chaveiro_vault::crypto::unlock::{WrappedAccountKeys, unlock_with_user_key};
 
     use super::*;
     use crate::test_support::ScratchDirectory;
@@ -1217,6 +1228,44 @@ mod tests {
              {served:?}"
         );
         assert_eq!(served_policy(&carried, false), carried, "(without): expected its own");
+    }
+
+    /// A vault of one trashed SSH key item, `item-1`, that asks for the master password
+    /// again, as the server sends it.
+    fn vault_with_a_protected_key_in_the_trash() -> Vault {
+        let mut rng = system_rng();
+        let user_key = SymmetricKey::generate_aes256_cbc_hmac(&mut rng);
+        let name = encrypt_field(&user_key, "deploy", &mut rng).unwrap();
+        let sync = serde_json::json!({
+            "object": "sync",
+            "profile": {"id": "user-1"},
+            "ciphers": [{
+                "id": "item-1",
+                "type": 5,
+                "name": name,
+                "reprompt": 1,
+                "deletedDate": "2026-11-30T10:00:00Z",
+                "sshKey": {},
+            }],
+        });
+        let account = unlock_with_user_key(user_key, &WrappedAccountKeys::default()).unwrap();
+        Vault::from_sync_json(sync.to_string().as_bytes(), account, &mut rng).unwrap()
+    }
+
+    /// Regression: the restore dialog showed the policy the item carries, without the
+    /// master password its re-prompt asks for.
+    #[test]
+    fn a_trashed_key_has_the_policy_a_restore_would_serve_it_under() {
+        let vault = vault_with_a_protected_key_in_the_trash();
+
+        let policy = trashed_key(&vault, "item-1").and_then(|key| key.policy);
+
+        assert_eq!(
+            policy.as_ref().map(|policy| (policy.gate, policy.burst)),
+            Some((Gate::Master, false)),
+            "(trashed key with the re-prompt): expected the master password and no burst | \
+             received: {policy:?}"
+        );
     }
 
     #[test]
