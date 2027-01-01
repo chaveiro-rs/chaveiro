@@ -168,11 +168,11 @@ jobs:
         run: cargo doc --workspace --no-deps --locked --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
-      # The lint job runs on Linux, so code behind cfg(target_os = "macos") is linted here,
-      # on a runner with the SDK, rather than in a macOS lint job of its own. The check
+      # The lint job runs on Linux, so code behind cfg(windows) and cfg(target_os = "macos")
+      # is linted here, on its own system, rather than in two more lint jobs. The check
       # builds of the dependencies go into this job's cache with the rest.
-      - name: clippy on macOS
-        if: runner.os == 'macOS'
+      - name: clippy on Windows and macOS
+        if: runner.os != 'Linux'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The step above skips these logins: they need the variable. Here `ssh` logs in to
       # an unprivileged sshd through the agent, once per key algorithm, and with an
