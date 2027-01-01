@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use chaveiro_core::display_text::without_disguises;
 use chaveiro_i18n::tr;
 use chaveiro_platform::terminal::{Echo, TerminalDevice, is_read_cancelled, read_line};
 use chaveiro_proto::{
@@ -46,17 +47,18 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
         if let Some(rejected) = rejection_line(ask) {
             // The answer was typed already; failing to say why it was refused changes
             // nothing about what to do next.
-            let _ = self.device.write_text(&format!("{rejected}\n"));
+            self.write_line(&rejected);
         }
         // Beside several vaults the dialog names the vault first, as its own line; so does
         // the terminal.
         if let Some(vault) = &ask.vault {
+            let vault = without_disguises(vault);
             let _ = self.device.write_text(&tr!("Vault: {vault}\n", vault = vault));
         }
         // Read first, as the dialog shows them: what a typed answer approves. Worded here,
         // in the user's language; the agent's English lines stand in for any it cannot word.
         for line in detail_lines(ask) {
-            let _ = self.device.write_text(&format!("{line}\n"));
+            self.write_line(&line);
         }
         let Some(prompt) = prompt_for(ask) else {
             let _ = self.device.write_text(tr!(
@@ -96,11 +98,18 @@ impl<D: TerminalDevice> TerminalPrompter<D> {
         TerminalAnswer::Secret { secret: SecretText::new(std::mem::take(&mut *line)) }
     }
 
+    /// Writes `line`, which may hold names other people and programs chose, as one line.
+    fn write_line(&mut self, line: &str) {
+        let _ = self.device.write_text(&format!("{}\n", without_disguises(line)));
+    }
+
     /// Asks the user to type `word` before the secret, and says whether they did. The word
     /// is shown as they type it: it is no secret, and a hidden line would hide a typo. Any
     /// other line, an empty one included, ends the ask, and so does a blank `word`, which
     /// no typing could tell from pressing Enter.
     fn confirmed(&mut self, word: &str, gave_up: DaemonGaveUp<'_>) -> bool {
+        // The word can be a vault's name: what is shown is what has to be typed.
+        let word = without_disguises(word);
         let wanted = word.trim();
         if wanted.is_empty() {
             let _ = self.device.write_text(tr!(
@@ -183,6 +192,10 @@ pub const GAVE_UP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The prompt for `ask`. `None` for a secret of a kind this program does not know, as a
 /// newer agent may send: it cannot tell whether the answer may show.
+///
+/// The names in it come from the vault, where whoever shares an item writes them, and from
+/// other programs: without [`without_disguises`] one could repaint the question that the
+/// master password answers.
 fn prompt_for(ask: &TerminalAsk) -> Option<String> {
     let prompt = match (ask.ask, &ask.subject) {
         (TerminalSecret::Other, _) => return None,
@@ -364,7 +377,7 @@ fn prompt_for(ask: &TerminalAsk) -> Option<String> {
             Some(TerminalCodeSource::Other) | None => tr!("Login code: ").to_owned(),
         },
     };
-    Some(prompt)
+    Some(without_disguises(&prompt))
 }
 
 #[cfg(test)]
@@ -448,6 +461,34 @@ mod tests {
             ),
             "(terminal): expected the prompt to end with why | received: {:?}",
             device.shown
+        );
+    }
+
+    /// Whoever shares an item names it: an escape sequence in the name repainted the question
+    /// that the master password answers.
+    #[test]
+    fn a_name_cannot_repaint_the_question() {
+        let hostile = "Mail\r\u{1b}[2K\u{202e}\nMaster password, to read a note";
+        let subject = TerminalSubject::OrganizationItem {
+            item: hostile.into(),
+            organization: "Acme\u{1b}[1A".into(),
+        };
+        let asked = TerminalAsk {
+            action: TerminalAction::Trash,
+            vault: Some("work\u{9b}1A\n".into()),
+            details: vec!["Into \u{1b}[2K.".into()],
+            rejected: Some("no \u{1b}[2J".into()),
+            confirm_word: Some("work\u{202e}".into()),
+            ..ask(TerminalSecret::MasterPassword, subject)
+        };
+        let mut prompter = TerminalPrompter::new(ScriptedTerminal::typing("work\nopen sesame\n"));
+        let answer = prompter.answer(&asked, &still_waiting);
+        assert!(matches!(answer, TerminalAnswer::Secret { .. }), "received: {answer:?}");
+        assert_eq!(
+            prompter.device.shown,
+            "no [2J\nVault: work1A\nInto [2K.\nType work to go on, or press Enter to stop: \
+             Master password, to move Mail[2KMaster password, to read a note of Acme[1A to the \
+             trash for all its members: \n"
         );
     }
 
