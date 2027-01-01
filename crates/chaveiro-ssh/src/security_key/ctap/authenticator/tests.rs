@@ -994,7 +994,10 @@ fn the_pin_flow_signs_with_each_protocol_and_token_command() {
             "(proof): expected a valid proof under protocol {protocol} | received: {:?}",
             rig.device.events()
         );
-        assert_eq!(dialog.questions(), [PinQuestion { retries: Some(PIN_TRIES) }]);
+        assert_eq!(
+            dialog.questions(),
+            [PinQuestion { retries: Some(PIN_TRIES), may_lack_key: false }]
+        );
         assert_eq!(rig.device.open_handles(), 0);
     }
 }
@@ -1249,4 +1252,140 @@ fn a_pin_shorter_than_the_minimum_the_device_reports_is_not_sent() {
         "(subcommands): expected the 7-character PIN to stay local"
     );
     assert_eq!(rig.device.pin_tries_left(), Some(PIN_TRIES));
+}
+
+// A credential the device admits to only once the user is verified (`credProtect`).
+
+/// Regression: `ssh-keygen -O verify-required` makes such a credential, the check for it
+/// verifies nobody, and the device's "no credentials" was taken as the answer.
+#[test]
+fn a_hidden_credential_signs_after_the_pin_on_the_only_device_that_may_hold_it() {
+    let rig = PinRig::new("hidden-pin", |d| d.with_pin(PIN, &[2], true).hiding_its_credential());
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+    let signature = rig
+        .sign(&dialog)
+        .unwrap_or_else(|error| panic!("expected a signature | received: {error}"));
+
+    assert_signed_with_verification(&rig, &signature);
+    assert_eq!(rig.touches_asked(), 1, "(touches): expected only the signature's");
+    assert_eq!(rig.device.open_handles(), 0);
+}
+
+/// Regression: the dialog asked for the PIN as if the device were known to hold the key.
+#[test]
+fn a_device_that_may_not_hold_the_key_is_named_as_such_in_the_question_and_after_a_wrong_pin() {
+    let doubt =
+        "Wrong PIN. Tries left: 7. This security key may not be the one that holds the key.";
+    for (hides, answer) in [(true, doubt), (false, "Wrong PIN. Tries left: 7.")] {
+        let rig = PinRig::new("unsure-device", |d| {
+            let device = d.with_pin(PIN, &[2], true);
+            if hides { device.hiding_its_credential() } else { device }
+        });
+        let dialog = ScriptedPinDialog::typing(vec![Typed::Pin("0000"), Typed::Pin(PIN)]);
+
+        let signature = rig.sign(&dialog).unwrap();
+
+        assert_signed_with_verification(&rig, &signature);
+        assert_eq!(
+            dialog.questions(),
+            [PinQuestion { retries: Some(PIN_TRIES), may_lack_key: hides }],
+            "(hides {hides})"
+        );
+        assert_eq!(dialog.shown(), [answer], "(hides {hides})");
+    }
+}
+
+#[test]
+fn a_hidden_credential_signs_on_a_device_that_checks_the_user_itself() {
+    let rig = PinRig::new("hidden-built-in", |d| {
+        d.with_built_in_user_verification().hiding_its_credential()
+    });
+    let dialog = ScriptedPinDialog::typing(Vec::new());
+
+    let signature = rig
+        .sign(&dialog)
+        .unwrap_or_else(|error| panic!("expected a signature | received: {error}"));
+
+    assert_signed_with_verification(&rig, &signature);
+    assert_eq!(dialog.questions(), [], "(dialog): expected no PIN question");
+}
+
+/// A device beside the one that hides the key, and what becomes of the request.
+#[test]
+fn a_pin_is_asked_only_when_one_device_may_hide_the_credential() {
+    let signer = Arc::new(ScriptedAuthenticator::ed25519());
+    let hiding = || holding(&signer).with_pin(PIN, &[2], true).hiding_its_credential();
+    let other_hiding = || {
+        let device = holding_nothing_for(&signer);
+        device.with_pin("9999", &[2], true).hiding_its_credential()
+    };
+    let cases: [(&str, Node, Option<&str>); 6] = [
+        ("u2f only", Node::Device(holding_nothing_for(&signer).u2f_only()), None),
+        (
+            "no credProtect",
+            Node::Device(holding_nothing_for(&signer).with_pin("9999", &[2], true)),
+            None,
+        ),
+        (
+            "no PIN set",
+            Node::Device(holding_nothing_for(&signer).with_pin_not_set().hiding_its_credential()),
+            None,
+        ),
+        ("another that may", Node::Device(other_hiding()), Some("leave only the key's device")),
+        (
+            "one the user may not open",
+            Node::OpenFails(io::ErrorKind::PermissionDenied),
+            Some("permission denied"),
+        ),
+        ("one that fails", Node::OpenFails(io::ErrorKind::Other), Some("scripted failure")),
+    ];
+    for (case, beside, refusal) in cases {
+        let device = hiding();
+        let bystander = match &beside {
+            Node::Device(device) => Some(device.clone()),
+            Node::OpenFails(_) => None,
+        };
+        let nodes = vec![("hidraw0", beside), ("hidraw1", Node::Device(device.clone()))];
+        let rig = Rig::new("hidden-beside", nodes);
+        let (source, _, _file) = rig.source("hidden-beside", &signer, VERIFY_FLAGS);
+        let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+        let signed = source.sign_asking(DATA, SignFlags(0), &never_cancelled, &dialog);
+
+        match refusal {
+            None => assert!(signed.is_ok(), "({case}): expected a signature | {signed:?}"),
+            Some(reason) => {
+                let error = signed.expect_err(case).to_string();
+                assert!(
+                    error.contains(reason),
+                    "({case}): expected {reason:?} | received: {error}"
+                );
+                assert_eq!(dialog.questions(), [], "({case}): expected no PIN question");
+                assert_eq!(device.pin_tries_left(), Some(PIN_TRIES), "({case})");
+            }
+        }
+        if let Some(bystander) = bystander {
+            let asked_for_pin = bystander.events().iter().any(|event| {
+                matches!(
+                    event,
+                    Event::ClientPin { .. } | Event::GetAssertion { user_presence: true, .. }
+                )
+            });
+            assert!(!asked_for_pin, "({case}): expected the other device left alone");
+        }
+    }
+}
+
+#[test]
+fn the_only_candidate_without_the_credential_is_reported_as_not_found_after_its_pin() {
+    let signer = Arc::new(ScriptedAuthenticator::ed25519());
+    let device = holding_nothing_for(&signer).with_pin(PIN, &[2], true).hiding_its_credential();
+    let rig = Rig::new("hidden-absent", vec![("hidraw0", Node::Device(device))]);
+    let dialog = ScriptedPinDialog::typing(vec![Typed::Pin(PIN)]);
+
+    let asked =
+        rig.authenticator.get_assertion_asking(&request(true, true), &never_cancelled, &dialog);
+
+    assert_eq!(asked.unwrap_err(), AuthenticatorError::CredentialNotFound);
 }

@@ -1814,6 +1814,7 @@ impl Agent {
             // Only a dialog that takes the source's secret warns about where it goes.
             unapproved_source: entry.source.unapproved_source().filter(|_| dialog_unlocks),
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
         };
 

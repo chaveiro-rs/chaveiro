@@ -70,6 +70,7 @@ impl PinDialog<'_> {
             vault: self.entry.source.vault_name(),
             unapproved_source: None,
             pin_tries_left: question.retries,
+            pin_device_may_lack_key: question.may_lack_key,
             timeout_ms: u64::try_from(settings.prompt_timeout.as_millis()).unwrap_or(u64::MAX),
             sign_session: None,
         }

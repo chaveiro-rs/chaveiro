@@ -275,7 +275,8 @@ impl TpmKeySource {
         }
         let mut signed: Option<Vec<u8>> = None;
         let mut stopped: Option<DeviceError> = None;
-        let asked = pins.ask(&PinQuestion { retries: None }, cancelled, &mut |typed| {
+        let question = PinQuestion { retries: None, may_lack_key: false };
+        let asked = pins.ask(&question, cancelled, &mut |typed| {
             let Ok(pin) = std::str::from_utf8(typed) else {
                 return PinCheck::Rejected(Rejection::PinNotText.english().to_owned());
             };

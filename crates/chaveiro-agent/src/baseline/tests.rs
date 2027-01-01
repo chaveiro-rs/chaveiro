@@ -1425,6 +1425,7 @@ fn the_bundled_dialog_asks_until_the_baseline_approves_the_prompter_the_file_nam
         vault: None,
         unapproved_source: None,
         pin_tries_left: None,
+        pin_device_may_lack_key: false,
         timeout_ms: 1000,
         sign_session: None,
     };
@@ -2509,6 +2510,7 @@ fn only_an_applied_approval_of_a_warned_dialog_approves_its_source() {
         vault: None,
         unapproved_source: warning.clone().filter(|_| warned),
         pin_tries_left: None,
+        pin_device_may_lack_key: false,
         timeout_ms: 1000,
         sign_session: None,
     };

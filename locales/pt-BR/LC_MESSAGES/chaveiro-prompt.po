@@ -180,6 +180,9 @@ msgstr "O arquivo de configuração cita este cofre, mas o agente ainda não con
 msgid "No configuration you approved names this vault, and whoever added it may be waiting for your password. Go on only if you added it yourself."
 msgstr "Nenhuma configuração que você aprovou cita este cofre, e quem o adicionou pode estar esperando a sua senha. Continue somente se você mesmo o adicionou."
 
+msgid "The security key plugged in does not say whether it holds this key. Check that it is the right one: a wrong PIN costs it a try."
+msgstr "A chave de segurança conectada não informa se guarda esta chave. Confira se é a certa: um PIN errado custa uma tentativa a ela."
+
 msgid "Reads now"
 msgstr "Lê agora"
 

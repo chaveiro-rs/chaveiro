@@ -1102,6 +1102,16 @@ runs as root.
 - A key made with `verify-required` signs on a device that checks the user itself, such as a
   fingerprint reader, and on one with a PIN, which the agent asks for in its approval dialog
   (a field named for the key, with the same timeout as any other question).
+  - `ssh-keygen` makes such a key so that its device denies holding it until the user is
+    verified (`credProtect`), and the check above gets a no. When no device says yes, every
+    device could be asked, and exactly one may be hiding a key (it lists `credProtect`, and has
+    a PIN set or its own check), the agent goes on with that one. If it is not the key's
+    device, the PIN you type is still checked by it, and a wrong one costs a try. The dialog
+    says so before you type, and again after a wrong PIN.
+  - With two or more such devices plugged in, the agent does not guess whose PIN you would
+    type. It refuses with `device-failed` and asks you to leave only the key's device plugged
+    in. OpenSSH has you touch the device to use; the agent does not do that yet.
+  - This was tested with a scripted key, not yet with a real one.
   - The agent runs the PIN protocol of CTAP 2 (`authenticatorClientPIN`), version 2 when the
     key lists it and version 1 otherwise: an ephemeral P-256 key agreement with the device,
     the PIN's hash encrypted under it with AES-256-CBC, and a `pinUvAuthToken` in return,

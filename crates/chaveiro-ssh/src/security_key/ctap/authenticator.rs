@@ -14,6 +14,12 @@
 //! fingerprint reader), or after its PIN: the device is asked for a `pinUvAuthToken` with
 //! the PIN the user types into the agent's dialog, as OpenSSH asks for it through libfido2.
 //! With no dialog to ask in, such a key is refused with the reason.
+//!
+//! `ssh-keygen` makes the credential of such a key with `credProtect` at the level where the
+//! device denies it to a request that did not verify the user, the check above included. When
+//! no device says it holds the key, and exactly one may be hiding it, that one is asked. With
+//! several, the agent cannot tell whose PIN the user would type, and a PIN sent to another
+//! device costs that device a try: the request is refused and says to leave one plugged in.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -84,6 +90,9 @@ impl HidAuthenticator {
 enum Attempt {
     /// The device answered, and does not hold the key.
     NotHere,
+    /// The device says it does not hold the key, and would say the same if it did: see
+    /// [`DeviceInfo::may_hide_a_credential`].
+    MayHide,
     /// The user may not open the device's node.
     Denied(String),
     /// The device could not be used, for this reason; the next may.
@@ -128,11 +137,21 @@ fn random_nonce() -> Result<[u8; 8], AuthenticatorError> {
     Ok(nonce)
 }
 
+/// Which device is asked for the signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    /// One that says it holds the key.
+    Holder,
+    /// The only one that may hide it.
+    OnlyCandidate,
+}
+
 impl HidAuthenticator {
-    /// Asks the device at `node`, if it holds the key.
+    /// Asks the device at `node`, if it holds the key, or is the only one that may.
     fn ask(
         &self,
         node: &Path,
+        asking: Asking,
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
         pins: &dyn PinAsker,
@@ -148,7 +167,7 @@ impl HidAuthenticator {
         let mut channel = Channel::open(&mut *device, self.timing, nonce, cancelled)
             .map_err(|error| skip_or_final(node, error))?;
         if channel.supports_cbor() {
-            self.ask_ctap2(&mut channel, node, request, cancelled, pins)
+            self.ask_ctap2(&mut channel, node, asking, request, cancelled, pins)
         } else if channel.supports_msg() {
             self.ask_u2f(&mut channel, node, request, cancelled)
         } else {
@@ -167,34 +186,16 @@ impl HidAuthenticator {
         &self,
         channel: &mut Channel<'_>,
         node: &Path,
+        asking: Asking,
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
         pins: &dyn PinAsker,
     ) -> Result<Assertion, Attempt> {
-        // The check: the same request, with no touch asked for and a client data hash of
-        // zeros, as OpenSSH makes it. A device that holds the credential signs it at once.
-        let check = GetAssertionRequest {
-            rp_id: request.application,
-            client_data_hash: [0; 32],
-            credential_id: request.key_handle,
-            user_presence: false,
-            user_verification: false,
-            pin_uv_auth: None,
-        };
-        let answer = cbor_call(channel, &check.encode(), &self.quick(cancelled))
-            .map_err(|error| skip_or_final(node, error))?;
-        match parse_assertion(&answer) {
-            Ok(_) => {}
-            // A device that holds the credential and will not sign without a touch says so
-            // (OpenSSH's `sk_try` takes this as a yes as well).
-            Err(_) if answer.first() == Some(&Status::UP_REQUIRED.0) => {}
-            Err(AuthenticatorError::CredentialNotFound) => return Err(Attempt::NotHere),
-            Err(other) => {
-                return Err(Attempt::Skipped(format!("{}: {}", node.display(), describe(&other))));
-            }
+        if asking == Asking::Holder {
+            self.check_ctap2(channel, node, request, cancelled)?;
         }
 
-        // The device holds the key. From here its answer is the request's.
+        // From here the device's answer is the request's.
         let mut user_verification = request.user_verification;
         let mut pin_uv_auth = None;
         if request.user_verification {
@@ -202,7 +203,8 @@ impl HidAuthenticator {
                 .map_err(final_error)?;
             let info = parse_device_info(&info).map_err(Attempt::Final)?;
             if !info.built_in_user_verification {
-                pin_uv_auth = Some(self.prove_pin(channel, node, &info, request, cancelled, pins)?);
+                pin_uv_auth =
+                    Some(self.prove_pin(channel, node, asking, &info, request, cancelled, pins)?);
                 // The device's own check (the option `uv`) and a PIN's proof are two ways
                 // to the same flag; a request that carries the proof does not ask for both.
                 user_verification = false;
@@ -221,16 +223,58 @@ impl HidAuthenticator {
         parse_assertion(&answer).map_err(Attempt::Final)
     }
 
+    /// Asks whether the device holds the key, without a touch.
+    fn check_ctap2(
+        &self,
+        channel: &mut Channel<'_>,
+        node: &Path,
+        request: &AssertionRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Attempt> {
+        // The check: the same request, with no touch asked for and a client data hash of
+        // zeros, as OpenSSH makes it. A device that holds the credential signs it at once.
+        let check = GetAssertionRequest {
+            rp_id: request.application,
+            client_data_hash: [0; 32],
+            credential_id: request.key_handle,
+            user_presence: false,
+            user_verification: false,
+            pin_uv_auth: None,
+        };
+        let answer = cbor_call(channel, &check.encode(), &self.quick(cancelled))
+            .map_err(|error| skip_or_final(node, error))?;
+        let skipped = |error: AuthenticatorError| {
+            Attempt::Skipped(format!("{}: {}", node.display(), describe(&error)))
+        };
+        match parse_assertion(&answer) {
+            Ok(_) => Ok(()),
+            // A device that holds the credential and will not sign without a touch says so
+            // (OpenSSH's `sk_try` takes this as a yes as well).
+            Err(_) if answer.first() == Some(&Status::UP_REQUIRED.0) => Ok(()),
+            Err(AuthenticatorError::CredentialNotFound) if request.user_verification => {
+                let info = cbor_call(channel, &[COMMAND_GET_INFO], &self.quick(cancelled))
+                    .map_err(|error| skip_or_final(node, error))?;
+                let hides = parse_device_info(&info).map_err(skipped)?.may_hide_a_credential();
+                Err(if hides { Attempt::MayHide } else { Attempt::NotHere })
+            }
+            Err(AuthenticatorError::CredentialNotFound) => Err(Attempt::NotHere),
+            Err(other) => Err(skipped(other)),
+        }
+    }
+
     /// The proof of the PIN the user types, for the request of a key made with
     /// `verify-required` on a device that checks the user with a PIN.
     ///
     /// Each PIN typed goes through a fresh key agreement, as the device regenerates its key
     /// after a wrong one. A wrong PIN is told to the dialog with the tries that are left, so
-    /// the user is asked again where they are; a blocked device ends the question.
+    /// the user is asked again where they are; a blocked device ends the question. On a device
+    /// that only may hold the key, the question and that answer say so.
+    #[expect(clippy::too_many_arguments, reason = "one exchange needs all of it")]
     fn prove_pin(
         &self,
         channel: &mut Channel<'_>,
         node: &Path,
+        asking: Asking,
         info: &DeviceInfo,
         request: &AssertionRequest<'_>,
         cancelled: &dyn Fn() -> bool,
@@ -270,7 +314,9 @@ impl HidAuthenticator {
 
         // What the check learned that ends the question: the token, or why there is none.
         let mut outcome: Option<Result<PinUvAuthToken, AuthenticatorError>> = None;
-        let asked = pins.ask(&PinQuestion { retries: Some(retries) }, cancelled, &mut |pin| {
+        let may_lack_key = asking == Asking::OnlyCandidate;
+        let question = PinQuestion { retries: Some(retries), may_lack_key };
+        let asked = pins.ask(&question, cancelled, &mut |pin| {
             if let Err(message) = check_pin_length(pin, info.min_pin_length) {
                 return PinCheck::Rejected(message);
             }
@@ -285,7 +331,14 @@ impl HidAuthenticator {
                     match self.pin_retries(channel, protocol, cancelled) {
                         Ok(0) => outcome = Some(Err(pin_blocked())),
                         Ok(left) => {
-                            return PinCheck::Rejected(format!("Wrong PIN. Tries left: {left}."));
+                            let doubt = if may_lack_key {
+                                " This security key may not be the one that holds the key."
+                            } else {
+                                ""
+                            };
+                            return PinCheck::Rejected(format!(
+                                "Wrong PIN. Tries left: {left}.{doubt}"
+                            ));
                         }
                         Err(error) => outcome = Some(Err(error)),
                     }
@@ -549,14 +602,16 @@ impl Authenticator for HidAuthenticator {
         }
         let mut denied = Vec::new();
         let mut skipped = Vec::new();
+        let mut may_hide = Vec::new();
         for node in &nodes {
             if cancelled() {
                 return Err(AuthenticatorError::Cancelled);
             }
-            match self.ask(node, request, cancelled, pins) {
+            match self.ask(node, Asking::Holder, request, cancelled, pins) {
                 Ok(assertion) => return Ok(assertion),
                 Err(Attempt::Final(error)) => return Err(error),
                 Err(Attempt::NotHere) => {}
+                Err(Attempt::MayHide) => may_hide.push(node),
                 Err(Attempt::Denied(node)) => denied.push(node),
                 Err(Attempt::Skipped(reason)) => skipped.push(reason),
             }
@@ -576,7 +631,28 @@ impl Authenticator for HidAuthenticator {
                 skipped.join("; ")
             )));
         }
-        Err(AuthenticatorError::CredentialNotFound)
+        match may_hide[..] {
+            [] => Err(AuthenticatorError::CredentialNotFound),
+            [node] => {
+                self.ask(node, Asking::OnlyCandidate, request, cancelled, pins).map_err(|attempt| {
+                    match attempt {
+                        Attempt::Final(error) => error,
+                        Attempt::NotHere | Attempt::MayHide => {
+                            AuthenticatorError::CredentialNotFound
+                        }
+                        Attempt::Denied(reason) | Attempt::Skipped(reason) => {
+                            AuthenticatorError::Failed(reason)
+                        }
+                    }
+                })
+            }
+            _ => Err(AuthenticatorError::Failed(format!(
+                "(security key): expected one device that may hold a verify-required key | \
+                 received: {} that do not say without a PIN or biometric check; leave only the \
+                 key's device plugged in and sign again",
+                may_hide.len()
+            ))),
+        }
     }
 }
 

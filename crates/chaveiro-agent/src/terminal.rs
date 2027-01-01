@@ -766,6 +766,7 @@ mod tests {
             vault: None,
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             timeout_ms,
             sign_session: None,
         }
@@ -1799,6 +1800,7 @@ mod tests {
         let approved = terminal_ask(&prompt::PromptRequest {
             unapproved_source: None,
             pin_tries_left: None,
+            pin_device_may_lack_key: false,
             ..unapproved_login_request(None)
         })
         .unwrap();
