@@ -32,6 +32,7 @@ use crate::cli::{
     AskedSecret, Command, ItemChanges, ItemPlace, KeysFormat, NewItem, PasswordSource,
     QuickUnlockAction,
 };
+use crate::command_table::Route;
 use crate::offers::VaultOffers;
 use crate::render::{self, Style};
 use crate::ssh_add;
@@ -310,53 +311,6 @@ pub struct TerminalAnswerer<'a, S> {
     pub input_pending: InputPending<'a, S>,
     /// Asks the user, giving up once the check it is handed turns true.
     pub answer: &'a mut dyn FnMut(&TerminalAsk, DaemonGaveUp<'_>) -> TerminalAnswer,
-}
-
-/// Whether `command` may make the agent ask for something typed, and so is worth
-/// offering the terminal to.
-#[must_use]
-pub const fn may_ask_for_a_secret(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::SshUnlock { .. }
-            | Command::VaultUnlock
-            | Command::VaultLogin { .. }
-            | Command::VaultLoginApiKey { .. }
-            | Command::VaultLoginSso { .. }
-            | Command::VaultList { .. }
-            | Command::VaultGet { .. }
-            | Command::Run { .. }
-            | Command::GitCredential { .. }
-            | Command::VaultAttachmentGet { .. }
-            | Command::VaultAdd { .. }
-            | Command::VaultEdit { .. }
-            | Command::VaultAddItem { .. }
-            | Command::VaultEditItem { .. }
-            | Command::VaultRm { .. }
-            | Command::VaultMove { .. }
-            | Command::VaultImport { .. }
-            | Command::VaultExport { .. }
-            | Command::VaultRestore { .. }
-            | Command::VaultFolderList { .. }
-            | Command::VaultFolderCreate { .. }
-            | Command::VaultFolderRename { .. }
-            | Command::VaultFolderMove { .. }
-            | Command::VaultFolderRemove { .. }
-            | Command::VaultFolderRestore { .. }
-            | Command::VaultTrashEmpty
-            | Command::VaultTrashDelete { .. }
-            | Command::VaultHistory { .. }
-            | Command::VaultHistoryRestore { .. }
-            | Command::VaultHistoryRemove { .. }
-            | Command::VaultKeepassSettings
-            | Command::VaultKeepassSettingsSet { .. }
-            | Command::SshNew { .. }
-            | Command::SshImport { .. }
-            | Command::VaultKeepassCreate { .. }
-            | Command::VaultKeepassChangeKey { .. }
-            // The master password of the vault that authenticated the baseline.
-            | Command::VaultApproveSource
-    )
 }
 
 /// `file` as typed, made absolute against the current directory: the agent runs in
@@ -1360,12 +1314,11 @@ pub fn create_ssh_key<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let operation = match command {
-        Command::SshNew { .. } => "ssh new",
-        Command::SshImport { .. } => "ssh import",
-        _ => return Err(Failure::NotForTheDaemon),
-    };
-    check_vault_unlocked(client, operation)?;
+    let row = command.row();
+    if row.route != Route::NewSshKey {
+        return Err(Failure::NotForTheDaemon);
+    }
+    check_vault_unlocked(client, row.words)?;
     let folder = match command {
         Command::SshNew { key, .. } => key.folder.as_deref(),
         Command::SshImport { folder, .. } => folder.as_deref(),
@@ -1423,26 +1376,11 @@ pub fn write_to_vault<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let operation = match command {
-        Command::VaultAdd { .. } | Command::VaultAddItem { .. } => "vault add",
-        Command::VaultEdit { .. } | Command::VaultEditItem { .. } => "vault edit",
-        Command::VaultRm { .. } => "vault rm",
-        Command::VaultMove { .. } => "vault move",
-        Command::VaultImport { .. } => "vault import",
-        Command::VaultRestore { .. } => "vault restore",
-        Command::VaultFolderCreate { .. } => "vault folder create",
-        Command::VaultFolderRename { .. } => "vault folder rename",
-        Command::VaultFolderMove { .. } => "vault folder move",
-        Command::VaultFolderRemove { .. } => "vault folder remove",
-        Command::VaultFolderRestore { .. } => "vault folder restore",
-        Command::VaultTrashEmpty => "vault trash empty",
-        Command::VaultTrashDelete { .. } => "vault trash delete",
-        Command::VaultHistoryRestore { .. } => "vault history restore",
-        Command::VaultHistoryRemove { .. } => "vault history remove",
-        Command::VaultKeepassSettingsSet { .. } => "vault keepass settings",
-        _ => return Err(Failure::NotForTheDaemon),
-    };
-    check_vault_unlocked(client, operation)?;
+    let row = command.row();
+    if row.route != Route::Write {
+        return Err(Failure::NotForTheDaemon);
+    }
+    check_vault_unlocked(client, row.command_name())?;
     if let Command::VaultMove { item, to, into, keep, .. } = command {
         let target = MoveTarget { to, into: into.as_deref(), keep };
         return move_in_vault(client, item, &target, json, notice, terminal);
@@ -1824,7 +1762,11 @@ pub fn execute<S: Read + Write + Sync>(
     notice: &mut dyn FnMut(&str),
     terminal: Option<TerminalAnswerer<'_, S>>,
 ) -> Result<Zeroizing<String>, Failure> {
-    let offers_terminal = terminal.is_some() && may_ask_for_a_secret(command);
+    let row = command.row();
+    if row.route != Route::Request {
+        return Err(Failure::NotForTheDaemon);
+    }
+    let offers_terminal = terminal.is_some() && row.may_ask_for_a_secret;
     let request = match command {
         Command::Status => Request::Status,
         Command::SshKeys { .. } => Request::SshKeys,
@@ -1949,13 +1891,6 @@ pub fn execute<S: Read + Write + Sync>(
                 Request::VaultItems { search: search.clone(), prompt: true }
             }
         }
-        // The field goes to the clipboard, not to the text this returns: see
-        // `fetch_field_to_copy`.
-        Command::VaultGet { copy: true, .. }
-        | Command::Run { .. }
-        | Command::GitCredential { .. } => {
-            return Err(Failure::NotForTheDaemon);
-        }
         Command::VaultGet { item, field, previous, .. } => {
             announce_a_locked_vault(client, notice, offers_terminal)?;
             release_request(item, field, *previous)
@@ -2020,44 +1955,8 @@ pub fn execute<S: Read + Write + Sync>(
         }
         Command::Stop => Request::Stop,
         Command::Gui => Request::OpenWindow,
-        Command::Help
-        | Command::Version
-        | Command::SshSetup
-        | Command::SshSetupApply { .. }
-        | Command::SshSetupUndo { .. }
-        | Command::BrowserSetup
-        | Command::BrowserSetupApply { .. }
-        | Command::BrowserSetupUndo { .. }
-        | Command::Autostart(_)
-        | Command::Wsl(_)
-        | Command::Update { .. }
-        | Command::ForceStop { .. }
-        | Command::VaultLoginApiKey { .. }
-        | Command::VaultQuickUnlock(QuickUnlockAction::Enable { .. })
-        | Command::Log { .. }
-        | Command::VaultAdd { .. }
-        | Command::VaultEdit { .. }
-        | Command::VaultAddItem { .. }
-        | Command::VaultEditItem { .. }
-        | Command::VaultRm { .. }
-        | Command::VaultMove { .. }
-        | Command::VaultImport { .. }
-        | Command::VaultRestore { .. }
-        | Command::VaultFolderCreate { .. }
-        | Command::VaultFolderRename { .. }
-        | Command::VaultFolderMove { .. }
-        | Command::VaultFolderRemove { .. }
-        | Command::VaultFolderRestore { .. }
-        | Command::VaultTrashEmpty
-        | Command::VaultTrashDelete { .. }
-        | Command::VaultHistoryRestore { .. }
-        | Command::VaultHistoryRemove { .. }
-        | Command::VaultKeepassSettingsSet { .. }
-        | Command::SshNew { .. }
-        | Command::SshImport { .. }
-        | Command::VaultGenerate { .. } => {
-            return Err(Failure::NotForTheDaemon);
-        }
+        // Refused above: their rows have another route.
+        _ => return Err(Failure::NotForTheDaemon),
     };
     let terminal = terminal.filter(|_| offers_terminal);
     let response = send(client, &request, terminal)?;
@@ -2505,10 +2404,17 @@ mod tests {
 
     #[test]
     fn only_commands_that_may_ask_offer_the_terminal() {
-        assert!(may_ask_for_a_secret(&Command::VaultUnlock));
-        assert!(may_ask_for_a_secret(&Command::SshUnlock { key: "work".into(), keep_for: None }));
-        assert!(!may_ask_for_a_secret(&Command::SshLock { key: None }));
-        assert!(!may_ask_for_a_secret(&Command::Status));
+        // A locked vault asks for its master password before it ends a pairing.
+        let revoke = Command::BrowserRevoke { profile: "Edge".into() };
+        let script = [
+            Said::Response(Response::Vault(sample_vault(VaultState::Locked))),
+            Said::Response(status_with_dialog(false)),
+            Said::Ask(passphrase_ask()),
+            Said::Response(Response::Stopping),
+        ];
+        let (_, _, notices, asked) = converse_in_terminal(&revoke, &script, "open sesame");
+        assert_eq!(asked, [passphrase_ask()], "(browser revoke): expected the terminal asked");
+        assert!(notices.is_empty(), "expected no dialog announced | received: {notices:?}");
 
         // A terminal handed to a command that asks nothing is not offered.
         let script = [Said::Response(Response::SshLocked { locked: 0 })];
@@ -4079,7 +3985,7 @@ mod tests {
 
     #[test]
     fn vault_approve_offers_the_terminal_because_the_password_is_typed_there() {
-        assert!(may_ask_for_a_secret(&Command::VaultApproveSource));
+        assert!(Command::VaultApproveSource.row().may_ask_for_a_secret);
     }
 
     #[test]
@@ -5099,6 +5005,150 @@ mod tests {
             failure.to_string(),
             "(control response): expected the answer to \"reload\" | received: an answer of another kind"
         );
+    }
+
+    /// A command line for each row of the table, and for each variant that shares a row.
+    const LINES: [&str; 76] = [
+        "help",
+        "--version",
+        "status",
+        "ssh keys",
+        "ssh lock",
+        "ssh unlock work",
+        "ssh new work",
+        "ssh import id_ed25519",
+        "ssh new work --source tpm",
+        "ssh new work --source secure-enclave",
+        "ssh add id_ed25519",
+        "ssh rm work",
+        "ssh setup",
+        "ssh setup --apply",
+        "ssh setup --undo",
+        "vault",
+        "vault unlock",
+        "vault lock",
+        "vault sync",
+        "vault approve",
+        "vault list",
+        "vault get Mail",
+        "vault get Mail --copy",
+        "run --env A=Mail/password -- gh",
+        "git-credential get",
+        "vault attachment get Mail codes.txt --output unused-output-of-a-test.txt",
+        "vault add Mail",
+        "vault add Mail --type note --favorite",
+        "vault edit Mail --username ana",
+        "vault edit Mail --type card --brand Visa",
+        "vault edit Mail --type ssh-key --gate none",
+        "vault rm Mail",
+        "vault import export.json",
+        "vault export export.json",
+        "vault move Mail --to work",
+        "vault restore Mail",
+        "vault folder list",
+        "vault folder create Work",
+        "vault folder rename Work Office",
+        "vault folder move Work --top-level",
+        "vault folder remove Work",
+        "vault folder restore Work",
+        "vault trash empty",
+        "vault trash delete Mail",
+        "vault history Mail",
+        "vault history show Mail 1",
+        "vault history restore Mail 1",
+        "vault history remove Mail",
+        "vault generate",
+        "vault login",
+        "vault login --sso",
+        "vault login --api-key",
+        "vault logout",
+        "vault quick-unlock",
+        "vault quick-unlock enable",
+        "vault quick-unlock disable",
+        "vault keepass create new.kdbx",
+        "vault keepass change-key --no-key-file",
+        "vault keepass settings",
+        "vault keepass settings --cipher aes256",
+        "browser list",
+        "browser revoke Edge",
+        "browser setup",
+        "browser setup --apply",
+        "browser setup --undo",
+        "gui",
+        "log",
+        "reload",
+        "stop",
+        "stop --force",
+        "autostart",
+        "wsl status",
+        "update check",
+        "update stage",
+        "update apply",
+        "update apply --yes",
+    ];
+
+    /// Rows of words that mean the same as another row's command.
+    const OTHER_NAMES: [&str; 6] = [
+        "ssh status",
+        "vault status",
+        "autostart enable",
+        "autostart disable",
+        "wsl install",
+        "wsl uninstall",
+    ];
+
+    /// `vault trash delete` was parsed and implemented and its dispatch left out, so the
+    /// user got [`Failure::NotForTheDaemon`]. Each command has to be carried out by the
+    /// function its route names, and refused by the others.
+    #[test]
+    fn every_command_is_carried_out_by_the_function_its_route_names() {
+        let daemon = || {
+            ScriptedDaemon::answering_each(&[
+                Response::Vault(sample_vault(VaultState::Unlocked)),
+                status_with_dialog(true),
+                status_with_dialog(true),
+            ])
+        };
+        let carries_out = |result: Result<Zeroizing<String>, Failure>| {
+            !matches!(result, Err(Failure::NotForTheDaemon))
+        };
+        let mut rows: Vec<&str> = Vec::new();
+        for line in LINES {
+            let command = crate::cli::parse(line.split(' ').map(std::ffi::OsString::from))
+                .unwrap_or_else(|error| panic!("({line}): expected a command | received: {error}"));
+            let route = command.row().route;
+            rows.push(command.row().words);
+            let requests = execute(&command, false, &mut daemon(), Style::PLAIN, &mut |_| {}, None);
+            let writes = write_to_vault(
+                &command,
+                false,
+                &mut daemon(),
+                &mut |_, _| Ok(SecretText::new("correct horse".to_owned())),
+                &mut |_, _, _| Ok(SecretText::new("correct horse".to_owned())),
+                &mut |_| {},
+                None,
+            );
+            let makes_a_key = create_ssh_key(
+                &command,
+                false,
+                &mut daemon(),
+                &mut |_, _| Ok(SecretText::new("correct horse".to_owned())),
+                &mut |_| {},
+                None,
+            );
+            assert_eq!(
+                (carries_out(requests), carries_out(writes), carries_out(makes_a_key)),
+                (route == Route::Request, route == Route::Write, route == Route::NewSshKey),
+                "({line}): expected only the function of {route:?} to carry it out"
+            );
+        }
+        for row in &crate::command_table::ROWS {
+            assert!(
+                rows.contains(&row.words) || OTHER_NAMES.contains(&row.words),
+                "({}): expected a command line of LINES for this row | received: none",
+                row.words
+            );
+        }
     }
 
     #[test]

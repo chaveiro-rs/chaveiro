@@ -10,7 +10,6 @@
 use chaveiro_platform::memory::{Hardening, HardeningScope, LockedMemory, harden_process};
 
 use crate::cli::Command;
-use crate::run::may_ask_for_a_secret;
 
 /// Pins the pages under every secret buffer for the life of the process.
 static LOCKED_MEMORY: LockedMemory = LockedMemory::new();
@@ -23,7 +22,7 @@ static LOCKED_MEMORY: LockedMemory = LockedMemory::new();
 /// when it starts the dialog and the window.
 #[must_use]
 pub const fn holds_secrets(command: &Command) -> bool {
-    may_ask_for_a_secret(command) || matches!(command, Command::VaultGenerate { .. })
+    command.row().may_ask_for_a_secret || matches!(command, Command::VaultGenerate { .. })
 }
 
 /// Hardens this process if `command` handles a secret, and pins the memory of the secrets
@@ -88,6 +87,7 @@ mod tests {
             &["vault", "folder", "remove", "Work"],
             &["vault", "folder", "restore", "Work"],
             &["vault", "generate"],
+            &["browser", "revoke", "Edge"],
             &["ssh", "unlock", "work"],
             &["ssh", "new", "work"],
             &["ssh", "import", "id_ed25519"],
