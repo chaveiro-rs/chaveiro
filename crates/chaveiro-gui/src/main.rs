@@ -2106,6 +2106,9 @@ impl MergeRows {
 struct SettingsRows {
     rows: Rc<VecModel<ui::SettingRow>>,
     changes: Rc<VecModel<ui::ChangeLine>>,
+    /// The labels of each row's choices, by row, kept from one frame to the next so that
+    /// the choice with the keyboard keeps it.
+    choices: RefCell<Vec<Rc<VecModel<SharedString>>>>,
     /// The [`SettingsView::generation`] the rows were built from.
     built: Cell<Option<u64>>,
 }
@@ -2127,7 +2130,11 @@ impl SettingsRows {
             SettingsScreen::Ready => ui::SettingsScreen::Ready,
         });
         app.set_settings_problem(view.problem.as_str().into());
-        let rows: Vec<ui::SettingRow> = view.rows.iter().map(setting_row).collect();
+        let rows: Vec<ui::SettingRow> = {
+            let mut lists = self.choices.borrow_mut();
+            lists.resize_with(view.rows.len(), Default::default);
+            view.rows.iter().zip(lists.iter()).map(|(row, list)| setting_row(row, list)).collect()
+        };
         // Values put back rather than typed: a text field the user typed in no longer
         // follows its binding, so the rows are built again.
         if self.built.replace(Some(view.generation)) == Some(view.generation) {
@@ -2153,7 +2160,9 @@ impl SettingsRows {
     }
 }
 
-fn setting_row(row: &SettingRowView) -> ui::SettingRow {
+/// The row that shows `row`, with its choices in `choices`.
+fn setting_row(row: &SettingRowView, choices: &Rc<VecModel<SharedString>>) -> ui::SettingRow {
+    sync_rows(choices, row.choices.iter().map(|choice| choice.as_str().into()).collect());
     ui::SettingRow {
         kind: match row.kind {
             SettingRowKind::Heading => ui::SettingKind::Heading,
@@ -2166,12 +2175,7 @@ fn setting_row(row: &SettingRowView) -> ui::SettingRow {
         note: row.note.as_str().into(),
         value: row.value.as_str().into(),
         on: row.on,
-        choices: ModelRc::new(VecModel::from(
-            row.choices
-                .iter()
-                .map(|choice| SharedString::from(choice.as_str()))
-                .collect::<Vec<_>>(),
-        )),
+        choices: Rc::clone(choices).into(),
         chosen: count(row.chosen),
         changed: row.changed,
         loosens: row.loosens,
