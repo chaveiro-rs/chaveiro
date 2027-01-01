@@ -3,13 +3,12 @@
 //! The devices the run loop thread has attached its callbacks to, and the rule that decides
 //! when an attachment is made, kept and torn down.
 //!
-//! An attachment is what IOKit holds a pointer to: the callbacks are registered with its
-//! address, and the buffer IOKit writes input reports into belongs to it. Taking it down
-//! (unregistering the callbacks, releasing the device, freeing the buffer) must happen on
-//! the run loop thread, where the callbacks run, or a callback in flight could read what
-//! was just freed. So the attachments live in [`Links`], which only that thread holds, and
-//! what a caller gets is the [`ReportQueue`] alone: dropping it frees a queue and touches
-//! nothing of IOKit, on whatever thread that is.
+//! An attachment is a device this program retains and the
+//! [route](super::callback_routes) that leads its callbacks to a queue. Taking it down
+//! (ending the route, releasing the device) must happen on the run loop thread, which owns
+//! the routes and releases every IOKit object. So the attachments live in [`Links`], which
+//! only that thread holds, and what a caller gets is the [`ReportQueue`] alone: dropping it
+//! frees a queue and touches nothing of IOKit, on whatever thread that is.
 //!
 //! The IOKit calls are the system's; this is the part that does not need them, so that the
 //! rule is tested on every system with a fake attachment.

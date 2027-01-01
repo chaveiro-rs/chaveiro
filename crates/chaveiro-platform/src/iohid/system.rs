@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use super::callback_routes::{CallbackRoute, queue_of};
 use super::links::{Attachment, Links};
 use super::mailbox::{Mailbox, PostError};
 use super::report_queue::{Closed, ReportQueue, frame_input_report};
@@ -286,47 +287,44 @@ impl Listing {
     }
 }
 
-/// A device the run loop thread attached its callbacks to: the room IOKit writes input
-/// reports into, the queue they go to, and the device itself. IOKit holds a pointer to the
-/// buffer and to the queue (the callbacks' context) for as long as the callbacks are
-/// registered, and `Drop` takes them off before either goes.
+/// A device the run loop thread attached its callbacks to, and the route that leads them to
+/// its queue.
 ///
-/// It holds raw pointers and so is neither `Send` nor `Sync`: it is made, used and dropped
-/// on the run loop thread, which is where the callbacks run, so no callback can be in flight
-/// while it is torn down. What leaves that thread is an `Arc` of the queue, whose drop
-/// touches nothing of IOKit.
+/// It holds a raw pointer and so is neither `Send` nor `Sync`: it is made, used and dropped
+/// on the run loop thread, which is where the callbacks run. What leaves that thread is an
+/// `Arc` of the queue, whose drop touches nothing of IOKit.
 struct Attached {
     device: IOHIDDeviceRef,
-    queue: Arc<ReportQueue>,
-    /// The buffer IOKit writes each input report into, from `Box::into_raw`.
-    buffer: *mut u8,
+    route: CallbackRoute,
 }
 
 impl Attachment for Attached {
     fn queue(&self) -> &Arc<ReportQueue> {
-        &self.queue
+        self.route.queue()
     }
 }
 
 impl Attached {
-    /// Takes `device` (retaining it), and has IOKit deliver its input reports and its
-    /// removal to a new queue. Runs on the run loop thread, where the manager has scheduled
-    /// the device already.
-    fn attach(device: IOHIDDeviceRef) -> Self {
+    /// Takes `device` (retaining it), and has IOKit deliver its input reports, by way of
+    /// `buffer`, and its removal to a new queue. Runs on the run loop thread, where the
+    /// manager has scheduled the device already.
+    ///
+    /// The callbacks are never taken off, as IOKit may not find them again (see
+    /// [`callback_routes`](super::callback_routes)): once this is dropped, their context
+    /// leads nowhere.
+    fn attach(device: IOHIDDeviceRef, buffer: InputBuffer) -> Self {
         // SAFETY: `device` is a live IOHIDDevice of the manager's set; the retain is given
         // back in `Drop`.
         unsafe { CFRetain(device) };
-        let buffer = Box::into_raw(vec![0u8; INPUT_BUFFER_SIZE].into_boxed_slice()).cast::<u8>();
-        let queue = Arc::new(ReportQueue::new());
-        let context = Arc::as_ptr(&queue).cast_mut().cast::<c_void>();
+        let route = CallbackRoute::new();
+        let context = ptr::without_provenance_mut::<c_void>(route.context());
         let room = CFIndex::try_from(INPUT_BUFFER_SIZE).unwrap_or(CFIndex::MAX);
-        // SAFETY: `device` is live; `buffer` is `INPUT_BUFFER_SIZE` bytes that stay until
-        // `Drop`; `context` is the address of the queue, which this value keeps alive, and
-        // `Drop` unregisters the callbacks first.
+        // SAFETY: `device` is live; `buffer` is `INPUT_BUFFER_SIZE` bytes that are never
+        // freed; `context` is a number the callback does not read through.
         unsafe {
             IOHIDDeviceRegisterInputReportCallback(
                 device,
-                buffer,
+                buffer.0,
                 room,
                 Some(input_report_callback),
                 context,
@@ -334,7 +332,7 @@ impl Attached {
         }
         // SAFETY: as above.
         unsafe { IOHIDDeviceRegisterRemovalCallback(device, Some(removal_callback), context) };
-        Self { device, queue, buffer }
+        Self { device, route }
     }
 
     /// The device, with one more retain that the write thread gives back through the run
@@ -348,28 +346,25 @@ impl Attached {
 
 impl Drop for Attached {
     fn drop(&mut self) {
-        let room = CFIndex::try_from(INPUT_BUFFER_SIZE).unwrap_or(CFIndex::MAX);
-        // SAFETY: `self.device` is still retained by this value. The callbacks are taken off
-        // before the buffer and the context go, and this runs on the run loop thread, where
-        // they run, so none is in flight.
-        unsafe {
-            IOHIDDeviceRegisterInputReportCallback(
-                self.device,
-                self.buffer,
-                room,
-                None,
-                ptr::null_mut(),
-            )
-        };
-        // SAFETY: as above.
-        unsafe { IOHIDDeviceRegisterRemovalCallback(self.device, None, ptr::null_mut()) };
         // SAFETY: the retain taken in `attach`, given back once.
         unsafe { CFRelease(self.device) };
-        // SAFETY: `buffer` came from `Box::into_raw` of a boxed slice of this length and is
-        // freed once, after IOKit was told to stop using it.
-        drop(unsafe {
-            Box::from_raw(ptr::slice_from_raw_parts_mut(self.buffer, INPUT_BUFFER_SIZE))
-        });
+    }
+}
+
+/// The buffer IOKit writes every input report of a run loop thread into: `INPUT_BUFFER_SIZE`
+/// bytes that are never freed.
+///
+/// IOKit's device keeps the address until the device itself is freed, whatever becomes of the
+/// callbacks, and this program cannot tell when that is: the manager and a write that hangs
+/// hold the device too. One buffer serves every device, as IOKit writes a report and calls the
+/// callback, which copies it, in one step on the run loop thread.
+#[derive(Clone, Copy)]
+struct InputBuffer(*mut u8);
+
+impl InputBuffer {
+    /// A new buffer. Each run loop thread makes one.
+    fn leaked() -> Self {
+        Self(Box::leak(Box::new([0_u8; INPUT_BUFFER_SIZE])).as_mut_ptr())
     }
 }
 
@@ -383,9 +378,7 @@ extern "C" fn input_report_callback(
     report: *mut u8,
     report_length: CFIndex,
 ) {
-    // SAFETY: `context` is the address of the `ReportQueue` an `Attached` keeps alive until
-    // it has unregistered this callback, on this thread.
-    let queue = unsafe { &*context.cast::<ReportQueue>() };
+    let Some(queue) = queue_of(context.addr()) else { return };
     if result != 0 {
         queue.close(Closed::Failed(io_return_error("input report callback", result).to_string()));
         return;
@@ -397,7 +390,7 @@ extern "C" fn input_report_callback(
     let bytes: &[u8] = if report.is_null() || length == 0 {
         &[]
     } else {
-        // SAFETY: IOKit passes the report it just wrote into the attached buffer, `length`
+        // SAFETY: IOKit passes the report it just wrote into the thread's buffer, `length`
         // bytes of it, valid for the length of this call.
         unsafe { slice::from_raw_parts(report, length) }
     };
@@ -406,18 +399,18 @@ extern "C" fn input_report_callback(
 
 /// IOKit calls this on the run loop thread when an attached device is unplugged.
 extern "C" fn removal_callback(context: *mut c_void, _result: IOReturn, _sender: *mut c_void) {
-    // SAFETY: as in `input_report_callback`.
-    let queue = unsafe { &*context.cast::<ReportQueue>() };
-    queue.close(Closed::Unplugged);
+    if let Some(queue) = queue_of(context.addr()) {
+        queue.close(Closed::Unplugged);
+    }
 }
 
 /// What the run loop thread owns, and gives to each job.
 struct LoopContext {
     manager: IOHIDManagerRef,
-    /// The devices that were opened, by ID. A device keeps its attachment, and so its
-    /// callbacks, until it is gone from the listing or its queue closed while it is still
-    /// there (then it is attached anew): IOKit may write into the attachment's buffer as
-    /// long as the device is registered, so it is torn down here and nowhere else.
+    input_buffer: InputBuffer,
+    /// The devices that were opened, by ID. A device keeps its attachment until it is gone
+    /// from the listing or its queue closed while it is still there (then it is attached
+    /// anew). Attachments are torn down here and nowhere else.
     links: Links<Attached>,
 }
 
@@ -484,7 +477,7 @@ impl LoopContext {
                     ),
                 )
             })?;
-        Ok(self.links.open(id, || Attached::attach(device)))
+        Ok(self.links.open(id, || Attached::attach(device, self.input_buffer)))
     }
 
     /// The device `id` with a retain for the write thread. Runs on the run loop thread, so
@@ -756,7 +749,11 @@ fn serve(mailbox: &Arc<Mailbox<LoopContext>>, ready: &SyncSender<io::Result<Loop
     };
     let state = Box::new(PerformState {
         mailbox: Arc::clone(mailbox),
-        context: LoopContext { manager: manager.0.cast_mut(), links: Links::new() },
+        context: LoopContext {
+            manager: manager.0.cast_mut(),
+            input_buffer: InputBuffer::leaked(),
+            links: Links::new(),
+        },
     });
     let source = match LoopSource::add(&state) {
         Ok(source) => source,
@@ -797,8 +794,8 @@ fn serve(mailbox: &Arc<Mailbox<LoopContext>>, ready: &SyncSender<io::Result<Loop
     mailbox.close();
     run_jobs(&state);
     // The source goes first, so nothing runs a job any more; then the state, whose links
-    // unregister their callbacks and release their devices on this thread; then the manager
-    // is unscheduled and closed.
+    // end their routes and release their devices on this thread; then the manager is
+    // unscheduled and closed.
     drop(source);
     drop(state);
     drop(session);
