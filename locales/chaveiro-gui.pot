@@ -2939,10 +2939,6 @@ msgid "The dialog failed"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
-msgid "The dialog was not available"
-msgstr ""
-
-#: crates/chaveiro-gui/src/words.rs
 msgid "SHA-1 signatures are refused"
 msgstr ""
 
@@ -3104,6 +3100,434 @@ msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
 msgid "A vault's source was not approved, and a click cannot approve it"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "A terminal could not approve it: the key has no secret to type"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The SSH certificate has expired"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The SSH certificate is not valid yet"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The key's policy asks for the master password now"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The login names another server than the connection"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The request names one key and its data another"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The login is for another session than the connection"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The Secure Enclave failed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The Secure Enclave's key could not be used"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The system's prompt was cancelled or did not accept you"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "This computer has no usable Secure Enclave"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "This computer has no usable TPM 2.0"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The TPM failed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The TPM's key changed while you were asked"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The TPM already has a key of that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The TPM does not have the key"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The TPM's key could not be used"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The server did not accept the API key"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The browser could not be opened"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Quick unlock has to be turned on again"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The system's keyring could not be used"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The vault was locked"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The vault is logged out"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The server asks for a new login"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No such vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The vault can only be read"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The server wants a second step this login does not support"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The sign-in in the browser did not finish"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The server refused the sign-in"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The vault changed while the prompt was open"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No configuration you approved names the vault's source"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "More than one attachment has that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "More than one field has that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "More than one login matches the address"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No login matches the address"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The organization hides the password from you"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No such attachment"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No such version in the history"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "A KeePass database keeps no list of earlier passwords"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The browser did not prove its key"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Another paired browser has that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The browser is not paired with the vault"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The list of paired browsers was changed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The list of paired browsers could not be read"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The list of paired browsers could not be written"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The browser skipped the start of the connection"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The vault has no master password"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The page is not a web page"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Too many browsers are paired"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "More than one collection has that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "More than one folder has that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "More than one organization has that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "It changed meanwhile, so nothing was written"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The key is there already"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No such folder"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The folder is not in the recycle bin"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The folder is in the recycle bin"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No such collection"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The folder cannot be used for this"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "A folder cannot have that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item cannot be saved like that"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The SSH key could not be read"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "No such organization"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The setting has a value it cannot have"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The file could not be written"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item is no longer there"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The name is in use"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The configuration names the SSH key"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item has no earlier versions"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Only a KeePass database can do this"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item is not a login"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Only an account on a server can do this"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "There was nothing to change"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "There was nothing to delete"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The server did not say whether it was saved"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "You may not add items to the collection"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The agent does not make keys of that type"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The passphrase of the key file is wrong or missing"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item is of another kind"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Something changed while you were asked"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The choices do not fit the two items"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Another move of the item is running"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item has something a move does not carry"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The two items cannot be merged"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The other vault cannot hold the item"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The copy did not read back as written"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The item is in that vault already"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The original changed and was kept"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The original was already gone"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The original may not have been removed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The other vault did not answer and may hold a copy"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The record of what you approved was changed by something else"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The record of what you approved is not verified"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The record of what you approved could not be read"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The configuration file waits for your approval"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The configuration has an entry of that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "An entry cannot have that name"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The entry's public key could not be read"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The agent does not serve the key after the change"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The key file could not be loaded"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The configuration has no such entry"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The path is not absolute"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The agent could not load the changed configuration"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "The vault that vouches for the configuration reads another source"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "An error in the agent"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "Not allowed"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
+msgid "It could not be done"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
