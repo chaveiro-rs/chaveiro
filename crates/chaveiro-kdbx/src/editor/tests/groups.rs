@@ -650,6 +650,29 @@ fn deleting_a_group_for_good_is_refused_when_they_changed_what_is_in_it() {
     theirs.apply_over(&base, &remove, &context()).unwrap();
 }
 
+/// Regression: a removal approved as a move to the recycle bin deleted the entry or group
+/// for good when another program had turned the bin off and saved since.
+#[test]
+fn a_removal_is_a_conflict_when_they_turned_the_recycle_bin_on_or_off() {
+    for (meta, turned_on) in [(bin_enabled(), false), (bin_disabled(), true)] {
+        let switch = Change::EditSettings(SettingsEdit {
+            recycle_bin: Some(turned_on),
+            ..SettingsEdit::default()
+        });
+        let (base, theirs) = base_and_other(&meta, &[switch]);
+        for remove in
+            [Change::Remove { uuid: uuid(BANK) }, Change::RemoveGroup { uuid: uuid(WORK) }]
+        {
+            let mut theirs = theirs.clone();
+            let what = format!("{remove:?}, bin turned on: {turned_on}");
+            let reason = conflict_text(theirs.apply_over(&base, &remove, &context()), &what);
+            let received = if turned_on { "received: on" } else { "received: off" };
+            assert!(reason.contains(received), "({what}): expected {received} | {reason}");
+            assert!(theirs.entry(uuid(BANK)).is_some(), "({what}): expected the entry kept");
+        }
+    }
+}
+
 #[test]
 fn emptying_a_bin_that_holds_what_the_user_did_not_see_is_a_conflict() {
     let (base, theirs) = base_and_other(&bin_enabled(), &[Change::Remove { uuid: uuid(MAIL) }]);

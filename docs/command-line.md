@@ -1822,10 +1822,11 @@ one replaces the target's value for good. That is the pick, and the dialog names
 such field on a line of its own, "Replaced", as one whose old value is not kept anywhere
 (the audit record writes `<name> replaced, old value not kept`, never the value), so the
 loss is approved by name. The dialog says the same for a KeePass database that keeps no
-history items. With `both` nothing is lost. A merge whose set-aside field would
-take the name of a field either item already has, such as `password (from home)` left by
-an earlier merge, is refused as `not-mergeable` before the dialog, naming the field:
-rename that field first.
+history items, and for an entry that is larger on its own than the database's
+`HistoryMaxSize`. With `both` nothing is lost. A merge whose set-aside field would take
+the name of a field either item already has, such as `password (from home)` left by an
+earlier merge, is refused as `not-mergeable` before the dialog, naming the field: rename
+that field first.
 
 KeePass has no card or identity type (see `vault add` above): in a KeePass database such an
 item is an entry marked with the string `chaveiro.type`, and its fields are custom strings,

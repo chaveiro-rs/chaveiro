@@ -825,31 +825,42 @@ fn a_keepass_database_that_keeps_history_keeps_the_secret_a_pick_replaces_and_th
     );
 }
 
+/// Regression: only `HistoryMaxItems` was looked at, so an entry larger than
+/// `HistoryMaxSize`, whose old version is dropped at once, lost the secret unsaid.
 #[test]
-fn a_keepass_database_with_no_history_has_the_dialog_name_the_secret_a_pick_replaces() {
-    let databases = two_databases_with_meta(
-        "merge-keepass-replaced-no-history",
-        "<HistoryMaxItems>0</HistoryMaxItems>",
-        |_| vec![card_entry(7, SOURCE_NUMBER, SOURCE_CODE, "Ada Source")],
-        |_| vec![card_entry(9, TARGET_NUMBER, TARGET_CODE, "Ada Target")],
-        "",
-        &[DialogAnswer::Approve],
-    );
-    assert!(
-        moved(databases.moving.merge_item(
-            "personal",
-            "Visa",
-            "work",
-            "Visa",
-            card_kind().picks(VaultMergeKeep::Source),
-        ))
-        .merged
-    );
-    assert_eq!(replaced_in_dialog(&databases.moving), ["card number", "card security code"]);
-    drop(databases.moving);
-    let (account, id, _) = cold_item(&databases.work, "Visa");
-    let versions = VaultDatabaseWriting::history(&account, &id).unwrap();
-    assert!(versions.is_empty(), "(work.kdbx history): expected none | received: {versions:?}");
+fn a_keepass_database_with_no_room_for_history_has_the_dialog_name_the_secret_a_pick_replaces() {
+    for (label, limit) in [
+        ("merge-keepass-replaced-no-items", "<HistoryMaxItems>0</HistoryMaxItems>"),
+        ("merge-keepass-replaced-no-size", "<HistoryMaxSize>8</HistoryMaxSize>"),
+    ] {
+        let databases = two_databases_with_meta(
+            label,
+            limit,
+            |_| vec![card_entry(7, SOURCE_NUMBER, SOURCE_CODE, "Ada Source")],
+            |_| vec![card_entry(9, TARGET_NUMBER, TARGET_CODE, "Ada Target")],
+            "",
+            &[DialogAnswer::Approve],
+        );
+        assert!(
+            moved(databases.moving.merge_item(
+                "personal",
+                "Visa",
+                "work",
+                "Visa",
+                card_kind().picks(VaultMergeKeep::Source),
+            ))
+            .merged
+        );
+        assert_eq!(
+            replaced_in_dialog(&databases.moving),
+            ["card number", "card security code"],
+            "({limit}): the secrets named as replaced"
+        );
+        drop(databases.moving);
+        let (account, id, _) = cold_item(&databases.work, "Visa");
+        let versions = VaultDatabaseWriting::history(&account, &id).unwrap();
+        assert!(versions.is_empty(), "({limit}): expected no history | received: {versions:?}");
+    }
 }
 
 // ----- SSH key items -----

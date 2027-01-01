@@ -936,6 +936,37 @@ fn history_is_cut_to_the_size_the_database_allows_dropping_the_oldest_first() {
     assert!(editor.history_of(uuid(MAIL)).is_empty(), "(history with HistoryMaxSize 1)");
 }
 
+/// What [`Editor::edit_keeps_old_values`] says, against what an edit then leaves.
+#[test]
+fn an_edit_keeps_the_old_values_when_the_entry_fits_in_the_history_limits() {
+    let size = {
+        let editor = fixture().editor();
+        editor.entry_size(editor.entry(uuid(MAIL)).unwrap())
+    };
+    for (items, bytes, expected) in [
+        (10, size.to_string(), true),
+        (10, (size - 1).to_string(), false),
+        (10, "-1".to_owned(), true),
+        (-1, size.to_string(), true),
+        (1, size.to_string(), true),
+        (0, "-1".to_owned(), false),
+    ] {
+        let meta = format!(
+            "<HistoryMaxItems>{items}</HistoryMaxItems><HistoryMaxSize>{bytes}</HistoryMaxSize>"
+        );
+        let mut editor = Fixture::with(rich_writer(), &meta).editor();
+        let said = editor.edit_keeps_old_values(uuid(MAIL));
+        editor.apply(&password_edit("fresh"), &context()).unwrap();
+        let kept = editor.history_of(uuid(MAIL)).last().is_some_and(|(title, _)| title == "Mail");
+        assert_eq!(
+            (said, kept),
+            (expected, expected),
+            "(HistoryMaxItems {items}, HistoryMaxSize {bytes}, entry of {size} bytes)"
+        );
+    }
+    assert!(!fixture().editor().edit_keeps_old_values(uuid(0x55)), "(entry that is not there)");
+}
+
 #[test]
 fn an_edit_of_an_entry_that_is_not_there_is_named() {
     let fixture = fixture();

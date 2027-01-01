@@ -47,6 +47,8 @@
 //!   something else;
 //! - a group removal: the other client deleted or binned the group, or, when the removal
 //!   deletes for good, changed anything in it;
+//! - any removal: the other client turned the recycle bin on or off, which decides whether
+//!   the removal moves to the bin or deletes for good;
 //! - a restore of a group: the other client deleted or restored it;
 //! - emptying the bin: the bin holds an entry or group the other client put there, or an
 //!   entry it changed there, since the user last saw it;
@@ -957,6 +959,22 @@ impl Editor {
         )))
     }
 
+    /// A removal moves to the recycle bin or deletes for good by the bin's setting, so it
+    /// goes ahead only under the setting the user saw.
+    fn check_bin_setting_against(&self, base: &Editor) -> Result<(), EditError> {
+        let on_or_off = |on: bool| if on { "on" } else { "off" };
+        let (was, is) = (base.recycle_bin_enabled(), self.recycle_bin_enabled());
+        if was == is {
+            return Ok(());
+        }
+        Err(EditError::Conflict(format!(
+            "(recycle bin): expected it turned {} as when the file was read | received: {}, \
+             which another program set since; check the setting, then repeat the removal",
+            on_or_off(was),
+            on_or_off(is)
+        )))
+    }
+
     fn check_remove_against(&self, base: &Editor, uuid: Uuid) -> Result<(), EditError> {
         let (Some(read), Some(now)) = (base.entry(uuid), self.entry(uuid)) else {
             return Err(gone_entry(uuid));
@@ -964,6 +982,7 @@ impl Editor {
         if let Some(trashed) = self.trashed_since(base, uuid) {
             return Err(trashed);
         }
+        self.check_bin_setting_against(base)?;
         if base.content_of(read) != self.content_of(now) {
             return Err(EditError::Conflict(format!(
                 "(entry {}): expected it as it was when the file was read | received: an entry \
@@ -1142,6 +1161,20 @@ impl Editor {
             kept.drain(..drop_count);
         }
         history.children = kept;
+    }
+
+    /// Whether an edit of entry `uuid` leaves the entry as it is now in its history: the
+    /// database keeps history items, and the entry alone fits in `HistoryMaxSize`. `false`
+    /// for an entry that is not there.
+    #[must_use]
+    pub fn edit_keeps_old_values(&self, uuid: Uuid) -> bool {
+        // The state before an edit is the newest item, which [`Editor::trim_history`] drops
+        // last.
+        self.entry(uuid).is_some_and(|entry| {
+            let max_size = self.meta_number("HistoryMaxSize", DEFAULT_HISTORY_MAX_SIZE);
+            self.meta_number("HistoryMaxItems", DEFAULT_HISTORY_MAX_ITEMS) != 0
+                && usize::try_from(max_size).map_or(true, |limit| self.entry_size(entry) <= limit)
+        })
     }
 
     /// What a history item counts as for `HistoryMaxSize`: its strings and attachments.
