@@ -5,24 +5,79 @@
 //! at every load whether it is served. A program that holds the name is a problem of the
 //! status, not a reason to stop: the agent keeps serving its own pipe.
 
+use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use chaveiro_platform::ipc::{Listener, PipeHolder, pipe_holder};
+use chaveiro_platform::ipc::{Interrupter, Listener, PipeHolder, Stream, pipe_holder};
 use chaveiro_platform::paths::Endpoint;
 use chaveiro_proto::ProblemKind;
 use chaveiro_ssh::agent::Agent;
 use chaveiro_ssh::origin::Transport;
 
+use crate::acceptor::accept_each;
 use crate::daemon::ServedListener;
 use crate::diagnostics;
 use crate::keys::KeyProblem;
-use crate::server::serve;
+use crate::server::{MAX_CONNECTIONS, serve_connection};
 use crate::wsl_listeners::WslListeners;
 
 /// The setting, which is what the problem is about.
 const SETTING: &str = "agent.openssh_pipe";
+
+/// How long opening the pipe waits for this agent to let go of it: a pipe turned off is
+/// taken until the last of its connections has ended.
+const RELEASE_WAIT: Duration = Duration::from_secs(1);
+
+/// The open connections of the pipe. A client that stayed connected after the pipe was
+/// turned off would go on being served, and keep the name taken.
+#[derive(Default)]
+struct Connections(Mutex<OpenConnections>);
+
+#[derive(Default)]
+struct OpenConnections {
+    ended: bool,
+    last: u64,
+    interrupters: BTreeMap<u64, Interrupter>,
+}
+
+impl Connections {
+    fn lock(&self) -> MutexGuard<'_, OpenConnections> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `serve` on `stream` as one of these. Not at all once they were ended, nor when
+    /// the system gives no way to end it.
+    fn serve(&self, stream: Stream, serve: impl FnOnce(Stream, &dyn Fn() -> bool)) {
+        let number = {
+            let mut open = self.lock();
+            let Ok(interrupter) = stream.interrupter() else { return };
+            if open.ended {
+                return;
+            }
+            open.last += 1;
+            let number = open.last;
+            open.interrupters.insert(number, interrupter);
+            number
+        };
+        serve(stream, &|| self.lock().ended);
+        self.lock().interrupters.remove(&number);
+    }
+
+    /// Ends every connection, and the ones not served yet.
+    fn end(&self) {
+        let interrupters = {
+            let mut open = self.lock();
+            open.ended = true;
+            std::mem::take(&mut open.interrupters)
+        };
+        for interrupter in interrupters.values() {
+            interrupter.interrupt();
+        }
+    }
+}
 
 /// The listener on the OpenSSH agent's pipe, as the configuration last had it.
 pub(crate) struct OpensshPipe {
@@ -33,7 +88,7 @@ pub(crate) struct OpensshPipe {
 
 #[derive(Default)]
 struct State {
-    served: Option<ServedListener>,
+    served: Option<(ServedListener, Arc<Connections>)>,
     /// Why the pipe the configuration asks for is not served.
     problem: Option<String>,
     /// The daemon is stopping: nothing is opened any more.
@@ -56,18 +111,19 @@ impl OpensshPipe {
         let Some(endpoint) = &self.endpoint else { return };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !wanted || state.stopped {
-            if let Some(served) = state.served.take() {
+            if let Some((served, connections)) = state.served.take() {
                 served.listener.close();
+                connections.end();
                 diagnostics::info(format_args!("no longer serving on {endpoint}"));
             }
             state.problem = None;
             return;
         }
-        if state.served.as_ref().is_some_and(|served| !served.thread.is_finished()) {
+        if state.served.as_ref().is_some_and(|(served, _)| !served.thread.is_finished()) {
             return;
         }
         state.served = None;
-        match open(endpoint, agent, wsl_listeners) {
+        match open_when_released(endpoint, agent, wsl_listeners) {
             Ok(served) => {
                 diagnostics::info(format_args!("also serving on {endpoint}"));
                 state.served = Some(served);
@@ -98,8 +154,34 @@ impl OpensshPipe {
     pub(crate) fn stop(&self) -> Option<ServedListener> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.stopped = true;
-        state.served.take()
+        state.served.take().map(|(served, _)| served)
     }
+}
+
+/// [`open`], waiting up to [`RELEASE_WAIT`] while it is this agent that still holds the
+/// name. Every instance taken, by a connection that is ending, tells no holder.
+fn open_when_released(
+    endpoint: &Endpoint,
+    agent: &Arc<Agent>,
+    wsl_listeners: &Arc<WslListeners>,
+) -> io::Result<(ServedListener, Arc<Connections>)> {
+    let deadline = Instant::now() + RELEASE_WAIT;
+    loop {
+        match open(endpoint, agent, wsl_listeners) {
+            Err(error)
+                if error.kind() == io::ErrorKind::AddrInUse
+                    && Instant::now() < deadline
+                    && pipe_holder(endpoint).is_none_or(|holder| is_this_process(&holder)) =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            opened => return opened,
+        }
+    }
+}
+
+fn is_this_process(holder: &PipeHolder) -> bool {
+    holder.process_id == std::process::id()
 }
 
 /// Listens on `endpoint` and serves it as the agent's own pipe is: same access list, same
@@ -108,12 +190,21 @@ fn open(
     endpoint: &Endpoint,
     agent: &Arc<Agent>,
     wsl_listeners: &Arc<WslListeners>,
-) -> io::Result<ServedListener> {
+) -> io::Result<(ServedListener, Arc<Connections>)> {
     let listener = Arc::new(Listener::bind(endpoint)?);
-    let (served, agent, wsl_listeners) =
-        (Arc::clone(&listener), Arc::clone(agent), Arc::clone(wsl_listeners));
+    let connections = Arc::new(Connections::default());
+    let (served, open, agent, wsl_listeners) = (
+        Arc::clone(&listener),
+        Arc::clone(&connections),
+        Arc::clone(agent),
+        Arc::clone(wsl_listeners),
+    );
     let thread = thread::Builder::new().name("openssh-listener".to_owned()).spawn(move || {
-        let error = serve(&served, Transport::Local, &agent, &wsl_listeners);
+        let error = accept_each(&served, "openssh-connection", MAX_CONNECTIONS, move |stream| {
+            open.serve(stream, |stream, ended| {
+                serve_connection(stream, Transport::Local, &agent, &wsl_listeners, ended);
+            });
+        });
         // Closing the listener ends it with a broken pipe, which is no news.
         if error.kind() != io::ErrorKind::BrokenPipe {
             diagnostics::warning(format_args!(
@@ -122,7 +213,7 @@ fn open(
             ));
         }
     })?;
-    Ok(ServedListener { name: "openssh-listener", listener, thread })
+    Ok((ServedListener { name: "openssh-listener", listener, thread }, connections))
 }
 
 /// Why `endpoint` is not served: who holds it, when the name is in use (`holder` is then
@@ -135,6 +226,13 @@ fn not_served(
     let Some(holder) = holder else {
         return format!("(endpoint {endpoint}): expected to listen | received: {error}");
     };
+    if holder.as_ref().is_some_and(is_this_process) {
+        return format!(
+            "(endpoint {endpoint}): expected it to be free | received: held by this agent (PID \
+             {}), which has not closed it yet; run `chaveiro reload` again",
+            std::process::id()
+        );
+    }
     let holder = holder.map_or_else(|| "another program".to_owned(), |holder| holder.to_string());
     format!(
         "(endpoint {endpoint}): expected it to be free | received: held by {holder}; the agent \
@@ -154,6 +252,7 @@ mod tests {
     fn a_pipe_that_is_not_served_says_who_holds_it_or_what_went_wrong() {
         let error = io::Error::other("out of handles");
         let holder = PipeHolder { process_id: 9, program: Some("ssh-agent.exe".to_owned()) };
+        let this_agent = PipeHolder { process_id: std::process::id(), program: None };
         let held = |who: &str| {
             format!(
                 "(endpoint {}): expected it to be free | received: held by {who}; the agent \
@@ -166,6 +265,15 @@ mod tests {
             held("ssh-agent.exe (PID 9)")
         );
         assert_eq!(not_served(&endpoint(), Some(None), &error), held("another program"));
+        assert_eq!(
+            not_served(&endpoint(), Some(Some(this_agent)), &error),
+            format!(
+                "(endpoint {}): expected it to be free | received: held by this agent (PID {}), \
+                 which has not closed it yet; run `chaveiro reload` again",
+                endpoint(),
+                std::process::id()
+            )
+        );
         assert_eq!(
             not_served(&endpoint(), None, &error),
             format!("(endpoint {}): expected to listen | received: out of handles", endpoint())

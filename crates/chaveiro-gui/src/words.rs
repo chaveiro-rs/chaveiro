@@ -524,6 +524,7 @@ pub fn reason_words(reason: &str) -> String {
         "config-changed" => tr!("The configuration changed on disk meanwhile"),
         "beyond-item" => tr!("The vault item allows less than that"),
         "invalid-policy" => tr!("The policy is not one the configuration accepts"),
+        "config-unreadable" => tr!("The configuration could not be read"),
         "config-unwritable" => tr!("The configuration could not be written"),
         "sources-unapproved" => {
             tr!("A vault's source was not approved, and a click cannot approve it")
@@ -2555,6 +2556,7 @@ mod tests {
             "config-changed",
             "beyond-item",
             "invalid-policy",
+            "config-unreadable",
             "config-unwritable",
             "sources-unapproved",
         ];

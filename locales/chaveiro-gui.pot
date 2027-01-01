@@ -3095,6 +3095,10 @@ msgid "The policy is not one the configuration accepts"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "The configuration could not be read"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "The configuration could not be written"
 msgstr ""
 
