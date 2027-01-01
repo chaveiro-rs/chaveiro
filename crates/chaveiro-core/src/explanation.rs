@@ -207,6 +207,8 @@ pub enum Explanation {
     },
     /// The system bus could not be reached.
     NoSystemBus,
+    /// The connection to the system bus dropped and is not back yet.
+    SystemBusLost,
     /// logind is not running.
     NoLogind,
     /// The inhibitor is released for the suspend or shutdown in progress.
@@ -368,6 +370,10 @@ impl Explanation {
                 format!("{}: the lock may race the suspend", reason.english())
             }
             Self::NoSystemBus => "the system bus could not be reached".to_owned(),
+            Self::SystemBusLost => {
+                "the system bus connection dropped, and events are missed until it is back"
+                    .to_owned()
+            }
             Self::NoLogind => "logind is not running".to_owned(),
             Self::InhibitorReleased => {
                 "released for the suspend or shutdown in progress".to_owned()

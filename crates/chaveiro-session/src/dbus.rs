@@ -756,7 +756,7 @@ impl BusAddress {
         found
     }
 
-    fn connect(&self) -> io::Result<UnixStream> {
+    pub(crate) fn connect(&self) -> io::Result<UnixStream> {
         match self {
             BusAddress::Path(path) => UnixStream::connect(path),
             BusAddress::Abstract(name) => {
@@ -879,14 +879,13 @@ pub(crate) struct Call<'a> {
 }
 
 impl Connection {
-    /// Connects, authenticates as `user_id` and says `Hello`. Reads and writes give up
+    /// Authenticates on `stream` as `user_id` and says `Hello`. Reads and writes give up
     /// after `timeout` until [`Connection::wait_without_timeout`].
     pub(crate) fn open(
-        address: &BusAddress,
+        stream: UnixStream,
         user_id: u32,
         timeout: Duration,
     ) -> io::Result<Connection> {
-        let stream = address.connect()?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
         let mut connection = Connection {
@@ -910,11 +909,6 @@ impl Connection {
     pub(crate) fn wait_without_timeout(&self) -> io::Result<()> {
         self.stream.set_read_timeout(None)?;
         self.stream.set_write_timeout(None)
-    }
-
-    /// A handle to the same socket, for shutting it down from another thread.
-    pub(crate) fn socket(&self) -> io::Result<UnixStream> {
-        self.stream.try_clone()
     }
 
     /// Whether the bus agreed to pass file descriptors to this connection.

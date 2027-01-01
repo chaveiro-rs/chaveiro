@@ -2,7 +2,7 @@
 
 //! Linux: logind on the system bus and the screen savers on the session bus.
 //!
-//! Each reachable bus gets a connection and a reader thread. The system bus carries
+//! Each bus that has an address gets a connection and a reader thread. The system bus carries
 //! logind's `PrepareForSleep`, `PrepareForShutdown` and `SessionRemoved`, and, when this
 //! process belongs to a logind session, that session's `Lock`/`Unlock` signals and
 //! `LockedHint` changes. The session bus carries `ActiveChanged` from the freedesktop and
@@ -14,6 +14,13 @@
 //! the inhibitor's descriptor so logind goes on. On `PrepareForSleep(false)`, a cancelled
 //! shutdown, or a new logind, it takes a new one.
 //!
+//! A reader whose bus hangs up, as one that restarts does, connects and subscribes again
+//! after a pause. The signals sent in between are lost, and the suspend state says so. A bus
+//! that is not there at the start is tried again in the same way while the other one works.
+//!
+//! The session is asked for at the start and again when logind starts or reports a new or
+//! removed one: an agent that runs before the user logs in watches the session of that login.
+//!
 //! Dropping the monitor shuts the sockets down, which wakes each blocked reader with
 //! end-of-file, and then joins the readers.
 
@@ -23,11 +30,12 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
+use std::mem;
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -41,9 +49,15 @@ use crate::{SessionEvent, SuspendWait, SuspendWaitReader};
 const SYSTEM_BUS_DEFAULT: &str = "unix:path=/run/dbus/system_bus_socket";
 /// How long connecting and subscribing may block on an unresponsive bus.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a reader without a connection waits before it connects again. The wait doubles
+/// after each failure, up to [`RECONNECT_LONGEST_WAIT`].
+const RECONNECT_FIRST_WAIT: Duration = Duration::from_secs(1);
+const RECONNECT_LONGEST_WAIT: Duration = Duration::from_secs(30);
 
 const LOGIN1: &str = "org.freedesktop.login1";
 const LOGIN1_PATH: &str = "/org/freedesktop/login1";
+/// The parent of every session object.
+const SESSIONS_PATH: &str = "/org/freedesktop/login1/session";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -121,9 +135,7 @@ impl BusCandidates {
 }
 
 pub(crate) struct Monitor {
-    /// Handles to the reader sockets, to shut them down from `Drop`.
-    sockets: Vec<UnixStream>,
-    readers: Vec<JoinHandle<()>>,
+    readers: Vec<(Arc<ReaderStop>, JoinHandle<()>)>,
     /// Whether the system bus reader holds the inhibitor, which it updates.
     suspend_wait: SuspendWaitReader,
 }
@@ -140,43 +152,47 @@ impl Monitor {
         Monitor::start_on(&candidates, effective_user_id(), &delivery)
     }
 
-    /// Connects to every bus it can and starts a reader for each. Fails only if none works.
+    /// Connects to every bus it can and starts a reader for each bus with an address, which
+    /// goes on trying if the bus is not there yet. Fails only if none works.
     pub(crate) fn start_on(
         candidates: &[BusCandidates],
         user_id: u32,
         delivery: &Arc<Delivery>,
     ) -> io::Result<Monitor> {
         let mut monitor = Monitor {
-            sockets: Vec::new(),
             readers: Vec::new(),
             suspend_wait: SuspendWaitReader::new(SuspendWait::Racing(NO_SYSTEM_BUS.to_owned())),
         };
         let mut failures = Vec::new();
+        let mut watching = false;
         for candidate in candidates {
-            let started = connect(candidate, user_id).and_then(|(mut connection, watch)| {
-                // Taken after the subscriptions, so that the PrepareForSleep it waits for
-                // cannot go unheard.
-                let inhibitor = match &watch {
-                    Watch::System(system) => {
-                        let mut inhibitor = SleepInhibitor::new(monitor.suspend_wait.clone());
-                        if system.login1_owner.is_some() {
-                            inhibitor.take(&mut connection);
-                        } else {
-                            inhibitor.release(NO_LOGIND);
-                        }
-                        Some(inhibitor)
-                    }
-                    Watch::Session => None,
-                };
-                monitor
-                    .spawn_reader(candidate.bus, connection, watch, inhibitor, Arc::clone(delivery))
-                    .map_err(|error| format!("{} bus reader thread: {error}", candidate.bus))
-            });
-            if let Err(failure) = started {
-                failures.push(failure);
+            let reader = BusReader {
+                candidates: candidate.clone(),
+                user_id,
+                delivery: Arc::clone(delivery),
+                suspend_wait: monitor.suspend_wait.clone(),
+                stop: Arc::new(ReaderStop::default()),
+            };
+            let subscribed = reader.connect().map_err(|failure| failures.push(failure)).ok();
+            if candidate.addresses.is_empty() {
+                continue;
+            }
+            let connected = subscribed.is_some();
+            let stop = Arc::clone(&reader.stop);
+            let started = thread::Builder::new()
+                .name(format!("chaveiro-session-{}", candidate.bus))
+                .spawn(move || reader.run(subscribed));
+            match started {
+                Ok(thread) => {
+                    monitor.readers.push((stop, thread));
+                    watching |= connected;
+                }
+                Err(error) => {
+                    failures.push(format!("{} bus reader thread: {error}", candidate.bus));
+                }
             }
         }
-        if monitor.readers.is_empty() {
+        if !watching {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 format!(
@@ -186,40 +202,6 @@ impl Monitor {
             ));
         }
         Ok(monitor)
-    }
-
-    fn spawn_reader(
-        &mut self,
-        bus: Bus,
-        mut connection: Connection,
-        mut watch: Watch,
-        mut inhibitor: Option<SleepInhibitor>,
-        delivery: Arc<Delivery>,
-    ) -> io::Result<()> {
-        let socket = connection.socket()?;
-        let reader =
-            thread::Builder::new().name(format!("chaveiro-session-{bus}")).spawn(move || {
-                // Ends when `Drop` shuts the socket down or the bus hangs up. The
-                // inhibitor's descriptor closes with the thread.
-                while let Ok(message) = connection.next_message() {
-                    if let Some(event) = watch.event_for(&message) {
-                        delivery.deliver(event);
-                    }
-                    // After the callback has returned: logind goes on to sleep once the
-                    // descriptor is closed.
-                    if let (Some(step), Some(inhibitor)) =
-                        (watch.take_inhibitor_step(), inhibitor.as_mut())
-                    {
-                        match step {
-                            InhibitorStep::Take => inhibitor.take(&mut connection),
-                            InhibitorStep::Release(reason) => inhibitor.release(reason),
-                        }
-                    }
-                }
-            })?;
-        self.sockets.push(socket);
-        self.readers.push(reader);
-        Ok(())
     }
 
     pub(crate) fn suspend_wait_reader(&self) -> SuspendWaitReader {
@@ -232,7 +214,179 @@ impl Monitor {
     }
 }
 
+/// Stops one reader from `Drop`, whether it reads, connects or waits to connect again.
+#[derive(Default)]
+struct ReaderStop {
+    state: Mutex<ReaderStopState>,
+    stopped: Condvar,
+}
+
+#[derive(Default)]
+struct ReaderStopState {
+    stopped: bool,
+    /// A handle to the socket the reader uses now.
+    socket: Option<UnixStream>,
+}
+
+impl ReaderStop {
+    /// Makes `socket` the one [`ReaderStop::stop`] shuts down; an error once stopped.
+    fn watch_socket(&self, socket: UnixStream) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.stopped {
+            return Err(io::Error::other(STOPPED));
+        }
+        state.socket = Some(socket);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.stopped = true;
+        if let Some(socket) = state.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        self.stopped.notify_all();
+    }
+
+    /// Waits for `wait` or until stopped, and returns whether it was stopped.
+    fn stopped_within(&self, wait: Duration) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (state, _) = self
+            .stopped
+            .wait_timeout_while(state, wait, |state| !state.stopped)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.stopped
+    }
+}
+
+/// What one reader thread needs to listen on its bus and to come back to it.
+struct BusReader {
+    candidates: BusCandidates,
+    user_id: u32,
+    delivery: Arc<Delivery>,
+    /// Shared with [`Monitor::suspend_wait_reader`].
+    suspend_wait: SuspendWaitReader,
+    stop: Arc<ReaderStop>,
+}
+
+impl BusReader {
+    /// Delivers events until the monitor stops, over a new connection whenever the bus hangs
+    /// up, and over a first one when the start gave none.
+    fn run(self, mut subscribed: Option<SubscribedBus>) {
+        let mut wait = RECONNECT_FIRST_WAIT;
+        loop {
+            if let Some(mut bus) = subscribed {
+                bus.deliver_until_hang_up(&self.delivery);
+                if self.stop.stopped_within(Duration::ZERO) {
+                    return;
+                }
+                if let Some(inhibitor) = &mut bus.inhibitor {
+                    // logind would wait for a lock that no signal starts any more.
+                    inhibitor.release(BUS_LOST);
+                }
+                wait = RECONNECT_FIRST_WAIT;
+            }
+            if self.stop.stopped_within(wait) {
+                return;
+            }
+            subscribed = self.connect().ok();
+            wait = (wait * 2).min(RECONNECT_LONGEST_WAIT);
+        }
+    }
+
+    /// Tries each address in turn; the first that accepts the subscriptions wins.
+    fn connect(&self) -> Result<SubscribedBus, String> {
+        let BusCandidates { bus, addresses, source } = &self.candidates;
+        if addresses.is_empty() {
+            return Err(format!("{bus} bus: no unix:path or unix:abstract address in {source}"));
+        }
+        let mut errors = Vec::new();
+        for address in addresses {
+            match self.connect_to(address) {
+                Ok(subscribed) => return Ok(subscribed),
+                Err(error) => errors.push(format!("{address} ({error})")),
+            }
+        }
+        Err(format!("{bus} bus from {source}: {}", errors.join(", ")))
+    }
+
+    fn connect_to(&self, address: &BusAddress) -> io::Result<SubscribedBus> {
+        let stream = address.connect()?;
+        // Before the handshake, so that a bus which does not answer cannot hold up `Drop`.
+        self.stop.watch_socket(stream.try_clone()?)?;
+        let mut connection = Connection::open(stream, self.user_id, SETUP_TIMEOUT)?;
+        let watch = subscribe(&mut connection, self.candidates.bus)?;
+        connection.wait_without_timeout()?;
+        let inhibitor = match watch {
+            Watch::System(_) => Some(SleepInhibitor::new(self.suspend_wait.clone())),
+            Watch::Session => None,
+        };
+        let mut subscribed = SubscribedBus { connection, watch, inhibitor };
+        // The inhibitor comes after the subscriptions, so that the PrepareForSleep it waits
+        // for cannot go unheard.
+        subscribed.follow_up();
+        Ok(subscribed)
+    }
+}
+
+/// A connection with its subscriptions in place.
+struct SubscribedBus {
+    connection: Connection,
+    watch: Watch,
+    /// On the system bus only. Its descriptor closes with the reader thread.
+    inhibitor: Option<SleepInhibitor>,
+}
+
+impl SubscribedBus {
+    /// Ends when `Drop` shuts the socket down or the bus hangs up.
+    fn deliver_until_hang_up(&mut self, delivery: &Delivery) {
+        while let Ok(message) = self.connection.next_message() {
+            if let Some(event) = self.watch.event_for(&message) {
+                delivery.deliver(event);
+            }
+            // After the callback has returned: logind goes on to sleep once the descriptor
+            // is closed.
+            self.follow_up();
+        }
+    }
+
+    /// Does what the last message asked for, or the first subscription.
+    fn follow_up(&mut self) {
+        let Watch::System(watch) = &mut self.watch else { return };
+        if let (Some(step), Some(inhibitor)) = (watch.inhibitor_step.take(), &mut self.inhibitor) {
+            match step {
+                InhibitorStep::Take => inhibitor.take(&mut self.connection),
+                InhibitorStep::Release(reason) => inhibitor.release(reason),
+            }
+        }
+        // A lookup that fails leaves the session watched so far: a logind that is slow to
+        // answer must not stop its `Lock` from counting.
+        if mem::take(&mut watch.look_up_session)
+            && let Ok(path) = own_session(&mut self.connection)
+        {
+            watch.session_path = Some(path);
+        }
+    }
+}
+
+/// Asks logind for the session of this process or, for a process outside every session such
+/// as a systemd user service, the one its user's display is on. A system service, a container
+/// or a shell started by `wsl.exe` may have neither; the manager signals still apply.
+fn own_session(connection: &mut Connection) -> io::Result<String> {
+    let call = Call {
+        destination: LOGIN1,
+        path: LOGIN1_PATH,
+        interface: MANAGER,
+        member: "GetSession",
+        signature: "s",
+        body: &dbus::string_body("auto"),
+    };
+    let (reply, _descriptors) = connection.call_within(call, SETUP_TIMEOUT)?;
+    reply.body().object_path().map(str::to_owned)
+}
+
 const NO_SYSTEM_BUS: &str = "the system bus could not be reached";
+const BUS_LOST: &str = "the system bus connection dropped, and events are missed until it is back";
 const NO_LOGIND: &str = "logind is not running";
 const RELEASED: &str = "released for the suspend or shutdown in progress";
 const STOPPED: &str = "the session monitor has stopped";
@@ -251,6 +405,11 @@ impl InhibitorStep {
     /// After `PrepareForSleep` or `PrepareForShutdown` with `starting`.
     fn for_prepare(starting: bool) -> InhibitorStep {
         if starting { InhibitorStep::Release(RELEASED) } else { InhibitorStep::Take }
+    }
+
+    /// For the logind that owns the bus name now, if any.
+    fn for_login1_owner(owner: Option<&str>) -> InhibitorStep {
+        if owner.is_some() { InhibitorStep::Take } else { InhibitorStep::Release(NO_LOGIND) }
     }
 }
 
@@ -331,17 +490,17 @@ impl Drop for Monitor {
         // must not go on reading that a suspend waits.
         let stopped = || SuspendWait::Racing(STOPPED.to_owned());
         self.suspend_wait.set(stopped());
-        for socket in &self.sockets {
-            let _ = socket.shutdown(Shutdown::Both);
+        for (stop, _) in &self.readers {
+            stop.stop();
         }
         // A callback that drops the monitor runs on a reader thread. That thread cannot join
         // itself, and the other reader may be waiting for the delivery lock the callback
         // holds, so nothing is joined; the shut-down readers exit on their own.
         let current = thread::current().id();
-        if self.readers.iter().any(|reader| reader.thread().id() == current) {
+        if self.readers.iter().any(|(_, reader)| reader.thread().id() == current) {
             return;
         }
-        for reader in self.readers.drain(..) {
+        for (_, reader) in self.readers.drain(..) {
             let _ = reader.join();
         }
         // Again, over whatever a reader set while it was being stopped.
@@ -352,30 +511,6 @@ impl Drop for Monitor {
 fn effective_user_id() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
-}
-
-/// Tries each address in turn; the first that accepts the subscriptions wins.
-fn connect(candidates: &BusCandidates, user_id: u32) -> Result<(Connection, Watch), String> {
-    if candidates.addresses.is_empty() {
-        return Err(format!(
-            "{} bus: no unix:path or unix:abstract address in {}",
-            candidates.bus, candidates.source
-        ));
-    }
-    let mut errors = Vec::new();
-    for address in &candidates.addresses {
-        let attempt =
-            Connection::open(address, user_id, SETUP_TIMEOUT).and_then(|mut connection| {
-                let watch = subscribe(&mut connection, candidates.bus)?;
-                connection.wait_without_timeout()?;
-                Ok((connection, watch))
-            });
-        match attempt {
-            Ok(ready) => return Ok(ready),
-            Err(error) => errors.push(format!("{address} ({error})")),
-        }
-    }
-    Err(format!("{} bus from {}: {}", candidates.bus, candidates.source, errors.join(", ")))
 }
 
 fn subscribe(connection: &mut Connection, bus: Bus) -> io::Result<Watch> {
@@ -401,21 +536,8 @@ fn subscribe(connection: &mut Connection, bus: Bus) -> io::Result<Watch> {
                 })
                 .and_then(|reply| reply.body().string().map(str::to_owned))
                 .ok();
-            // A process outside every logind session (a system service, a container, a
-            // shell started by `wsl.exe`) has no session to watch; the manager signals still
-            // apply.
-            let session_path = connection
-                .call(Call {
-                    destination: LOGIN1,
-                    path: LOGIN1_PATH,
-                    interface: MANAGER,
-                    member: "GetSession",
-                    signature: "s",
-                    body: &dbus::string_body("auto"),
-                })
-                .and_then(|reply| reply.body().object_path().map(str::to_owned))
-                .ok();
-            for member in ["PrepareForSleep", "PrepareForShutdown", "SessionRemoved"] {
+            for member in ["PrepareForSleep", "PrepareForShutdown", "SessionNew", "SessionRemoved"]
+            {
                 add_match(
                     connection,
                     &format!(
@@ -424,20 +546,25 @@ fn subscribe(connection: &mut Connection, bus: Bus) -> io::Result<Watch> {
                     ),
                 )?;
             }
-            if let Some(path) = &session_path {
-                add_match(
-                    connection,
-                    &format!("type='signal',sender='{LOGIN1}',path='{path}',interface='{SESSION}'"),
-                )?;
+            // Of every session, as the caller's own may change; the watch tells them apart.
+            for member in [
+                format!("interface='{SESSION}'"),
+                format!("interface='{PROPERTIES}',member='PropertiesChanged',arg0='{SESSION}'"),
+            ] {
                 add_match(
                     connection,
                     &format!(
-                        "type='signal',sender='{LOGIN1}',path='{path}',interface='{PROPERTIES}',\
-                         member='PropertiesChanged',arg0='{SESSION}'"
+                        "type='signal',sender='{LOGIN1}',path_namespace='{SESSIONS_PATH}',{member}"
                     ),
                 )?;
             }
-            Ok(Watch::System(SystemWatch { login1_owner, session_path, inhibitor_step: None }))
+            let inhibitor_step = Some(InhibitorStep::for_login1_owner(login1_owner.as_deref()));
+            Ok(Watch::System(SystemWatch {
+                login1_owner,
+                session_path: None,
+                inhibitor_step,
+                look_up_session: true,
+            }))
         }
         Bus::Session => {
             for interface in SCREEN_SAVERS {
@@ -480,15 +607,6 @@ impl Watch {
             Watch::Session => screen_saver_event(message),
         }
     }
-
-    /// What the last message means for the inhibitor, once: set by [`Watch::event_for`],
-    /// and acted on after the callback has returned.
-    pub(crate) fn take_inhibitor_step(&mut self) -> Option<InhibitorStep> {
-        match self {
-            Watch::System(watch) => watch.inhibitor_step.take(),
-            Watch::Session => None,
-        }
-    }
 }
 
 pub(crate) struct SystemWatch {
@@ -497,8 +615,10 @@ pub(crate) struct SystemWatch {
     login1_owner: Option<String>,
     /// The caller's session object, when it has one.
     session_path: Option<String>,
-    /// What the last message asks of the inhibitor.
+    /// What the last message asks of the inhibitor, done once the callback has returned.
     inhibitor_step: Option<InhibitorStep>,
+    /// Whether the last message may have changed which session is the caller's.
+    look_up_session: bool,
 }
 
 impl SystemWatch {
@@ -531,7 +651,12 @@ impl SystemWatch {
                 self.inhibitor_step = Some(InhibitorStep::for_prepare(starting));
                 starting.then_some(SessionEvent::Ending)
             }
+            (MANAGER, "SessionNew", "so") => {
+                self.look_up_session = true;
+                None
+            }
             (MANAGER, "SessionRemoved", "so") => {
+                self.look_up_session = true;
                 let mut body = message.body();
                 body.string().ok()?;
                 let path = body.object_path().ok()?;
@@ -559,10 +684,9 @@ impl SystemWatch {
         if name == LOGIN1 {
             self.login1_owner = Some(new_owner.to_owned()).filter(|owner| !owner.is_empty());
             // An inhibitor of the old logind means nothing to a new one.
-            self.inhibitor_step = Some(match self.login1_owner {
-                Some(_) => InhibitorStep::Take,
-                None => InhibitorStep::Release(NO_LOGIND),
-            });
+            self.inhibitor_step =
+                Some(InhibitorStep::for_login1_owner(self.login1_owner.as_deref()));
+            self.look_up_session = self.login1_owner.is_some();
         }
     }
 }
@@ -667,7 +791,16 @@ mod tests {
             login1_owner: Some(LOGIN1_OWNER.to_owned()),
             session_path: Some(SESSION_PATH.to_owned()),
             inhibitor_step: None,
+            look_up_session: false,
         })
+    }
+
+    /// What the last message asks of the inhibitor, once.
+    fn take_inhibitor_step(watch: &mut Watch) -> Option<InhibitorStep> {
+        match watch {
+            Watch::System(watch) => watch.inhibitor_step.take(),
+            Watch::Session => None,
+        }
     }
 
     fn system_event(message: &Message) -> Option<SessionEvent> {
@@ -678,7 +811,7 @@ mod tests {
     fn system_event_and_step(message: &Message) -> (Option<SessionEvent>, Option<InhibitorStep>) {
         let mut watch = system_watch();
         let event = watch.event_for(message);
-        (event, watch.take_inhibitor_step())
+        (event, take_inhibitor_step(&mut watch))
     }
 
     #[test]
@@ -723,8 +856,6 @@ mod tests {
             &boolean(true),
         );
         assert_eq!(system_event_and_step(&forged), (None, None), "(forged sleep)");
-        let mut session = Watch::Session;
-        assert_eq!(session.take_inhibitor_step(), None, "(session bus): expected no step");
     }
 
     #[test]
@@ -845,13 +976,8 @@ mod tests {
 
     #[test]
     fn unknown_signals_and_method_calls_are_ignored() {
-        let unknown = from_logind(
-            LOGIN1_PATH,
-            MANAGER,
-            "SessionNew",
-            "so",
-            &session_removed("3", SESSION_PATH),
-        );
+        let unknown =
+            from_logind(LOGIN1_PATH, MANAGER, "UserNew", "uo", &session_removed("3", SESSION_PATH));
         assert_eq!(system_event(&unknown), None);
         let call = decode_message(&encode(
             Endian::Little,
@@ -885,6 +1011,7 @@ mod tests {
             login1_owner: None,
             session_path: Some(SESSION_PATH.to_owned()),
             inhibitor_step: None,
+            look_up_session: false,
         });
         let lock = from_logind(SESSION_PATH, SESSION, "Lock", "", &[]);
         assert_eq!(without_logind.event_for(&lock), None, "(no login1 owner): expected no event");
@@ -908,12 +1035,12 @@ mod tests {
         };
         // Only the bus itself may announce a new owner.
         assert_eq!(watch.event_for(&owner_changed(":1.99", ":1.99")), None);
-        assert_eq!(watch.take_inhibitor_step(), None, "(forged owner): expected no step");
+        assert_eq!(take_inhibitor_step(&mut watch), None, "(forged owner): expected no step");
         assert_eq!(watch.event_for(&lock_from(":1.99")), None);
 
         assert_eq!(watch.event_for(&owner_changed(BUS_NAME, ":1.7")), None);
         assert_eq!(
-            watch.take_inhibitor_step(),
+            take_inhibitor_step(&mut watch),
             Some(InhibitorStep::Take),
             "(new logind): expected a new inhibitor"
         );
@@ -922,7 +1049,7 @@ mod tests {
 
         assert_eq!(watch.event_for(&owner_changed(BUS_NAME, "")), None);
         assert_eq!(
-            watch.take_inhibitor_step(),
+            take_inhibitor_step(&mut watch),
             Some(InhibitorStep::Release(NO_LOGIND)),
             "(logind gone): expected the inhibitor released"
         );
@@ -1018,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn system_bus_signals_arrive_in_order_without_repeats() {
+    fn system_bus_signals_arrive_in_order() {
         let bus = FakeBus::start(FakeBusScript::LOGIND);
         let (delivery, events) = record_events();
         let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
@@ -1026,7 +1153,7 @@ mod tests {
             bus.signal(LOGIN1_OWNER, path, interface, member, signature, body)
         };
         bus.emit(&logind(SESSION_PATH, SESSION, "Lock", "", &[]));
-        // GNOME also sets LockedHint for the same lock: one event, not two.
+        // GNOME also sets LockedHint for the same lock, which locks again.
         bus.emit(&logind(
             SESSION_PATH,
             PROPERTIES,
@@ -1044,7 +1171,7 @@ mod tests {
             "so",
             &session_removed("32", SESSION_PATH),
         ));
-        expect_events(&events, &[Locked, Suspending, Resumed, Unlocked, Ending]);
+        expect_events(&events, &[Locked, Locked, Suspending, Resumed, Unlocked, Ending]);
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }
@@ -1144,7 +1271,8 @@ mod tests {
         assert_eq!(monitor.suspend_wait(), SuspendWait::Racing(RELEASED.to_owned()));
         bus.emit(&prepare_for(&bus, "PrepareForShutdown", false));
         bus.expect_inhibitors_held(&[false, true], "after the shutdown was cancelled");
-        // The second Ending is back to back with the first, so the filter drops it.
+        // Although the logout before it was an ending too: a login may have come in between.
+        expect_events(&events, &[Ending]);
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }
@@ -1222,7 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_authenticates_and_subscribes_to_the_callers_session() {
+    fn setup_authenticates_subscribes_and_looks_up_the_callers_session() {
         let bus = FakeBus::start(FakeBusScript::LOGIND);
         let (delivery, _events) = record_events();
         let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
@@ -1242,7 +1370,8 @@ mod tests {
         let session_rules = calls
             .iter()
             .filter(|call| {
-                call.contains("AddMatch") && call.contains(&format!("path='{SESSION_PATH}'"))
+                call.contains("AddMatch")
+                    && call.contains(&format!("path_namespace='{SESSIONS_PATH}'"))
             })
             .count();
         assert_eq!(
@@ -1257,11 +1386,6 @@ mod tests {
         let bus = FakeBus::start(FakeBusScript { session_path: None, ..FakeBusScript::LOGIND });
         let (delivery, events) = record_events();
         let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
-        let calls = bus.calls();
-        assert!(
-            !calls.iter().any(|call| call.contains("login1/session/")),
-            "(AddMatch): expected no session rules | received: {calls:#?}"
-        );
         bus.emit(&bus.signal(LOGIN1_OWNER, SESSION_PATH, SESSION, "Lock", "", &[]));
         bus.emit(&bus.signal(
             LOGIN1_OWNER,
@@ -1323,7 +1447,7 @@ mod tests {
         bus.emit(&active("org.gnome.ScreenSaver", true));
         bus.emit(&active("org.freedesktop.ScreenSaver", true));
         bus.emit(&active("org.freedesktop.ScreenSaver", false));
-        expect_events(&events, &[Locked, Unlocked]);
+        expect_events(&events, &[Locked, Locked, Unlocked]);
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }
@@ -1353,7 +1477,11 @@ mod tests {
         expect_events(&events, &[Locked]);
         session.emit(&active(true));
         session.emit(&active(false));
-        expect_events(&events, &[Unlocked]);
+        expect_events(&events, &[Locked, Unlocked]);
+        // The system bus reports the same unlock: one event, not two.
+        system.emit(&system.signal(LOGIN1_OWNER, SESSION_PATH, SESSION, "Unlock", "", &[]));
+        system.emit(&prepare_for(&system, "PrepareForShutdown", true));
+        expect_events(&events, &[Ending]);
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }
@@ -1395,8 +1523,95 @@ mod tests {
         );
     }
 
+    /// Regression: the reader ended when the bus hung up, so nothing locked from then on,
+    /// and the status still said that a suspend waits for the lock.
     #[test]
-    fn bus_hanging_up_ends_the_reader_and_drop_still_returns() {
+    fn a_bus_that_hangs_up_is_reported_lost_and_connected_to_again() {
+        let bus = FakeBus::start(FakeBusScript::LOGIND);
+        let (delivery, events) = record_events();
+        let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+        bus.disconnect();
+        let lost = SuspendWait::Racing(BUS_LOST.to_owned());
+        expect_suspend_wait(&monitor, &lost, "after the bus hung up");
+        assert_eq!(bus.inhibitors_held(), [false], "(bus lost): expected the inhibitor closed");
+
+        expect_suspend_wait(&monitor, &SuspendWait::Inhibitor, "after the reader came back");
+        bus.expect_inhibitors_held(&[false, true], "after the reader came back");
+        bus.emit(&bus.signal(LOGIN1_OWNER, SESSION_PATH, SESSION, "Lock", "", &[]));
+        bus.emit(&prepare_for(&bus, "PrepareForSleep", true));
+        expect_events(&events, &[Locked, Suspending]);
+        drop_promptly(monitor);
+    }
+
+    #[test]
+    fn the_session_bus_is_connected_to_again_without_touching_the_suspend_state() {
+        let system = FakeBus::start(FakeBusScript::LOGIND);
+        let session = FakeBus::start(FakeBusScript::LOGIND);
+        let (delivery, events) = record_events();
+        let monitor = Monitor::start_on(
+            &[system.candidates(Bus::System), session.candidates(Bus::Session)],
+            1000,
+            &delivery,
+        )
+        .unwrap();
+        session.disconnect();
+        session.expect_connections(2);
+        assert_eq!(monitor.suspend_wait(), SuspendWait::Inhibitor, "(session bus lost)");
+        session.emit(&session.signal(
+            ":1.50",
+            "/org/gnome/ScreenSaver",
+            "org.gnome.ScreenSaver",
+            "ActiveChanged",
+            "b",
+            &boolean(true),
+        ));
+        expect_events(&events, &[Locked]);
+        drop_promptly(monitor);
+    }
+
+    /// Regression: a bus that was not there at the start was never tried again while the
+    /// other one worked.
+    #[test]
+    fn a_bus_that_comes_after_the_start_is_connected_to() {
+        let system = FakeBus::start(FakeBusScript::LOGIND);
+        let session = FakeBus::start(FakeBusScript::LOGIND);
+        let here = system.candidates(Bus::System);
+        let [BusAddress::Path(socket)] = here.addresses.as_slice() else {
+            panic!("(fake bus): expected one path | received: {:?}", here.addresses);
+        };
+        let late = env::temp_dir().join(format!("chaveiro-session-late-{}", std::process::id()));
+        let _ = std::fs::remove_file(&late);
+        let candidates =
+            BusCandidates { addresses: vec![BusAddress::Path(late.clone())], ..here.clone() };
+        let (delivery, events) = record_events();
+        let monitor =
+            Monitor::start_on(&[candidates, session.candidates(Bus::Session)], 1000, &delivery)
+                .unwrap();
+        assert_eq!(monitor.suspend_wait(), SuspendWait::Racing(NO_SYSTEM_BUS.to_owned()));
+
+        std::os::unix::fs::symlink(socket, &late).unwrap();
+        expect_suspend_wait(&monitor, &SuspendWait::Inhibitor, "after the system bus came");
+        let _ = std::fs::remove_file(&late);
+        system.emit(&system.signal(LOGIN1_OWNER, SESSION_PATH, SESSION, "Lock", "", &[]));
+        expect_events(&events, &[Locked]);
+        drop_promptly(monitor);
+    }
+
+    /// The wait to connect again must not hold up the agent's stop.
+    #[test]
+    fn a_reader_waiting_to_connect_again_stops_at_once() {
+        let stop = Arc::new(ReaderStop::default());
+        assert!(!stop.stopped_within(Duration::ZERO), "(before stop): expected it running");
+        let waiting = Arc::clone(&stop);
+        let waiter = thread::spawn(move || waiting.stopped_within(Duration::from_secs(3600)));
+        stop.stop();
+        assert!(waiter.join().unwrap(), "(stop during the wait): expected it to end as stopped");
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        assert!(
+            stop.watch_socket(socket).is_err(),
+            "(a connection made after stop): expected it refused | received: accepted"
+        );
+
         let bus = FakeBus::start(FakeBusScript::LOGIND);
         let (delivery, events) = record_events();
         let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
@@ -1405,10 +1620,60 @@ mod tests {
         expect_no_more_events(&events);
     }
 
+    /// Regression: the session was looked up once, so an agent that runs before its user logs
+    /// in never heard the `Lock` of the session of that login.
+    #[test]
+    fn a_login_after_the_start_is_watched_and_so_is_the_one_after_a_logout() {
+        let bus = FakeBus::start(FakeBusScript { session_path: None, ..FakeBusScript::LOGIND });
+        let (delivery, events) = record_events();
+        let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+        let manager_signal = |member, id, path| {
+            bus.signal(LOGIN1_OWNER, LOGIN1_PATH, MANAGER, member, "so", &session_removed(id, path))
+        };
+        let lock = |path| bus.signal(LOGIN1_OWNER, path, SESSION, "Lock", "", &[]);
+
+        bus.set_session_path(Some(SESSION_PATH));
+        bus.emit(&manager_signal("SessionNew", "32", SESSION_PATH));
+        bus.emit(&lock(SESSION_PATH));
+        expect_events(&events, &[Locked]);
+
+        bus.set_session_path(None);
+        bus.emit(&manager_signal("SessionRemoved", "32", SESSION_PATH));
+        expect_events(&events, &[Ending]);
+
+        bus.set_session_path(Some(OTHER_SESSION_PATH));
+        bus.emit(&manager_signal("SessionNew", "33", OTHER_SESSION_PATH));
+        bus.emit(&lock(OTHER_SESSION_PATH));
+        bus.emit(&lock(SESSION_PATH));
+        bus.emit(&prepare_for(&bus, "PrepareForSleep", true));
+        // The Lock of the session that is gone is not among them.
+        expect_events(&events, &[Locked, Suspending]);
+        drop_promptly(monitor);
+    }
+
+    #[test]
+    fn a_failed_lookup_keeps_the_session_watched_so_far() {
+        let bus = FakeBus::start(FakeBusScript::LOGIND);
+        let (delivery, events) = record_events();
+        let monitor = Monitor::start_on(&[bus.candidates(Bus::System)], 1000, &delivery).unwrap();
+        bus.set_session_path(None);
+        bus.emit(&bus.signal(
+            LOGIN1_OWNER,
+            LOGIN1_PATH,
+            MANAGER,
+            "SessionNew",
+            "so",
+            &session_removed("33", OTHER_SESSION_PATH),
+        ));
+        bus.emit(&bus.signal(LOGIN1_OWNER, SESSION_PATH, SESSION, "Lock", "", &[]));
+        expect_events(&events, &[Locked]);
+        drop_promptly(monitor);
+    }
+
     #[test]
     fn callback_may_drop_its_own_monitor() {
         let bus = FakeBus::start(FakeBusScript::LOGIND);
-        let slot = Arc::new(std::sync::Mutex::new(None::<Monitor>));
+        let slot = Arc::new(Mutex::new(None::<Monitor>));
         let (dropped, dropped_in_callback) = std::sync::mpsc::channel();
         let callback_slot = Arc::clone(&slot);
         let delivery = Delivery::new(move |_| {
@@ -1433,7 +1698,8 @@ mod tests {
         let (delivery, _events) = record_events();
         let system = BusCandidates::system(env::var_os("DBUS_SYSTEM_BUS_ADDRESS"));
         let address = system.addresses.first().unwrap();
-        let mut connection = Connection::open(address, effective_user_id(), SETUP_TIMEOUT).unwrap();
+        let stream = address.connect().unwrap();
+        let mut connection = Connection::open(stream, effective_user_id(), SETUP_TIMEOUT).unwrap();
         let Watch::System(watch) = subscribe(&mut connection, Bus::System).unwrap() else {
             panic!("(subscribe): expected a system bus watch | received: a session bus watch");
         };
@@ -1442,10 +1708,11 @@ mod tests {
             "(GetNameOwner): expected logind's unique name | received: {:?}",
             watch.login1_owner
         );
-        // Outside a logind session (a `wsl.exe` shell) the path is None; inside one it is set.
+        // Outside a logind session (a `wsl.exe` shell) the lookup may fail.
         eprintln!(
             "(real logind): owner {:?}, session {:?}",
-            watch.login1_owner, watch.session_path
+            watch.login1_owner,
+            own_session(&mut connection)
         );
         drop(connection);
 

@@ -136,7 +136,10 @@ inhibitor for sleep and shutdown, which `systemd-inhibit --list` shows as `chave
 closes it only after the lock has run, so a suspend waits for the lock, up to logind's
 `InhibitDelayMaxSec` (5 seconds by default). It takes a new one on resume. Without logind,
 or when logind refuses the inhibitor, the lock races the suspend, and `chaveiro status`
-says so under `suspend-wait`. A logout does not wait: logind has no inhibitor for it.
+says so under `suspend-wait`. When the system bus hangs up, no suspend or `loginctl
+lock-session` locks until the agent has connected again, which it tries after 1 second and
+then up to 30 seconds apart; `suspend-wait` says that too. A bus that is missing when the
+agent starts is tried in the same way while the other one, system or session, works. A logout does not wait: logind has no inhibitor for it.
 Full-disk encryption (BitLocker, FileVault, LUKS) keeps the hibernation file and swap
 unreadable to someone who takes the disk while the machine is off.
 
@@ -248,7 +251,7 @@ that cannot be read that way is `unknown`.
 | `kernel-lockdown` | Linux: the mode selected in brackets in `/sys/kernel/security/lockdown`, on for `confidentiality`; `off` for `none` or `integrity`, naming the mode; `unknown` when the file is missing (securityfs not mounted, no lockdown LSM), cannot be read or lists no known mode. Listed only while the sealer in use is AF_ALG | The AF_ALG session keys in kernel memory, which root can read unless the kernel is in `confidentiality` lockdown ([Root or an administrator](#root-or-an-administrator)) |
 | `integrity-protection` | macOS: System Integrity Protection, from `csr_get_active_config`, the call `csrutil status` makes. Off when it allows debugging (`task_for_pid`, the kernel debugger, DTrace) or writing the system's files | The task port the hardened runtime closes, which root can open while SIP is off |
 | `credential-store` | The store the agent chose at start. Listed when it is the files under the state directory: `chaveiro status` only, since choosing a store may move entries | The vault's tokens, API key and quick unlock envelope, which those files keep unencrypted, readable by anything running as you and by anyone with the disk unless `disk-encryption` is on |
-| `suspend-wait` | Linux: whether the running agent holds logind's `delay` inhibitor; `off` names why not (no system bus, no logind, logind refused). Listed while the vault or a key locks on `suspend`: `chaveiro status` only, since the inhibitor is the running agent's | A lock on `suspend` that finishes before the system sleeps and writes its hibernation image ([A full memory image](#a-full-memory-image)) |
+| `suspend-wait` | Linux: whether the running agent holds logind's `delay` inhibitor; `off` names why not (no system bus, a dropped connection to it, no logind, logind refused). Listed while the vault or a key locks on `suspend`: `chaveiro status` only, since the inhibitor is the running agent's | A lock on `suspend` that finishes before the system sleeps and writes its hibernation image ([A full memory image](#a-full-memory-image)) |
 
 FileVault is not read: the one reader that needs no administrator is the `fdesetup`
 program, and the agent does not start a program to fill in its status. For the same reason
@@ -676,8 +679,8 @@ Some copies remain out of reach:
   plain screen lock no longer relocks, and `suspend` still covers a Mac that asks for the
   password after sleep. Any process of the user can post the lock and unlock names too. A
   forged post can force a relock but cannot suppress one: every lock from either source is
-  acted on, even after another lock with no unlock in between, and an unlock never
-  unlocks anything. There is no `logout` event: a logout shows as losing the console. What
+  acted on, even after another lock with no unlock in between (as on Linux and Windows), and
+  an unlock never unlocks anything. There is no `logout` event: a logout shows as losing the console. What
   CI shows: a probe saw loginwindow post the lock name after `pmset displaysleepnow`
   locked a runner's session, and tests show that posting the names reaches the monitor.
   That command locks a runner only some of the time, so no CI run so far records the

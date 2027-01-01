@@ -291,7 +291,6 @@ impl Monitor {
         delivery: Arc<Delivery>,
         screen_lock: ScreenLockNames,
     ) -> io::Result<Monitor> {
-        delivery.admit_repeated_relocks();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let (ready_sender, ready) = mpsc::channel();
@@ -918,7 +917,7 @@ mod tests {
     #[test]
     fn a_console_change_delivers_what_the_store_reports() {
         // On a runner the console holds the runner's own user, the login window or nobody;
-        // whichever it is, the callback must read it and deliver its event once.
+        // whichever it is, the callback must read it and deliver its event.
         let store = store_session();
         // SAFETY: getuid cannot fail.
         let own_user_id = unsafe { getuid() };
@@ -926,10 +925,11 @@ mod tests {
         let (delivery, events) = record_events();
         with_thread_delivery(delivery, || {
             console_user_changed(store.0.cast_mut(), ptr::null(), ptr::null_mut());
-            // The same state again is a repeat the delivery drops.
+            // The same state again: the delivery drops a repeated unlock and no lock.
             console_user_changed(store.0.cast_mut(), ptr::null(), ptr::null_mut());
         });
-        expect_events(&events, &[expected]);
+        let deliveries = if expected == SessionEvent::Locked { 2 } else { 1 };
+        expect_events(&events, &vec![expected; deliveries]);
         expect_no_more_events(&events);
     }
 

@@ -223,13 +223,12 @@ fn translate(message: u32, wparam: WPARAM) -> Option<SessionEvent> {
 ///
 /// A session that loses its terminal, by a Remote Desktop disconnect or by fast user
 /// switching (which disconnects the console session), no longer has the user in front of
-/// it, so it counts as locked. Windows may also send `WTS_SESSION_LOCK` around a disconnect;
-/// the delivery filter drops that repeat.
+/// it, so it counts as locked. Windows may also send `WTS_SESSION_LOCK` around a disconnect,
+/// which then locks twice.
 ///
-/// A reconnect counts as unlocked even if the session comes back at the lock screen. It has
-/// to: otherwise the filter would still hold "locked" after a reconnect that sends no
-/// `WTS_SESSION_UNLOCK`, and would drop the next real lock as a repeat. Consumers never
-/// unlock on [`SessionEvent::Unlocked`] alone, so the early report costs nothing.
+/// A reconnect counts as unlocked even if the session comes back at the lock screen: it may
+/// send no `WTS_SESSION_UNLOCK`. Consumers never unlock on [`SessionEvent::Unlocked`] alone,
+/// so the early report costs nothing.
 fn translate_session_change(status: u32) -> Option<SessionEvent> {
     match status {
         WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
@@ -486,15 +485,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_disconnect_then_lock_reports_one_lock_and_reconnect_rearms_it() {
+    fn a_remote_disconnect_and_every_lock_around_it_lock() {
         let (monitor, events) = start_recording();
         let session_manager = FakeSessionManager::for_monitor(&monitor);
         session_manager.notify(WTS_REMOTE_DISCONNECT);
         session_manager.notify(WTS_SESSION_LOCK);
-        // A reconnect that sends no WTS_SESSION_UNLOCK must still let the next lock through.
         session_manager.notify(WTS_REMOTE_CONNECT);
         session_manager.notify(WTS_SESSION_LOCK);
-        expect_events(&events, &[Locked, Unlocked, Locked]);
+        expect_events(&events, &[Locked, Locked, Unlocked, Locked]);
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }
@@ -504,12 +502,12 @@ mod tests {
         let (monitor, events) = start_recording();
         let session_manager = FakeSessionManager::for_monitor(&monitor);
         // Switching away locks and disconnects the console session; switching back
-        // reconnects and unlocks it.
+        // reconnects and unlocks it. Every lock counts; the second unlock is a repeat.
         session_manager.notify(WTS_SESSION_LOCK);
         session_manager.notify(WTS_CONSOLE_DISCONNECT);
         session_manager.notify(WTS_CONSOLE_CONNECT);
         session_manager.notify(WTS_SESSION_UNLOCK);
-        expect_events(&events, &[Locked, Unlocked]);
+        expect_events(&events, &[Locked, Locked, Unlocked]);
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }
@@ -533,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn posted_messages_arrive_in_order_without_repeats_and_drop_joins_promptly() {
+    fn posted_messages_arrive_in_order_and_drop_joins_promptly() {
         let (monitor, events) = start_recording();
         let window = monitor.window();
         post(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
@@ -542,8 +540,8 @@ mod tests {
         post(window, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
         post(window, WM_POWERBROADCAST, PBT_APMRESUMESUSPEND);
         post(window, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
-        expect_events(&events, &[Locked, Suspending, Resumed, Unlocked]);
-        // The repeats were posted before the last event, so they would have arrived by now.
+        expect_events(&events, &[Locked, Locked, Suspending, Resumed, Unlocked]);
+        // The second resume was posted before the last event, so it would have arrived by now.
         expect_no_more_events(&events);
         drop_promptly(monitor);
     }

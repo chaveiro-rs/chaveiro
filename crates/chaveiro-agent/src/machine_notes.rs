@@ -78,6 +78,7 @@ fn note(setting: &str, state: SettingState, exposes: bool, why: Explanation) -> 
 fn racing_reason(reason: &str) -> Explanation {
     [
         Explanation::NoSystemBus,
+        Explanation::SystemBusLost,
         Explanation::NoLogind,
         Explanation::InhibitorReleased,
         Explanation::MonitorStopped,
@@ -179,7 +180,7 @@ mod tests {
             // The reasons are written to follow a colon; what logind is told starts a sentence.
             .filter(|text| text.starts_with(char::is_lowercase) && text.contains(' '))
             .collect();
-        assert_eq!(reasons.len(), 4, "(session reasons): expected 4 | received: {reasons:?}");
+        assert_eq!(reasons.len(), 5, "(session reasons): expected 5 | received: {reasons:?}");
         for reason in reasons {
             assert!(
                 !matches!(racing_reason(reason), Explanation::Verbatim { .. }),
