@@ -50,8 +50,11 @@ with the same size and panes, on the section and item it starts on. See
 
 Without a tray (GNOME without the *AppIndicator and KStatusNotifierItem Support*
 extension, WSLg, a desktop with only an X11 tray), there is no icon and closing the window
-closes it, as before. The window asks D-Bus whether a StatusNotifierItem host is there
-when it starts; a host that comes up later is not noticed until the window starts again.
+closes it. While a secret it copied is still on the clipboard, its process stays, with no
+window, until the copy is cleared: what was shown or typed is wiped as in the tray, the
+shortcut is free, and `chaveiro gui` opens the same window again. The window asks D-Bus
+whether a StatusNotifierItem host is there when it starts; a host that comes up later is
+not noticed until the window starts again.
 
 `tray = false` under [`[window]`](configuration.md#window) leaves the icon out, and
 `start_in_tray = true` has the agent start its window hidden in the tray when it starts,

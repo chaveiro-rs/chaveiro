@@ -448,6 +448,9 @@ pub struct AppModel {
     focused: bool,
     /// The window is hidden in the tray: nothing revealed, no polling, no countdowns.
     hidden: bool,
+    /// The window was closed and the process waits for the clipboard: see
+    /// [`AppModel::close_window`]. `hidden` too.
+    closed: bool,
     /// The window is minimized to the taskbar: nobody sees it, so no countdown on screen
     /// runs. Unlike `hidden` it still shows the model, and revealed values still go with the
     /// keyboard focus, which Windows takes away on minimizing.
@@ -570,6 +573,7 @@ impl AppModel {
             section: Section::Vault,
             focused: true,
             hidden: false,
+            closed: false,
             minimized: false,
             vault_choice: None,
             others: Vec::new(),
@@ -4207,7 +4211,7 @@ impl AppModel {
     fn follow_shortcut(&mut self, ask_taken_again: bool) -> Vec<Effect> {
         let ending = matches!(self.replacement, Replacement::HandingOver(_) | Replacement::Done)
             || (self.shortcut_released_first && self.replacement == Replacement::Asked);
-        let wanted = (self.watch == (Watch::Open { window: true }) && !ending)
+        let wanted = (self.watch == (Watch::Open { window: true }) && !ending && !self.closed)
             .then(|| self.status.as_deref()?.window_shortcut.as_deref()?.parse().ok())
             .flatten();
         let asked = self.shortcut.as_ref().map(|(shortcut, _)| *shortcut);
@@ -4318,6 +4322,8 @@ impl AppModel {
     pub fn replacement_if_due(&mut self) -> Vec<Effect> {
         let due = self.replacement == Replacement::Idle
             && self.hidden
+            // A closed window ends by itself, with none in its place.
+            && !self.closed
             && self.held_secret
             && !self.clipboard_pending()
             // A form a save left open (denied, failed) waits for the user, who closes it
@@ -4433,9 +4439,26 @@ impl AppModel {
         true
     }
 
-    /// The window came back out of the tray. The keyboard focus follows from the system.
-    pub const fn show_from_tray(&mut self) {
+    /// The window was closed with no tray to hide in. The process may stay for a secret on
+    /// the clipboard: meanwhile it holds no more than a window in the tray, and lets the
+    /// shortcut go, since there is nothing to open.
+    pub fn close_window(&mut self) -> Vec<Effect> {
+        self.hide_to_tray();
+        self.closed = true;
+        self.follow_shortcut(false)
+    }
+
+    /// Whether the window was closed and not shown since.
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The window came back, out of the tray or after a close; true for the latter. The
+    /// keyboard focus follows from the system, and the next event asks for the shortcut.
+    pub const fn show_again(&mut self) -> bool {
         self.hidden = false;
+        std::mem::replace(&mut self.closed, false)
     }
 
     /// Whether the window is hidden in the tray.

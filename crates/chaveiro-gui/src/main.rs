@@ -734,8 +734,6 @@ struct Shell {
     history: HistoryRows,
     /// The lists of the merge panel, kept for the same reason.
     merge: MergeRows,
-    /// The window was closed; the process waits for the clipboard to be cleared.
-    closing: Cell<bool>,
     /// Whether the window has a tray icon, and so whether closing hides it there.
     presence: Cell<TrayPresence>,
     /// The tray icon, once the desktop said it can show one.
@@ -802,7 +800,6 @@ impl Shell {
             folders: FolderRows::default(),
             history: HistoryRows::default(),
             merge: MergeRows::default(),
-            closing: Cell::new(false),
             presence: Cell::new(TrayPresence::Off),
             tray: RefCell::new(None),
             never_shown: Cell::new(false),
@@ -899,11 +896,19 @@ impl Shell {
     /// copies of the old text are freed but not wiped (see `AppModel::replacement_if_due`).
     fn hide_to_tray(&self) {
         self.model.borrow_mut().hide_to_tray();
+        self.show_model();
         if let Some(window) = self.window.upgrade() {
-            self.show(&window, &self.model.borrow().view(self.now()));
             let _ = window.hide();
         }
         self.update(|_, _| Vec::new());
+    }
+
+    /// Writes the model into the window's properties, also while the model is hidden, when
+    /// [`Self::refresh`] leaves them alone: what it just forgot goes from them too.
+    fn show_model(&self) {
+        if let Some(window) = self.window.upgrade() {
+            self.show(&window, &self.model.borrow().view(self.now()));
+        }
     }
 
     /// The tray's "Quit window": the window's process ends, with any copied secret taken
@@ -1144,14 +1149,15 @@ impl Shell {
     fn raise(&self) {
         let Some(window) = self.window.upgrade() else { return };
         // Out of the tray: polling and countdowns resume with the refresh that follows.
-        self.model.borrow_mut().show_from_tray();
+        let was_closed = self.model.borrow_mut().show_again();
         // Raised out of the taskbar: whatever the window believed, it is coming back, and
         // a stale "minimized" would freeze its countdowns.
         self.model.borrow_mut().set_minimized(false);
         self.never_shown.set(false);
         // Closed, but kept for a secret on the clipboard: the daemon still counts it as its
-        // window, so `chaveiro gui` opens it again rather than a second one.
-        if self.closing.replace(false) {
+        // window, so `chaveiro gui` opens it again rather than a second one. The first poll
+        // takes the shortcut back.
+        if was_closed {
             let cadence = self.model.borrow().poll_cadence();
             self.cadence.set(cadence);
             match Poller::start(Arc::clone(&self.daemon), Arc::clone(&self.sink), cadence) {
@@ -1167,13 +1173,14 @@ impl Shell {
     }
 
     /// The window was closed. A copied secret still on the clipboard keeps the process,
-    /// with no window, until its time is up. The subscription stays meanwhile, so the
-    /// daemon can raise its window again.
+    /// with no window, until its time is up; revealed and typed values are wiped at once, as
+    /// in the tray. The subscription stays meanwhile, so the daemon can raise its window
+    /// again.
     fn close(&self) {
-        self.closing.set(true);
-        // Kept only for the clipboard from here on: nothing to open.
-        self.hold_shortcut(None);
+        let effects = self.model.borrow_mut().close_window();
+        self.show_model();
         self.poller.replace(None);
+        self.perform(effects);
         self.refresh();
     }
 
@@ -1185,7 +1192,7 @@ impl Shell {
     fn refresh(&self) {
         let now = self.now();
         let model = self.model.borrow();
-        if self.closing.get() && !model.clipboard_pending() {
+        if model.closed() && !model.clipboard_pending() {
             let _ = slint::quit_event_loop();
             return;
         }
