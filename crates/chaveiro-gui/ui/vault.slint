@@ -1029,7 +1029,7 @@ component QuickUnlockToggle inherits FlatButton {
     }
 }
 
-// The quick unlock toggle alone in a window, at its top left, for the tests that hover it.
+// The Move to menu alone in a window, for the test that opens it.
 export component MoveToMenuProbe inherits Window {
     MoveToMenu {
         x: 0;
@@ -1040,6 +1040,7 @@ export component MoveToMenuProbe inherits Window {
     }
 }
 
+// The quick unlock toggle alone in a window, at its top left, for the tests that hover it.
 export component QuickUnlockToggleProbe inherits Window {
     in property <bool> show-label: true;
     QuickUnlockToggle {

@@ -1691,7 +1691,7 @@ msgid "At most: {from} → {to}"
 msgstr "No máximo: {from} → {to}"
 
 msgid "Locks on: {from} → {to}"
-msgstr "Bloqueia em: {from} → {to}"
+msgstr "Bloqueia em caso de: {from} → {to}"
 
 msgid "Answers: {from} → {to}"
 msgstr "Responde a: {from} → {to}"
@@ -1715,7 +1715,7 @@ msgid "kept {duration}"
 msgstr "mantida por {duration}"
 
 msgid "The vault item allows at most: {gate}, {kept}, from {origins}. Looser choices are off."
-msgstr "O item do cofre permite no máximo: {gate}, {kept}, de {origins}. As escolhas mais permissivas ficam desativadas."
+msgstr "O item do cofre permite no máximo: {gate}, {kept}, com origem em: {origins}. As escolhas mais permissivas ficam desativadas."
 
 msgid "This agent is older than the Settings page. Restart it with the new version to change its settings here; until then, change them in its configuration file."
 msgstr "Este agente é anterior à página de Configurações. Reinicie-o com a nova versão para mudar as configurações aqui; até lá, mude-as no arquivo de configuração dele."
@@ -3484,6 +3484,23 @@ msgstr "suspensão"
 
 msgid "logout"
 msgstr "saída da sessão"
+
+msgid "nothing"
+msgstr "nada"
+
+msgid "dialog only"
+msgstr "somente diálogo"
+
+msgid "dialog or terminal"
+msgstr "diálogo ou terminal"
+
+msgctxt "burst"
+msgid "offered"
+msgstr "oferecida"
+
+msgctxt "burst"
+msgid "not offered"
+msgstr "não oferecida"
 
 msgid "this computer"
 msgstr "este computador"

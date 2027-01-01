@@ -16,7 +16,7 @@ use chaveiro_core::display_text::without_disguises;
 use chaveiro_i18n::tr;
 use chaveiro_prompt_proto::{Action, Origin, PromptRequest, QuickUnlockMode};
 
-use crate::view::{elide_keeping_end, program_name, width_of};
+use crate::view::{elide_end, elide_keeping_end, program_name, width_of};
 
 /// The most columns the banner's line takes, where a narrow character takes one and a wide
 /// one two. The widest banner fits this many with room to spare in the fonts the dialog
@@ -116,7 +116,7 @@ pub fn text_within(request: &PromptRequest, mode: QuickUnlockMode, columns: usiz
         return join(&pieces);
     }
     shrink_names(&mut pieces, columns);
-    cut_end(&join(&pieces), columns)
+    elide_end(&join(&pieces), columns)
 }
 
 /// What the line says before its last part: Windows Hello, what it does, for which program.
@@ -229,26 +229,6 @@ fn shrink_names(pieces: &mut [Piece], max: usize) {
             *limit = shown.saturating_sub(1).max(SMALLEST_NAME_COLUMNS);
         }
     }
-}
-
-/// `text` cut to `max` columns, with an ellipsis in place of its end.
-fn cut_end(text: &str, max: usize) -> String {
-    if width_of(text) <= max {
-        return text.to_owned();
-    }
-    let mut kept = String::new();
-    let mut columns = 0;
-    for character in text.chars() {
-        let wide = width_of(character.encode_utf8(&mut [0; 4]));
-        // One column stays free for the ellipsis.
-        if columns + wide + 1 > max {
-            break;
-        }
-        kept.push(character);
-        columns += wide;
-    }
-    kept.push('\u{2026}');
-    kept
 }
 
 #[cfg(test)]
@@ -610,16 +590,6 @@ mod tests {
             !nothing.contains('('),
             "(program name of hidden characters only): expected no parentheses | received: {nothing:?}"
         );
-    }
-
-    #[test]
-    fn the_end_of_a_line_is_cut_at_a_character_boundary_within_the_columns() {
-        assert_eq!(cut_end("short", 10), "short");
-        assert_eq!(cut_end("abcdefghij", 6), "abcde\u{2026}");
-        // A wide character that would cross the limit is left out.
-        let cut = cut_end("ab\u{65e5}\u{672c}", 5);
-        assert_eq!(cut, "ab\u{65e5}\u{2026}", "(wide characters at the limit)");
-        assert!(width_of(&cut) <= 5);
     }
 
     #[test]

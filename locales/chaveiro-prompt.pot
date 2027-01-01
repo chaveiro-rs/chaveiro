@@ -1895,7 +1895,7 @@ msgstr ""
 msgid "on its own, while locked"
 msgstr ""
 
-#: crates/chaveiro-prompt/src/view.rs
+#: crates/chaveiro-prompt/src/view.rs shared/dialog-and-window/policy_terms.rs
 msgid "nothing"
 msgstr ""
 
@@ -1904,23 +1904,15 @@ msgid "the bundled dialog"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
-msgid "dialog only"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "dialog or terminal"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
-msgid "offered"
-msgstr ""
-
-#: crates/chaveiro-prompt/src/view.rs
 msgid "allowed"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
 msgid "blocked"
+msgstr ""
+
+#: crates/chaveiro-prompt/src/view.rs
+msgid "offered"
 msgstr ""
 
 #: crates/chaveiro-prompt/src/view.rs
@@ -2333,6 +2325,24 @@ msgstr ""
 
 #: shared/dialog-and-window/policy_terms.rs
 msgid "logout"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "dialog only"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgid "dialog or terminal"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgctxt "burst"
+msgid "offered"
+msgstr ""
+
+#: shared/dialog-and-window/policy_terms.rs
+msgctxt "burst"
+msgid "not offered"
 msgstr ""
 
 #: shared/dialog-and-window/policy_terms.rs

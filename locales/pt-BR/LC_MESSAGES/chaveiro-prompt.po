@@ -1436,20 +1436,14 @@ msgstr "nada"
 msgid "the bundled dialog"
 msgstr "o diálogo incluído"
 
-msgid "dialog only"
-msgstr "somente diálogo"
-
-msgid "dialog or terminal"
-msgstr "diálogo ou terminal"
-
-msgid "offered"
-msgstr "oferecida"
-
 msgid "allowed"
 msgstr "permitida"
 
 msgid "blocked"
 msgstr "bloqueada"
+
+msgid "offered"
+msgstr "oferecida"
 
 msgid "{name} · {algorithm} · key file"
 msgstr "{name} · {algorithm} · arquivo de chave"
@@ -1761,6 +1755,20 @@ msgstr "suspensão"
 
 msgid "logout"
 msgstr "saída da sessão"
+
+msgid "dialog only"
+msgstr "somente diálogo"
+
+msgid "dialog or terminal"
+msgstr "diálogo ou terminal"
+
+msgctxt "burst"
+msgid "offered"
+msgstr "oferecida"
+
+msgctxt "burst"
+msgid "not offered"
+msgstr "não oferecida"
 
 msgid "this computer"
 msgstr "este computador"

@@ -19,6 +19,41 @@ pub(crate) fn relock_event_words(event: &str) -> String {
     }
 }
 
+/// The events of `list`, as the configuration writes them (`[screen-lock, suspend]`), in
+/// words.
+pub(crate) fn relock_list_words(list: &str) -> String {
+    let words: Vec<String> = items_of(list).map(relock_event_words).collect();
+    if words.is_empty() { tr!("nothing").to_owned() } else { words.join(", ") }
+}
+
+/// The rules of `list`, as the configuration writes them (`[local, wsl]`), in words.
+pub(crate) fn origin_list_words(list: &str) -> String {
+    items_of(list).map(origin_rule_words).collect::<Vec<_>>().join(", ")
+}
+
+fn items_of(list: &str) -> impl Iterator<Item = &str> {
+    let items = list.trim_start_matches('[').trim_end_matches(']').split(", ");
+    items.filter(|item| !item.is_empty())
+}
+
+/// Where the user may be asked, in words.
+pub(crate) fn prompt_mode_words(mode: &str) -> String {
+    match mode {
+        "gui-only" => tr!("dialog only").to_owned(),
+        "any" => tr!("dialog or terminal").to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Whether the dialog offers a burst of uses, in words.
+pub(crate) fn burst_words(offered: &str) -> String {
+    match offered {
+        "true" => tr!("burst" => "offered").to_owned(),
+        "false" => tr!("burst" => "not offered").to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// Where a policy lets requests come from, in words. A rule this version does not know is
 /// shown as it came.
 pub(crate) fn origin_rule_words(rule: &str) -> String {
