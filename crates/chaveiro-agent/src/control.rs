@@ -956,6 +956,14 @@ fn unlock_refused(
                 format!("{operation}: expected the passphrase {place} | received: {received}"),
             )
         }
+        KeyUnlockRefusal::NotKept => (
+            ErrorCode::Failed,
+            format!(
+                "{operation}: expected the key kept unlocked | received: still locked, as a \
+                 reload changed it while you were asked or it could not be sealed in memory; \
+                 run the command again"
+            ),
+        ),
         KeyUnlockRefusal::Failed(reason) => (
             ErrorCode::Failed,
             format!("{operation}: expected the key unlocked | received: {reason}"),

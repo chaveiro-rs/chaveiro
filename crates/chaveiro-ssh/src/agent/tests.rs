@@ -87,6 +87,8 @@ struct ScriptedApproverState {
     names_vaults: bool,
     /// A prompter built before signing sessions.
     reads_no_sessions: bool,
+    /// How often the agent asked who can answer, which it does once it judged a request.
+    availability_checks: usize,
 }
 
 /// A prompter that follows a script and records what it was asked.
@@ -107,7 +109,12 @@ impl ScriptedApprover {
             offers_daemon_quick_unlock: false,
             names_vaults: false,
             reads_no_sessions: false,
+            availability_checks: 0,
         })))
+    }
+
+    fn availability_checks(&self) -> usize {
+        self.0.lock().unwrap().availability_checks
     }
 
     /// Runs `event` after the next dialog opened and before the user answers it.
@@ -169,7 +176,9 @@ impl ScriptedApprover {
 
 impl Approver for ScriptedApprover {
     fn available(&self) -> Prompter {
-        self.0.lock().unwrap().available
+        let mut state = self.0.lock().unwrap();
+        state.availability_checks += 1;
+        state.available
     }
 
     fn supports(&self) -> PrompterSupports {
@@ -1083,6 +1092,162 @@ fn a_burst_ends_when_the_keys_policy_changes_and_not_when_it_stays() {
             received, dialogs,
             "({case}): expected {dialogs} dialogs | received: {received}"
         );
+    }
+}
+
+/// A reload revokes the grants of the policy it replaces, so going back to that policy asks.
+#[test]
+fn a_burst_does_not_come_back_with_the_policy_it_was_approved_under() {
+    let confirm = policy(Gate::Confirm, Retention::Session);
+    let mut harness = Harness::with_key("id_ed25519", confirm.clone());
+    let data = sshsig_data("git");
+    harness.approver.answer(Answer { burst: true, ..Answer::secret(PASSPHRASE) });
+    call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+
+    for reloaded in [KeyPolicy { burst: false, ..confirm.clone() }, confirm] {
+        let entry = harness.entry("work", "id_ed25519", reloaded);
+        harness.agent.replace_keys(vec![entry]);
+    }
+    harness.approver.answer(Answer::approve());
+    let reply = call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+    assert_signed(&reply, &ed25519(), &data);
+    let received = harness.approver.requests().len();
+    assert_eq!(received, 2, "(dialogs): expected one after the reloads | received: {received}");
+}
+
+/// Regression: a request kept the key it was looked up with, so a reload while its dialog was
+/// open did not count: a key that was removed or no longer allowed the origin still signed.
+#[test]
+fn a_reload_while_a_dialog_is_open_decides_the_signature() {
+    let confirm = policy(Gate::Confirm, Retention::Session);
+    let wsl_only = KeyPolicy { origins: vec![OriginRule::Wsl], ..confirm.clone() };
+    let typed = KeyPolicy { gate: Gate::Passphrase, ..confirm.clone() };
+    for (case, reloaded, reason) in [
+        ("removed", None, "unknown-key"),
+        ("another origin", Some(wsl_only), "origin-not-allowed"),
+        ("the passphrase each time", Some(typed), GATE_TIGHTENED),
+    ] {
+        let mut harness = Harness::with_key("id_ed25519", confirm.clone());
+        let data = sshsig_data("git");
+        // The key is unlocked, so the dialog below asks for a click.
+        harness.approver.answer(Answer::secret(PASSPHRASE));
+        call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+
+        let entries: Vec<KeyEntry> = reloaded
+            .into_iter()
+            .map(|policy| harness.entry("work", "id_ed25519", policy))
+            .collect();
+        let agent = Arc::clone(&harness.agent);
+        harness.approver.while_next_dialog_is_open(move || agent.replace_keys(entries));
+        harness.approver.answer(Answer { burst: true, ..Answer::approve() });
+        assert_failure(&call(&mut harness.local(), sign_request(&ed25519(), &data, 0)));
+        let refused = harness.audit.last();
+        assert_eq!(
+            (refused.outcome, refused.reason.as_deref()),
+            (AuditOutcome::Refused, Some(reason)),
+            "({case}): expected the reloaded configuration to refuse it"
+        );
+    }
+}
+
+/// Regression: the burst chosen in a dialog was granted under the policy the dialog opened
+/// with, and came into force when a later reload brought that policy back.
+#[test]
+fn a_burst_forbidden_while_its_dialog_is_open_is_never_granted() {
+    let confirm = policy(Gate::Confirm, Retention::Session);
+    let mut harness = Harness::with_key("id_ed25519", confirm.clone());
+    let data = sshsig_data("git");
+    let without =
+        harness.entry("work", "id_ed25519", KeyPolicy { burst: false, ..confirm.clone() });
+    let agent = Arc::clone(&harness.agent);
+    harness.approver.while_next_dialog_is_open(move || agent.replace_keys(vec![without]));
+    harness.approver.answer(Answer { burst: true, ..Answer::secret(PASSPHRASE) });
+    let reply = call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+    assert_signed(&reply, &ed25519(), &data);
+
+    let back = harness.entry("work", "id_ed25519", confirm);
+    harness.agent.replace_keys(vec![back]);
+    harness.approver.answer(Answer::approve());
+    call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+    let received = harness.approver.requests().len();
+    assert_eq!(received, 2, "(dialogs): expected the second to be asked | received: {received}");
+}
+
+/// Regression: a request in line for its dialog opened it under the policy from before a
+/// reload.
+#[test]
+fn a_reload_while_a_request_waits_in_line_decides_its_dialog() {
+    let confirm = policy(Gate::Confirm, Retention::Session);
+    let mut harness = Harness::with_key("id_ed25519", confirm.clone());
+    let wsl_only = KeyPolicy { origins: vec![OriginRule::Wsl], ..confirm };
+    let reloaded = harness.entry("work", "id_ed25519", wsl_only);
+    harness.approver.answer(Answer::secret(PASSPHRASE));
+    std::thread::scope(|scope| {
+        let dialog_in_front = harness.agent.prompt_turn.lock().unwrap();
+        let waiting = scope
+            .spawn(|| call(&mut harness.local(), sign_request(&ed25519(), &sshsig_data("git"), 0)));
+        // The request found its key and was judged before the reload.
+        let started = Instant::now();
+        while harness.approver.availability_checks() == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "(request): expected it judged | received: nothing in 30s"
+            );
+            std::thread::yield_now();
+        }
+        harness.agent.replace_keys(vec![reloaded]);
+        drop(dialog_in_front);
+        assert_failure(&waiting.join().unwrap());
+    });
+    assert_eq!(harness.audit.last().reason.as_deref(), Some("origin-not-allowed"));
+    assert!(harness.approver.requests().is_empty(), "(dialogs): expected none");
+}
+
+/// A reload can also land between the judgement of an answer and what is kept of it.
+#[test]
+fn nothing_is_kept_for_a_key_whose_policy_changed_since_it_was_judged() {
+    let confirm = policy(Gate::Confirm, Retention::Session);
+    let changed = KeyPolicy { burst: false, ..confirm.clone() };
+    for (case, reloaded, expected) in [
+        ("the same policy", vec![confirm.clone()], true),
+        ("another policy", vec![changed], false),
+        ("removed", Vec::new(), false),
+    ] {
+        let mut harness = Harness::with_key("id_ed25519", confirm.clone());
+        let judged = harness.agent.entry_where(|_| true).unwrap();
+        let entries: Vec<KeyEntry> = reloaded
+            .into_iter()
+            .map(|policy| harness.entry("work", "id_ed25519", policy))
+            .collect();
+        harness.agent.replace_keys(entries);
+
+        let lineage = requester(100, "ssh-keygen", false).lineage.unwrap();
+        let approved = Approved {
+            key: KeyAtHand::unlock(&judged, Some(PASSPHRASE)).unwrap(),
+            retain: Some(Retention::Session),
+            burst: Some(Duration::from_secs(30)),
+            session: None,
+            by_quick_unlock: false,
+        };
+        let now = harness.clock.now();
+        harness.agent.apply(
+            &judged,
+            &Origin::Local,
+            None,
+            Some(&lineage),
+            &approved,
+            &confirm,
+            now,
+        );
+        let granted =
+            harness.agent.burst_covers(&judged, &Origin::Local, Some(&lineage), &confirm, now);
+        assert_eq!(granted, expected, "({case}): expected a grant: {expected}");
+        let unlocked = harness
+            .agent
+            .statuses()
+            .iter()
+            .any(|status| matches!(status.state, KeyState::Unlocked { .. }));
+        assert_eq!(unlocked, expected, "({case}): expected the key kept unlocked: {expected}");
     }
 }
 
@@ -3258,6 +3423,69 @@ fn ssh_unlock_that_the_user_does_not_finish_leaves_the_key_locked() {
     assert_eq!(gone, Err(KeyUnlockRefusal::NotApproved("cancelled")));
 }
 
+/// Regression: `ssh unlock` said the key was unlocked when a reload during its dialog had
+/// kept the agent from keeping it.
+#[test]
+fn ssh_unlock_says_so_when_a_reload_during_its_dialog_kept_nothing() {
+    let served = policy(Gate::None, Retention::For(EIGHT_HOURS));
+    let wsl_only = KeyPolicy { origins: vec![OriginRule::Wsl], ..served.clone() };
+    for (case, reloaded, expected) in [
+        (
+            "the same policy",
+            Some(served.clone()),
+            Ok(KeyUnlocked::Now(Retention::For(EIGHT_HOURS))),
+        ),
+        ("another policy", Some(wsl_only), Err(KeyUnlockRefusal::NotKept)),
+        ("removed", None, Err(KeyUnlockRefusal::NotKept)),
+    ] {
+        let mut harness = Harness::with_key("id_ed25519", served.clone());
+        let entries: Vec<KeyEntry> = reloaded
+            .into_iter()
+            .map(|policy| harness.entry("work", "id_ed25519", policy))
+            .collect();
+        let agent = Arc::clone(&harness.agent);
+        harness.approver.while_next_dialog_is_open(move || agent.replace_keys(entries));
+        harness.approver.answer(Answer::secret(PASSPHRASE));
+
+        assert_eq!(unlock_work(&harness, None, None), expected, "({case})");
+        let record = harness.audit.last();
+        let (outcome, reason) = match expected {
+            Ok(_) => (AuditOutcome::Allowed, None),
+            Err(_) => (AuditOutcome::Failed, Some("key-unavailable")),
+        };
+        assert_eq!((record.outcome, record.reason.as_deref()), (outcome, reason), "({case})");
+    }
+}
+
+/// Regression: an unlock in line for its dialog asked about the key from before a reload.
+#[test]
+fn ssh_unlock_in_line_follows_a_reload() {
+    for (case, reloaded, expected) in [
+        ("keeps nothing", Some(Retention::Never), KeyUnlockRefusal::RetainsNothing),
+        ("removed", None, KeyUnlockRefusal::UnknownKey),
+    ] {
+        let mut harness = Harness::with_key("id_ed25519", policy(Gate::None, Retention::Session));
+        let entries: Vec<KeyEntry> = reloaded
+            .into_iter()
+            .map(|retain| harness.entry("work", "id_ed25519", policy(Gate::None, retain)))
+            .collect();
+        harness.approver.answer(Answer::secret(PASSPHRASE));
+        // The agent asks whether the client left once its turn has come: the reload falls
+        // between the wait in line and the dialog.
+        let reloaded = std::cell::Cell::new(Some(entries));
+        let reload_then_stay = || {
+            if let Some(entries) = reloaded.take() {
+                harness.agent.replace_keys(entries);
+            }
+            false
+        };
+        let unlocked =
+            harness.agent.unlock_key("work", None, &Requester::default(), None, &reload_then_stay);
+        assert_eq!(unlocked, Err(expected), "({case})");
+        assert!(harness.approver.requests().is_empty(), "({case}): expected no dialog");
+    }
+}
+
 /// A keys watcher that writes down, at each call, the state of every key as the agent
 /// reports it then: a watcher that reads the agent back, as the daemon's does.
 #[derive(Clone)]
@@ -5034,6 +5262,8 @@ struct ScriptedDevice {
     client_leaves_next: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the client of a request has gone: what the test's `cancelled` returns.
     client_gone: Arc<std::sync::atomic::AtomicBool>,
+    /// Happens while the device waits for the next touch.
+    during_next_touch: Arc<Mutex<Option<WhileOpen>>>,
     /// The PIN the device wants before it signs, when it is a key that verifies the user.
     pin: Arc<Mutex<Option<&'static str>>>,
     /// How many signatures went as far as asking for the PIN.
@@ -5051,6 +5281,7 @@ impl ScriptedDevice {
             requests: Arc::default(),
             client_leaves_next: Arc::default(),
             client_gone: Arc::default(),
+            during_next_touch: Arc::default(),
             pin: Arc::default(),
             pin_questions: Arc::default(),
         };
@@ -5087,6 +5318,10 @@ impl SigningSource for ScriptedDevice {
         self.requests.lock().unwrap().push(data.to_vec());
         if self.client_leaves_next.swap(false, Ordering::SeqCst) {
             self.client_gone.store(true, Ordering::SeqCst);
+        }
+        let during_touch = self.during_next_touch.lock().unwrap().take();
+        if let Some(WhileOpen(event)) = during_touch {
+            event();
         }
         if let Some(Some(error)) = self.outcomes.lock().unwrap().pop_front() {
             return Err(error);
@@ -5540,6 +5775,100 @@ fn a_device_key_that_wants_a_pin_is_refused_with_the_reason_when_no_dialog_can_o
         "(detail): expected the reason | received: {:?}",
         event.detail
     );
+}
+
+/// What a reload may leave of the key `work` of `device`, and the reason a signature that
+/// was under way is refused with: `None` when it still signs.
+fn reloads_of(device: &ScriptedDevice) -> [(&'static str, Vec<KeyEntry>, Option<&'static str>); 3] {
+    let public = ScriptedDevice::holding("id_ed25519_plain").1;
+    let allowed = policy(Gate::None, Retention::Never);
+    let entry = |policy| KeyEntry {
+        name: "work".to_owned(),
+        public: public.clone(),
+        policy,
+        kind: proto::KeySource::File,
+        source: KeyBacking::Device(Box::new(device.clone())),
+        certificate: None,
+    };
+    let wsl_only = KeyPolicy { origins: vec![OriginRule::Wsl], ..allowed.clone() };
+    [
+        ("the same key", vec![entry(allowed)], None),
+        ("another origin", vec![entry(wsl_only)], Some("origin-not-allowed")),
+        ("removed", Vec::new(), Some("unknown-key")),
+    ]
+}
+
+#[track_caller]
+fn expect_signed_unless(
+    case: &str,
+    harness: &Harness,
+    reply: &[u8],
+    blob: &[u8],
+    refused: Option<&str>,
+) {
+    let signed = reply.first() != Some(&FAILURE);
+    assert_eq!(signed, refused.is_none(), "({case}): expected a signature: {}", refused.is_none());
+    if signed {
+        assert_signed(reply, blob, &sshsig_data("git"));
+    }
+    let outcome = if refused.is_some() { AuditOutcome::Refused } else { AuditOutcome::Allowed };
+    let event = harness.audit.last();
+    assert_eq!((event.outcome, event.reason.as_deref()), (outcome, refused), "({case}): audit");
+}
+
+/// Regression: a reload while the device waited for a touch or the PIN was typed did not
+/// count, and the signature of a key that was gone or lost the origin left the agent.
+#[test]
+fn a_reload_while_the_device_waits_or_its_pin_is_typed_decides_the_signature() {
+    for during_pin in [false, true] {
+        for index in 0..3 {
+            let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+            let (case, entries, refused) = reloads_of(&device).into_iter().nth(index).unwrap();
+            let agent = Arc::clone(&harness.agent);
+            let reload = move || agent.replace_keys(entries);
+            if during_pin {
+                wanting_pin(&device, "482913");
+                harness.approver.answer(Answer::secret("482913"));
+                harness.approver.while_next_dialog_is_open(reload);
+            } else {
+                *device.during_next_touch.lock().unwrap() = Some(WhileOpen(Box::new(reload)));
+            }
+            let request = sign_request(&blob, &sshsig_data("git"), 0);
+            let reply = call(&mut harness.local(), request);
+            let case = format!("{case}, while the PIN is typed: {during_pin}");
+            expect_signed_unless(&case, &harness, &reply, &blob, refused);
+        }
+    }
+}
+
+/// Regression: a PIN dialog in line behind another opened for a key a reload had taken away.
+#[test]
+fn a_reload_while_a_pin_question_waits_in_line_opens_no_dialog_for_a_lost_key() {
+    for index in 0..3 {
+        let (harness, device, blob) = device_harness(policy(Gate::None, Retention::Never));
+        wanting_pin(&device, "482913");
+        let (case, entries, refused) = reloads_of(&device).into_iter().nth(index).unwrap();
+        harness.approver.answer(Answer::secret("482913"));
+        let reply = std::thread::scope(|scope| {
+            let dialog_in_front = harness.agent.prompt_turn.lock().unwrap();
+            let waiting = scope
+                .spawn(|| call(&mut harness.local(), sign_request(&blob, &sshsig_data("git"), 0)));
+            let started = Instant::now();
+            while device.pin_questions.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "({case}): expected a PIN question | received: none in 30s"
+                );
+                std::thread::yield_now();
+            }
+            harness.agent.replace_keys(entries);
+            drop(dialog_in_front);
+            waiting.join().unwrap()
+        });
+        expect_signed_unless(case, &harness, &reply, &blob, refused);
+        let dialogs = harness.approver.requests().len();
+        assert_eq!(dialogs, usize::from(refused.is_none()), "({case}): PIN dialogs");
+    }
 }
 
 #[test]
