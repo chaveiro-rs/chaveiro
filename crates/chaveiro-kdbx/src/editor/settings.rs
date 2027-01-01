@@ -3,7 +3,6 @@
 //! New databases, and the settings of a database: its key, key derivation, cipher,
 //! compression, name, description, recycle bin and history limits.
 
-use super::groups::not_found_group;
 use super::{
     Applied, Context, DEFAULT_HISTORY_MAX_ITEMS, DEFAULT_HISTORY_MAX_SIZE, EditError, Editor,
     FOLDER_ICON, group_element, parse_uuid_text, uuid_text,
@@ -405,10 +404,7 @@ impl Editor {
     /// never be deleted.
     fn checked_bin_group(&self, edit: &SettingsEdit) -> Result<Option<Uuid>, EditError> {
         let Some(group) = edit.recycle_bin_group else { return Ok(None) };
-        let path = self
-            .group_path(group)
-            .filter(|_| !group.is_nil())
-            .ok_or_else(|| not_found_group(group))?;
+        let path = self.changeable_group(group)?;
         if path.is_empty() {
             return Err(EditError::Invalid(format!(
                 "(recycle bin group {group}): expected a group below the root | received: the \

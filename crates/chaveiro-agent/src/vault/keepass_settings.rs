@@ -27,7 +27,7 @@ use chaveiro_proto::{
 };
 
 use super::commands::{logged_out, open_vault, unlock};
-use super::folders::{ambiguous, name_matches};
+use super::folders::{ambiguous, changeable, name_matches};
 use super::items::Refusal;
 use super::write::{
     Recheck, Target, WriteRecords, approve_about, check_keepass, check_unlocked, write_approved,
@@ -342,7 +342,8 @@ fn names_the_bin(bin: &BinFolder, asked: &str) -> bool {
 ///
 /// # Errors
 /// `invalid-setting` for the top level, `folder-trashed` for a folder in the current bin,
-/// `folder-not-found` for no folder of that name and `ambiguous-folder` for several.
+/// `folder-not-found` for no folder of that name, `ambiguous-folder` for several and
+/// `invalid-folder` for one without an id of its own.
 fn chosen_bin_group<'a>(
     current: Option<&BinFolder>,
     asked: &str,
@@ -359,7 +360,7 @@ fn chosen_bin_group<'a>(
         return Ok(None);
     }
     match name_matches(folders, asked, false).as_slice() {
-        [one] => Ok(Some(*one)),
+        [one] => changeable(OPERATION, asked, one).map(Some),
         [] if name_matches(folders, asked, true).is_empty() => Err(Refusal::new(
             "folder-not-found",
             format!(
@@ -800,6 +801,7 @@ mod tests {
             path: path.iter().map(|part| (*part).to_owned()).collect(),
             items: 0,
             trashed,
+            change_refusal: None,
         }
     }
 

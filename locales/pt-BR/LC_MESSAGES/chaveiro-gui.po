@@ -2281,6 +2281,9 @@ msgstr "Item inexistente"
 msgid "More than one item has that name"
 msgstr "Mais de um item tem esse nome"
 
+msgid "The item has no id of its own in the database"
+msgstr "O item não tem um id próprio no banco de dados"
+
 msgid "No such field"
 msgstr "Campo inexistente"
 

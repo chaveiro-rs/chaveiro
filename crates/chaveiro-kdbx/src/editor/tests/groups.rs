@@ -87,6 +87,7 @@ fn the_group_tree_lists_paths_the_bin_and_each_entrys_group() {
             in_recycle_bin: in_bin,
             // Mail, Bank and Old, one in each group: the subgroups' entries are not counted.
             entries: 1,
+            change_refusal: None,
         }
     };
     assert_eq!(
@@ -312,6 +313,31 @@ fn emptying_the_bin_deletes_what_it_holds_and_records_each_deletion() {
         assert!(deleted.contains(&uuid(id)), "(deleted objects): expected {id} in {deleted:?}");
     }
     assert_eq!(editor.apply(&Change::EmptyRecycleBin, &context()).unwrap(), Applied::Unchanged);
+}
+
+/// Regression: another client that merges the file deletes whatever has a recorded
+/// identifier, so a deletion that recorded one still in use would take what was kept.
+#[test]
+fn a_deletion_does_not_record_an_id_that_something_kept_still_has() {
+    let bin_on = bin_enabled();
+    let bin_off = bin_disabled();
+    for (case, meta, change, kept, shared, recorded) in [
+        ("a folder", &bin_off, Change::RemoveGroup { uuid: uuid(WORK) }, MAIL, BANK, Some(WORK)),
+        ("the bin", &bin_on, Change::EmptyRecycleBin, MAIL, OLD, None),
+        // An entry of an identifier another entry has is not removed; a group may have it.
+        ("an entry", &bin_off, Change::Remove { uuid: uuid(BANK) }, BIN, BANK, None),
+    ] {
+        let mut editor = Fixture::with(rich_writer(), meta).editor();
+        set_id(&mut editor, kept, &b64(shared));
+        assert_eq!(editor.apply(&change, &context()).unwrap(), Applied::Changed, "({case})");
+        // The file has one record already.
+        let expected: Vec<Uuid> = [0x66].into_iter().chain(recorded).map(uuid).collect();
+        assert_eq!(
+            deleted_uuids(&editor),
+            expected,
+            "({case}): expected the identifier something kept still has left out"
+        );
+    }
 }
 
 // ----- history -----
@@ -648,6 +674,168 @@ fn deleting_a_group_for_good_is_refused_when_they_changed_what_is_in_it() {
         })],
     );
     theirs.apply_over(&base, &remove, &context()).unwrap();
+}
+
+/// Writes `id` as the identifier of the group or entry `of`; the empty text for none.
+fn set_id(editor: &mut Editor, of: u8, id: &str) {
+    let path = editor.entry_path(uuid(of)).or_else(|| editor.group_path(uuid(of))).unwrap();
+    editor.element_at_mut(&path).unwrap().set_child_text("UUID", id);
+}
+
+/// Regression: what a delete for good takes was compared by identifier, so a group or entry
+/// without one was left out, and of two with the same one only the last was looked at.
+#[test]
+fn a_delete_for_good_sees_changes_in_children_without_an_id_or_with_a_shared_one() {
+    const INNER: u8 = 0x42;
+    const LAST: u8 = 0x43;
+    const TWIN: u8 = 0x44;
+    let titled = |id: u8, group: u8| {
+        Change::Add(NewEntry {
+            uuid: uuid(id),
+            group: Some(uuid(group)),
+            fields: vec![NewField::new("Title", "read")],
+            tags: Vec::new(),
+            attachments: Vec::new(),
+            history: Vec::new(),
+        })
+    };
+    let changed = |id: u8| Change::Edit {
+        uuid: uuid(id),
+        edit: EntryEdit {
+            set_fields: vec![NewField::new("Title", "theirs")],
+            ..EntryEdit::default()
+        },
+    };
+    for (case, target, id, change) in [
+        ("an entry without an id", OTHER, String::new(), changed(OTHER)),
+        ("the first of two entries of one id", OTHER, b64(LAST), changed(OTHER)),
+        ("an entry in a group without an id", SPARE, String::new(), changed(INNER)),
+        ("the first of two groups of one id", SPARE, b64(TWIN), rename(SPARE, "theirs")),
+    ] {
+        let mut base = Fixture::with(rich_writer(), &bin_disabled()).editor();
+        for add in [
+            titled(OTHER, WORK),
+            titled(LAST, WORK),
+            new_group(SPARE, Some(WORK), "inner"),
+            new_group(TWIN, Some(WORK), "twin"),
+            titled(INNER, SPARE),
+        ] {
+            base.apply(&add, &context()).unwrap();
+        }
+        let mut theirs = base.clone();
+        theirs.apply(&change, &context()).unwrap();
+        // The identifiers last: a change finds what it names by them.
+        set_id(&mut base, target, &id);
+        set_id(&mut theirs, target, &id);
+
+        let key = [1; 32];
+        let (read, now) =
+            (base.group_digest(uuid(WORK), &key), theirs.group_digest(uuid(WORK), &key));
+        let remove = Change::RemoveGroup { uuid: uuid(WORK) };
+        let received = theirs.apply_over(&base, &remove, &context());
+        assert!(
+            read != now && matches!(received, Err(EditError::Conflict(_))),
+            "({case}): expected another digest and a conflict | received: {} digest, {received:?}",
+            if read == now { "the same" } else { "another" }
+        );
+    }
+}
+
+/// Regression: a change of a group whose identifier another has landed on the first one.
+#[test]
+fn a_group_without_an_id_of_its_own_is_not_changed_and_receives_nothing() {
+    for (case, id, received) in [
+        ("a shared id", uuid(WORK), "received: one that 2 groups have"),
+        ("the nil id", uuid(0), "received: none"),
+    ] {
+        let mut editor = fixture().editor();
+        editor.apply(&new_group(SPARE, None, "Spare"), &context()).unwrap();
+        editor.apply(&new_group(OTHER, None, "Other"), &context()).unwrap();
+        set_id(&mut editor, SPARE, &uuid_text(id));
+        let refusal = editor
+            .groups()
+            .into_iter()
+            .find(|group| group.name == "Spare")
+            .and_then(|group| group.change_refusal);
+        assert!(refusal.is_some_and(|reason| reason.contains(received)), "({case}): listed");
+        let before = editor.clone();
+        for change in [
+            Change::EditGroup {
+                uuid: id,
+                edit: GroupEdit { name: Some("New".into()), ..GroupEdit::default() },
+            },
+            Change::MoveGroup { uuid: id, parent: uuid(OTHER) },
+            Change::RemoveGroup { uuid: id },
+            Change::RestoreGroup { uuid: id },
+            Change::MoveGroup { uuid: uuid(OTHER), parent: id },
+            Change::MoveEntry { uuid: uuid(MAIL), group: id },
+            Change::AddGroup(NewGroup {
+                uuid: uuid(0x42),
+                parent: Some(id),
+                name: "New".into(),
+                notes: String::new(),
+                icon: None,
+            }),
+        ] {
+            let reason = invalid_text(editor.apply(&change, &context()), case);
+            assert!(reason.contains(received), "({case}, {change:?}): {reason}");
+            assert!(editor.root == before.root, "({case}, {change:?}): expected no change made");
+        }
+    }
+}
+
+/// Regression: the list left out a group without an identifier and everything under it, so a
+/// removal of the group above took them unsaid.
+#[test]
+fn a_group_without_an_id_is_listed_with_what_it_holds_and_goes_with_the_group_above() {
+    for id in [String::new(), b64(BIN)] {
+        let mut editor = Fixture::with(rich_writer(), &bin_disabled()).editor();
+        editor.apply(&new_group(SPARE, Some(WORK), "Inner"), &context()).unwrap();
+        editor.apply(&new_group(OTHER, Some(SPARE), "Deeper"), &context()).unwrap();
+        set_id(&mut editor, SPARE, &id);
+        let paths: Vec<String> =
+            editor.groups().into_iter().map(|group| group.path.join("/")).collect();
+        for path in ["Work/Inner", "Work/Inner/Deeper"] {
+            assert!(paths.iter().any(|listed| listed == path), "({id:?}, {path}): {paths:?}");
+        }
+        editor.apply(&Change::RemoveGroup { uuid: uuid(WORK) }, &context()).unwrap();
+        let left: Vec<String> = editor.groups().into_iter().map(|group| group.name).collect();
+        assert!(!left.iter().any(|name| name == "Deeper"), "({id:?}): received {left:?}");
+        assert!(editor.group_path(uuid(BIN)).is_some(), "({id:?}): expected the bin kept");
+        let deleted = deleted_uuids(&editor);
+        assert!(!deleted.contains(&uuid(BIN)) && !deleted.contains(&uuid(0)), "{deleted:?}");
+    }
+}
+
+/// Regression: a root group of all zeros, which names it alone, refused every new item.
+#[test]
+fn a_root_group_of_the_nil_id_takes_changes_unless_another_group_has_it() {
+    let mut editor = fixture().editor();
+    editor.element_at_mut(&[]).unwrap().set_child_text("UUID", &uuid_text(uuid(0)));
+    editor.apply(&new_group(SPARE, Some(0), "Spare"), &context()).unwrap();
+    let to_root = Change::MoveEntry { uuid: uuid(BANK), group: uuid(0) };
+    assert_eq!(editor.apply(&to_root, &context()).unwrap(), Applied::Changed);
+
+    set_id(&mut editor, SPARE, "");
+    let back = Change::MoveEntry { uuid: uuid(BANK), group: uuid(WORK) };
+    editor.apply(&back, &context()).unwrap();
+    let reason = invalid_text(editor.apply(&to_root, &context()), "two groups of the nil id");
+    assert!(reason.contains("received: none"), "{reason}");
+}
+
+/// A bin that shares its identifier is not emptied: which group the user saw is unknown.
+#[test]
+fn a_recycle_bin_of_a_shared_id_is_not_emptied() {
+    let mut editor = fixture().editor();
+    editor.apply(&new_group(SPARE, None, "Spare"), &context()).unwrap();
+    set_id(&mut editor, SPARE, &b64(BIN));
+    let reason = invalid_text(editor.apply(&Change::EmptyRecycleBin, &context()), "shared bin");
+    assert!(reason.contains("received: one that 2 groups have"), "{reason}");
+    assert_eq!(
+        editor.recycle_bin_digest(&[1; 32]),
+        Err(EditError::Invalid(reason)),
+        "(digest before the dialog): expected the same refusal"
+    );
 }
 
 /// Regression: a removal approved as a move to the recycle bin deleted the entry or group

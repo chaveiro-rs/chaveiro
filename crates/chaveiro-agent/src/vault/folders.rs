@@ -402,7 +402,8 @@ fn carry_out(
 /// among the folders in the recycle bin only, every other write outside it.
 ///
 /// # Errors
-/// [`Refusal`] for no folder of that name, or for a name that more than one has.
+/// [`Refusal`] for no folder of that name, for a name that more than one has, or for a folder
+/// that is not changed.
 fn find_folder<'a>(
     listings: &'a [FolderListing],
     wanted: &Wanted<'_>,
@@ -411,7 +412,7 @@ fn find_folder<'a>(
     let operation = wanted.operation();
     let asked = wanted.folder();
     match name_matches(listings, asked, in_bin).as_slice() {
-        [one] => Ok(*one),
+        [one] => changeable(operation, asked, one),
         [] if name_matches(listings, asked, !in_bin).is_empty() => Err(Refusal::new(
             "folder-not-found",
             format!(
@@ -444,7 +445,7 @@ fn find_parent<'a>(
     operation: &str,
 ) -> Result<&'a FolderListing, Refusal> {
     match name_matches(listings, asked, false).as_slice() {
-        [one] => Ok(*one),
+        [one] => changeable(operation, asked, one),
         [] => Err(Refusal::new(
             "folder-not-found",
             format!(
@@ -453,6 +454,21 @@ fn find_parent<'a>(
             ),
         )),
         several => Err(ambiguous(operation, asked, several)),
+    }
+}
+
+/// `folder`, which `asked` names, when it takes a change: one without an id of its own is
+/// refused before the dialog, as the file would refuse it after.
+pub(super) fn changeable<'a>(
+    operation: &str,
+    asked: &str,
+    folder: &'a FolderListing,
+) -> Result<&'a FolderListing, Refusal> {
+    match &folder.change_refusal {
+        Some(reason) => {
+            Err(Refusal::new("invalid-folder", format!("({operation} {asked:?}): {reason}")))
+        }
+        None => Ok(folder),
     }
 }
 
@@ -693,6 +709,7 @@ mod tests {
             path: path.iter().map(|part| (*part).to_owned()).collect(),
             items,
             trashed,
+            change_refusal: None,
         }
     }
 

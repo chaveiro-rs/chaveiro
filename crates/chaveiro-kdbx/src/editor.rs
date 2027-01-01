@@ -65,7 +65,7 @@
 //! [`Editor::set_kdf`], [`Editor::set_cipher`] and [`Editor::set_compression`] change what
 //! the next save writes, and [`Editor::save_with_new_key`] replaces the master key.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -339,6 +339,9 @@ pub struct GroupSummary {
     pub in_recycle_bin: bool,
     /// How many entries are directly in this group, those of its subgroups not counted.
     pub entries: usize,
+    /// Why the group is not changed and receives nothing: it has no identifier, or not one
+    /// of its own, so a change that names it could land on another.
+    pub change_refusal: Option<String>,
 }
 
 /// Something a history item has that its entry does not, by name: never the value.
@@ -1041,11 +1044,7 @@ impl Editor {
             )));
         }
         let group_path = match new.group {
-            Some(group) => self.group_path(group).ok_or_else(|| {
-                EditError::NotFound(format!(
-                    "(group {group}): expected a group of the database | received: none"
-                ))
-            })?,
+            Some(group) => self.changeable_group(group)?,
             None => Vec::new(),
         };
         if let Some(bin) = self.recycle_bin()
@@ -1244,8 +1243,8 @@ impl Editor {
             )));
         }
         if self.remove_deletes_for_good() {
-            self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
-            self.record_deletion(uuid, context.now);
+            let entry = self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
+            self.record_deletions(&[entry], context.now);
             return Ok(Applied::Changed);
         }
         let parent = self.parent_uuid(&path);
@@ -1289,18 +1288,39 @@ impl Editor {
         Ok(bin)
     }
 
-    /// Notes a deleted entry in `Root/DeletedObjects`, which tells another client that
-    /// merges not to bring it back.
-    fn record_deletion(&mut self, uuid: Uuid, now: i64) {
+    /// Notes every entry and group of `removed`, taken out of the document already, in
+    /// `Root/DeletedObjects`, which tells another client that merges not to bring them back.
+    /// An identifier something left in the document still has is not noted: that client
+    /// would delete what has it.
+    fn record_deletions(&mut self, removed: &[Element], now: i64) {
+        fn walk(element: &Element, skipped: &mut HashSet<Uuid>, out: &mut Vec<Uuid>) {
+            out.extend(element_uuid(element).filter(|uuid| skipped.insert(*uuid)));
+            if element.name == "Group" {
+                for child in element.elements() {
+                    if matches!(child.name.as_str(), "Group" | "Entry") {
+                        walk(child, skipped, out);
+                    }
+                }
+            }
+        }
+        let groups = self.groups().into_iter().map(|group| group.uuid);
+        // And the nil one, which names nothing.
+        let mut skipped: HashSet<Uuid> =
+            self.entry_uuids().into_iter().chain(groups).chain([Uuid::default()]).collect();
+        let mut noted = Vec::new();
+        for element in removed {
+            walk(element, &mut skipped, &mut noted);
+        }
         let now = self.stamp(now);
         let Some(root) = self.root.child_mut("Root") else { return };
-        let mut deleted = Element::new("DeletedObject");
-        deleted.push(Element::leaf("UUID", &uuid_text(uuid)));
-        deleted.push(Element::leaf("DeletionTime", &now));
-        if root.child("DeletedObjects").is_none() {
+        if !noted.is_empty() && root.child("DeletedObjects").is_none() {
             root.push(Element::new("DeletedObjects"));
         }
-        if let Some(objects) = root.child_mut("DeletedObjects") {
+        let Some(objects) = root.child_mut("DeletedObjects") else { return };
+        for uuid in noted {
+            let mut deleted = Element::new("DeletedObject");
+            deleted.push(Element::leaf("UUID", &uuid_text(uuid)));
+            deleted.push(Element::leaf("DeletionTime", &now));
             objects.push(deleted);
         }
     }
@@ -1316,7 +1336,7 @@ impl Editor {
             .entry(uuid)
             .and_then(|entry| entry.child_text("PreviousParentGroup"))
             .and_then(|text| parse_uuid_text(&text))
-            .and_then(|group| self.group_path(group))
+            .and_then(|group| self.changeable_group(group).ok())
             .filter(|group_path| !self.path_is_in_bin(group_path, bin));
         let mut entry = self.detach(&path).ok_or_else(|| not_found_entry(uuid))?;
         entry.remove_children("PreviousParentGroup");

@@ -3007,6 +3007,10 @@ msgid "More than one item has that name"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "The item has no id of its own in the database"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "No such field"
 msgstr ""
 
