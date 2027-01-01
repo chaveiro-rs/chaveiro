@@ -886,12 +886,6 @@ pub(crate) fn enable_quick_unlock(
              graphical session",
         ));
     }
-    // Without an envelope, a credential the dialog makes serves nothing unless this
-    // enrolment finishes; with one, the dialog reuses its credential, which stays.
-    let was_off = matches!(
-        vault.service.quick_unlock_status(&settings.limits),
-        Ok(QuickUnlockStatus::NotEnrolled)
-    );
     let pending = vault
         .service
         .start_enable_quick_unlock()
@@ -932,13 +926,20 @@ pub(crate) fn enable_quick_unlock(
             Enrolment { credential: &credential, local: local.as_deref(), context: &context };
         judge_enrolment(vault, &mut pending, response, &enrolment, &mut enabled)
     });
-    // Hand the turn back before deleting anything, as a finished one would.
-    drop(pending);
-    if !enabled && was_off {
-        // The dialog or the provider may have made a key before the enrolment was cancelled
-        // or failed: delete it, as no envelope uses it. Best effort, and without a prompt.
+    // The dialog or the provider may have made a key before the enrolment was cancelled or
+    // failed. Without an envelope it serves nothing, so it is deleted: best effort, and
+    // without a prompt. With one, from before or from an enrolment this one waited for, the
+    // key is the envelope's and stays. An unfinished enrolment still holds the turn here,
+    // so no other can store an envelope between the look and the deletion.
+    if !enabled
+        && matches!(
+            vault.service.quick_unlock_status(&settings.limits),
+            Ok(QuickUnlockStatus::NotEnrolled)
+        )
+    {
         vault.quick_unlock.forget(&credential);
     }
+    drop(pending);
 
     if enabled {
         state.audit.record(AuditEvent {
@@ -2712,6 +2713,47 @@ mod tests {
         );
         assert!(matches!(running.call(&Request::VaultQuickUnlockEnable), Response::Error(_)));
         assert_eq!(running.system.forgotten(), Vec::<String>::new(), "(on before)");
+    }
+
+    /// Regression: whether quick unlock was off was read before the wait for the turn, so a
+    /// second request that was then denied deleted the key the first one had just made.
+    #[test]
+    fn an_enrolment_denied_after_it_waited_for_another_keeps_the_others_key() {
+        let running = QuickDaemon::start(
+            "quick-unlock-enable-twice",
+            "",
+            FakeVaultAccount::locked().already_unlocked(),
+            &[DialogAnswer::Deny],
+        );
+        let state = running.daemon.state();
+        let vault = state.default_vault().unwrap();
+        // The first request, with its dialog open: it holds the turn.
+        let mut first = vault.service.start_enable_quick_unlock().unwrap();
+
+        let second = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let requester = Requester::default();
+                enable_quick_unlock(state, &client_caller(&requester))
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            first
+                .finish(
+                    MASTER_PASSWORD,
+                    &FakeQuickUnlockProvider::new(),
+                    &ProviderContext::default(),
+                )
+                .unwrap();
+            drop(first);
+            waiting.join().unwrap()
+        });
+
+        assert!(second.is_err(), "(second request): expected it denied | received: {second:?}");
+        assert_eq!(
+            running.system.forgotten(),
+            Vec::<String>::new(),
+            "(second request denied): expected the first one's key kept"
+        );
+        assert!(running.quick_unlock(&Request::VaultQuickUnlockStatus).enabled);
     }
 
     #[test]
