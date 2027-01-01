@@ -3384,6 +3384,10 @@ msgid "{sentence}; the dialog is the bundled chaveiro-prompt until then"
 msgstr ""
 
 #: shared/window-and-cli/explanation.rs
+msgid "{sentence}; the dialog in use is the bundled chaveiro-prompt, not the program the file names, which `chaveiro reload` asks about"
+msgstr ""
+
+#: shared/window-and-cli/explanation.rs
 msgid "the vault"
 msgstr ""
 
