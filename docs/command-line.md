@@ -2070,7 +2070,8 @@ history of a KeePass database's entries, which are whole earlier versions, is no
 carried: attachments, passkeys and items of a kind chaveiro does not read. A KeePass
 database also loses the
 re-prompt, favorites, URI match types and linked custom fields, keeps checkbox fields as
-text, and leaves out an entry holding a field reference (`{REF:...}`).
+text, and leaves out an entry holding a field reference (`{REF:...}`). An entry of a KeePass
+database with the id of another entry is left out of an export.
 
 `chaveiro vault import` of a JSON export into an empty vault gives back the items as they
 were, except for what is listed above. It does not read a `.kdbx` file: the agent serves a

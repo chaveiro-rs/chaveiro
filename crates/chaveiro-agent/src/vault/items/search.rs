@@ -69,7 +69,7 @@ pub(crate) fn search(
         ..search_event(vault, caller, AuditOutcome::Allowed)
     });
     found.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
-    Ok(found.into_iter().map(listed).collect())
+    Ok(found.into_iter().map(|item| listed(item, vault.kind)).collect())
 }
 
 fn search_event(vault: &OpenVault, caller: &Caller<'_>, outcome: AuditOutcome) -> AuditEvent {

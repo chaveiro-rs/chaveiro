@@ -166,6 +166,7 @@ impl VaultWriting for KeePassAccount {
         };
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(VaultError::Unavailable)?;
+        let history = editor.history_counts();
         item_ids
             .iter()
             .map(|item_id| {
@@ -178,7 +179,7 @@ impl VaultWriting for KeePassAccount {
                     passkeys: usize::from(
                         entry.fields.iter().any(|field| is_passkey_string(&field.key)),
                     ),
-                    history: editor.history_of(uuid).len(),
+                    history: history.get(&uuid).copied().unwrap_or_default(),
                     ..ItemExtras::default()
                 })
             })
@@ -401,6 +402,7 @@ impl VaultDatabaseWriting for KeePassAccount {
         let uuid = uuid_of_id(item_id)?;
         let editor =
             unlocked.for_write().and_then(|read| read.open()).map_err(WriteError::Unavailable)?;
+        editor.check_entry_id(uuid).map_err(edit_failure)?;
         Ok(editor
             .history_differences(uuid)
             .into_iter()

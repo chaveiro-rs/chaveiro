@@ -233,7 +233,7 @@ impl FolderDaemon {
         account
     }
 
-    fn served_keys(&self) -> Vec<String> {
+    pub(super) fn served_keys(&self) -> Vec<String> {
         self.daemon.state().agent.statuses().into_iter().map(|key| key.name).collect()
     }
 }

@@ -65,6 +65,16 @@ const IN_BIN: &str = "(vault write): expected an item outside the recycle bin | 
 const NOT_IN_BIN: &str = "(vault write): expected an item in the recycle bin | received: an item \
     outside it";
 
+/// Why none of the entries that share an id is read. Every request names an entry by its id,
+/// and which of them it means would depend on their order, which any program may change.
+const SHARED_ID: &str = "expected an id (UUID) no other entry has | received: an id several \
+    entries have, or none; duplicate this entry in a KeePass program, which gives the copy an id \
+    of its own, and delete the original there";
+
+/// Why the one entry without an id is read and not changed: the file names nothing to change.
+const NO_ID: &str = "(vault write): expected an entry with an id (UUID) | received: one without; \
+    duplicate it in a KeePass program, which gives the copy an id";
+
 /// The strings every entry has, which are not custom fields.
 pub(super) const STANDARD_FIELDS: [&str; 5] = ["Title", "UserName", "Password", "URL", "Notes"];
 
@@ -249,7 +259,8 @@ pub(super) struct ReadEntries {
     /// The listing of each entry, by index: worked out at the read, because it needs values
     /// that are sealed after it (whether a password is there, a card's last digits).
     listed: Vec<VaultItem>,
-    /// The index into `entries` of each entry, by item id.
+    /// The index into `entries` of each entry, by item id. An id several entries have is not
+    /// here: each of them is listed as [`unreadable`].
     by_id: BTreeMap<String, usize>,
     /// The SSH key of each entry that has KeeAgent settings, by index.
     keys: BTreeMap<usize, EntryKey>,
@@ -290,11 +301,25 @@ impl ReadEntries {
         let mut listed = Vec::with_capacity(read.len());
         let mut emptied = Vec::with_capacity(read.len());
         let mut taken = Vec::new();
+        let mut entries_of_id: BTreeMap<String, usize> = BTreeMap::new();
+        for entry in &read {
+            *entries_of_id.entry(item_id(entry)).or_default() += 1;
+        }
         for (index, entry) in read.into_iter().enumerate() {
-            // The first of two entries with one UUID keeps it: a second would be reached
-            // by no request.
-            by_id.entry(item_id(&entry)).or_insert(index);
-            if let Some((key, warnings)) = key_of(&entry) {
+            let id = item_id(&entry);
+            let shares_id = entries_of_id.get(&id).is_some_and(|entries| *entries > 1);
+            if !shares_id {
+                by_id.insert(id, index);
+            }
+            let mut key = key_of(&entry);
+            if shares_id {
+                let reason = SHARED_ID.to_owned();
+                match &mut key {
+                    Some((key, _)) => *key = EntryKey::Unusable { reason },
+                    None => notes.push(format!("(entry \"{}\"): {reason}", name_of(&entry))),
+                }
+            }
+            if let Some((key, warnings)) = key {
                 let name = name_of(&entry);
                 notes.extend(
                     warnings.into_iter().map(|warning| format!("(entry \"{name}\"): {warning}")),
@@ -304,7 +329,9 @@ impl ReadEntries {
                 }
                 keys.insert(index, key);
             }
-            listed.push(item(&entry, keys.get(&index), write_refusal));
+            let refusal = write_refusal.or(entry.uuid.is_nil().then_some(NO_ID));
+            let item = item(&entry, keys.get(&index), refusal);
+            listed.push(if shares_id { unreadable(item, index) } else { item });
             emptied.push(HeldEntry::take_values(entry, &mut taken));
         }
         // All in one call, so the backend takes the session key out once per batch rather
@@ -354,7 +381,7 @@ impl ReadEntries {
     /// The SSH keys outside the recycle bin, the ones that cannot be served included:
     /// those have no public key, and [`ReadEntries::ssh_key_problems`] says why.
     pub(super) fn ssh_keys(&self) -> Vec<VaultSshKey> {
-        self.keyed_entries(false).map(|(entry, key)| ssh_key(entry, key)).collect()
+        self.served_keys().map(|(item, key)| ssh_key(item, key)).collect()
     }
 
     /// The policy [`ReadEntries::ssh_keys`] gives key `item_id`, found by itself.
@@ -362,14 +389,14 @@ impl ReadEntries {
         let index = *self.by_id.get(item_id)?;
         let entry = &self.entries.get(index)?.shape;
         let key = self.keys.get(&index)?;
-        (!entry.in_recycle_bin).then(|| ssh_key(entry, key).policy)?
+        (!entry.in_recycle_bin).then(|| ssh_key(self.listed.get(index)?, key).policy)?
     }
 
     /// Why each SSH key that cannot be served cannot, by item id.
     pub(super) fn ssh_key_problems(&self) -> BTreeMap<String, String> {
-        self.keyed_entries(false)
-            .filter_map(|(entry, key)| match key {
-                EntryKey::Unusable { reason } => Some((item_id(entry), reason.clone())),
+        self.served_keys()
+            .filter_map(|(item, key)| match key {
+                EntryKey::Unusable { reason } => Some((item.id.clone(), reason.clone())),
                 EntryKey::Usable { .. } => None,
             })
             .collect()
@@ -377,10 +404,10 @@ impl ReadEntries {
 
     /// The certificate line of each SSH key that has one, by item id.
     pub(super) fn ssh_key_certificates(&self) -> BTreeMap<String, String> {
-        self.keyed_entries(false)
-            .filter_map(|(entry, key)| match key {
+        self.served_keys()
+            .filter_map(|(item, key)| match key {
                 EntryKey::Usable { certificate: Some(line), .. } => {
-                    Some((item_id(entry), line.clone()))
+                    Some((item.id.clone(), line.clone()))
                 }
                 _ => None,
             })
@@ -392,7 +419,7 @@ impl ReadEntries {
         let index = *self.by_id.get(item_id)?;
         let entry = &self.entries.get(index)?.shape;
         let key = self.keys.get(&index)?;
-        entry.in_recycle_bin.then(|| ssh_key(entry, key))
+        entry.in_recycle_bin.then(|| Some(ssh_key(self.listed.get(index)?, key)))?
     }
 
     /// The items in the recycle bin (`trashed`) or outside it.
@@ -405,6 +432,7 @@ impl ReadEntries {
             .map(|(index, (held, listed))| VaultItem {
                 attachments: self
                     .files(index, held)
+                    .filter(|_| listed.unreadable.is_none())
                     .map(|(file, sealed)| chaveiro_proto::VaultAttachment {
                         id: file.name.clone(),
                         name: file.name.clone(),
@@ -624,9 +652,12 @@ impl ReadEntries {
     /// Where entry `item_id` is among the entries, or why it is not there.
     pub(super) fn index(&self, item_id: &str) -> Result<usize, VaultError> {
         self.by_id.get(item_id).copied().ok_or_else(|| {
-            VaultError::Unavailable(format!(
-                "(vault item {item_id}): expected an entry of the database | received: none"
-            ))
+            // An id several entries have starts the one each of them is listed under.
+            let mut listed = self.listed.iter().filter(|item| item.id.starts_with(item_id));
+            let reason = listed
+                .find_map(|item| item.unreadable.as_deref())
+                .unwrap_or("expected an entry of the database | received: none");
+            VaultError::Unavailable(format!("(vault item {item_id}): {reason}"))
         })
     }
 
@@ -638,12 +669,11 @@ impl ReadEntries {
         })
     }
 
-    /// The entries that have a key, in the recycle bin (`trashed`) or outside it, as their
-    /// shapes: the listing's strings, no secret.
-    fn keyed_entries(&self, trashed: bool) -> impl Iterator<Item = (&Entry, &EntryKey)> {
-        self.keys.iter().filter_map(move |(index, key)| {
-            let entry = &self.entries.get(*index)?.shape;
-            (entry.in_recycle_bin == trashed).then_some((entry, key))
+    /// The entries outside the recycle bin that have a key, as the list has them.
+    fn served_keys(&self) -> impl Iterator<Item = (&VaultItem, &EntryKey)> {
+        self.keys.iter().filter_map(|(index, key)| {
+            let trashed = self.entries.get(*index)?.shape.in_recycle_bin;
+            (!trashed).then_some((self.listed.get(*index)?, key))
         })
     }
 }
@@ -898,7 +928,7 @@ fn other_key_format(text: &str) -> Option<&'static str> {
     }
 }
 
-fn ssh_key(entry: &Entry, key: &EntryKey) -> VaultSshKey {
+fn ssh_key(item: &VaultItem, key: &EntryKey) -> VaultSshKey {
     let (public_key, policy) = match key {
         EntryKey::Usable { public_line, policy, .. } => {
             (Some(public_line.clone()), (**policy).clone())
@@ -907,7 +937,7 @@ fn ssh_key(entry: &Entry, key: &EntryKey) -> VaultSshKey {
         // instead of silently missing.
         EntryKey::Unusable { .. } => (None, KeyPolicy::vault_default()),
     };
-    VaultSshKey { id: item_id(entry), name: name_of(entry), public_key, policy: Some(policy) }
+    VaultSshKey { id: item.id.clone(), name: item.name.clone(), public_key, policy: Some(policy) }
 }
 
 /// The addresses of an entry: `URL`, then the strings KeePassXC keeps the others in.
@@ -964,6 +994,28 @@ fn refusals_of(
         return (owned(IN_BIN), owned(IN_BIN), None);
     }
     (None, None, owned(NOT_IN_BIN))
+}
+
+/// How the list shows `item`, the entry at `index`, whose id others have: by name, with the
+/// reason. Its listed id is one no request finds an entry by, and it names no user, address
+/// or secret, so nothing is filled, copied or released from it.
+fn unreadable(item: VaultItem, index: usize) -> VaultItem {
+    let reason = Some(SHARED_ID.to_owned());
+    VaultItem {
+        id: format!("{}-{index}", item.id),
+        subtitle: None,
+        username: None,
+        uris: Vec::new(),
+        custom_fields: Vec::new(),
+        stored_secrets: Vec::new(),
+        card: None,
+        identity: None,
+        edit_refusal: reason.clone(),
+        trash_refusal: reason.clone(),
+        restore_refusal: reason.clone(),
+        unreadable: reason,
+        ..item
+    }
 }
 
 fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> VaultItem {
@@ -1033,6 +1085,7 @@ fn item(entry: &Entry, key: Option<&EntryKey>, file_refusal: Option<&str>) -> Va
         identity: (kind == Some(TypedKind::Identity)).then(|| listed_identity(entry)),
         reprompt: false,
         password_hidden: false,
+        unreadable: None,
         attachments: Vec::new(),
     }
 }

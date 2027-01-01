@@ -38,9 +38,9 @@ use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
     ControlError, ErrorCode, FIELD_ORDER_TOUCHED, FOLDER_FIELD, PasswordRules, SecretText,
     SshKeyMaterial, VaultCard, VaultCardChanges, VaultCustomField, VaultFieldKind, VaultIdentity,
-    VaultIdentityChanges, VaultIdentityFields, VaultLogin, VaultLoginChanges, VaultNewItem,
-    VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges, VaultSshKeyCreated,
-    VaultSshKeyPolicy, VaultWritten,
+    VaultIdentityChanges, VaultIdentityFields, VaultKind, VaultLogin, VaultLoginChanges,
+    VaultNewItem, VaultNewSshKey, VaultNote, VaultNoteChanges, VaultSshKeyChanges,
+    VaultSshKeyCreated, VaultSshKeyPolicy, VaultWritten,
 };
 use chaveiro_ssh::agent::{Judgement, Question, QuestionOutcome};
 use chaveiro_ssh::key::{PublicKeyInfo, UnlockError};
@@ -1940,7 +1940,7 @@ fn carry_out(
                 purpose: asked.purpose,
                 reprompt: found.reprompt,
             };
-            check_type(found, wanted).map_err(|refusal| refuse(&target, refusal))?;
+            check_type(found, wanted, vault.kind).map_err(|refusal| refuse(&target, refusal))?;
             if matches!(wanted, Wanted::Delete { .. }) {
                 check_personal(found, wanted.operation())
                     .map_err(|refusal| refuse(&target, refusal))?;
@@ -2019,14 +2019,13 @@ fn carry_out(
     // The save reads the file again first, so it no longer sees what another program changed
     // while the user was asked: the content of the item is compared too, whether it goes to
     // the recycle bin or for good.
-    let seen = (vault.kind == chaveiro_proto::VaultKind::Keepass
-        && matches!(wanted, Wanted::Trash { .. }))
-    .then(|| {
-        let item = Deletion::Item(target.id.as_deref().unwrap_or_default());
-        SeenDeletion::take(vault, wanted.operation(), item)
-    })
-    .transpose()
-    .map_err(|refusal| refuse(&target, refusal))?;
+    let seen = (vault.kind == VaultKind::Keepass && matches!(wanted, Wanted::Trash { .. }))
+        .then(|| {
+            let item = Deletion::Item(target.id.as_deref().unwrap_or_default());
+            SeenDeletion::take(vault, wanted.operation(), item)
+        })
+        .transpose()
+        .map_err(|refusal| refuse(&target, refusal))?;
 
     let operation = wanted.operation();
     let approval = match &place {
@@ -2083,7 +2082,7 @@ fn carry_out(
                 check_deletes_as_shown(vault, wanted.operation(), &target.name, deletes_for_good)?;
                 seen.as_ref().map_or(Ok(()), |seen| seen.check_unchanged(vault, wanted.operation()))
             };
-            let recheck = if vault.kind == chaveiro_proto::VaultKind::Keepass {
+            let recheck = if vault.kind == VaultKind::Keepass {
                 Recheck::Unchanged(&unchanged)
             } else {
                 Recheck::Skipped
@@ -2134,7 +2133,7 @@ fn carry_out(
 /// Refuses a permanent delete in a KeePass database, where only emptying the whole
 /// recycle bin deletes what is in it.
 pub(super) fn check_server_delete(vault: &OpenVault, operation: &str) -> Result<(), Refusal> {
-    if vault.kind != chaveiro_proto::VaultKind::Keepass {
+    if vault.kind != VaultKind::Keepass {
         return Ok(());
     }
     Err(Refusal::new(
@@ -2295,7 +2294,7 @@ pub(super) fn check_keepass(
     operation: &str,
     change: &DatabaseOnly,
 ) -> Result<(), Refusal> {
-    if vault.kind == chaveiro_proto::VaultKind::Keepass {
+    if vault.kind == VaultKind::Keepass {
         return Ok(());
     }
     Err(Refusal::new(
@@ -2395,7 +2394,7 @@ fn check_field_names(fields: &[VaultCustomField]) -> Result<(), Refusal> {
 /// for, a trash or restore of a type the daemon does not write, and one the account would
 /// refuse to write: an organization's item, an account or item format this client does
 /// not write, an item in the trash or, for a restore, outside it.
-fn check_type(item: &VaultItem, wanted: &Wanted<'_>) -> Result<(), Refusal> {
+fn check_type(item: &VaultItem, wanted: &Wanted<'_>, kind: VaultKind) -> Result<(), Refusal> {
     let refusal = match wanted {
         Wanted::Create(..) => &None,
         Wanted::Edit { .. } => &item.edit_refusal,
@@ -2403,7 +2402,7 @@ fn check_type(item: &VaultItem, wanted: &Wanted<'_>) -> Result<(), Refusal> {
         // Deleted for good on the same terms as restored; `check_personal` asks for more.
         Wanted::Restore { .. } | Wanted::Delete { .. } => &item.restore_refusal,
     };
-    refusal_of(item, wanted.operation(), wanted.types(), refusal.as_deref())
+    refusal_of(item, wanted.operation(), wanted.types(), refusal.as_deref(), kind)
 }
 
 /// Why an edit or a trash of `item` would be refused before the dialog, as [`check_type`]
@@ -2411,7 +2410,10 @@ fn check_type(item: &VaultItem, wanted: &Wanted<'_>) -> Result<(), Refusal> {
 /// item's own type: a note's edit for a note, a card's for a card. A type the daemon does not
 /// edit, such as an SSH key, gets the refusal of a login's edit, the request a client of an
 /// older daemon would try.
-pub(super) fn listed_refusals(item: &VaultItem) -> (Option<String>, Option<String>) {
+pub(super) fn listed_refusals(
+    item: &VaultItem,
+    kind: VaultKind,
+) -> (Option<String>, Option<String>) {
     let message = |checked: Result<(), Refusal>| checked.err().map(|refusal| refusal.error.message);
     let edited = if EDITED_TYPES.contains(&item.item_type) {
         std::slice::from_ref(&item.item_type)
@@ -2419,32 +2421,43 @@ pub(super) fn listed_refusals(item: &VaultItem) -> (Option<String>, Option<Strin
         &[ItemType::Login]
     };
     (
-        message(refusal_of(item, Wanted::EDIT_OPERATION, edited, item.edit_refusal.as_deref())),
+        message(refusal_of(
+            item,
+            Wanted::EDIT_OPERATION,
+            edited,
+            item.edit_refusal.as_deref(),
+            kind,
+        )),
         message(refusal_of(
             item,
             Wanted::TRASH_OPERATION,
             WRITTEN_TYPES,
             item.trash_refusal.as_deref(),
+            kind,
         )),
     )
 }
 
 /// The checks of [`check_type`] for `operation` on an item of one of `types`, with the
-/// account's `refusal` of the item.
+/// account's `refusal` of the item. Only an account on a server has a web vault to name.
 pub(super) fn refusal_of(
     item: &VaultItem,
     operation: &str,
     types: &[ItemType],
     refusal: Option<&str>,
+    kind: VaultKind,
 ) -> Result<(), Refusal> {
+    let on_server = kind != VaultKind::Keepass;
     if !types.is_empty() && !types.contains(&item.item_type) {
         // The reason a login edit always gave stays its own.
         let reason = if types == [ItemType::Login] { "not-a-login" } else { "wrong-type" };
         let editable = EDITED_TYPES.contains(&item.item_type);
         let hint = if editable {
             "; edit it with the options of its type"
-        } else {
+        } else if on_server {
             "; change other kinds in the web vault"
+        } else {
+            ""
         };
         let expected: Vec<String> = types.iter().map(|kind| item_kind(*kind)).collect();
         return Err(Refusal::new(
@@ -2458,10 +2471,11 @@ pub(super) fn refusal_of(
         ));
     }
     match refusal {
-        Some(refusal) => Err(Refusal::new(
-            "refused",
-            format!("({operation} {:?}): {refusal}; change it in the web vault", shown_name(item)),
-        )),
+        Some(refusal) => {
+            let hint = if on_server { "; change it in the web vault" } else { "" };
+            let name = shown_name(item);
+            Err(Refusal::new("refused", format!("({operation} {name:?}): {refusal}{hint}")))
+        }
         None => Ok(()),
     }
 }
@@ -2739,7 +2753,7 @@ pub(super) fn approve_about(
 pub(super) fn write_failure(
     operation: &str,
     server: &str,
-    kind: chaveiro_proto::VaultKind,
+    kind: VaultKind,
     keyring_problem: Option<&str>,
     error: &WriteError,
 ) -> (&'static str, ControlError) {
@@ -2755,7 +2769,7 @@ pub(super) fn write_failure(
             )),
         );
     }
-    let is_file = kind == chaveiro_proto::VaultKind::Keepass;
+    let is_file = kind == VaultKind::Keepass;
     match error {
         WriteError::Conflict(reason) if is_file => (
             "conflict",
@@ -3707,7 +3721,7 @@ mod tests {
             let (got, failure) = write_failure(
                 "vault edit",
                 "https://vault.example.com",
-                chaveiro_proto::VaultKind::Bitwarden,
+                VaultKind::Bitwarden,
                 None,
                 &error,
             );
@@ -3732,7 +3746,7 @@ mod tests {
         let (reason, failure) = write_failure(
             "vault edit",
             "https://vault.example.com",
-            chaveiro_proto::VaultKind::Bitwarden,
+            VaultKind::Bitwarden,
             Some(problem),
             &WriteError::LoginRequired("no stored session".into()),
         );
@@ -3758,7 +3772,7 @@ mod tests {
         let (reason, _) = write_failure(
             "vault edit",
             "https://vault.example.com",
-            chaveiro_proto::VaultKind::Bitwarden,
+            VaultKind::Bitwarden,
             Some(problem),
             &WriteError::Conflict("(item x): newer".into()),
         );
@@ -3773,13 +3787,8 @@ mod tests {
             WriteError::ItemMissing("(vault write): gone".into()),
             WriteError::Unavailable("timeout".into()),
         ] {
-            let (_, failure) = write_failure(
-                "vault edit",
-                "~/work.kdbx",
-                chaveiro_proto::VaultKind::Keepass,
-                None,
-                &error,
-            );
+            let (_, failure) =
+                write_failure("vault edit", "~/work.kdbx", VaultKind::Keepass, None, &error);
             assert!(
                 !failure.message.contains("vault sync"),
                 "(advice for a database file): expected no `vault sync` | received: {}",

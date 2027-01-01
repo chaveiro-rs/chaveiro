@@ -683,11 +683,11 @@ fn find<'a>(
         .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
     let found = find_item(&items, asked)?.clone();
     refuse_shared(&found)?;
-    refusal_of(&found, OPERATION, WRITTEN_TYPES, found.trash_refusal.as_deref())?;
+    refusal_of(&found, OPERATION, WRITTEN_TYPES, found.trash_refusal.as_deref(), source.kind)?;
     // An account refuses an SSH key item's edit, which says nothing of whether its parts
     // read: those are read as a note's below.
     if found.item_type != ItemType::SshKey {
-        refusal_of(&found, OPERATION, WRITTEN_TYPES, found.edit_refusal.as_deref())?;
+        refusal_of(&found, OPERATION, WRITTEN_TYPES, found.edit_refusal.as_deref(), source.kind)?;
     }
     let into = into
         .map(|asked| {
@@ -712,7 +712,7 @@ fn find<'a>(
                     ),
                 ));
             }
-            refusal_of(&into, OPERATION, WRITTEN_TYPES, into.edit_refusal.as_deref())?;
+            refusal_of(&into, OPERATION, WRITTEN_TYPES, into.edit_refusal.as_deref(), target.kind)?;
             Ok::<_, Refusal>(into)
         })
         .transpose()?;

@@ -1028,6 +1028,66 @@ fn an_edit_of_an_entry_that_is_not_there_is_named() {
     );
 }
 
+/// Regression: an entry without an identifier reads as the nil one, and a change asked for it
+/// landed on another entry whose identifier is written as all zeros.
+#[test]
+fn a_change_of_the_nil_id_reaches_no_entry() {
+    let fixture = fixture();
+    let mut editor = fixture.editor();
+    let path = editor.entry_path(uuid(BANK)).unwrap();
+    editor.element_at_mut(&path).unwrap().set_child_text("UUID", &uuid_text(uuid(0)));
+
+    let change = Change::Edit { uuid: uuid(0), edit: EntryEdit::default() };
+    let result = editor.apply(&change, &context());
+
+    assert!(
+        matches!(result, Err(EditError::Invalid(_))),
+        "(nil id): expected the change refused | received: {result:?}"
+    );
+}
+
+/// Regression: a change of an identifier two entries have landed on the first, and moving or
+/// removing that one made the identifier name the other.
+#[test]
+fn a_change_of_an_entry_whose_id_another_has_is_refused_here_and_over_their_save() {
+    let base = fixture().editor();
+    let mut theirs = base.clone();
+    let path = theirs.entry_path(uuid(BANK)).unwrap();
+    theirs.element_at_mut(&path).unwrap().set_child_text("UUID", &b64(MAIL));
+    for change in [
+        password_edit("fresh"),
+        Change::Remove { uuid: uuid(MAIL) },
+        Change::Restore { uuid: uuid(MAIL) },
+        Change::MoveEntry { uuid: uuid(MAIL), group: uuid(WORK) },
+        Change::RestoreHistory { uuid: uuid(MAIL), index: 0 },
+        Change::RemoveHistory { uuid: uuid(MAIL), index: None },
+    ] {
+        let mut changed = theirs.clone();
+        for (how, result) in [
+            ("alone", changed.apply(&change, &context())),
+            ("over their save", changed.apply_over(&base, &change, &context())),
+        ] {
+            let Err(EditError::Invalid(reason)) = result else {
+                panic!("({change:?}, {how}): expected a refusal | received: {result:?}");
+            };
+            assert!(reason.contains("received: one that 2 entries have"), "({how}): {reason}");
+        }
+        assert!(changed.root == theirs.root, "({change:?}): expected nothing changed");
+    }
+}
+
+#[test]
+fn the_history_counts_are_those_of_each_entry() {
+    let mut editor = fixture().editor();
+    editor.apply(&password_edit("fresh"), &context()).unwrap();
+    let counts = editor.history_counts();
+    for id in editor.entry_uuids() {
+        let expected = editor.history_of(id).len();
+        assert_eq!(counts.get(&id), Some(&expected), "(history of {id})");
+    }
+    assert!(counts.get(&uuid(MAIL)).is_some_and(|count| *count > 0), "received: {counts:?}");
+}
+
 // ----- removing and restoring -----
 
 #[test]
