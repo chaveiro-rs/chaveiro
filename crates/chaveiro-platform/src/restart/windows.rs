@@ -45,7 +45,7 @@ use crate::memory::{MeasureOutcome, restrict_process_and_threads, restricted_des
 use crate::mitigation::Policies;
 use crate::process::windows::{CreatedProcess, create_process};
 use crate::process::{ChildRequest, ChildStdio};
-use crate::win32::{CurrentUser, SecurityDescriptor, last_error, wide};
+use crate::win32::{CurrentUser, SecurityDescriptor, last_error, system_code, wide};
 
 /// What the first process keeps of the second: it can wait for it and read its status,
 /// which is no more than the restricted list grants every program of the user.
@@ -143,8 +143,7 @@ pub(crate) fn launch(
 fn restriction_status(restricted: &io::Result<()>) -> u32 {
     match restricted {
         Ok(()) => 0,
-        Err(error) => error
-            .raw_os_error()
+        Err(error) => system_code(error)
             .and_then(|code| u32::try_from(code).ok())
             .filter(|&code| code != 0)
             .unwrap_or(NO_ERROR_CODE),
@@ -178,7 +177,7 @@ fn create_signal_pipe(name: &SignalName) -> io::Result<OwnedHandle> {
         lpSecurityDescriptor: security.as_raw(),
         bInheritHandle: 0,
     };
-    let path = wide(&name.pipe_path());
+    let path = wide(name.pipe_path());
     // SAFETY: the name is NUL-terminated and the attributes outlive the call.
     let handle = unsafe {
         CreateNamedPipeW(

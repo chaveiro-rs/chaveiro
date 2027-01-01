@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn name_taken_by_a_pipe_of_one_instance_is_reported_as_in_use() {
         let endpoint = unique_endpoint("single");
-        let path = wide(&pipe_path(&endpoint).unwrap());
+        let path = wide(pipe_path(&endpoint).unwrap());
         // SAFETY: the name is NUL-terminated; no security attributes are passed.
         let instance = unsafe {
             CreateNamedPipeW(
