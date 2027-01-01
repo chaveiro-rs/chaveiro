@@ -16,10 +16,11 @@ use chaveiro_prompt_proto::{self as proto, UnapprovedVaultSource};
 use chaveiro_proto::{ErrorCode, Request, Response, SecretText, TerminalAnswer, VaultState};
 use chaveiro_ssh::agent::{Approver, AskOutcome, Requester};
 
-use super::tests::Sandbox;
+use super::tests::{KEEPASS_VAULT_SECTION, Sandbox};
 use super::*;
 use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD};
+use crate::vault::{KeyFileChange, MasterKeyChange};
 
 /// A `[vault]` on `server` for one named account.
 fn server_vault(server: &str) -> String {
@@ -1852,4 +1853,106 @@ fn the_request_after_the_unlock_of_a_restart_finds_the_source_approved() {
         "(vault sync right after the unlock): expected the vault synced | received: {synced:?}"
     );
     stop(daemon);
+}
+
+/// A daemon that unlocked a real database under [`DATABASE_PASSWORD`] and recorded a
+/// baseline sealed by it, with nobody on the thread that follows the unlocks: a test
+/// offers that thread's keys itself.
+fn with_a_database_baseline(label: &str) -> (Sandbox, Daemon) {
+    let sandbox = Sandbox::new(label, KEEPASS_VAULT_SECTION);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../chaveiro-kdbx/tests/fixtures/kdbx4-aes-kdf-aes.kdbx");
+    fs::copy(fixture, sandbox.options.home.join("work.kdbx")).unwrap();
+    let daemon = start_with_the_database(&sandbox, DATABASE_PASSWORD);
+    *daemon.state().baseline_keys.lock().unwrap() = mpsc::channel().0;
+    unlock(&daemon, None);
+    assert!(baseline_written(&sandbox), "(first unlock): expected a baseline | received: none");
+    (sandbox, daemon)
+}
+
+const DATABASE_PASSWORD: &str = "fixture-password";
+const NEW_DATABASE_PASSWORD: &str = "brand new";
+
+/// A daemon that opens the database its configuration names, with `password` typed in its
+/// dialog.
+fn start_with_the_database(sandbox: &Sandbox, password: &'static str) -> Daemon {
+    let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(password)]);
+    let replacements = Replacements { approver: Some(Box::new(dialog)), ..Replacements::default() };
+    Daemon::start_replacing(&sandbox.options, replacements).unwrap()
+}
+
+/// Gives the unlocked database of `daemon` the master password [`NEW_DATABASE_PASSWORD`],
+/// without telling the baseline.
+fn change_the_database_password(daemon: &Daemon) {
+    let change = MasterKeyChange {
+        current_password: DATABASE_PASSWORD,
+        new_password: Some(NEW_DATABASE_PASSWORD),
+        key_file: KeyFileChange::Keep,
+    };
+    let changed = daemon.state().vaults()[0].service.change_master_key(&change).unwrap();
+    assert!(!changed.locked, "(key change): expected the vault still unlocked | received: locked");
+}
+
+/// Asserts a restart finds the baseline sealed by the new master password.
+fn expect_the_new_key_to_open_the_baseline(sandbox: &Sandbox) {
+    let restarted = start_with_the_database(sandbox, NEW_DATABASE_PASSWORD);
+    unlock(&restarted, None);
+    let report = restarted.state().baseline.report();
+    assert!(
+        report.verified,
+        "(baseline after the key change and a restart): expected it verified | received: {}",
+        report.detail
+    );
+    stop(restarted);
+}
+
+/// The thread that follows the unlocks found the old key current, and the master key
+/// changed before it offered that key: the baseline must stay sealed with the new one.
+#[test]
+fn a_key_change_between_the_check_and_the_offer_leaves_the_new_key_on_the_baseline() {
+    let (sandbox, daemon) = with_a_database_baseline("baseline-late-offer");
+    let state = daemon.state();
+    let old_key = state.vault_key_for_baseline().expect("(unlocked): expected a baseline key");
+    let (reached, at_the_offer) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        // Dropped with this closure too, so a failed assertion cannot hang the thread.
+        let resume = resume;
+        scope.spawn(move || {
+            BEFORE_BASELINE_OFFER.set(Some(Box::new(move || {
+                reached.send(()).unwrap();
+                let _ = resumed.recv();
+            })));
+            state.offer_baseline_key(old_key);
+        });
+        at_the_offer
+            .recv_timeout(Duration::from_secs(20))
+            .expect("(late offer): expected the thread about to offer its key within 20 s");
+        change_the_database_password(&daemon);
+        scope.spawn(move || state.reseal_baseline_after_key_change());
+        // The reseal has to wait for the offer under way. One that does not wait seals the
+        // baseline in this time, as does the key list the change builds again, and the old
+        // key then overwrites it.
+        thread::sleep(Duration::from_millis(500));
+        drop(resume);
+    });
+    stop(daemon);
+    expect_the_new_key_to_open_the_baseline(&sandbox);
+}
+
+/// As above, with the vault locked by the time the thread reads the old key: no current
+/// key is there to compare it with.
+#[test]
+fn an_old_key_read_after_a_key_change_and_a_lock_does_not_seal_the_baseline() {
+    let (sandbox, daemon) = with_a_database_baseline("baseline-late-offer-locked");
+    let state = daemon.state();
+    let old_key = state.vault_key_for_baseline().expect("(unlocked): expected a baseline key");
+    change_the_database_password(&daemon);
+    state.reseal_baseline_after_key_change();
+    call(&daemon, None, &Request::VaultLock);
+
+    state.offer_baseline_key(old_key);
+
+    stop(daemon);
+    expect_the_new_key_to_open_the_baseline(&sandbox);
 }

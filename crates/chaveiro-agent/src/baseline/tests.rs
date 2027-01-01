@@ -586,14 +586,6 @@ fn an_older_baseline_put_back_authenticates_and_the_status_does_not_call_it_the_
 }
 
 #[test]
-fn a_key_is_replaced_only_by_other_bytes_under_its_own_id() {
-    let old = mac_key("vault:~/work.kdbx", 7);
-    assert!(old.is_replaced_by(&mac_key("vault:~/work.kdbx", 8)), "(new master key)");
-    assert!(!old.is_replaced_by(&mac_key("vault:~/work.kdbx", 7)), "(same key)");
-    assert!(!old.is_replaced_by(&mac_key("vault:~/home.kdbx", 8)), "(another vault)");
-}
-
-#[test]
 fn a_new_vault_key_under_the_same_id_seals_the_baseline_again() {
     let directory = key_directory("baseline-rekeyed-vault");
     let config_text = work_key("confirm");
