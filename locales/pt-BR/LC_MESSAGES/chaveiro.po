@@ -1843,6 +1843,9 @@ msgstr "  {name}: remover{current}"
 msgid "  {name}: changed since it was set up, so it stays as it is"
 msgstr "  {name}: alterado depois de configurado, então fica como está"
 
+msgid "Left as set up, because changing it needs git in PATH and none was found: {names}. Once git is there, run `chaveiro ssh setup --undo` again to put the old values back.\n"
+msgstr "Ficam como foram configurados, porque alterá-los exige o git no PATH e nenhum foi encontrado: {names}. Quando o git estiver disponível, execute `chaveiro ssh setup --undo` de novo para restaurar os valores anteriores.\n"
+
 msgid "(--signing-key): expected a key the agent serves ({served}) | received: {name}"
 msgstr "(--signing-key): esperada uma chave que o agente serve ({served}) | recebido: {name}"
 
@@ -1866,6 +1869,9 @@ msgstr "Abra um novo terminal para receber o novo SSH_AUTH_SOCK.\n"
 
 msgid "For ssh-add and other programs that read only the environment, add this line to your shell profile:\n\n    {line}"
 msgstr "Para o ssh-add e outros programas que leem só o ambiente, adicione esta linha ao perfil do seu shell:\n\n    {line}"
+
+msgid "The other old values are back.\n"
+msgstr "Os outros valores anteriores foram restaurados.\n"
 
 msgid "The old values are back.\n"
 msgstr "Os valores anteriores foram restaurados.\n"

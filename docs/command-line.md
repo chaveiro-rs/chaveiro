@@ -509,7 +509,9 @@ replace, asks once at the terminal (`--yes` answers) and then writes:
 
 The values it replaced are kept in `ssh-setup.json` in the state directory.
 `chaveiro ssh setup --undo` puts them back and removes the block. A setting you changed
-since is left as it is and named.
+since is left as it is and named. Git's settings need git in `PATH`: without it the command
+puts the rest back, names the ones it leaves and keeps their old values, so running it again
+once git is there finishes the undo.
 
 On Windows, both forms end by saying that [`[agent] openssh_pipe`](configuration.md#agent) is
 on when it is, and with the [WSL steps](wsl.md#set-it-up) when a distribution is registered.

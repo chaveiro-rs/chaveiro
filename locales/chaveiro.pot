@@ -2415,6 +2415,10 @@ msgid "  {name}: changed since it was set up, so it stays as it is"
 msgstr ""
 
 #: crates/chaveiro/src/ssh_setup.rs
+msgid "Left as set up, because changing it needs git in PATH and none was found: {names}. Once git is there, run `chaveiro ssh setup --undo` again to put the old values back.\n"
+msgstr ""
+
+#: crates/chaveiro/src/ssh_setup.rs
 msgid "(--signing-key): expected a key the agent serves ({served}) | received: {name}"
 msgstr ""
 
@@ -2444,6 +2448,10 @@ msgstr ""
 
 #: crates/chaveiro/src/ssh_setup.rs
 msgid "For ssh-add and other programs that read only the environment, add this line to your shell profile:\n\n    {line}"
+msgstr ""
+
+#: crates/chaveiro/src/ssh_setup.rs
+msgid "The other old values are back.\n"
 msgstr ""
 
 #: crates/chaveiro/src/ssh_setup.rs

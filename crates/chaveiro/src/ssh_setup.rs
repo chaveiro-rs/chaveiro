@@ -435,10 +435,17 @@ impl Targets<'_> {
                 Ok((value.into_iter().map(|value| value.text).collect(), expands))
             }
             Setting::Git(key) => {
-                let Some(git) = self.git else { return Ok((Vec::new(), false)) };
-                Ok((git.values(key)?, false))
+                // Without git there is no telling what it says: "nothing" would make an undo
+                // forget the earlier value.
+                Ok((self.git_for(key)?.values(key)?, false))
             }
         }
+    }
+
+    fn git_for(&self, key: &str) -> Result<&dyn GitConfig, String> {
+        self.git.ok_or_else(|| {
+            format!("(git {key}): expected git in PATH to change its settings | received: no git")
+        })
     }
 
     /// Makes `values` what `setting` says; none removes it.
@@ -465,12 +472,7 @@ impl Targets<'_> {
                 environment.announce();
                 Ok(())
             }
-            Setting::Git(key) => {
-                let git = self.git.ok_or_else(|| {
-                    format!("(git {key}): expected git to put the value back | received: no git")
-                })?;
-                git.replace(key, values)
-            }
+            Setting::Git(key) => self.git_for(key)?.replace(key, values),
         }
     }
 
@@ -510,6 +512,8 @@ pub struct Plan {
     pub changes: Vec<Change>,
     /// The settings the user changed since they were written, which stay.
     pub left: Vec<Setting>,
+    /// Without git: what to put back once there is one, in the order it was written.
+    waiting_for_git: Vec<Record>,
     overridden: Vec<Overridden>,
     records: Vec<Record>,
 }
@@ -568,6 +572,10 @@ pub fn plan_apply(wanted: &Wanted, targets: &Targets<'_>) -> Result<Plan, String
 pub fn plan_undo(targets: &Targets<'_>) -> Result<Plan, String> {
     let mut plan = Plan::default();
     for record in targets.records()?.into_iter().rev() {
+        if matches!(record.setting, Setting::Git(_)) && targets.git.is_none() {
+            plan.waiting_for_git.insert(0, record);
+            continue;
+        }
         let (current, _) = targets.read(&record.setting)?;
         if current == record.previous {
             continue;
@@ -604,13 +612,17 @@ pub fn apply(plan: &Plan, targets: &Targets<'_>) -> Result<(), String> {
     targets.keep(&finished(&plan.records))
 }
 
-/// Carries out a plan of [`plan_undo`] and forgets the records.
+/// Carries out a plan of [`plan_undo`] and forgets the records, except those that wait for
+/// git.
 ///
 /// # Errors
 ///
 /// The message for the first setting that cannot be written; the records stay then.
 pub fn undo(plan: &Plan, targets: &Targets<'_>) -> Result<(), String> {
     write_changes(plan, targets)?;
+    if !plan.waiting_for_git.is_empty() {
+        return targets.keep(&plan.waiting_for_git);
+    }
     match std::fs::remove_file(&targets.state_file) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -661,7 +673,22 @@ pub fn describe(plan: &Plan) -> String {
         ));
         out.push('\n');
     }
+    out.push_str(&describe_waiting_for_git(plan));
     out
+}
+
+/// What an undo without git leaves, and how to finish it; empty when it leaves nothing.
+fn describe_waiting_for_git(plan: &Plan) -> String {
+    if plan.waiting_for_git.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> =
+        plan.waiting_for_git.iter().map(|record| record.setting.label()).collect();
+    tr!(
+        "Left as set up, because changing it needs git in PATH and none was found: {names}. \
+         Once git is there, run `chaveiro ssh setup --undo` again to put the old values back.\n",
+        names = names.join(", ")
+    )
 }
 
 /// Why no signing key was picked.
@@ -807,7 +834,9 @@ pub fn run_undo(targets: &Targets<'_>, confirm: Confirm<'_>) -> Result<String, S
     let plan = plan_undo(targets)?;
     if plan.changes.is_empty() {
         let mut out = describe(&plan);
-        out.push_str(tr!("There is nothing to undo.\n"));
+        if plan.waiting_for_git.is_empty() {
+            out.push_str(tr!("There is nothing to undo.\n"));
+        }
         undo(&plan, targets)?;
         return Ok(out);
     }
@@ -815,6 +844,11 @@ pub fn run_undo(targets: &Targets<'_>, confirm: Confirm<'_>) -> Result<String, S
         return Ok(tr!("Nothing was changed.\n").to_owned());
     }
     undo(&plan, targets)?;
+    if !plan.waiting_for_git.is_empty() {
+        return Ok(
+            tr!("The other old values are back.\n").to_owned() + &describe_waiting_for_git(&plan)
+        );
+    }
     Ok(tr!("The old values are back.\n").to_owned())
 }
 
