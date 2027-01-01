@@ -2217,6 +2217,164 @@ msgstr ""
 msgid "Then, with SSH_AUTH_SOCK set, `ssh-add -l` lists the keys the agent serves.\n"
 msgstr ""
 
+#: crates/chaveiro/src/run/agent.rs
+msgid "If the edit loosens a key or a setting, approve it in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/agent.rs
+msgid "The agent is older than the hash chain of the audit log, so the log was not checked for edits. Restart it to check: `chaveiro stop`, then start `chaveiro-agent` again.\n"
+msgstr ""
+
+#: crates/chaveiro/src/run/keepass.rs
+msgid "Approve the new vault in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/keepass.rs
+msgid "(--save): expected an agent without a vault | received: one with a vault; create the database without --save and change the configuration file"
+msgstr ""
+
+#: crates/chaveiro/src/run/keepass.rs
+msgid "(--save): expected an agent that can add a vault | received: an older one; restart it with the new version"
+msgstr ""
+
+#: crates/chaveiro/src/run/keepass.rs
+msgid "Type the new database's master password twice in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/keepass.rs
+msgid "Type the current master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/keepass.rs
+msgid "Type the current master password in the chaveiro dialog, then the new one twice."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "Type the new key's PIN twice in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "Confirm the new TPM key in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "Confirm the new Secure Enclave key in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "A key in the TPM or Secure Enclave is deleted after you confirm in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "If the chaveiro dialog opens, approve the settings the new entry loosens."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "Type the passphrase of {key} in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "Approve the new key in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/ssh_keys.rs
+msgid "Passphrase for {file}: "
+msgstr ""
+
+#: crates/chaveiro/src/run/transfer.rs
+msgid "Approve the export in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/transfer.rs
+msgid "Approve the export in the chaveiro dialog, then choose a password for the file there."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Type the master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Type the master password in the chaveiro dialog. It asks for a code next if the account needs one."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Sign in in the web browser the agent opens, then type the master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Sign in in the web browser the agent opens."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Once the server takes the key, type the master password in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Type the master password in the chaveiro dialog, then pass Windows Hello."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_access.rs
+msgid "Choose a PIN in the chaveiro dialog, typed twice, then type the master password."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_read.rs
+msgid "The code is good for {seconds} more second."
+msgid_plural "The code is good for {seconds} more seconds."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/chaveiro/src/run/vault_read.rs
+msgid "Saved {size} bytes to {path}"
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgid "Approve the change in the chaveiro dialog."
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgid "TOTP secret for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgid "Value of hidden field {name} for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgid "Card number for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgid "Security code for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgid "Notes for {item}: "
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgctxt "kind of item"
+msgid "login"
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgctxt "kind of item"
+msgid "secure note"
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgctxt "kind of item"
+msgid "card"
+msgstr ""
+
+#: crates/chaveiro/src/run/vault_write.rs
+msgctxt "kind of item"
+msgid "identity"
+msgstr ""
+
 #: crates/chaveiro/src/run.rs
 msgid "{refusal}\nNothing was sent to the server. If your account uses these settings because you set them in the web vault, run `{command}`; if you did not, the server may not be the one you think it is."
 msgstr ""
@@ -2230,165 +2388,7 @@ msgid "{refusal}\nThe agent is older than this chaveiro. Restart it to use this 
 msgstr ""
 
 #: crates/chaveiro/src/run.rs
-msgid "Type the master password in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the master password in the chaveiro dialog. It asks for a code next if the account needs one."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Sign in in the web browser the agent opens, then type the master password in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Sign in in the web browser the agent opens."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "If the edit loosens a key or a setting, approve it in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "The agent is older than the hash chain of the audit log, so the log was not checked for edits. Restart it to check: `chaveiro stop`, then start `chaveiro-agent` again.\n"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "The code is good for {seconds} more second."
-msgid_plural "The code is good for {seconds} more seconds."
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Approve the new vault in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "(--save): expected an agent without a vault | received: one with a vault; create the database without --save and change the configuration file"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "(--save): expected an agent that can add a vault | received: an older one; restart it with the new version"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Approve the export in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Approve the export in the chaveiro dialog, then choose a password for the file there."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the new database's master password twice in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the new key's PIN twice in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Confirm the new TPM key in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Confirm the new Secure Enclave key in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "A key in the TPM or Secure Enclave is deleted after you confirm in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "If the chaveiro dialog opens, approve the settings the new entry loosens."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the current master password in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the current master password in the chaveiro dialog, then the new one twice."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the passphrase of {key} in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Once the server takes the key, type the master password in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Approve the change in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "TOTP secret for {item}: "
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Value of hidden field {name} for {item}: "
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Card number for {item}: "
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Security code for {item}: "
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Notes for {item}: "
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Approve the new key in the chaveiro dialog."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Passphrase for {file}: "
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgctxt "kind of item"
-msgid "login"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgctxt "kind of item"
-msgid "secure note"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgctxt "kind of item"
-msgid "card"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgctxt "kind of item"
-msgid "identity"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the master password in the chaveiro dialog, then touch the Touch ID sensor."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Type the master password in the chaveiro dialog, then pass Windows Hello."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Choose a PIN in the chaveiro dialog, typed twice, then type the master password."
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
 msgid "The agent locked its keys and is stopping.\n"
-msgstr ""
-
-#: crates/chaveiro/src/run.rs
-msgid "Saved {size} bytes to {path}"
 msgstr ""
 
 #: crates/chaveiro/src/ssh_add.rs
