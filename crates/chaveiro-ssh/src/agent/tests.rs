@@ -1251,6 +1251,35 @@ fn nothing_is_kept_for_a_key_whose_policy_changed_since_it_was_judged() {
     }
 }
 
+/// Regression: shortening `[agent] burst` left the grants in force with their old time.
+#[test]
+fn a_shorter_burst_setting_cuts_the_grants_in_force_and_the_one_being_chosen() {
+    let shorter =
+        AgentSettings { prompt_timeout: Duration::from_secs(90), burst: Duration::from_secs(10) };
+    for while_open in [false, true] {
+        let harness = Harness::with_key("id_ed25519", policy(Gate::Confirm, Retention::Session));
+        let data = sshsig_data("git");
+        let sign = || call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+        if while_open {
+            let agent = Arc::clone(&harness.agent);
+            harness.approver.while_next_dialog_is_open(move || agent.set_settings(shorter));
+        }
+        harness.approver.answer(Answer { burst: true, ..Answer::secret(PASSPHRASE) });
+        assert_signed(&sign(), &ed25519(), &data);
+        if !while_open {
+            harness.agent.set_settings(shorter);
+        }
+
+        harness.clock.advance(Duration::from_secs(9));
+        assert_signed(&sign(), &ed25519(), &data);
+        assert_eq!(harness.approver.requests().len(), 1, "(while open: {while_open}, at 9 s)");
+        harness.clock.advance(Duration::from_secs(1));
+        harness.approver.answer(Answer::approve());
+        assert_signed(&sign(), &ed25519(), &data);
+        assert_eq!(harness.approver.requests().len(), 2, "(while open: {while_open}, at 10 s)");
+    }
+}
+
 /// Regression: the key list is built again once a vault is unlocked, now with the policy the
 /// item carries, and the burst chosen in the dialog that unlocked it ended there.
 #[test]
