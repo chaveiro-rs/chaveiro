@@ -27,11 +27,12 @@ use std::time::Duration;
 use chaveiro_ssh_parse::wire::Writer;
 use chaveiro_ssh_parse::{SignData, SignFlags};
 use sha2::{Digest, Sha256};
-use signature::Verifier;
+use ssh_key::PrivateKey;
 use ssh_key::private::KeypairData;
-use ssh_key::{PrivateKey, PublicKey, Signature};
 
-use crate::device::{DeviceError, SigningSource, ecdsa_signature_blob};
+use crate::device::{
+    DeviceError, SigningSource, ecdsa_integers_of_der, ecdsa_signature_blob, verify_as_sshd_does,
+};
 use crate::key::{KeyError, PublicKeyInfo, read_key_file_bytes};
 use pin::{NobodyToAsk, PinAsker};
 
@@ -388,9 +389,8 @@ pub fn signature_from_assertion(
             assertion.signature.clone()
         }
         SecurityKeyAlgorithm::EcdsaP256 => {
-            let (r, s) = der_ecdsa_signature(&assertion.signature).ok_or_else(|| {
-                failed("a DER ECDSA signature", "bytes that do not parse".to_owned())
-            })?;
+            let (r, s) = ecdsa_integers_of_der(&assertion.signature)
+                .map_err(|what| failed("a DER ECDSA signature", what))?;
             ecdsa_signature_blob(r, s)
         }
     };
@@ -401,54 +401,6 @@ pub fn signature_from_assertion(
         .u8(flags)
         .raw(counter);
     Ok(signature)
-}
-
-/// The integers `r` and `s` of a DER `ECDSA-Sig-Value` (`SEQUENCE { INTEGER, INTEGER }`),
-/// big-endian as DER has them (with a zero byte in front when the top bit is set), or
-/// `None` for anything else.
-fn der_ecdsa_signature(der: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (sequence, rest) = der_element(der, 0x30)?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let (r, after_r) = der_element(sequence, 0x02)?;
-    let (s, after_s) = der_element(after_r, 0x02)?;
-    after_s.is_empty().then_some((r, s))
-}
-
-/// The contents of the DER element of `tag` at the start of `input`, and what follows it.
-/// Lengths up to 255 bytes, in the short form or the one-byte long form: a P-256
-/// signature never needs more.
-fn der_element(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-    let (&found, rest) = input.split_first()?;
-    if found != tag {
-        return None;
-    }
-    let (&first, rest) = rest.split_first()?;
-    let (length, rest) = match first {
-        0..=0x7f => (usize::from(first), rest),
-        0x81 => {
-            let (&length, rest) = rest.split_first()?;
-            (usize::from(length), rest)
-        }
-        _ => return None,
-    };
-    let contents = rest.get(..length)?;
-    Some((contents, rest.get(length..)?))
-}
-
-/// `integer`, an unsigned big-endian value, as the body of an SSH `mpint`: no leading zero
-/// bytes, and one zero byte in front when the top bit is set so it does not read as
-/// negative.
-pub(crate) fn mpint(integer: &[u8]) -> Vec<u8> {
-    let first_nonzero = integer.iter().position(|&byte| byte != 0).unwrap_or(integer.len());
-    let digits = integer.get(first_nonzero..).unwrap_or_default();
-    let mut encoded = Vec::with_capacity(digits.len() + 1);
-    if digits.first().is_some_and(|&byte| byte & 0x80 != 0) {
-        encoded.push(0);
-    }
-    encoded.extend_from_slice(digits);
-    encoded
 }
 
 /// A security key served from its `id_*_sk` file, signing through an [`Authenticator`].
@@ -541,14 +493,7 @@ impl SecurityKeySource {
     /// Checks `signature` over `data` with the listed public key, as `sshd` will.
     fn check_signature(&self, data: &[u8], signature: &[u8]) -> Result<(), DeviceError> {
         let listed = &self.listed.public;
-        let verified = PublicKey::from_bytes(&listed.blob)
-            .map_err(|error| error.to_string())
-            .and_then(|public_key| {
-                let signature =
-                    Signature::try_from(signature).map_err(|error| error.to_string())?;
-                public_key.key_data().verify(data, &signature).map_err(|error| error.to_string())
-            });
-        verified.map_err(|error| {
+        verify_as_sshd_does(listed, data, signature).map_err(|error| {
             DeviceError::KeyChanged(format!(
                 "(security key signature): expected one the listed key {} verifies | received: one it does not ({error}); the device signed with another credential",
                 listed.fingerprint

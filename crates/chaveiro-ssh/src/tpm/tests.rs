@@ -8,6 +8,7 @@ use ssh_key::{PublicKey, Signature};
 
 use super::testing::{EXPORTABLE, FakeTpmKeyStore};
 use super::*;
+use crate::device::ECDSA_P256_ALGORITHM;
 
 const KEY_NAME: &str = "chaveiro-ssh-julio-deploy";
 const PIN: &str = "2468";
@@ -157,7 +158,7 @@ fn fake_source(pin: Option<&str>) -> (TpmKeySource, Arc<FakeTpmKeyStore>, Create
 /// The `r` and `s` of an SSH ECDSA signature, as the bodies of their two `mpint`s.
 fn mpints_of(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut outer = Reader::new(signature);
-    assert_eq!(outer.string("name").unwrap(), TPM_ALGORITHM.as_bytes());
+    assert_eq!(outer.string("name").unwrap(), ECDSA_P256_ALGORITHM.as_bytes());
     let inner = outer.string("signature").unwrap();
     outer.finish("signature").unwrap();
     let mut inner = Reader::new(inner);
@@ -396,7 +397,7 @@ fn a_signature_verifies_against_the_listed_key_and_carries_the_nistp256_name() {
         "(other data): expected it not to verify"
     );
     let parsed = Signature::try_from(signature.as_slice()).unwrap();
-    assert_eq!(parsed.algorithm().as_str(), TPM_ALGORITHM);
+    assert_eq!(parsed.algorithm().as_str(), ECDSA_P256_ALGORITHM);
     let signed = store.signed();
     assert_eq!(signed.len(), 1);
     assert_eq!(signed[0].0, KEY_NAME);

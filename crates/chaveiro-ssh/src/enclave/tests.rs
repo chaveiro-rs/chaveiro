@@ -5,6 +5,7 @@ use ssh_key::Signature;
 
 use super::testing::FakeEnclaveKeys;
 use super::*;
+use crate::device::ECDSA_P256_ALGORITHM;
 use crate::device::ssh_keygen_interop::assert_ssh_keygen_accepts;
 
 const ENTRY: &str = "laptop";
@@ -26,7 +27,7 @@ fn fake_source() -> (EnclaveKeySource, Arc<FakeEnclaveKeys>, CreatedEnclaveSshKe
 /// The `r` and `s` of an SSH ECDSA signature, as the bodies of their two `mpint`s.
 fn mpints_of(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut outer = Reader::new(signature);
-    assert_eq!(outer.string("name").unwrap(), ENCLAVE_ALGORITHM.as_bytes());
+    assert_eq!(outer.string("name").unwrap(), ECDSA_P256_ALGORITHM.as_bytes());
     let inner = outer.string("signature").unwrap();
     outer.finish("signature").unwrap();
     let mut inner = Reader::new(inner);
@@ -208,7 +209,7 @@ fn a_signature_verifies_against_the_listed_key_and_carries_the_nistp256_name() {
         "(other data): expected it not to verify"
     );
     let parsed = Signature::try_from(signature.as_slice()).unwrap();
-    assert_eq!(parsed.algorithm().as_str(), ENCLAVE_ALGORITHM);
+    assert_eq!(parsed.algorithm().as_str(), ECDSA_P256_ALGORITHM);
     let signed = keys.signed();
     assert_eq!(signed.len(), 1);
     // The enclave hashes the data itself, so it is handed the request's bytes, not a digest.

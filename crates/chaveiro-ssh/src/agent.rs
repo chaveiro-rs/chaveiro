@@ -2110,7 +2110,6 @@ fn unlock_offered_under(entry: &KeyEntry, listed: &KeyPolicy) -> Option<KeyPolic
     (!origins.is_empty()).then(|| KeyPolicy { origins, ..listed.clone() })
 }
 
-/// The key as a dialog names it.
 /// The namespace a signing session of `described` would cover: that of a file signature
 /// whose origin the agent can tell. `None` for a login and everything else.
 fn session_namespace(described: &Described) -> Option<&str> {
@@ -2122,6 +2121,7 @@ fn session_namespace(described: &Described) -> Option<&str> {
     }
 }
 
+/// The key as a dialog names it.
 fn subject_of(entry: &KeyEntry) -> proto::Subject {
     proto::Subject::SshKey {
         name: entry.name.clone(),
