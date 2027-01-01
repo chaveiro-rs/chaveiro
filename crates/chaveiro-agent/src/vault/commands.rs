@@ -2901,26 +2901,14 @@ mod tests {
         let first = vault.service.start_quick_unlock(&QuickUnlockLimits::default()).unwrap();
         assert!(first.is_some(), "(setup): expected the first quick unlock started");
 
-        let hung_up = std::sync::atomic::AtomicBool::new(false);
-        let started = std::time::Instant::now();
-        let offer = std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| {
-                quick_unlock_offer(state, vault, &|| {
-                    hung_up.load(std::sync::atomic::Ordering::Relaxed)
-                })
-                .check
-                .is_some()
-            });
-            std::thread::sleep(Duration::from_millis(200));
-            hung_up.store(true, std::sync::atomic::Ordering::Relaxed);
-            waiting.join().unwrap()
+        // The client is there the first two times the wait asks, and gone the third.
+        let asked = std::cell::Cell::new(0);
+        let offer = quick_unlock_offer(state, vault, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
         });
-        assert!(!offer, "(client gone): expected no check offered");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "(client gone): expected the wait to end soon | received: {:?}",
-            started.elapsed()
-        );
+        assert!(offer.check.is_none(), "(client gone): expected no check offered");
+        assert_eq!(asked.get(), 3, "(times the wait asked): expected it to end once told");
         drop(first);
     }
 }

@@ -49,13 +49,6 @@ pub struct Version {
 }
 
 impl Version {
-    /// Whether this is a pre-release such as `0.2.0-beta.1`, which belongs to the beta
-    /// channel.
-    #[must_use]
-    pub fn is_pre_release(&self) -> bool {
-        !self.pre_release.is_empty()
-    }
-
     /// The channel a release of this version is published on.
     #[must_use]
     pub fn channel(&self) -> crate::Channel {

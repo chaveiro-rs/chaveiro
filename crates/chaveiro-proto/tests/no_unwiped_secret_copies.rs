@@ -10,7 +10,7 @@ use std::io::{self, Cursor, Read, Write};
 
 use chaveiro_proto::{
     Client, Request, Response, SecretText, TerminalAnswer, VaultCustomField, VaultFieldKind,
-    VaultLogin, read_request, read_terminal_answer, write_request, write_response,
+    VaultLogin, read_request, read_terminal_answer, write_response,
 };
 use chaveiro_test_alloc::{
     Needle, SecretScanningAllocator, assert_no_unwiped_copy, watch, watch_for,
@@ -62,11 +62,15 @@ fn line_buffer() -> Zeroizing<Vec<u8>> {
 fn a_secret_with_escapes_leaves_no_unwiped_copy_on_either_side() {
     watch_for(vec![Needle::new("the secret", SECRET)]);
     watch(|| {
-        // Daemon: answers with a generated password.
+        // Daemon: answers each of two requests with a generated password.
         let mut answer = line_buffer();
-        write_response(&mut *answer, &Response::GeneratedPassword { password: secret() }).unwrap();
+        for _ in 0..2 {
+            write_response(&mut *answer, &Response::GeneratedPassword { password: secret() })
+                .unwrap();
+        }
 
-        // Client: sends two secrets at the top of a request and reads the answer.
+        // Client: sends two secrets at the top of a request and reads the answer, then a
+        // login whose secrets sit in nested objects and an array.
         let stream = AnsweredDaemonStream { answer: Cursor::new(answer), written: line_buffer() };
         let mut client = Client::new(stream);
         let request = Request::VaultLoginApiKey {
@@ -78,10 +82,6 @@ fn a_secret_with_escapes_leaves_no_unwiped_copy_on_either_side() {
             panic!("(client): expected a generated password")
         };
         assert!(password.expose() == SECRET, "(generated password): expected it unchanged");
-        let mut stream = client.into_inner();
-
-        // Daemon: reads that request, then a login whose secrets sit in nested objects
-        // and an array.
         let login = VaultLogin {
             name: "login".into(),
             password: Some(secret()),
@@ -89,8 +89,10 @@ fn a_secret_with_escapes_leaves_no_unwiped_copy_on_either_side() {
             fields: vec![VaultCustomField::of_kind("pin".into(), secret(), VaultFieldKind::Hidden)],
             ..VaultLogin::default()
         };
-        write_request(&mut *stream.written, &Request::VaultCreateLogin { login: login.clone() })
-            .unwrap();
+        client.call(&Request::VaultCreateLogin { login: login.clone() }).unwrap();
+
+        // Daemon: reads both.
+        let stream = client.into_inner();
         let mut written = &stream.written[..];
         let first = read_request(&mut written).unwrap().unwrap().unwrap();
         assert!(first.request == request, "(API key request): expected it unchanged");
