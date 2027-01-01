@@ -430,12 +430,26 @@ struct Slot {
     retained: Option<Retained>,
 }
 
+/// The key a burst grant is for, under the policy it was approved under. Any change to that
+/// policy, by a reload or a sync, ends the grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BurstKey {
+    fingerprint: String,
+    policy: KeyPolicy,
+}
+
+impl BurstKey {
+    fn of(entry: &KeyEntry, policy: &KeyPolicy) -> Self {
+        Self { fingerprint: entry.public.fingerprint.clone(), policy: policy.clone() }
+    }
+}
+
 #[derive(Default)]
 struct State {
     slots: Vec<Slot>,
-    // Grants are keyed by fingerprint, so they survive a configuration reload that keeps
-    // the key.
-    grants: BurstGrants<String>,
+    // Grants are keyed by fingerprint and policy, so they survive a configuration reload
+    // that keeps both.
+    grants: BurstGrants<BurstKey>,
     // Longer grants for file signatures, keyed by fingerprint as `grants`.
     sessions: SignSessions<String>,
     // Requests the user refused a moment ago, held back without a dialog for a while.
@@ -467,6 +481,12 @@ pub const RECENTLY_DENIED: &str = "recently-denied";
 const USER_DENIED: &str = "user-denied";
 
 impl State {
+    /// Ends the burst grants and signing sessions of the key of `fingerprint`.
+    fn revoke_grants(&mut self, fingerprint: &String) {
+        self.grants.revoke_where(|key| key.fingerprint == *fingerprint);
+        self.sessions.revoke(fingerprint);
+    }
+
     fn slot_mut(&mut self, entry: &Arc<KeyEntry>) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.entry, entry))
     }
@@ -796,9 +816,16 @@ impl Agent {
     /// policy allows counted from now.
     pub fn replace_keys(&self, entries: Vec<KeyEntry>) {
         let now = self.clock.now();
+        // Read before the state is locked, as `policy_in_effect` asks the key's source.
+        let served: Vec<BurstKey> =
+            entries.iter().map(|entry| BurstKey::of(entry, &policy_in_effect(entry))).collect();
         let mut state = self.state();
         let mut previous = std::mem::take(&mut state.slots);
-        // A policy that changed, whichever way, ends the key's signing sessions.
+        // A policy that changed, whichever way, ends the key's bursts and signing sessions, and
+        // so does a key that is gone. A burst is held against the policy it was approved under,
+        // not the one its key was listed with: the unlock of a vault replaces the second, and
+        // the burst chosen in that dialog stays.
+        state.grants.revoke_where(|grant| !served.contains(grant));
         for slot in &previous {
             let kept = entries.iter().any(|entry| {
                 entry.public.fingerprint == slot.entry.public.fingerprint
@@ -828,16 +855,6 @@ impl Agent {
             .collect();
         // A deadline may have moved closer; whoever sleeps until the next one looks again.
         self.retention_changed.notify_all();
-        let fingerprints: Vec<&str> =
-            state.slots.iter().map(|slot| slot.entry.public.fingerprint.as_str()).collect();
-        let gone: Vec<String> = previous
-            .iter()
-            .map(|slot| slot.entry.public.fingerprint.clone())
-            .filter(|fingerprint| !fingerprints.contains(&fingerprint.as_str()))
-            .collect();
-        for fingerprint in gone {
-            state.grants.revoke(&fingerprint);
-        }
         drop(state);
         self.keys_changed();
     }
@@ -986,8 +1003,7 @@ impl Agent {
             revoked.push(slot.entry.public.fingerprint.clone());
         }
         for fingerprint in revoked {
-            state.grants.revoke(&fingerprint);
-            state.sessions.revoke(&fingerprint);
+            state.revoke_grants(&fingerprint);
         }
         drop(state);
         if !locked.is_empty() {
@@ -1237,8 +1253,8 @@ impl Agent {
             let now = self.clock.now();
             let ready = self.ready_key(&entry, now);
             let session_granted = self.session_covers(&entry, &described, lineage, &policy, now);
-            let burst_granted =
-                session_granted || self.burst_covers(&entry, &described.origin, lineage, now);
+            let burst_granted = session_granted
+                || self.burst_covers(&entry, &described.origin, lineage, &policy, now);
             let decision = decide(&UseRequest {
                 policy: &policy,
                 origin: &described.origin,
@@ -1347,15 +1363,11 @@ impl Agent {
                         }
                         approved.limit_to(&revealed);
                     }
-                    // The dialog judged a quick unlock by the policy it read then. A sync
-                    // since may have tightened the gate to one that wants the secret typed,
-                    // which the check did not prove.
-                    if approved.by_quick_unlock
-                        && self.secret_owed_after_quick_unlock(
-                            &entry,
-                            &described,
-                            context.requester,
-                        )
+                    // A click and a quick unlock were judged by the policy the dialog read. A
+                    // sync since may have tightened the gate to one that wants the secret
+                    // typed, which neither proves.
+                    if (approved.by_quick_unlock || plan.ask == Ask::Confirm)
+                        && self.secret_still_owed(&entry, &described, context.requester, &revealed)
                     {
                         return Err(self.refuse(event, AuditOutcome::Refused, GATE_TIGHTENED));
                     }
@@ -1367,6 +1379,7 @@ impl Agent {
                         session_namespace(&described),
                         lineage,
                         &approved,
+                        &revealed,
                         self.clock.now(),
                     );
                     drop(turn);
@@ -1696,8 +1709,7 @@ impl Agent {
         // A signing session is for the file signatures of one program, never a login.
         let offered_session = plan.offer_sign_session.and_then(|duration| {
             session_namespace(described)?;
-            let names = &requester.process.as_ref()?.ancestors;
-            Some((duration, session_anchor(requester.lineage.as_ref()?, names)?))
+            Some((duration, session_anchor(requester.lineage.as_ref()?)?))
         });
         // A dialog that unlocks the key's source may offer a system check beside the field,
         // when the prompter runs it. Taken without waiting: this request holds the dialog
@@ -1807,7 +1819,14 @@ impl Agent {
                     // Unlocking is not approving: a gate that wants the secret typed for
                     // each use still wants it, and the dialog stays open for it. A click
                     // the gate wants is the press that started the check.
-                    Ok(_) if self.secret_owed_after_quick_unlock(entry, described, requester) => {
+                    Ok(_)
+                        if self.secret_still_owed(
+                            entry,
+                            described,
+                            requester,
+                            &policy_in_effect(entry),
+                        ) =>
+                    {
                         Said::from(proto::Rejection::SecretOwedAfterQuickUnlock).rejected()
                     }
                     Ok(material) => {
@@ -1887,22 +1906,22 @@ impl Agent {
         }
     }
 
-    /// Whether the policy `entry` carries now still asks for its secret typed for the
-    /// request `described`, once a quick unlock opened it: a gate that retypes the secret,
-    /// with no burst grant of `requester` standing in. A quick unlock shows the user is
-    /// there; it does not show they know the secret.
-    fn secret_owed_after_quick_unlock(
+    /// Whether `policy`, the one `entry` carries now, still asks for its secret typed for the
+    /// request `described`, once a quick unlock or a click approved it: a gate that retypes
+    /// the secret, with no burst grant of `requester` standing in. Both show the user is
+    /// there; neither shows they know the secret.
+    fn secret_still_owed(
         &self,
         entry: &KeyEntry,
         described: &Described,
         requester: &Requester,
+        policy: &KeyPolicy,
     ) -> bool {
-        let policy = policy_in_effect(entry);
         let now = self.clock.now();
         let burst_granted =
-            self.burst_covers(entry, &described.origin, requester.lineage.as_ref(), now);
+            self.burst_covers(entry, &described.origin, requester.lineage.as_ref(), policy, now);
         let decision = decide(&UseRequest {
-            policy: &policy,
+            policy,
             origin: &described.origin,
             protection: entry.source.protection(),
             material: Material::Ready,
@@ -1916,16 +1935,18 @@ impl Agent {
     }
 
     /// Whether a burst grant lets `lineage` use `entry` from `origin` at `now` without
-    /// asking. A request of unknown lineage holds no grant.
+    /// asking, under the `policy` it was approved under. A request of unknown lineage holds
+    /// no grant.
     fn burst_covers(
         &self,
         entry: &KeyEntry,
         origin: &Origin,
         lineage: Option<&Lineage>,
+        policy: &KeyPolicy,
         now: Instant,
     ) -> bool {
         lineage.is_some_and(|lineage| {
-            self.state().grants.covers(&entry.public.fingerprint, origin, lineage, now)
+            self.state().grants.covers(&BurstKey::of(entry, policy), origin, lineage, now)
         })
     }
 
@@ -1953,7 +1974,9 @@ impl Agent {
         }
     }
 
-    /// Stores what an approval allows beyond this one signature.
+    /// Stores what an approval allows beyond this one signature, under the `policy` it was
+    /// judged by.
+    #[expect(clippy::too_many_arguments, reason = "one approval needs all of it")]
     fn apply(
         &self,
         entry: &Arc<KeyEntry>,
@@ -1962,6 +1985,7 @@ impl Agent {
         namespace: Option<&str>,
         lineage: Option<&Lineage>,
         approved: &Approved<'_>,
+        policy: &KeyPolicy,
         now: Instant,
     ) {
         // Sealed before the state is locked, so the backend call does not hold up other
@@ -1984,8 +2008,6 @@ impl Agent {
                     Retained::seal(material, expires_at).ok()
                 },
             );
-        // Read before the state is locked, as `policy_in_effect` asks the key's source.
-        let policy = policy_in_effect(entry).into_owned();
         let unix_now = self.clock.unix_now();
         let mut state = self.state();
         let mut retained = false;
@@ -1999,9 +2021,10 @@ impl Agent {
         }
         if let Some(burst) = approved.burst
             && let Some(lineage) = lineage
+            && policy.burst
         {
             state.grants.grant(
-                entry.public.fingerprint.clone(),
+                BurstKey::of(entry, policy),
                 origin.clone(),
                 lineage.clone(),
                 now,
@@ -2017,7 +2040,7 @@ impl Agent {
                 origin: origin.clone(),
                 namespace: namespace.to_owned(),
             };
-            state.sessions.grant(scope, anchor.clone(), &policy, now, unix_now);
+            state.sessions.grant(scope, anchor.clone(), policy, now, unix_now);
         }
         drop(state);
         if retained {
@@ -2089,7 +2112,7 @@ const fn wrong_secret(ask: Ask) -> proto::Rejection {
 pub const QUICK_UNLOCK_SPENT: &str = proto::Rejection::QuickUnlockSpent.english();
 
 /// The audit reason of a signature refused because the gate in force, changed by a sync
-/// after a quick unlock answered the dialog, wants the secret typed.
+/// after a quick unlock or a click answered the dialog, wants the secret typed.
 const GATE_TIGHTENED: &str = "gate-tightened";
 
 const fn unlock_reason(error: &UnlockError) -> &'static str {

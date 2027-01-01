@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
-use chaveiro_core::burst::{Lineage, ProcessIdentity};
+use chaveiro_core::burst::{Ancestor, Lineage, ProcessIdentity};
 use chaveiro_core::engine::Prompter;
 use chaveiro_core::policy::{Gate, KeyPolicy, OriginRule, PromptMode, RelockEvent, Retention};
 use chaveiro_prompt_proto as proto;
@@ -887,15 +887,22 @@ fn an_entry_is_found_and_a_burst_grant_covers_only_the_lineage_that_holds_it() {
     };
     let now = Instant::now();
     harness.agent.state().grants.grant(
-        entry.public.fingerprint.clone(),
+        BurstKey::of(&entry, &entry.policy),
         Origin::Local,
         lineage.clone(),
         now,
         Duration::from_secs(60),
     );
-    let covers = |lineage| harness.agent.burst_covers(&entry, &Origin::Local, lineage, now);
+    let covers =
+        |lineage| harness.agent.burst_covers(&entry, &Origin::Local, lineage, &entry.policy, now);
     assert!(covers(Some(&lineage)), "(lineage {lineage:?}): expected the grant to cover it");
     assert!(!covers(None), "(no lineage): expected no grant");
+    // A vault key's policy changes with a sync, without a new key set.
+    let changed = KeyPolicy { burst: !entry.policy.burst, ..entry.policy.clone() };
+    assert!(
+        !harness.agent.burst_covers(&entry, &Origin::Local, Some(&lineage), &changed, now),
+        "(policy changed): expected no grant"
+    );
 }
 
 /// Regression: a retention too large to add to the clock, such as a synced
@@ -1045,6 +1052,69 @@ fn burst_grant_covers_the_same_process_and_nobody_else() {
     harness.approver.answer(Answer::approve());
     assert_signed(&call(&mut connection, sign_request(&ed25519(), &data, 0)), &ed25519(), &data);
     assert_eq!(harness.approver.requests().len(), 3);
+}
+
+/// Regression: a key reloaded with `burst = false` went on signing without a dialog until
+/// the burst approved before ended.
+#[test]
+fn a_burst_ends_when_the_keys_policy_changes_and_not_when_it_stays() {
+    let confirm = policy(Gate::Confirm, Retention::Session);
+    let cases = [
+        ("the same policy", confirm.clone(), 1),
+        ("burst = false", KeyPolicy { burst: false, ..confirm.clone() }, 2),
+    ];
+    for (case, reloaded, dialogs) in cases {
+        let mut harness = Harness::with_key("id_ed25519", confirm.clone());
+        let data = sshsig_data("git");
+        harness.approver.answer(Answer { burst: true, ..Answer::secret(PASSPHRASE) });
+        call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+
+        let entry = harness.entry("work", "id_ed25519", reloaded);
+        harness.agent.replace_keys(vec![entry]);
+        harness.approver.answer(Answer::approve());
+        let reply = call(&mut harness.local(), sign_request(&ed25519(), &data, 0));
+        assert_signed(&reply, &ed25519(), &data);
+        let received = harness.approver.requests().len();
+        assert_eq!(
+            received, dialogs,
+            "({case}): expected {dialogs} dialogs | received: {received}"
+        );
+    }
+}
+
+/// Regression: the key list is built again once a vault is unlocked, now with the policy the
+/// item carries, and the burst chosen in the dialog that unlocked it ended there.
+#[test]
+fn a_burst_chosen_while_unlocking_a_vault_outlives_the_rebuilt_key_list() {
+    let carried = KeyPolicy {
+        origins: vec![OriginRule::Local, OriginRule::Wsl],
+        ..KeyPolicy::vault_default()
+    };
+    let tightened = KeyPolicy { burst: false, ..carried.clone() };
+    for (case, rebuilt, dialogs) in
+        [("the policy it was chosen under", carried.clone(), 1), ("another policy", tightened, 2)]
+    {
+        let vault = FakeVaultQuickUnlock::default();
+        let (harness, unlocked) = serve_sealed_vault_key(
+            Harness::new(),
+            KeyPolicy::vault_default(),
+            carried.clone(),
+            Vec::new(),
+            &vault,
+        );
+        harness.approver.answer(Answer { burst: true, ..Answer::secret(MASTER_PASSWORD) });
+        sign_locally_with_sealed_key(&harness);
+
+        let entry = sealed_vault_entry(rebuilt.clone(), rebuilt, Vec::new(), &unlocked, &vault);
+        harness.agent.replace_keys(vec![entry]);
+        harness.approver.answer(Answer::approve());
+        sign_locally_with_sealed_key(&harness);
+        let received = harness.approver.requests().len();
+        assert_eq!(
+            received, dialogs,
+            "({case}): expected {dialogs} dialogs | received: {received}"
+        );
+    }
 }
 
 #[test]
@@ -2262,10 +2332,24 @@ fn serve_sealed_vault_key(
     named_locally: Vec<OriginRule>,
     hello: &FakeVaultQuickUnlock,
 ) -> (Harness, Arc<std::sync::atomic::AtomicBool>) {
+    let unlocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let entry = sealed_vault_entry(listed, carried_policy, named_locally, &unlocked, hello);
+    harness.agent.replace_keys(vec![entry]);
+    (harness, unlocked)
+}
+
+/// The entry of the unencrypted fixture key as a vault lists it under `listed`, while
+/// `unlocked` says whether the vault is open.
+fn sealed_vault_entry(
+    listed: KeyPolicy,
+    carried_policy: KeyPolicy,
+    named_locally: Vec<OriginRule>,
+    unlocked: &Arc<std::sync::atomic::AtomicBool>,
+    hello: &FakeVaultQuickUnlock,
+) -> KeyEntry {
     let fixture = FixtureKey::new("id_ed25519_plain");
     let (file, public) = FileKeySource::open(&fixture.path, true).unwrap();
-    let unlocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    harness.agent.replace_keys(vec![KeyEntry {
+    KeyEntry {
         name: "deploy".to_owned(),
         public,
         policy: listed,
@@ -2274,12 +2358,11 @@ fn serve_sealed_vault_key(
             private_key: file.unlock(None).unwrap().expose().to_vec(),
             carried_policy,
             named_locally,
-            unlocked: Arc::clone(&unlocked),
+            unlocked: Arc::clone(unlocked),
             quick_unlock: hello.clone(),
         })),
         certificate: None,
-    }]);
-    (harness, unlocked)
+    }
 }
 
 #[test]
@@ -4124,6 +4207,43 @@ fn a_sync_that_tightens_the_gate_after_windows_hello_answered_refuses_the_signat
     );
 }
 
+/// Regression: a click was not held to a gate that a sync tightened while the dialog was open,
+/// and the burst chosen with it was granted under the new policy, which nobody approved.
+#[test]
+fn a_sync_that_tightens_the_gate_during_a_click_refuses_it_and_grants_no_burst() {
+    let vault = FakeVaultQuickUnlock::default();
+    let (harness, unlocked) = serve_sealed_vault_key(
+        Harness::new(),
+        KeyPolicy::vault_default(),
+        KeyPolicy::vault_default(),
+        Vec::new(),
+        &vault,
+    );
+    unlocked.store(true, Ordering::SeqCst);
+    harness.approver.answer(Answer { burst: true, ..Answer::approve() });
+    harness.approver.while_next_dialog_is_open(move || {
+        vault.sync_policy(KeyPolicy { gate: Gate::Master, ..KeyPolicy::vault_default() });
+    });
+    let request = || sign_request(&fixture_public_blob("id_ed25519_plain"), &sshsig_data("git"), 0);
+
+    assert_failure(&call(&mut harness.local(), request()));
+    let refused = harness.audit.last();
+    assert_eq!(
+        (refused.outcome, refused.reason.as_deref()),
+        (AuditOutcome::Refused, Some(GATE_TIGHTENED)),
+        "(sign record): expected a refusal for the tightened gate"
+    );
+
+    harness.approver.answer(Answer::deny());
+    assert_failure(&call(&mut harness.local(), request()));
+    let asked: Vec<_> = harness.approver.requests().iter().map(|request| request.ask).collect();
+    assert_eq!(
+        asked,
+        [proto::Ask::Confirm, proto::Ask::MasterPassword],
+        "(dialogs): expected the next signature to ask for the password"
+    );
+}
+
 /// A check that unlocks the vault but finds the key gone stops the dialog, as the password
 /// would: there is nothing left to sign with.
 #[test]
@@ -5371,11 +5491,16 @@ fn the_pin_dialog_carries_the_tries_the_key_has_left() {
 /// A `ssh-keygen` started by a `git` of its own under the shell `shell`.
 fn committing(keygen: u32, shell: u32) -> Requester {
     let identity = |pid: u32| ProcessIdentity { pid, start_time: Some(u64::from(pid)) };
+    let ancestor = |pid: u32, name: &str| Ancestor {
+        identity: identity(pid),
+        process_group: Some(pid),
+        name: name.to_owned(),
+    };
     let mut requester = requester(keygen, "ssh-keygen", false);
     requester.lineage = Some(Lineage {
         process: identity(keygen),
         process_group: Some(keygen),
-        ancestors: vec![identity(keygen - 1), identity(shell)],
+        ancestors: vec![ancestor(keygen - 1, "git"), ancestor(shell, "bash")],
     });
     requester
 }
