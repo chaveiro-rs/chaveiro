@@ -297,27 +297,20 @@ impl Vault {
     /// [`VaultError::ItemNotFound`], [`VaultError::FieldAbsent`] when the item has no such
     /// field, [`VaultError::Unreadable`] when its keys or the field do not decrypt.
     pub fn reveal(&self, id: &str, field: SecretField) -> Result<Zeroizing<String>, VaultError> {
-        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
-        let wire = item.wire.as_ref().ok_or_else(|| VaultError::Unreadable {
-            id: id.to_owned(),
-            reason: unsupported_reason(&item.summary),
-        })?;
-        let unreadable = |error: CryptoError| VaultError::Unreadable {
-            id: id.to_owned(),
-            reason: error.to_string(),
-        };
+        let (item, wire) = self.readable(id)?;
+        let failed = |error: CryptoError| unreadable(id, error);
         // Opened for this call, and wiped when it returns.
-        let owner = self.owner_key_of(wire).map_err(unreadable)?;
-        let key = item_key(&owner, wire.key.as_deref()).map_err(unreadable)?;
+        let owner = self.owner_key_of(wire).map_err(failed)?;
+        let key = item_key(&owner, wire.key.as_deref()).map_err(failed)?;
         let item_type = item.summary.item_type;
-        let text = match open_content(wire, &key).map_err(unreadable)? {
+        let text = match open_content(wire, &key).map_err(failed)? {
             Content::FieldLevel(view) => select(&view, field).map(|value| value.text(&key)),
             Content::SealedBlob(blob) => select(&blob.view(), field).map(|value| value.text(&key)),
         };
         match text {
             None => Err(VaultError::FieldAbsent { id: id.to_owned(), field, item_type }),
             Some(Ok(text)) => Ok(text),
-            Some(Err(error)) => Err(unreadable(error)),
+            Some(Err(error)) => Err(failed(error)),
         }
     }
 
@@ -346,25 +339,22 @@ impl Vault {
         id: &str,
         number: u32,
     ) -> Result<Zeroizing<String>, VaultError> {
-        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
-        let unreadable = |reason: String| VaultError::Unreadable { id: id.to_owned(), reason };
-        let wire =
-            item.wire.as_ref().ok_or_else(|| unreadable(unsupported_reason(&item.summary)))?;
+        let (item, wire) = self.readable(id)?;
+        let failed = |error: CryptoError| unreadable(id, error);
         let sealed = number
             .checked_sub(1)
             .and_then(|index| history_oldest_first(&item.raw).nth(index as usize))
             .and_then(|entry| entry.get("password"))
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                unreadable(format!(
+                unreadable(id, format!(
                     "(password history): expected an entry numbered 1 to {} | received: {number}",
                     history_oldest_first(&item.raw).count()
                 ))
             })?;
-        let owner = self.owner_key_of(wire).map_err(|error| unreadable(error.to_string()))?;
-        let key =
-            item_key(&owner, wire.key.as_deref()).map_err(|error| unreadable(error.to_string()))?;
-        decrypt_field(&key, sealed).map_err(|error| unreadable(error.to_string()))
+        let owner = self.owner_key_of(wire).map_err(failed)?;
+        let key = item_key(&owner, wire.key.as_deref()).map_err(failed)?;
+        decrypt_field(&key, sealed).map_err(failed)
     }
 
     /// The current TOTP code of login `id`, for the Unix time `unix_seconds`.
@@ -374,10 +364,7 @@ impl Vault {
     /// the stored secret is not a TOTP secret.
     pub fn totp(&self, id: &str, unix_seconds: u64) -> Result<TotpCode, VaultError> {
         let secret = self.reveal(id, SecretField::Totp)?;
-        let totp = Totp::parse(&secret).map_err(|error| VaultError::Unreadable {
-            id: id.to_owned(),
-            reason: error.to_string(),
-        })?;
+        let totp = Totp::parse(&secret).map_err(|error| unreadable(id, error))?;
         Ok(TotpCode {
             code: totp.generate(unix_seconds),
             seconds_remaining: totp.seconds_remaining(unix_seconds),
@@ -512,19 +499,17 @@ impl Vault {
         id: &str,
         attachment_id: &str,
     ) -> Result<(SymmetricKey, Option<u64>), VaultError> {
-        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
-        let unreadable = |reason: String| VaultError::Unreadable { id: id.to_owned(), reason };
-        let wire =
-            item.wire.as_ref().ok_or_else(|| unreadable(unsupported_reason(&item.summary)))?;
+        let (item, wire) = self.readable(id)?;
         let entry = attachment_entries(&item.raw)
             .iter()
             .find(|entry| entry.get("id").and_then(Value::as_str) == Some(attachment_id))
             .ok_or_else(|| {
-                unreadable(format!(
-                    "(attachment): expected one with id {attachment_id} | received: none"
-                ))
+                unreadable(
+                    id,
+                    format!("(attachment): expected one with id {attachment_id} | received: none"),
+                )
             })?;
-        let failed = |error: CryptoError| unreadable(error.to_string());
+        let failed = |error: CryptoError| unreadable(id, error);
         let owner = self.owner_key_of(wire).map_err(failed)?;
         let cipher = item_key(&owner, wire.key.as_deref()).map_err(failed)?;
         // A very old attachment has no key of its own and is under the item's.
@@ -534,29 +519,37 @@ impl Vault {
 
     /// The content of item `id`, of the type `T` is, as an update takes it.
     fn editable_content<T: EditableContent>(&self, id: &str) -> Result<T, VaultError> {
-        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
-        let unreadable = |reason: String| VaultError::Unreadable { id: id.to_owned(), reason };
-        let wire =
-            item.wire.as_ref().ok_or_else(|| unreadable(unsupported_reason(&item.summary)))?;
+        let (item, wire) = self.readable(id)?;
         if item.summary.item_type != T::ITEM_TYPE {
-            return Err(unreadable(format!(
-                "(item type): expected {} ({}) | received: type {}",
-                T::WORDS,
-                T::ITEM_TYPE.wire_number(),
-                item.summary.item_type.wire_number()
-            )));
+            return Err(unreadable(
+                id,
+                format!(
+                    "(item type): expected {} ({}) | received: type {}",
+                    T::WORDS,
+                    T::ITEM_TYPE.wire_number(),
+                    item.summary.item_type.wire_number()
+                ),
+            ));
         }
-        let owner = self.owner_key_of(wire).map_err(|error| unreadable(error.to_string()))?;
-        let key =
-            item_key(&owner, wire.key.as_deref()).map_err(|error| unreadable(error.to_string()))?;
-        let content = open_content(wire, &key).map_err(|error| unreadable(error.to_string()))?;
+        let failed = |error: CryptoError| unreadable(id, error);
+        let owner = self.owner_key_of(wire).map_err(failed)?;
+        let key = item_key(&owner, wire.key.as_deref()).map_err(failed)?;
+        let content = open_content(wire, &key).map_err(failed)?;
         let mut read = match content {
             Content::FieldLevel(view) => T::from_view(&view, &key),
             Content::SealedBlob(blob) => T::from_view(&blob.view(), &key),
         }
-        .map_err(unreadable)?;
+        .map_err(|reason| unreadable(id, reason))?;
         read.place(wire.favorite, wire.folder_id.clone());
         Ok(read)
+    }
+
+    /// Item `id` and its wire form, for a use that decrypts something of it.
+    fn readable(&self, id: &str) -> Result<(&Item, &CipherWire), VaultError> {
+        let item = self.find(id).ok_or_else(|| VaultError::ItemNotFound { id: id.to_owned() })?;
+        let wire =
+            item.wire.as_ref().ok_or_else(|| unreadable(id, unsupported_reason(&item.summary)))?;
+        Ok((item, wire))
     }
 
     /// Item `id` as stored, for a write.
@@ -627,6 +620,10 @@ pub(crate) fn parse_sync(sync_json: &[u8]) -> Result<SyncResponse, VaultError> {
         expected: "an object with a profile, and lists of folders, collections and ciphers",
         received: crate::api::sanitize_message(&error.to_string()),
     })
+}
+
+fn unreadable(id: &str, reason: impl ToString) -> VaultError {
+    VaultError::Unreadable { id: id.to_owned(), reason: reason.to_string() }
 }
 
 fn unsupported_reason(summary: &ItemSummary) -> String {

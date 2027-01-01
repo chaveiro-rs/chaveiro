@@ -31,7 +31,7 @@ pub(crate) mod scripted_server;
 pub use api_key::{ApiKey, ApiKeyError};
 pub use client::{
     ApiClient, CLIENT_VERSION, Device, DeviceType, Prelogin, RESPONSE_LIMIT, SYNC_RESPONSE_LIMIT,
-    SecondFactor, ServerConfig, Tokens, USER_AGENT,
+    SecondFactor, Tokens, USER_AGENT,
 };
 pub use error::{ApiError, TwoFactorProvider};
 pub use security_key::SecurityKeyChallenge;

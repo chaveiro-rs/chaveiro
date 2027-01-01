@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::CryptoError;
-use super::cbor::{self, Value};
+use super::cbor::{self, Value, describe};
 use super::cose::{self, ContentFormat};
 use super::enc_string::EncString;
 use super::encoding::hex_encode;
@@ -21,7 +21,7 @@ use super::rsa_oaep;
 /// Size of a key id.
 pub const KEY_ID_SIZE: usize = 16;
 
-/// A 16-byte key id. Shown and parsed as 32 lowercase hex characters, the JSON form.
+/// A 16-byte key id. Shown as 32 lowercase hex characters, the JSON form.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyId([u8; KEY_ID_SIZE]);
 
@@ -36,26 +36,6 @@ impl KeyId {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; KEY_ID_SIZE] {
         &self.0
-    }
-
-    /// Parses the 32-character lowercase hex form.
-    ///
-    /// # Errors
-    /// [`CryptoError::Malformed`] for any other text.
-    pub fn from_hex(text: &str) -> Result<Self, CryptoError> {
-        let malformed =
-            || CryptoError::malformed("key id", "32 lowercase hex characters", format!("{text:?}"));
-        if text.len() != KEY_ID_SIZE * 2
-            || !text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(malformed());
-        }
-        let mut bytes = [0u8; KEY_ID_SIZE];
-        for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-            let pair = std::str::from_utf8(pair).map_err(|_| malformed())?;
-            *byte = u8::from_str_radix(pair, 16).map_err(|_| malformed())?;
-        }
-        Ok(Self(bytes))
     }
 
     pub(crate) fn from_slice(what: &'static str, bytes: &[u8]) -> Result<Self, CryptoError> {
@@ -504,10 +484,6 @@ impl SymmetricKey {
     }
 }
 
-fn describe(value: Option<&Value<'_>>) -> String {
-    value.map_or_else(|| "nothing".to_owned(), Value::kind)
-}
-
 /// First 16 bytes of SHA-256 over the CBOR map `{1: 4, -1: h'<64 key bytes>'}`.
 fn derive_cbc_hmac_id(key: &[u8; 64]) -> KeyId {
     let digest = Sha256::new()
@@ -675,25 +651,6 @@ mod tests {
         let bytes: [u8; 64] = std::array::from_fn(|i| i as u8);
         let key = SymmetricKey::aes256_cbc_hmac_from_array(&bytes);
         assert_eq!(key.id().to_string(), "ac4ecffb2e087a59180d1dd19950b8e9");
-    }
-
-    #[test]
-    fn key_ids_round_trip_through_hex_and_reject_other_text() {
-        let id = KeyId::from_hex("00112233445566778899aabbccddeeff").unwrap();
-        assert_eq!(id.as_bytes()[15], 0xff);
-        assert_eq!(id.to_string(), "00112233445566778899aabbccddeeff");
-        for bad in [
-            "",
-            "00112233445566778899AABBCCDDEEFF",
-            "00112233445566778899aabbccddee",
-            "zz112233445566778899aabbccddeeff",
-        ] {
-            let error = KeyId::from_hex(bad).unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("(key id): expected 32 lowercase hex characters | received: {bad:?}")
-            );
-        }
     }
 
     #[test]

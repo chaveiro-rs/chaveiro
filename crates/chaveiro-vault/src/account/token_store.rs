@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -101,27 +102,30 @@ impl TokenStore for MemoryTokenStore {
 
 /// A [`TokenStore`] over `inner` whose reads of chosen names fail, as Credential Manager
 /// or a keyring can when the system is busy. Writes and deletes go through. For tests.
+#[cfg(test)]
 #[derive(Debug)]
-pub struct FailingTokenStore<S> {
+pub(crate) struct FailingTokenStore<S> {
     inner: S,
     failing_reads: Mutex<Vec<String>>,
 }
 
+#[cfg(test)]
 impl<S: TokenStore> FailingTokenStore<S> {
     /// `inner`, with every read of a name in `failing_reads` failing until
     /// [`FailingTokenStore::heal`].
     #[must_use]
-    pub fn new(inner: S, failing_reads: &[&str]) -> Self {
+    pub(crate) fn new(inner: S, failing_reads: &[&str]) -> Self {
         let names = failing_reads.iter().map(|&name| name.to_owned()).collect();
         Self { inner, failing_reads: Mutex::new(names) }
     }
 
     /// Lets every read through from now on.
-    pub fn heal(&self) {
+    pub(crate) fn heal(&self) {
         self.failing_reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 }
 
+#[cfg(test)]
 impl<S: TokenStore> TokenStore for FailingTokenStore<S> {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, TokenStoreError> {
         let failing = self.failing_reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -170,24 +174,27 @@ impl Clock for SystemClock {
 }
 
 /// A clock that moves only when told. For tests.
+#[cfg(test)]
 #[derive(Debug, Default)]
-pub struct ManualClock {
+pub(crate) struct ManualClock {
     now: AtomicU64,
 }
 
+#[cfg(test)]
 impl ManualClock {
     /// A clock at `unix_seconds`.
     #[must_use]
-    pub fn new(unix_seconds: u64) -> Self {
+    pub(crate) fn new(unix_seconds: u64) -> Self {
         Self { now: AtomicU64::new(unix_seconds) }
     }
 
     /// Moves the clock forward by `seconds`.
-    pub fn advance(&self, seconds: u64) {
+    pub(crate) fn advance(&self, seconds: u64) {
         self.now.fetch_add(seconds, Ordering::SeqCst);
     }
 }
 
+#[cfg(test)]
 impl Clock for ManualClock {
     fn now_unix(&self) -> u64 {
         self.now.load(Ordering::SeqCst)

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::crypto::CryptoError;
-use crate::crypto::cipher::encrypt_field;
+use crate::crypto::cipher::encrypt_optional;
 use crate::crypto::encoding::b64_encode;
 use crate::crypto::keys::SymmetricKey;
 
@@ -207,10 +207,7 @@ pub(crate) fn encrypt_login(
         key,
         rng,
     )?;
-    let mut encrypt = |text: &str| encrypt_field(key, text, rng).map(Value::String);
-    let mut optional = |text: Option<&str>| -> Result<Value, CryptoError> {
-        text.map_or(Ok(Value::Null), &mut encrypt)
-    };
+    let mut optional = |text: Option<&str>| encrypt_optional(key, text, rng);
     let username = optional(item.username.as_deref())?;
     let password = optional(item.password.as_deref().map(String::as_str))?;
     let totp = optional(item.totp.as_deref().map(String::as_str))?;
@@ -240,10 +237,7 @@ pub(crate) fn encrypt_common(
     key: &SymmetricKey,
     rng: &mut impl CryptoRng,
 ) -> Result<Map<String, Value>, CryptoError> {
-    let mut encrypt = |text: &str| encrypt_field(key, text, rng).map(Value::String);
-    let mut optional = |text: Option<&str>| -> Result<Value, CryptoError> {
-        text.map_or(Ok(Value::Null), &mut encrypt)
-    };
+    let mut optional = |text: Option<&str>| encrypt_optional(key, text, rng);
     let name = optional(Some(name))?;
     let notes = optional(notes)?;
     let mut fields = Vec::with_capacity(custom_fields.len());

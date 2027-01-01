@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use super::login::{CustomField, encrypt_common};
 use crate::crypto::CryptoError;
-use crate::crypto::cipher::encrypt_field;
+use crate::crypto::cipher::encrypt_optional;
 use crate::crypto::keys::SymmetricKey;
 
 /// The content of a card item to create, or to replace an existing one's with. Every
@@ -80,9 +80,7 @@ pub(crate) fn encrypt_card(
 ) -> Result<Map<String, Value>, CryptoError> {
     let notes = item.notes.as_deref().map(String::as_str);
     let mut body = encrypt_common(&item.name, notes, &item.fields, key, rng)?;
-    let mut optional = |text: Option<&str>| -> Result<Value, CryptoError> {
-        text.map_or(Ok(Value::Null), |text| encrypt_field(key, text, rng).map(Value::String))
-    };
+    let mut optional = |text: Option<&str>| encrypt_optional(key, text, rng);
     let card = json!({
         "cardholderName": optional(item.cardholder_name.as_deref())?,
         "brand": optional(item.brand.as_deref())?,

@@ -108,6 +108,18 @@ pub fn encrypt_field(
     Ok(EncString::encrypt_text(key, plaintext, rng)?.to_string())
 }
 
+/// [`encrypt_field`] as a JSON value; `null` for no text.
+///
+/// # Errors
+/// As [`encrypt_field`].
+pub(crate) fn encrypt_optional(
+    key: &SymmetricKey,
+    plaintext: Option<&str>,
+    rng: &mut impl CryptoRng,
+) -> Result<serde_json::Value, CryptoError> {
+    plaintext.map(|text| encrypt_field(key, text, rng)).transpose().map(Into::into)
+}
+
 /// True when an item's `data` is a sealed blob: a JSON object with a top-level
 /// `format_version`. Anything else is a legacy item.
 #[must_use]
@@ -357,7 +369,7 @@ fn write_json_string(text: &str, out: &mut impl fmt::Write) -> fmt::Result {
 mod tests {
     use super::*;
     use crate::crypto::keys::KeyId;
-    use crate::crypto::test_rng::ScriptedRng;
+    use crate::crypto::test_rng::{HashRng, ScriptedRng};
     use crate::crypto::test_vectors::blob;
 
     fn blob_item_key() -> SymmetricKey {
@@ -376,6 +388,17 @@ mod tests {
             format!("{content:?}"),
             format!("BlobContent(<{} bytes of JSON redacted>)", blob::CONTENT_JSON.len())
         );
+    }
+
+    #[test]
+    fn no_text_encrypts_to_null_and_empty_text_to_a_field() {
+        let (key, mut rng) = (blob_item_key(), HashRng::new(1));
+        let absent = encrypt_optional(&key, None, &mut rng).unwrap();
+        assert!(absent.is_null(), "(no text): expected null | received: {absent}");
+        for text in ["", "a note"] {
+            let sealed = encrypt_optional(&key, Some(text), &mut rng).unwrap();
+            assert_eq!(decrypt_field(&key, sealed.as_str().unwrap()).unwrap().as_str(), text);
+        }
     }
 
     #[test]
