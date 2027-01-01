@@ -2176,8 +2176,8 @@ pub struct Connection<'a> {
 impl Connection<'_> {
     /// Handles one request frame body and appends one reply frame to `reply`.
     ///
-    /// `body` is wiped when the request carried secrets (an `ssh-add` of a private key, a
-    /// lock passphrase). `cancelled` is polled while a dialog is open; return true once the
+    /// `body` is wiped: a request may carry secrets (an `ssh-add` of a private key, a lock
+    /// passphrase), and one that does not parse cannot say. `cancelled` is polled while a dialog is open; return true once the
     /// client has gone away so the dialog closes with it.
     pub fn handle(
         &mut self,
@@ -2185,8 +2185,7 @@ impl Connection<'_> {
         reply: &mut Vec<u8>,
         cancelled: &dyn Fn() -> bool,
     ) {
-        let (response, wipe) = self.respond(body, cancelled);
-        match response {
+        match self.respond(body, cancelled) {
             Reply::Failure => Response::Failure.encode(reply),
             Reply::Success => Response::Success.encode(reply),
             Reply::ExtensionFailure => Response::ExtensionFailure.encode(reply),
@@ -2199,17 +2198,15 @@ impl Connection<'_> {
                 Response::Identities(&borrowed).encode(reply);
             }
         }
-        if wipe {
-            body.zeroize();
-        }
+        body.zeroize();
     }
 
-    fn respond(&mut self, body: &[u8], cancelled: &dyn Fn() -> bool) -> (Reply, bool) {
+    fn respond(&mut self, body: &[u8], cancelled: &dyn Fn() -> bool) -> Reply {
         let Ok(request) = Request::parse(body) else {
-            return (Reply::Failure, false);
+            return Reply::Failure;
         };
         match request {
-            Request::RequestIdentities => (Reply::Identities(self.agent.identities()), false),
+            Request::RequestIdentities => Reply::Identities(self.agent.identities()),
             Request::Sign { key_blob, data, flags } => {
                 let context = Context {
                     transport: self.transport,
@@ -2217,14 +2214,14 @@ impl Connection<'_> {
                     binds: &self.binds,
                 };
                 match self.agent.sign(&context, key_blob, data, flags, cancelled) {
-                    Ok(signature) => (Reply::Signature(signature), false),
-                    Err(_) => (Reply::Failure, false),
+                    Ok(signature) => Reply::Signature(signature),
+                    Err(_) => Reply::Failure,
                 }
             }
             Request::Extension { name: SESSION_BIND_EXTENSION, contents } => {
                 match self.binds.record(contents, self.agent.clock.unix_now()) {
-                    Ok(()) => (Reply::Success, false),
-                    Err(_) => (Reply::ExtensionFailure, false),
+                    Ok(()) => Reply::Success,
+                    Err(_) => Reply::ExtensionFailure,
                 }
             }
             Request::Mutation(_) => {
@@ -2235,9 +2232,9 @@ impl Connection<'_> {
                     process: self.requester.process.as_ref().map(audit_process),
                     ..AuditEvent::new(AuditAction::Mutate, AuditOutcome::Refused)
                 });
-                (Reply::Failure, true)
+                Reply::Failure
             }
-            Request::Extension { .. } | Request::Unknown { .. } => (Reply::Failure, false),
+            Request::Extension { .. } | Request::Unknown { .. } => Reply::Failure,
         }
     }
 }

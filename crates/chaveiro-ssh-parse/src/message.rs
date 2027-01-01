@@ -210,8 +210,9 @@ impl Response<'_> {
 /// frame longer than [`MAX_FRAME_LENGTH`], an empty frame, or a connection that ends inside a
 /// frame is an [`io::ErrorKind::InvalidData`] or [`io::ErrorKind::UnexpectedEof`] error.
 ///
-/// `body` is reused across calls so a connection allocates once. The caller should wipe it
-/// after handling a [`Request::Mutation`], which carries secrets.
+/// `body` is reused across calls so a connection allocates once. A request may carry secrets,
+/// so the caller should wipe `body` after each one, and after an error, which leaves in it
+/// what had been read of a frame.
 pub fn read_frame(source: &mut impl Read, body: &mut Vec<u8>) -> io::Result<bool> {
     let mut prefix = [0_u8; 4];
     let mut filled = 0;
