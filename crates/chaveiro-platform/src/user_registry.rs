@@ -66,23 +66,25 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::registry::tests::ThrowawayKey;
 
         #[test]
         fn a_key_is_written_read_back_and_removed_but_not_with_keys_inside() {
             let registry = CurrentUserRegistry;
-            let outer = format!(r"Software\chaveiro-test\registry-{}", std::process::id());
+            let key = ThrowawayKey::new("user-registry");
+            let outer = &key.0;
             let inner = format!(r"{outer}\inner");
             assert_eq!(registry.read(&inner).unwrap(), None);
 
             registry.write(&inner, r"C:\a b\host.json").unwrap();
             assert_eq!(registry.read(&inner).unwrap().as_deref(), Some(r"C:\a b\host.json"));
-            assert_eq!(registry.read(&outer).unwrap(), None, "expected a key without a value");
-            assert!(registry.remove(&outer).is_err(), "expected the key inside to keep it");
+            assert_eq!(registry.read(outer).unwrap(), None, "expected a key without a value");
+            assert!(registry.remove(outer).is_err(), "expected the key inside to keep it");
 
             registry.remove(&inner).unwrap();
             registry.remove(&inner).unwrap();
             assert_eq!(registry.read(&inner).unwrap(), None);
-            registry.remove(&outer).unwrap();
+            registry.remove(outer).unwrap();
         }
     }
 }

@@ -194,17 +194,17 @@ pub(crate) mod tests {
 
     use super::*;
 
-    const PARENT: &str = r"Software\chaveiro-test";
-
-    /// A key under `HKEY_CURRENT_USER\Software\chaveiro-test` that no other test or run
-    /// uses, deleted with everything under it when dropped. It is not made.
+    /// A key under `HKEY_CURRENT_USER\Software` that no other test or run uses, deleted with
+    /// everything under it when dropped. It is not made. The tests share no parent of their
+    /// own: the last one to leave would delete it while another makes a key there.
     pub(crate) struct ThrowawayKey(pub(crate) String);
 
     impl ThrowawayKey {
         pub(crate) fn new(label: &str) -> Self {
             static NEXT_KEY: AtomicU32 = AtomicU32::new(0);
             let number = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
-            let key = Self(format!(r"{PARENT}\{label}-{}-{number}", std::process::id()));
+            let key =
+                Self(format!(r"Software\chaveiro-test-{label}-{}-{number}", std::process::id()));
             // One an earlier process with this id left behind.
             key.delete();
             key
@@ -220,8 +220,6 @@ pub(crate) mod tests {
     impl Drop for ThrowawayKey {
         fn drop(&mut self) {
             self.delete();
-            // Fails while another test still has a key there, which is fine.
-            let _ = remove_key(PARENT);
         }
     }
 
