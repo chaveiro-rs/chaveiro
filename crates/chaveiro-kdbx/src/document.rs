@@ -384,13 +384,17 @@ impl<'a> Parser<'a, '_> {
                     "Value" => {
                         let text = self.xml.read_text()?;
                         if let Some(reference) = tag.attribute("Ref") {
-                            data = self.pool.get(reference).cloned();
-                            if data.is_none() && !in_history {
-                                return Err(KdbxError::corrupt(
-                                    "attachment reference",
-                                    "the ID of a binary in the pool",
-                                    reference.chars().take(16).collect::<String>(),
-                                ));
+                            // What a history entry names is dropped with it, so it is not
+                            // copied out of the pool, which can hold hundreds of megabytes.
+                            if !in_history {
+                                let binary = self.pool.get(reference).ok_or_else(|| {
+                                    KdbxError::corrupt(
+                                        "attachment reference",
+                                        "the ID of a binary in the pool",
+                                        reference.chars().take(16).collect::<String>(),
+                                    )
+                                })?;
+                                data = Some(binary.clone());
                             }
                         } else {
                             // Even a history entry's inline content is read: when protected
@@ -483,8 +487,12 @@ fn parse_bool(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("true")
 }
 
+/// An identifier. No text is the nil one, as KeePass and KeePassXC read it.
 fn parse_uuid(text: &str) -> Result<Uuid, KdbxError> {
     let bytes = decode_base64("UUID", text)?;
+    if bytes.is_empty() {
+        return Ok(Uuid::default());
+    }
     <[u8; 16]>::try_from(bytes.as_slice()).map(Uuid::from_bytes).map_err(|_| {
         KdbxError::corrupt("UUID", "16 bytes of base64", format!("{} bytes", bytes.len()))
     })
@@ -910,6 +918,29 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(doc.entries[0].attachment("a").unwrap().data.expose(), b"hello");
+    }
+
+    /// Regression: an empty identifier, which KeePass and KeePassXC read as the nil one,
+    /// stopped the whole file from opening.
+    #[test]
+    fn an_empty_uuid_is_the_nil_one_and_any_other_length_is_refused() {
+        let file = |uuid: &str| {
+            format!(
+                "<KeePassFile><Meta><RecycleBinUUID>{uuid}</RecycleBinUUID></Meta><Root><Group>\
+                 <UUID>{uuid}</UUID><Entry><UUID>{uuid}</UUID></Entry></Group></Root></KeePassFile>"
+            )
+        };
+        for empty in ["", " \n "] {
+            let doc = parse(&file(empty)).unwrap();
+            assert_eq!(doc.recycle_bin_uuid, None, "(RecycleBinUUID {empty:?}): expected no bin");
+            assert!(doc.groups[0].uuid.is_nil() && doc.entries[0].uuid.is_nil());
+        }
+        for (wrong, length) in [("AQID", 3), ("AQEBAQEBAQEBAQEBAQEBAQEB", 18)] {
+            assert_eq!(
+                parse(&file(wrong)).unwrap_err().to_string(),
+                format!("(UUID): expected 16 bytes of base64 | received: {length} bytes")
+            );
+        }
     }
 
     #[test]
