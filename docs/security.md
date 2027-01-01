@@ -2166,7 +2166,9 @@ leaves the file untouched. The window sends the change and never writes the file
 the page cannot name a prompter, a vault's source or a key. A vault whose source nothing
 vouches for yet (before the first unlock checks a stored baseline, say) is listed as
 added, as for a reload, so even a save that only tightens asks first; approving that
-dialog approves the source, and a Deny trusts nothing. The save's audit record names each
+dialog approves the source, and a Deny trusts nothing. When the dialog took a vault's
+password past the warning about its source and the file then cannot be written, that one
+source is approved and the others listed are not. The save's audit record names each
 such vault and its source. When the only proof the dialog could take is a click (no vault
 logged in, no key with a passphrase), a save that would approve a source is refused before
 any dialog with the reason `sources-unapproved`: unlock or log in to the vault first, or
@@ -2262,7 +2264,8 @@ What a start does:
   master password, which a file that points `[vault]` at a server of its own would
   collect. So every dialog that takes a vault's master password or new password
   (login, unlock, the use of a vault key while the vault is locked, turning quick unlock
-  on, and a KeePass database's new key, or the creation of the file a vault reads) says
+  on, a reload or a key's policy edit that asks for it, and a KeePass database's new key,
+  or the creation of the file a vault reads) says
   so before anything is typed, while the baseline does not name the vault with what it
   reads: it shows what the vault reads now and, for a vault the baseline knows, what the
   baseline names, starts on Cancel with the password field left for the user to move to,
@@ -2298,7 +2301,8 @@ What a start does:
   checked names that vault with that source, or when a dialog of this run named that
   vault with that source and you approved it. Two dialogs do: the reload dialog, which
   lists every vault whose source is not trusted as added, even when nothing else loosens;
-  and the vault's own dialog, approved past the warning and with the password accepted.
+  and any dialog that takes the vault's password, approved past the warning and with the
+  password accepted.
   A client's terminal never approves a source, not even with the password: whoever
   drives the control socket answers it, and for a source nobody approved, the only check
   of that password is the source's own server or database, which may be the attacker's.
