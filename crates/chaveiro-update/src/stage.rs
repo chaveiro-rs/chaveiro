@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use chaveiro_platform::self_update::open_for_verification;
 
-use crate::manifest::{AssetKind, ManifestProblem, SignedManifest};
+use crate::manifest::{Asset, AssetKind, Manifest, ManifestProblem, SignedManifest};
 use crate::signers::TrustedSigners;
 use crate::source::{SourceError, UpdateSource};
 use crate::store::{StoreError, UpdateStore};
@@ -126,24 +126,73 @@ impl fmt::Display for StageError {
 
 impl std::error::Error for StageError {}
 
-/// A file that hashes and counts what is written to it.
-struct HashingFile {
-    file: File,
+/// A writer that hashes and counts what goes through it to `inner`.
+struct Hashing<W> {
+    inner: W,
     hasher: Sha256,
     written: u64,
 }
 
-impl Write for HashingFile {
+impl<W> Hashing<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, hasher: Sha256::new(), written: 0 }
+    }
+
+    /// What was written, if its hash is the one the manifest states.
+    fn matching(self, asset: &Asset) -> Result<W, StageError> {
+        let digest: String =
+            self.hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        if digest != asset.sha256 {
+            return Err(StageError::Mismatch {
+                what: "sha256",
+                expected: asset.sha256.clone(),
+                received: digest,
+            });
+        }
+        Ok(self.inner)
+    }
+}
+
+impl<W: Write> Write for Hashing<W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let count = self.file.write(buffer)?;
+        let count = self.inner.write(buffer)?;
         self.hasher.update(buffer.get(..count).unwrap_or_default());
         self.written += count as u64;
         Ok(count)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.inner.flush()
     }
+}
+
+/// The asset of `kind` for `target`, if `manifest` is of a release newer than `installed`.
+fn newer_asset<'a>(
+    manifest: &'a Manifest,
+    target: &str,
+    kind: AssetKind,
+    installed: &Version,
+) -> Result<&'a Asset, StageError> {
+    if manifest.version <= *installed {
+        return Err(StageError::NotNewer {
+            offered: manifest.version.to_string(),
+            installed: installed.to_string(),
+        });
+    }
+    manifest
+        .asset(target, kind)
+        .ok_or_else(|| StageError::NoAsset { target: target.to_owned(), kind })
+}
+
+fn check_size(asset: &Asset, received: u64) -> Result<(), StageError> {
+    if received == asset.size {
+        return Ok(());
+    }
+    Err(StageError::Mismatch {
+        what: "size",
+        expected: format!("{} bytes", asset.size),
+        received: format!("{received} bytes"),
+    })
 }
 
 /// Downloads the asset of `kind` for `target` that `signed` describes, if it is newer than
@@ -167,15 +216,7 @@ pub fn stage_asset(
     installed: &Version,
 ) -> Result<Staged, StageError> {
     let (manifest, _signer) = signed.open(signers).map_err(StageError::Manifest)?;
-    if manifest.version <= *installed {
-        return Err(StageError::NotNewer {
-            offered: manifest.version.to_string(),
-            installed: installed.to_string(),
-        });
-    }
-    let asset = manifest
-        .asset(target, kind)
-        .ok_or_else(|| StageError::NoAsset { target: target.to_owned(), kind })?;
+    let asset = newer_asset(&manifest, target, kind, installed)?;
     let directory = store.reset_staged_directory().map_err(StageError::Store)?;
     let result = download_checked(source, store, signed, &directory, asset);
     if result.is_err() {
@@ -281,15 +322,7 @@ fn check_staged(
         .map_err(StageError::Store)?
         .ok_or_else(|| StageError::NothingStaged { directory: directory.clone() })?;
     let (manifest, _signer) = signed.open(signers).map_err(StageError::Manifest)?;
-    if manifest.version <= *installed {
-        return Err(StageError::NotNewer {
-            offered: manifest.version.to_string(),
-            installed: installed.to_string(),
-        });
-    }
-    let asset = manifest
-        .asset(target, kind)
-        .ok_or_else(|| StageError::NoAsset { target: target.to_owned(), kind })?;
+    let asset = newer_asset(&manifest, target, kind, installed)?;
     let path = directory.join(&asset.file_name);
     let io_error =
         |error: io::Error| StageError::Io { path: path.clone(), detail: error.to_string() };
@@ -315,36 +348,21 @@ fn check_staged(
         }
     })?;
     // From here on only this handle is looked at: its size, and the bytes read from it.
-    let length = file.metadata().map_err(io_error)?.len();
-    if length != asset.size {
-        return Err(StageError::Mismatch {
-            what: "size",
-            expected: format!("{} bytes", asset.size),
-            received: format!("{length} bytes"),
-        });
-    }
-    let mut hasher = Sha256::new();
+    check_size(asset, file.metadata().map_err(io_error)?.len())?;
     // Read at most the stated size plus one byte: a file that grew meanwhile is not read to
     // its end.
     let mut reader = io::Read::take(&mut file, asset.size.saturating_add(1));
     let held = if kind == AssetKind::Msi {
-        io::copy(&mut reader, &mut hasher_writer(&mut hasher)).map_err(io_error)?;
-        None
+        let mut hashed = Hashing::new(io::sink());
+        io::copy(&mut reader, &mut hashed).map_err(io_error)?;
+        hashed.matching(asset)?;
+        Held::Handle(file)
     } else {
         let capacity = usize::try_from(asset.size).unwrap_or(0);
-        let mut bytes = Vec::with_capacity(capacity);
-        io::Read::read_to_end(&mut reader, &mut bytes).map_err(io_error)?;
-        hasher.update(&bytes);
-        Some(bytes)
+        let mut hashed = Hashing::new(Vec::with_capacity(capacity));
+        io::copy(&mut reader, &mut hashed).map_err(io_error)?;
+        Held::Bytes(hashed.matching(asset)?)
     };
-    let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if digest != asset.sha256 {
-        return Err(StageError::Mismatch {
-            what: "sha256",
-            expected: asset.sha256.clone(),
-            received: digest,
-        });
-    }
     Ok(Verified {
         staged: Staged {
             version: manifest.version.clone(),
@@ -353,7 +371,7 @@ fn check_staged(
             size: asset.size,
             sha256: asset.sha256.clone(),
         },
-        held: held.map_or(Held::Handle(file), Held::Bytes),
+        held,
     })
 }
 
@@ -365,27 +383,12 @@ fn not_a_regular_file() -> StageError {
     }
 }
 
-/// A writer that feeds a hash.
-fn hasher_writer(hasher: &mut Sha256) -> impl Write + '_ {
-    struct Feed<'a>(&'a mut Sha256);
-    impl Write for Feed<'_> {
-        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            self.0.update(buffer);
-            Ok(buffer.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    Feed(hasher)
-}
-
 fn download_checked(
     source: &dyn UpdateSource,
     store: &UpdateStore,
     signed: &SignedManifest,
     directory: &std::path::Path,
-    asset: &crate::manifest::Asset,
+    asset: &Asset,
 ) -> Result<PathBuf, StageError> {
     let io_error = |path: &std::path::Path, error: io::Error| StageError::Io {
         path: path.to_path_buf(),
@@ -404,26 +407,13 @@ fn download_checked(
         options.mode(0o600);
     }
     let file = options.open(&part).map_err(|error| io_error(&part, error))?;
-    let mut sink = HashingFile { file, hasher: Sha256::new(), written: 0 };
+    let mut sink = Hashing::new(file);
     // The limit is the size the manifest states: a server that sends more is cut off.
     source.download(&asset.url, asset.size, &mut sink).map_err(StageError::Download)?;
-    sink.file.sync_all().map_err(|error| io_error(&part, error))?;
+    sink.inner.sync_all().map_err(|error| io_error(&part, error))?;
 
-    if sink.written != asset.size {
-        return Err(StageError::Mismatch {
-            what: "size",
-            expected: format!("{} bytes", asset.size),
-            received: format!("{} bytes", sink.written),
-        });
-    }
-    let digest: String = sink.hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if digest != asset.sha256 {
-        return Err(StageError::Mismatch {
-            what: "sha256",
-            expected: asset.sha256.clone(),
-            received: digest,
-        });
-    }
+    check_size(asset, sink.written)?;
+    sink.matching(asset)?;
     fs::rename(&part, &final_path).map_err(|error| io_error(&final_path, error))?;
     // Last: the manifest marks the download as complete.
     store.save_staged_manifest(signed).map_err(StageError::Store)?;
