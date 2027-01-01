@@ -47,24 +47,12 @@ mod tests {
 
     use super::*;
 
-    /// The files a test says exist, standing in for the file system.
-    struct FakeFiles(Vec<PathBuf>);
-
-    impl FakeFiles {
-        fn exists(&self, path: &Path) -> bool {
-            self.0.iter().any(|file| file == path)
-        }
-    }
-
     #[test]
     fn a_registration_of_a_program_that_is_gone_is_warned_about_by_name() {
         let gone = PathBuf::from(r"C:\Program Files\chaveiro\chaveiro-agent.exe");
-        let files = FakeFiles(Vec::new());
 
         let warning =
-            stale_registration_warning(&AutostartState::Registered { program: gone }, |path| {
-                files.exists(path)
-            });
+            stale_registration_warning(&AutostartState::Registered { program: gone }, |_| false);
 
         assert_eq!(
             warning.as_deref(),
@@ -80,14 +68,13 @@ mod tests {
     #[test]
     fn a_registration_that_works_or_is_absent_is_not_warned_about() {
         let present = PathBuf::from("agent");
-        let files = FakeFiles(vec![present.clone()]);
         for state in [
             AutostartState::NotRegistered,
             AutostartState::Registered { program: present.clone() },
-            AutostartState::NeedsApproval { program: present },
+            AutostartState::NeedsApproval { program: present.clone() },
         ] {
             assert_eq!(
-                stale_registration_warning(&state, |path| files.exists(path)),
+                stale_registration_warning(&state, |path| path == present),
                 None,
                 "(warning for {state:?}): expected none, the program exists or nothing is registered"
             );

@@ -17,7 +17,7 @@ use super::*;
 use crate::control::respond;
 use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
+use crate::test_support::{DialogAnswer, ScriptedDialog, audit_lines_with, client_caller};
 use crate::vault::{Deletion, WriteError};
 
 /// What the database written here holds:
@@ -211,12 +211,7 @@ impl FolderDaemon {
 
     /// The audit records of writes.
     pub(super) fn writes_audited(&self) -> Vec<String> {
-        fs::read_to_string(self.sandbox.options.paths.audit_log())
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| line.contains(r#""action":"write""#))
-            .map(str::to_owned)
-            .collect()
+        audit_lines_with(&self.sandbox, r#""action":"write""#)
     }
 
     /// The database as the file holds it now, opened as a client would.

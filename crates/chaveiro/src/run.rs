@@ -2161,6 +2161,7 @@ mod tests {
     use std::io::{self, Cursor};
 
     use chaveiro_i18n::{Language, with_language};
+    use chaveiro_platform::scratch_directory::ScratchDirectory;
     use chaveiro_proto::{
         AuditChainBreak, AuditChainProblem, ControlError, DaemonStatus, ErrorCode, Problem,
         ProblemKind, SecretText, SshEnclaveAccess, SshKey, SshKeyPolicy, SshKeySource,
@@ -4850,10 +4851,8 @@ mod tests {
 
     #[test]
     fn the_reload_notice_waits_for_a_configuration_that_reads() {
-        let directory =
-            std::env::temp_dir().join(format!("chaveiro-reload-notice-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let file = directory.join("config.toml");
+        let directory = ScratchDirectory::created("reload-notice");
+        let file = directory.path().join("config.toml");
 
         std::fs::write(&file, "[agent]\nprompt_timeout = \"30s\"\n").unwrap();
         let valid = reload_may_ask(&file);
@@ -4863,7 +4862,6 @@ mod tests {
         let bad_value = reload_may_ask(&file);
         std::fs::remove_file(&file).unwrap();
         let missing = reload_may_ask(&file);
-        std::fs::remove_dir_all(&directory).unwrap();
 
         assert!(valid, "(valid file): expected the notice");
         assert!(!syntax_error, "(TOML syntax error): expected no notice");
@@ -4873,12 +4871,10 @@ mod tests {
 
     #[test]
     fn the_reload_notice_is_judged_on_the_file_the_agent_reads() {
-        let directory = std::env::temp_dir()
-            .join(format!("chaveiro-reload-notice-agent-file-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let broken = directory.join("elsewhere.toml");
+        let directory = ScratchDirectory::created("reload-notice-agent-file");
+        let broken = directory.path().join("elsewhere.toml");
         std::fs::write(&broken, "[keys.work\npath = ").unwrap();
-        let readable = directory.join("started-with.toml");
+        let readable = directory.path().join("started-with.toml");
         std::fs::write(&readable, "[agent]\nprompt_timeout = \"30s\"\n").unwrap();
         let status_of = |file: &Path| {
             Response::Status(Box::new(DaemonStatus {
@@ -4894,7 +4890,6 @@ mod tests {
         let mut client = ScriptedDaemon::answering(&status_of(&broken));
         let unwanted = reload_notice_wanted(&mut client).unwrap();
         let other = reload_notice_wanted(&mut ScriptedDaemon::answering(&Response::Stopping));
-        std::fs::remove_dir_all(&directory).unwrap();
 
         assert!(wanted, "(agent's file {}): expected the notice", readable.display());
         assert_eq!(sent, "{\"version\":1,\"request\":\"status\"}\n");
@@ -5845,19 +5840,16 @@ mod tests {
 
     /// A private copy of a fixture key, readable by its owner only. The checkout's own mode
     /// is not to be relied on: a tree on a Windows drive under WSL shows every file as 0777,
-    /// which `ssh import` rightly refuses. One directory per process and thread keeps the
-    /// path the same within a test and the copies of parallel tests apart. A name with no
-    /// fixture behind it stays missing in the copy too.
+    /// which `ssh import` rightly refuses. One directory per thread keeps the path the same
+    /// within a test and the copies of parallel tests apart, and goes when the test's thread
+    /// ends. A name with no fixture behind it stays missing in the copy too.
     fn fixture_path(name: &str) -> String {
+        thread_local! {
+            static COPIES: ScratchDirectory = ScratchDirectory::created("cli-fixtures");
+        }
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../chaveiro-ssh/tests/fixtures").join(name);
-        let directory = std::env::temp_dir().join(format!(
-            "chaveiro-cli-fixtures-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let copy = directory.join(name);
+        let copy = COPIES.with(|directory| directory.path().join(name));
         if !fixture.exists() {
             return copy.display().to_string();
         }
@@ -6379,9 +6371,8 @@ mod tests {
 
     #[test]
     fn a_released_attachment_is_saved_where_output_says() {
-        let directory = std::env::temp_dir().join(format!("chaveiro-save-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let output = directory.join("saved.bin").to_str().unwrap().to_owned();
+        let directory = ScratchDirectory::created("save");
+        let output = directory.path().join("saved.bin").to_str().unwrap().to_owned();
         let field = VaultFieldValue {
             item: "GitHub".into(),
             item_id: "a1".into(),
@@ -6396,6 +6387,5 @@ mod tests {
         assert!(said.starts_with("Saved 7 bytes to "), "received: {said}");
         let refused = save_attachment(&output, false, &field).unwrap_err().to_string();
         assert!(refused.contains("--force overwrites"), "received: {refused}");
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 }
