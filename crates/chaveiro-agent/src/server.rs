@@ -408,9 +408,9 @@ mod tests {
 
     /// Runs `ssh-keygen -Y sign` for the sandbox's key against its agent socket, in a new
     /// user namespace when `wrapper` is `["unshare", "-Ur"]`: the process a rootless
-    /// container starts, with the user's own uid. `None` where `ssh-keygen` is missing.
+    /// container starts, with the user's own uid.
     #[cfg(target_os = "linux")]
-    fn keygen_sign(sandbox: &Sandbox, wrapper: &[&str]) -> Option<KeygenRun> {
+    fn keygen_sign(sandbox: &Sandbox, wrapper: &[&str]) -> KeygenRun {
         use std::process::{Command, Stdio};
 
         let Endpoint::UnixSocket(socket) = &sandbox.options.paths.agent else {
@@ -436,22 +436,34 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .ok()?;
-        child.stdin.take()?.write_all(b"data to sign\n").ok()?;
-        let output = child.wait_with_output().ok()?;
-        Some(KeygenRun {
+            .unwrap();
+        // Fails when ssh-keygen gave up before reading it; its exit status tells that.
+        let _ = child.stdin.take().unwrap().write_all(b"data to sign\n");
+        let output = child.wait_with_output().unwrap();
+        KeygenRun {
             signed: output.status.success(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        }
     }
 
-    /// Whether `unshare -Ur` can make a user namespace here, with no root and no runtime.
+    /// Whether `unshare -Ur` can make a user namespace here, with no root and no runtime, for
+    /// `ssh-keygen` to run in. Where it cannot, the test prints why and passes, unless
+    /// `CHAVEIRO_TEST_USER_NAMESPACES` is set, as on CI.
     #[cfg(target_os = "linux")]
-    fn user_namespaces_are_available() -> bool {
-        std::process::Command::new("unshare")
-            .args(["-Ur", "true"])
-            .status()
-            .is_ok_and(|status| status.success())
+    fn ssh_keygen_runs_in_a_user_namespace() -> bool {
+        let output = std::process::Command::new("unshare")
+            .args(["-Ur", "sh", "-c", "command -v ssh-keygen"])
+            .output();
+        if output.as_ref().is_ok_and(|output| output.status.success()) {
+            return true;
+        }
+        assert!(
+            std::env::var_os("CHAVEIRO_TEST_USER_NAMESPACES").is_none(),
+            "(CHAVEIRO_TEST_USER_NAMESPACES set): expected `unshare -Ur` to find ssh-keygen in a \
+             new user namespace | received: {output:?}"
+        );
+        eprintln!("skipped: `unshare -Ur` cannot run ssh-keygen in a user namespace: {output:?}");
+        false
     }
 
     /// A real client in a user namespace of its own, which is what a rootless container's
@@ -463,8 +475,7 @@ mod tests {
         const LOCAL_ONLY: &str = "[keys.work]\npath = \"~/id_ed25519\"\ngate = \"confirm\"\n";
         const CONTAINER: &str =
             "[keys.work]\npath = \"~/id_ed25519\"\ngate = \"confirm\"\norigins = [\"container\"]\n";
-        if !user_namespaces_are_available() {
-            eprintln!("skipped: `unshare -Ur` cannot make a user namespace on this system");
+        if !ssh_keygen_runs_in_a_user_namespace() {
             return;
         }
 
@@ -473,10 +484,7 @@ mod tests {
         let approver = RecordingApprover::default();
         let _daemon =
             Daemon::start_with(&sandbox.options, Some(Box::new(approver.clone()))).unwrap();
-        let Some(run) = keygen_sign(&sandbox, &["unshare", "-Ur"]) else {
-            eprintln!("skipped: ssh-keygen is not installed");
-            return;
-        };
+        let run = keygen_sign(&sandbox, &["unshare", "-Ur"]);
         assert!(
             !run.signed,
             "(signature): expected a refusal for a client in another user namespace | \
@@ -493,8 +501,7 @@ mod tests {
         let approver = RecordingApprover::default();
         let _daemon =
             Daemon::start_with(&sandbox.options, Some(Box::new(approver.clone()))).unwrap();
-        let run = keygen_sign(&sandbox, &["unshare", "-Ur"])
-            .expect("expected ssh-keygen to run, as it did a moment ago");
+        let run = keygen_sign(&sandbox, &["unshare", "-Ur"]);
         assert!(
             run.signed,
             "(signature): expected one | received: refused; stderr {:?}",
@@ -509,7 +516,7 @@ mod tests {
         assert!(last_audit_record(&sandbox).contains(r#""outcome":"allowed""#));
 
         // A client on the host is not a container request: this key does not answer it.
-        let run = keygen_sign(&sandbox, &[]).unwrap();
+        let run = keygen_sign(&sandbox, &[]);
         assert!(
             !run.signed,
             "(signature): expected a refusal of a host client by a key that allows only \
