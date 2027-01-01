@@ -4,19 +4,21 @@
 //! `bitwarden/clients`), unencrypted or protected with a password.
 //!
 //! An "account restricted" export, encrypted with the key of the account that wrote it,
-//! is not read. A parse error names a line and a column and never what is there: the
-//! file is all secrets.
+//! is not read. An error never quotes the file, which is all secrets: text that is not JSON
+//! is named by its line and column.
 
 use std::collections::{BTreeMap, HashMap};
 
 use chaveiro_core::timestamp::parse_rfc3339_utc;
-use chaveiro_prompt_proto::wiped_line;
+use chaveiro_prompt_proto::{wiped_json, wiped_line};
 use chaveiro_proto::TransferLoss;
 use chaveiro_vault::crypto::export_file::{ExportFileError, open_export};
 use chaveiro_vault::crypto::kdf::Kdf;
 use chaveiro_vault::model::{CustomField, CustomValue, ItemType, LoginUri, UriMatch};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use serde_json::error::Category;
 use zeroize::Zeroizing;
 
 use super::{EarlierPassword, ImportedItem, ItemContent, ParsedFile, ParsedItem};
@@ -87,7 +89,7 @@ struct Item {
     #[serde(default, deserialize_with = "list")]
     password_history: Vec<Past>,
     #[serde(default, deserialize_with = "list")]
-    attachments: Vec<Value>,
+    attachments: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -129,8 +131,9 @@ struct Login {
     totp: Secret,
     #[serde(default, deserialize_with = "list")]
     uris: Vec<Uri>,
+    /// Counted, not read: each holds the private key of a passkey.
     #[serde(default, deserialize_with = "list")]
-    fido2_credentials: Vec<Value>,
+    fido2_credentials: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -188,19 +191,26 @@ struct SshKey {
     key_fingerprint: Option<String>,
 }
 
-/// A JSON document read into `T`, with an error that quotes none of it.
+/// A JSON document read into `T`, with an error that quotes none of it. Read without the
+/// buffer `serde_json` decodes an escaped string in, which it frees unwiped: every line
+/// break of a private key is an escape.
 fn read<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
-    serde_json::from_str(text).map_err(|error| {
+    wiped_json::from_slice(text.as_bytes()).map_err(|error| {
+        let received = match error.classify() {
+            // Found after the text was split into values, so its position is not the file's.
+            Category::Data => {
+                return "(Bitwarden JSON): expected an export of a Bitwarden client | received: \
+                        a value of another type, or a missing one"
+                    .to_owned();
+            }
+            Category::Eof => "a file cut short",
+            _ => "text that is not JSON",
+        };
         format!(
             "(Bitwarden JSON, line {} column {}): expected an export of a Bitwarden client | \
-             received: {}",
+             received: {received}",
             error.line(),
             error.column(),
-            match error.classify() {
-                serde_json::error::Category::Data => "a value of another type, or a missing one",
-                serde_json::error::Category::Eof => "a file cut short",
-                _ => "text that is not JSON",
-            }
         )
     })
 }
@@ -645,6 +655,7 @@ fn written(item: &ImportedItem, folder_id: impl Fn(&str) -> Option<String>) -> W
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::freed_memory::unwiped_copies_freed;
 
     const EXPORT: &str = r#"{
       "encrypted": false,
@@ -725,13 +736,42 @@ mod tests {
         assert!(parsed.items[0].losses.is_empty(), "{:?}", parsed.items[0].losses);
     }
 
+    /// Regression: a secret with an escape in the JSON, as every line break of a private key
+    /// is, and the private key of a passkey were left in freed memory.
+    #[test]
+    fn reading_an_export_leaves_no_unwiped_secret() {
+        let secrets =
+            ["first line\nof a private key", "a \"quoted\" password", "passkeyPrivateKey"];
+        let [key, password, passkey] = secrets;
+        let text = serde_json::json!({"items": [
+            {"type": 1, "name": "Mail", "login": {
+                "password": password, "fido2Credentials": [{"keyValue": passkey}]}},
+            {"type": 5, "name": "Key", "sshKey": {"privateKey": key}},
+        ]})
+        .to_string();
+
+        for secret in secrets {
+            let freed = unwiped_copies_freed(secret.as_bytes(), || {
+                assert_eq!(plain_of(&text).items.len(), 2, "(items read)");
+            });
+            assert_eq!(freed, 0, "({secret:?}): expected no unwiped copy | received: {freed}");
+        }
+    }
+
     #[test]
     fn a_parse_error_quotes_nothing_of_the_file() {
-        let error = parse(r#"{"items": [{"type": 1, "favorite": "hunter2"}]}"#).err().unwrap();
+        let wrong_type = parse(r#"{"items": [{"type": 1, "favorite": "hunter2"}]}"#).err().unwrap();
+        assert_eq!(
+            wrong_type,
+            "(Bitwarden JSON): expected an export of a Bitwarden client | received: a value of \
+             another type, or a missing one"
+        );
 
-        assert!(
-            error.contains("line 1") && !error.contains("hunter2"),
-            "(parse error): expected a position and no value | received: {error}"
+        let not_json = parse("{\"items\":\n [hunter2]}").err().unwrap();
+        assert_eq!(
+            not_json,
+            "(Bitwarden JSON, line 2 column 3): expected an export of a Bitwarden client | \
+             received: text that is not JSON"
         );
     }
 

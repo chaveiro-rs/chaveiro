@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 use chaveiro_core::audit::WritePurpose;
@@ -37,7 +36,9 @@ use crate::vault::items::Refusal;
 use crate::vault::write::{
     Recheck, Target, WriteRecords, approve_about, check_unlocked, write_approved,
 };
-use crate::vault::{EditableItem, PlannedWrite, VaultItem, VaultState, database_subject};
+use crate::vault::{
+    EditableItem, PlannedWrite, VaultItem, VaultState, database_subject, read_wiped,
+};
 
 const OPERATION: &str = "vault import";
 
@@ -82,24 +83,12 @@ fn read_file(file: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     }
     let opened = fs::File::open(path).map_err(unreadable)?;
     let length = opened.metadata().map_err(unreadable)?.len();
-    let too_large = || {
-        format!(
-            "(file {file}): expected at most {MAX_IMPORT_FILE} bytes | received: more; split it"
-        )
-    };
     if length > MAX_IMPORT_FILE {
-        return Err(too_large());
-    }
-    // Sized ahead, so the content is not copied into new buffers that stay unwiped.
-    let capacity = usize::try_from(length).map_err(|_| too_large())? + 1;
-    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
-    opened.take(length + 1).read_to_end(&mut bytes).map_err(unreadable)?;
-    if bytes.len() > capacity - 1 {
         return Err(format!(
-            "(file {file}): expected a file that stays as it is | received: one still being written"
+            "(file {file}): expected at most {MAX_IMPORT_FILE} bytes | received: more; split it"
         ));
     }
-    Ok(bytes)
+    read_wiped(opened, length).map_err(unreadable)
 }
 
 /// Asks for the password of a protected export until it opens the file.
