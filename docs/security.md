@@ -2717,7 +2717,9 @@ What it does not cover:
   The grant is for one field of one item of one vault and for the same process family a
   key's burst covers: the process itself, its process group, or what runs under its parent.
   Run `chaveiro` from a shell and the parent is the shell, so every command of that shell
-  can read that field until the time ends. It ends when the vault locks, is kept in memory
+  can read that field until the time ends. A parent that every program of yours runs under,
+  such as Explorer or systemd, does not count, nor does a process group that parent is in. It
+  ends when the vault locks, is kept in memory
   only, is never offered or used for a re-prompt item or under `cli_gate = "master"`, and
   each read it allows is in the audit log with the approval `burst`.
 - An item whose organization **hides its passwords** from you (`viewPassword: false`, the
@@ -3311,8 +3313,8 @@ How it works:
   entry in the configuration file sets that gate, the locked vault knows it and the dialog
   offers the password field alone. When only the item sets it, the dialog stays open after
   Windows Hello, says "The vault is unlocked. This key also asks for the master
-  password.", and signs once it is typed. If a sync tightens the gate between Windows Hello
-  and the signature, the signature is refused with the reason `gate-tightened`.
+  password.", and signs once it is typed. If a sync tightens the gate between Windows Hello,
+  or a click on a key at hand, and the signature, the signature is refused with the reason `gate-tightened`.
 - The audit log records the `unlock` with the approval `quick-unlock`, the origin and the
   program that asked, then the `sign` with the approval `quick-unlock`, or
   `master-password` when the password was typed. A request that waits behind another

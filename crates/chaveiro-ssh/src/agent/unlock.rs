@@ -214,7 +214,7 @@ impl Agent {
             // picked, or the default for a terminal, which picks nothing.
             let retained = approved.retain.unwrap_or(Retention::Never);
             // Counted from the answer, as for a signature.
-            self.apply(&entry, &Origin::Local, None, None, &approved, self.clock.now());
+            self.apply(&entry, &Origin::Local, None, None, &approved, &policy, self.clock.now());
             drop(turn);
             event.outcome = AuditOutcome::Allowed;
             event.approval = Some("passphrase".to_owned());

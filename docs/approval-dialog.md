@@ -112,7 +112,11 @@ fingerprint.
   between them.
 - **Allow this process for 30 s** lets the rest of a run through without a dialog each: the
   same process, its process group, and the helpers its parent starts in a row (`git rebase`
-  signing every commit). The grant is tied to the key and the origin.
+  signing every commit). A program started straight from the desktop or the service manager
+  shares that parent with everything else you run, so its grant covers only the process and a
+  process group of its own. In a group it shares with the desktop, as programs started by
+  GNOME Shell are, the grant covers the process alone. The grant is tied to the key and
+  the origin, and ends when the key is locked or its policy changes.
 - **Let bash sign Git commits for 1 h** appears on a file signature (`git commit -S`,
   `ssh-keygen -Y sign`) of a key with [`sign_session`](configuration.md#signing-sessions).
   The next commits typed in that shell then sign without a dialog. `chaveiro status` lists

@@ -33,6 +33,85 @@ impl ProcessIdentity {
     }
 }
 
+/// Programs every other program of the user descends from. Two processes that share one
+/// have nothing else in common, so neither a burst nor a signing session reaches from one to
+/// the other through it.
+///
+/// Names of executables in lowercase, without `.exe`, several to a line. Only what starts
+/// programs itself belongs here: `dmenu` prints the choice for a shell to run, and `qtile` runs
+/// as the Python interpreter.
+const SHARED_ANCESTORS: &[&str] = &[
+    // Windows: the session, the desktop, services and scheduled tasks.
+    "wininit winlogon userinit sihost explorer services svchost taskhostw runtimebroker",
+    "startmenuexperiencehost shellexperiencehost searchhost",
+    // Windows: launchers and window managers.
+    "powertoys powertoys.powerlauncher microsoft.cmdpal.ui flow.launcher glazewm whkd",
+    // macOS: the session and the desktop, then launchers and window managers.
+    "launchd loginwindow finder dock spotlight",
+    "raycast alfred hammerspoon skhd yabai aerospace",
+    // Linux: the service manager, D-Bus activation, scheduled jobs and logins.
+    "init systemd dbus-daemon dbus-broker-launch cron crond atd anacron",
+    "gdm-wayland-session gdm-x-session sddm-helper lightdm greetd",
+    // GNOME and Budgie.
+    "gnome-shell gnome-panel gnome-session-binary gnome-session-service",
+    "gnome-session-init-worker gsd-media-keys",
+    "budgie-session-binary budgie-wm budgie-panel budgie-daemon",
+    // KDE Plasma.
+    "startplasma-wayland startplasma-x11 plasma_session ksmserver kwin_wayland kwin_x11",
+    "plasmashell krunner kded5 kded6 kdeinit5 kglobalaccel5 kglobalacceld",
+    // Xfce, whose panel plugins run in `wrapper-2.0`.
+    "xfce4-session xfwm4 xfce4-panel wrapper-2.0 xfdesktop xfsettingsd xfce4-appfinder",
+    // Cinnamon and MATE.
+    "cinnamon cinnamon-session cinnamon-session-binary nemo-desktop",
+    "mate-session marco mate-panel mate-settings-daemon caja",
+    // LXQt and LXDE.
+    "lxqt-session lxqt-panel lxqt-runner lxqt-globalkeysd pcmanfm-qt",
+    "lxsession lxpanel pcmanfm",
+    // COSMIC, Pantheon and Enlightenment.
+    "cosmic-session cosmic-comp cosmic-panel cosmic-launcher cosmic-app-library pop-launcher",
+    "gala io.elementary.wingpanel io.elementary.dock plank",
+    "enlightenment_start enlightenment",
+    // Wayland compositors.
+    "sway hyprland start-hyprland niri river labwc wayfire weston dwl cage",
+    // X11 window managers and their key daemon.
+    "i3 bspwm sxhkd herbstluftwm awesome openbox fluxbox icewm icewm-session jwm dwm",
+    "dwm.default spectrwm xmonad xmonad-x86_64-linux fvwm2 fvwm3 wmaker",
+    // Bars, docks and launchers of any of them.
+    "waybar swaybar i3bar polybar tint2 quickshell rofi wofi fuzzel tofi albert synapse gmrun",
+];
+
+/// How many bytes of a program's name Linux keeps. That is the name there is for a process
+/// whose executable cannot be read, such as a compositor with a capability.
+const KERNEL_NAME_LENGTH: usize = 15;
+
+/// A process above the requesting one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ancestor {
+    /// The process.
+    pub identity: ProcessIdentity,
+    /// Its process group, on systems that have them.
+    pub process_group: Option<u32>,
+    /// Its name, as the system reports it.
+    pub name: String,
+}
+
+impl Ancestor {
+    /// Its name in lowercase, without the `.exe` of Windows.
+    pub(crate) fn plain_name(&self) -> String {
+        let name = self.name.to_ascii_lowercase();
+        name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name)
+    }
+
+    /// Whether it is a process that everything of the user's runs under.
+    pub(crate) fn is_shared(&self) -> bool {
+        let name = self.plain_name();
+        self.identity.pid <= 1
+            || SHARED_ANCESTORS.iter().flat_map(|line| line.split_ascii_whitespace()).any(
+                |shared| shared == name || shared.get(..KERNEL_NAME_LENGTH) == Some(name.as_str()),
+            )
+    }
+}
+
 /// A requesting process and where it sits in the process tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lineage {
@@ -41,7 +120,7 @@ pub struct Lineage {
     /// Its process group, on systems that have them.
     pub process_group: Option<u32>,
     /// Parent, grandparent and so on, nearest first.
-    pub ancestors: Vec<ProcessIdentity>,
+    pub ancestors: Vec<Ancestor>,
 }
 
 impl Lineage {
@@ -51,9 +130,12 @@ impl Lineage {
     /// True when `later` belongs to the family this lineage was approved for:
     ///
     /// - it is the same process;
-    /// - it is in the same process group, which covers a shell pipeline or job;
+    /// - it is in the same process group, which covers a shell pipeline or job. A group that
+    ///   the desktop's shell is in does not count: programs it starts may keep its group;
     /// - the approved process's parent is among its nearest ancestors, which covers the
-    ///   helpers one tool spawns in a row (`git` starting an `ssh-keygen` per commit).
+    ///   helpers one tool spawns in a row (`git` starting an `ssh-keygen` per commit). A
+    ///   parent that everything of the user's runs under, such as the desktop's shell, makes
+    ///   no family.
     #[must_use]
     pub fn covers(&self, later: &Self) -> bool {
         if self.process.is_same_process(&later.process) {
@@ -61,16 +143,27 @@ impl Lineage {
         }
         if let (Some(mine), Some(theirs)) = (self.process_group, later.process_group)
             && mine == theirs
+            && !self.is_in_a_shared_group()
+            && !later.is_in_a_shared_group()
         {
             return true;
         }
-        self.ancestors.first().is_some_and(|approved_parent| {
+        let family_parent = self.ancestors.first().filter(|parent| !parent.is_shared());
+        family_parent.is_some_and(|approved_parent| {
             later
                 .ancestors
                 .iter()
                 .take(Self::FAMILY_DEPTH)
-                .any(|ancestor| ancestor.is_same_process(approved_parent))
+                .any(|ancestor| ancestor.identity.is_same_process(&approved_parent.identity))
         })
+    }
+
+    /// Whether a process that everything of the user's runs under is in the same process group.
+    fn is_in_a_shared_group(&self) -> bool {
+        self.process_group.is_some()
+            && self.ancestors.iter().any(|ancestor| {
+                ancestor.process_group == self.process_group && ancestor.is_shared()
+            })
     }
 }
 
@@ -119,9 +212,9 @@ impl<K: PartialEq> BurstGrants<K> {
         })
     }
 
-    /// Drops every grant for `key`, for when the key is locked.
-    pub fn revoke(&mut self, key: &K) {
-        self.grants.retain(|grant| grant.key != *key);
+    /// Drops every grant whose key `matches`, for when a key is locked or its policy changes.
+    pub fn revoke_where(&mut self, matches: impl Fn(&K) -> bool) {
+        self.grants.retain(|grant| !matches(&grant.key));
     }
 
     /// Drops every grant.
@@ -146,7 +239,14 @@ mod tests {
         Lineage {
             process: process(pid),
             process_group: group,
-            ancestors: ancestors.iter().copied().map(process).collect(),
+            ancestors: ancestors
+                .iter()
+                .map(|&pid| Ancestor {
+                    identity: process(pid),
+                    process_group: Some(pid),
+                    name: "git".to_owned(),
+                })
+                .collect(),
         }
     }
 
@@ -171,7 +271,7 @@ mod tests {
         same_pid.process.start_time = None;
         assert!(!approved.covers(&same_pid), "(same pid, start time unread)");
         let mut same_parent_pid = lineage(11, None, &[2, 1]);
-        same_parent_pid.ancestors[0].start_time = None;
+        same_parent_pid.ancestors[0].identity.start_time = None;
         assert!(!approved.covers(&same_parent_pid), "(parent's start time unread)");
     }
 
@@ -190,6 +290,102 @@ mod tests {
         assert!(approved.covers(&lineage(12, None, &[50, 2, 1])));
         // Too deep to count as the same run.
         assert!(!approved.covers(&lineage(13, None, &[52, 51, 50, 2, 1])));
+    }
+
+    /// Regression: programs started from the desktop share its shell as their parent, so a
+    /// burst approved for one let every other sign.
+    #[test]
+    fn a_parent_everything_runs_under_makes_no_family() {
+        for (pid, name) in [(2, "explorer.exe"), (2, "Explorer.EXE"), (2, "systemd"), (1, "sh")] {
+            let under = |process_id, group| {
+                let mut lineage = lineage(process_id, group, &[pid]);
+                lineage.ancestors[0].name = name.to_owned();
+                lineage
+            };
+            let approved = under(10, Some(10));
+            let parent = &approved.ancestors[0];
+            assert!(parent.is_shared(), "({parent:?}): expected a shared ancestor");
+            assert!(
+                !approved.covers(&under(11, Some(11))),
+                "(sibling under {name}, pid {pid}): expected not covered | received: covered"
+            );
+            assert!(approved.covers(&approved), "({name}): expected the process itself covered");
+            assert!(
+                approved.covers(&under(12, Some(10))),
+                "({name}): expected the group the program made covered"
+            );
+        }
+    }
+
+    /// Regression: GNOME Shell starts programs without a process group of their own, so a burst
+    /// approved for one let every other sign.
+    #[test]
+    fn a_group_the_desktops_shell_is_in_makes_no_family() {
+        let started_by = |desktop: &str, pid| {
+            let mut lineage = lineage(pid, Some(2), &[pid + 1, 2, 1]);
+            lineage.ancestors[0].process_group = Some(2);
+            lineage.ancestors[1].name = desktop.to_owned();
+            lineage
+        };
+        let approved = started_by("gnome-shell", 10);
+        let other = started_by("gnome-shell", 20);
+        assert!(!approved.covers(&other), "(another program): expected not covered");
+        assert!(approved.covers(&approved), "(same process): expected covered");
+
+        // The same tree under a shell of the user's: one job.
+        assert!(started_by("bash", 10).covers(&started_by("bash", 20)), "(job): expected covered");
+    }
+
+    fn ancestor_named(name: &str) -> Ancestor {
+        Ancestor { identity: process(2), process_group: None, name: name.to_owned() }
+    }
+
+    #[test]
+    fn an_ancestor_is_named_without_case_or_extension() {
+        let ancestor = ancestor_named("Git.EXE");
+        assert_eq!(ancestor.plain_name(), "git");
+        assert!(!ancestor.is_shared(), "({ancestor:?}): expected a program of the user");
+    }
+
+    /// Regression: only GNOME and Plasma were known among the Linux desktops.
+    #[test]
+    fn programs_that_start_everything_else_are_shared_ancestors() {
+        for name in [
+            "explorer.exe",
+            "PowerToys.PowerLauncher.exe",
+            "Finder",
+            "Raycast",
+            "sway",
+            "Hyprland",
+            "i3",
+            "xfce4-panel",
+            "wrapper-2.0",
+            "lxqt-panel",
+            "cinnamon",
+            "mate-panel",
+            "rofi",
+            // As Linux reports it when the executable cannot be read: cut at 15 bytes.
+            "gnome-session-b",
+            "cosmic-app-libr",
+        ] {
+            assert!(ancestor_named(name).is_shared(), "({name}): expected a shared ancestor");
+        }
+        for name in ["bash", "code", "tmux: server", "swaylock", "gnome-session", "gnome"] {
+            assert!(!ancestor_named(name).is_shared(), "({name}): expected a program of the user");
+        }
+    }
+
+    #[test]
+    fn the_shared_ancestors_are_listed_once_as_they_are_compared() {
+        let mut names: Vec<&str> =
+            SHARED_ANCESTORS.iter().flat_map(|line| line.split_ascii_whitespace()).collect();
+        for name in &names {
+            assert_eq!(ancestor_named(name).plain_name(), *name, "(listed name)");
+        }
+        let listed = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), listed, "(names): expected no name listed twice");
     }
 
     #[test]
@@ -211,7 +407,7 @@ mod tests {
     fn a_recycled_parent_pid_is_not_the_approved_parent() {
         let approved = lineage(10, None, &[2, 1]);
         let mut impostor = lineage(11, None, &[2, 1]);
-        impostor.ancestors[0].start_time = Some(999);
+        impostor.ancestors[0].identity.start_time = Some(999);
         assert!(!approved.covers(&impostor));
     }
 
@@ -246,7 +442,7 @@ mod tests {
         grants.grant("a", Origin::Local, approved.clone(), now, Duration::MAX);
         let much_later = now + Duration::from_secs(10 * 365 * 24 * 3600);
         assert!(grants.covers(&"a", &Origin::Local, &approved, much_later));
-        grants.revoke(&"a");
+        grants.revoke_where(|key| *key == "a");
         assert!(!grants.covers(&"a", &Origin::Local, &approved, much_later));
     }
 
@@ -258,7 +454,7 @@ mod tests {
         for key in ["a", "b", "c"] {
             grants.grant(key, Origin::Local, approved.clone(), now, Duration::from_secs(30));
         }
-        grants.revoke(&"a");
+        grants.revoke_where(|key| *key == "a");
         assert!(!grants.covers(&"a", &Origin::Local, &approved, now));
         assert!(grants.covers(&"b", &Origin::Local, &approved, now));
         grants.clear();
