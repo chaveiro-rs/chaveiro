@@ -2011,8 +2011,16 @@ A CSV column is taken for a field by its header, without case: `name` or `title`
 `login_password`; `url`, `uri`, `login_uri` or `website`; `totp`, `login_totp`, `otpauth`
 or `otp`; `notes`, `note`, `extra` or `comments`; `folder`, `group` or `grouping`;
 `favorite` or `fav`; `type`; `reprompt`. For another header, `--column field=header` maps
-it, once per field (`--column name=Account`). The report names the columns that map to no
-field.
+it, once per field (`--column name=Account`). A column mapped this way still fills the
+field its own header stands for, unless that field is mapped too: `--column name=url` uses
+the address as the name and keeps it as the address. A column mapped to `password` or
+`totp` fills nothing else, and a `type` column mapped to another field no longer says what
+a row is. The report names the columns that map to no field.
+
+A row whose `type` says nothing is a secure note when it has no user name, password, TOTP
+secret or address. So is one that has only the address `http://sn`, which LastPass exports
+for its notes; that address is left out. A row typed as a note that has any of the four is
+imported as a login, so none is lost.
 
 A Bitwarden CSV export joins the addresses of a login with commas in its `login_uri`
 column, and an import splits them again. An address can hold commas too, and splitting one
