@@ -225,7 +225,7 @@ impl Editor {
         group: Uuid,
         context: &Context,
     ) -> Result<Applied, EditError> {
-        let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
+        let path = self.own_entry_path(uuid)?;
         if self.is_in_bin(&path) {
             return Err(EditError::Invalid(format!(
                 "(entry {uuid}): expected an entry outside the recycle bin | received: one in it; \
@@ -260,7 +260,7 @@ impl Editor {
         index: usize,
         context: &Context,
     ) -> Result<Applied, EditError> {
-        let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
+        let path = self.own_entry_path(uuid)?;
         let current = self.element_at(&path).cloned().ok_or_else(|| not_found_entry(uuid))?;
         let items = Self::history_items(&current);
         let item = (*items
@@ -311,7 +311,7 @@ impl Editor {
         uuid: Uuid,
         index: Option<usize>,
     ) -> Result<Applied, EditError> {
-        let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
+        let path = self.own_entry_path(uuid)?;
         let entry = self.element_at_mut(&path).ok_or_else(|| not_found_entry(uuid))?;
         let Some(history) = entry.child_mut("History") else {
             return match index {
@@ -396,7 +396,7 @@ impl Editor {
         new: &NewGroup,
         context: &Context,
     ) -> Result<Applied, EditError> {
-        if self.group_path(new.uuid).is_some() || self.entry_path(new.uuid).is_some() {
+        if self.group_path(new.uuid).is_some() || !self.entry_paths(new.uuid).is_empty() {
             return Err(EditError::Invalid(format!(
                 "(group {}): expected a new identifier | received: one the database has",
                 new.uuid

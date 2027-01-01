@@ -671,26 +671,60 @@ impl Editor {
         configured.unwrap_or(key == "Password")
     }
 
-    /// The path, as child indexes from the root group, of entry `uuid` outside any history.
-    fn entry_path(&self, uuid: Uuid) -> Option<Vec<usize>> {
-        fn walk(group: &Element, uuid: Uuid, path: &mut Vec<usize>) -> bool {
+    /// The path, as child indexes from the root group, of each entry of identifier `uuid`
+    /// outside any history, in document order. One without an identifier has the nil one, as
+    /// [`crate::Database`] reads it.
+    fn entry_paths(&self, uuid: Uuid) -> Vec<Vec<usize>> {
+        fn walk(group: &Element, uuid: Uuid, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
             for (index, node) in group.children.iter().enumerate() {
                 let Node::Element(child) = node else { continue };
                 path.push(index);
-                let found = match child.name.as_str() {
-                    "Entry" => element_uuid(child) == Some(uuid),
-                    "Group" => walk(child, uuid, path),
-                    _ => false,
-                };
-                if found {
-                    return true;
+                match child.name.as_str() {
+                    "Entry" if element_uuid(child).unwrap_or_default() == uuid => {
+                        out.push(path.clone());
+                    }
+                    "Group" => walk(child, uuid, path, out),
+                    _ => {}
                 }
                 path.pop();
             }
-            false
         }
-        let mut path = Vec::new();
-        walk(self.root_group()?, uuid, &mut path).then_some(path)
+        let mut out = Vec::new();
+        if let Some(root) = self.root_group() {
+            walk(root, uuid, &mut Vec::new(), &mut out);
+        }
+        out
+    }
+
+    /// The path of entry `uuid`, which must be the only one of that identifier: a change or
+    /// a question about one of several would be answered from another. An entry without an
+    /// identifier reads as the nil one, so that names none either.
+    fn own_entry_path(&self, uuid: Uuid) -> Result<Vec<usize>, EditError> {
+        let mut paths = self.entry_paths(uuid);
+        let received = match paths.len() {
+            _ if uuid.is_nil() => "none".to_owned(),
+            0 => return Err(not_found_entry(uuid)),
+            1 => return paths.pop().ok_or_else(|| not_found_entry(uuid)),
+            several => format!("one that {several} entries have"),
+        };
+        Err(EditError::Invalid(format!(
+            "(entry {uuid}): expected an entry with an identifier (UUID) of its own | received: \
+             {received}; duplicate it in a KeePass program, which gives the copy its own"
+        )))
+    }
+
+    /// Refuses entry `uuid` as a change to it is refused when it is not in the database or
+    /// does not have an identifier of its own.
+    ///
+    /// # Errors
+    /// [`EditError::NotFound`] and [`EditError::Invalid`], in that order.
+    pub fn check_entry_id(&self, uuid: Uuid) -> Result<(), EditError> {
+        self.own_entry_path(uuid).map(drop)
+    }
+
+    /// [`Self::own_entry_path`], without the reason when there is none.
+    fn entry_path(&self, uuid: Uuid) -> Option<Vec<usize>> {
+        self.own_entry_path(uuid).ok()
     }
 
     /// The path of group `uuid`; empty for the root group.
@@ -855,6 +889,16 @@ impl Editor {
         change: &Change,
         context: &Context,
     ) -> Result<Applied, EditError> {
+        if let Change::Edit { uuid, .. }
+        | Change::Remove { uuid }
+        | Change::Restore { uuid }
+        | Change::MoveEntry { uuid, .. }
+        | Change::RestoreHistory { uuid, .. }
+        | Change::RemoveHistory { uuid, .. } = change
+            && let Err(shared @ EditError::Invalid(_)) = self.check_entry_id(*uuid)
+        {
+            return Err(shared);
+        }
         match change {
             Change::Add(_) => {}
             Change::Edit { uuid, edit } => self.check_edit_against(base, *uuid, edit)?,
@@ -990,7 +1034,7 @@ impl Editor {
     }
 
     fn add_entry(&mut self, new: &NewEntry, context: &Context) -> Result<Applied, EditError> {
-        if self.entry(new.uuid).is_some() {
+        if !self.entry_paths(new.uuid).is_empty() {
             return Err(EditError::Invalid(format!(
                 "(entry {}): expected a new identifier | received: one the database has",
                 new.uuid
@@ -1067,7 +1111,7 @@ impl Editor {
         edit: &EntryEdit,
         context: &Context,
     ) -> Result<Applied, EditError> {
-        let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
+        let path = self.own_entry_path(uuid)?;
         let before = self.element_at(&path).cloned().ok_or_else(|| not_found_entry(uuid))?;
         let content_before = self.content_of(&before);
         let pool_start = self.pool.len();
@@ -1193,7 +1237,7 @@ impl Editor {
     }
 
     fn remove_entry(&mut self, uuid: Uuid, context: &Context) -> Result<Applied, EditError> {
-        let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
+        let path = self.own_entry_path(uuid)?;
         if self.is_in_bin(&path) {
             return Err(EditError::Invalid(format!(
                 "(entry {uuid}): expected an entry outside the recycle bin | received: one in it"
@@ -1227,7 +1271,7 @@ impl Editor {
             return Ok(bin);
         }
         let bin = context.spare_uuid;
-        if bin.is_nil() || self.group_path(bin).is_some() || self.entry_path(bin).is_some() {
+        if bin.is_nil() || self.group_path(bin).is_some() || !self.entry_paths(bin).is_empty() {
             return Err(EditError::Invalid(format!(
                 "(recycle bin {bin}): expected a new identifier for the recycle bin | received: \
                  one the database has, or the nil identifier"
@@ -1262,7 +1306,7 @@ impl Editor {
     }
 
     fn restore_entry(&mut self, uuid: Uuid, context: &Context) -> Result<Applied, EditError> {
-        let path = self.entry_path(uuid).ok_or_else(|| not_found_entry(uuid))?;
+        let path = self.own_entry_path(uuid)?;
         let Some(bin) = self.recycle_bin().filter(|bin| self.path_is_in_bin(&path, *bin)) else {
             return Err(EditError::Invalid(format!(
                 "(entry {uuid}): expected an entry in the recycle bin | received: one outside it"
@@ -1357,6 +1401,30 @@ impl Editor {
             })
             .map(|child| child.name.clone())
             .collect()
+    }
+
+    /// How many history items each entry has, by identifier, from one walk of the document. An
+    /// entry without an identifier has the nil one; of several with one, the last counts.
+    #[must_use]
+    pub fn history_counts(&self) -> HashMap<Uuid, usize> {
+        fn walk(group: &Element, out: &mut HashMap<Uuid, usize>) {
+            for child in group.elements() {
+                match child.name.as_str() {
+                    "Entry" => {
+                        let history = child.child("History");
+                        let count = history.map_or(0, |history| history.elements().count());
+                        out.insert(element_uuid(child).unwrap_or_default(), count);
+                    }
+                    "Group" => walk(child, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        if let Some(root) = self.root_group() {
+            walk(root, &mut out);
+        }
+        out
     }
 
     /// The history of entry `uuid`, oldest first, as the titles and modification times of its

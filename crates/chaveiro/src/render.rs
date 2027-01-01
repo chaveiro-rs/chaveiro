@@ -1405,6 +1405,7 @@ pub(crate) fn transfer_loss_words(what: TransferLoss) -> &'static str {
         TransferLoss::Refused => tr!("items the vault does not take"),
         TransferLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
         TransferLoss::OrganizationItem => tr!("items of an organization"),
+        TransferLoss::SharedId => tr!("items with the id of another item"),
         TransferLoss::Other => tr!("something a newer agent names"),
     }
 }

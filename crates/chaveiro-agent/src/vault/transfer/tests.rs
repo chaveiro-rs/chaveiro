@@ -633,6 +633,48 @@ fn an_export_reports_the_history_and_passkeys_a_file_does_not_get() {
     assert!(!fs::read_to_string(&out).unwrap().contains("an older one"));
 }
 
+/// Regression: one entry with the id of another made the whole export fail.
+#[test]
+fn an_export_leaves_out_entries_that_share_an_id_and_writes_the_rest() {
+    let (vault, path, _files) =
+        Importing::keepass("export-shared-id", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    drop(vault);
+    let writer = Kdbx4Writer::new();
+    let entries = vec![
+        TestEntry::login(7, "First", "ana", "first's password"),
+        TestEntry::login(7, "Second", "ana", "second's password"),
+        TestEntry::login(8, "Other", "ana", "other's password"),
+    ];
+    let root = TestGroup { uuid: [1; 16], name: "Root".into(), entries, groups: Vec::new() };
+    let xml = database_xml("Imported", None, &root, &mut writer.protector());
+    let key = CompositeKey::new(Some(MASTER_PASSWORD), None).unwrap();
+    fs::write(&path, writer.write(&key, &xml)).unwrap();
+    let config = format!(
+        "[vaults.main]\nkind = \"keepass\"\npath = \"{}\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n",
+        path.to_string_lossy().replace('\\', "/")
+    );
+    let exporting = Importing::start(
+        "export-shared-id-again",
+        &config,
+        Box::new(account_over(&path)),
+        &[DialogAnswer::Secret(MASTER_PASSWORD)],
+    );
+    let out = exporting.scratch.path().join("out.json");
+
+    let report =
+        exported(exporting.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert_eq!(report.counts.logins, 1, "{report:?}");
+    let left: Vec<_> = report.left_out.iter().map(|left| (left.what, &left.names[..])).collect();
+    assert_eq!(left, [(TransferLoss::SharedId, &["First".to_owned(), "Second".to_owned()][..])]);
+    let written = fs::read_to_string(&out).unwrap();
+    assert!(written.contains("other's password"));
+    for left_out in ["first's password", "second's password"] {
+        assert!(!written.contains(left_out), "(file): expected {left_out} left out");
+    }
+}
+
 #[test]
 fn a_password_history_leaves_in_an_export_and_lands_in_a_keepass_entry() {
     let account = FakeVaultAccount::locked()

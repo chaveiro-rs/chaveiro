@@ -772,6 +772,9 @@ msgstr "configurações de chave SSH mais permissivas que o padrão"
 msgid "items of an organization"
 msgstr "itens de uma organização"
 
+msgid "items with the id of another item"
+msgstr "itens com o id de outro item"
+
 msgid "something a newer agent names"
 msgstr "algo que um agente mais novo nomeia"
 

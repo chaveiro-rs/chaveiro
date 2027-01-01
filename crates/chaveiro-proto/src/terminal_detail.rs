@@ -382,6 +382,7 @@ pub(crate) const fn loss_english(what: chaveiro_prompt_proto::TransferLoss) -> &
         Loss::Refused => "items the vault does not take",
         Loss::LooserPolicy => "SSH key settings looser than the default",
         Loss::OrganizationItem => "items of an organization",
+        Loss::SharedId => "items with the id of another item",
         Loss::Other => "something a newer agent names",
     }
 }

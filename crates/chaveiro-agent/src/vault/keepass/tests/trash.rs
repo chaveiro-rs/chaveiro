@@ -288,3 +288,76 @@ fn vault_rm_on_a_database_that_cannot_be_edited_is_refused_before_the_dialog() {
 fn emptying_the_bin_of_a_database_that_cannot_be_edited_is_refused_before_the_dialog() {
     assert_uneditable_refused("trash-uneditable", &Request::VaultTrashEmpty, "unavailable");
 }
+
+/// Regression: of two entries with one id the first answered for it, so a change that put the
+/// other first, or left it alone, made the id give another entry's password and serve its key.
+#[test]
+fn an_id_two_entries_share_never_names_another_entry_after_a_folder_changes() {
+    let id = "07".repeat(16);
+    let config = format!("\n[keys.deploy]\nsource = \"vault\"\nitem_id = \"{id}\"\n");
+    let remove = || Request::VaultFolderRemove { folder: "A".into() };
+    let into_b = Request::VaultFolderMove { folder: "A".into(), parent: Some("B".into()) };
+    let restore = Request::VaultFolderRestore { folder: "A".into() };
+    // Alone with the id after the first is gone for good, the second is an ordinary entry.
+    for (case, bin, a_in_bin, request, alone) in [
+        ("move", true, false, into_b, false),
+        ("remove for good", false, false, remove(), true),
+        ("restore", true, true, restore, false),
+        ("empty the bin", true, true, Request::VaultTrashEmpty, true),
+    ] {
+        let mut writer = Kdbx4Writer::new();
+        let mut holding = |byte: u8, name: &str, title: &str, key: &str| TestGroup {
+            uuid: [byte; 16],
+            name: name.to_owned(),
+            entries: vec![ssh_entry(&mut writer, 7, title, title, &ssh_fixture(key), Vec::new())],
+            groups: Vec::new(),
+        };
+        let a = holding(2, "A", "first", "id_ed25519_plain");
+        let b = holding(3, "B", "second", "id_ed25519_plain_second");
+        let group = |byte: u8, name: &str, groups| TestGroup {
+            uuid: [byte; 16],
+            name: name.to_owned(),
+            entries: Vec::new(),
+            groups,
+        };
+        let groups = match (bin, a_in_bin) {
+            (true, true) => vec![group(9, "Recycle Bin", vec![a]), b],
+            (true, false) => vec![a, b, group(9, "Recycle Bin", Vec::new())],
+            (false, _) => vec![a, b],
+        };
+        let root = group(1, "Root", groups);
+        let bin = bin.then_some([9; 16]);
+        let xml = database_xml("Written", bin, &root, &mut writer.protector());
+        let bytes = writer.write(&CompositeKey::new(Some(WRITTEN_PASSWORD), None).unwrap(), &xml);
+        let label = format!("shared-id-{}", case.replace(' ', "-"));
+        let running =
+            FolderDaemon::start_with(&label, &config, true, &bytes, &[DialogAnswer::Approve]);
+        let password_of_id = || {
+            let read = running.file().reveal(&id, SecretField::Password, 0);
+            read.ok().flatten().map(|secret| secret.value.to_string())
+        };
+
+        assert_eq!(password_of_id(), None, "({case}, before): expected the id to name none");
+        let served = running.served_keys();
+        assert!(!served.contains(&"deploy".to_owned()), "({case}, before): received {served:?}");
+        let problems = running.daemon.state().problems();
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.name == "deploy" && problem.message.contains(&id)),
+            "({case}): expected the entry's problem | received: {problems:?}"
+        );
+        let asked = running.call(&Request::VaultTrash { item: id.clone() });
+        let (reason, message) = refusal_reason(asked, ErrorCode::Failed);
+        assert_eq!(reason, "unreadable-item", "({case}): received: {message}");
+        assert!(running.dialog.shown().is_empty(), "({case}): expected no dialog yet");
+
+        let answered = running.call(&request);
+        assert!(!matches!(answered, Response::Error(_)), "({case}): received: {answered:?}");
+        assert_eq!(running.dialog.shown().len(), 1, "({case}): expected one dialog");
+        let expected = alone.then(|| "second".to_owned());
+        assert_eq!(password_of_id(), expected, "({case}, after)");
+        let served = running.served_keys();
+        assert_eq!(served.contains(&"deploy".to_owned()), alone, "({case}): received {served:?}");
+    }
+}
