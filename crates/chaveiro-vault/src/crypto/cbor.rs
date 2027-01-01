@@ -301,6 +301,11 @@ pub(crate) mod write {
     }
 }
 
+/// [`Value::kind`] of a label's value for an error message, `nothing` when it is absent.
+pub(super) fn describe(value: Option<&Value<'_>>) -> String {
+    value.map_or_else(|| "nothing".to_owned(), Value::kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

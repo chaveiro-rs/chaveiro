@@ -172,11 +172,6 @@ fn v2_account_unlocks_with_an_argon2id_master_key() {
     assert_eq!(account.user_key().algorithm(), SymmetricAlgorithm::XAes256Gcm);
     assert_eq!(account.user_key().id().to_string(), "b16642850e9a7bd0fe6658f98e8dfdf1");
     assert!(account.private_key().unwrap().pkcs8_der().len() > 1000);
-    assert_eq!(
-        account.verifying_key().unwrap().id().to_string(),
-        "e14faa66808d056522225362167e4941"
-    );
-    assert_eq!(account.public_key().unwrap().spki_der(), test_public_key_spki().as_slice());
     assert_eq!(account.security_state().unwrap().version(), 2);
 }
 
@@ -275,8 +270,6 @@ fn a_claim_on_another_public_key_does_not_unlock() {
 fn v1_accounts_have_no_signatures() {
     let user_key = SymmetricKey::aes256_cbc_hmac_from_array(&[0; 64]);
     let account = unlock_with_user_key(user_key, &WrappedAccountKeys::default()).unwrap();
-    assert!(account.verifying_key().is_none());
-    assert!(account.public_key().is_none());
     assert!(account.security_state().is_none());
 }
 

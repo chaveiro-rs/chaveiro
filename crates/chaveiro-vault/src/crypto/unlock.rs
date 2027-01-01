@@ -14,8 +14,8 @@
 //! - `securityState` carries the security version a writer gates formats on, such as
 //!   sealing items as blobs instead of field-level encryption.
 //!
-//! The unlocked account keeps only the verified forms, so later code that encrypts to the
-//! account or reads its security version cannot use what the server sent unchecked.
+//! The unlocked account keeps only the verified security state, so later code that reads
+//! the security version cannot use what the server sent unchecked.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -27,9 +27,7 @@ use zeroize::Zeroizing;
 use super::enc_string::{EncString, into_secret};
 use super::kdf::MasterKey;
 use super::keys::{RsaPrivateKey, SymmetricAlgorithm, SymmetricKey};
-use super::signing::{
-    SecurityState, SignedPublicKey, SignedSecurityState, VerifiedPublicKey, VerifyingKey,
-};
+use super::signing::{SecurityState, SignedPublicKey, SignedSecurityState, VerifyingKey};
 use super::{ContentFormat, CryptoError};
 
 /// Account cryptography version, decided by the form of the wrapped private key.
@@ -61,16 +59,8 @@ pub struct UnlockedAccount {
     version: AccountVersion,
     user_key: SymmetricKey,
     private_key: Result<RsaPrivateKey, CryptoError>,
-    /// V2 only, and only once both signed objects verified under it.
-    signatures: Option<VerifiedSignatures>,
-}
-
-/// What a V2 unlock verified.
-#[derive(Debug)]
-struct VerifiedSignatures {
-    verifying_key: VerifyingKey,
-    public_key: VerifiedPublicKey,
-    security_state: SecurityState,
+    /// V2 only, and only once both signed objects verified under the signing key.
+    security_state: Option<SecurityState>,
 }
 
 impl UnlockedAccount {
@@ -98,23 +88,10 @@ impl UnlockedAccount {
         self.private_key.as_ref().map_err(Clone::clone)
     }
 
-    /// The verifying half of the account's signing key; `None` on a V1 account.
-    #[must_use]
-    pub fn verifying_key(&self) -> Option<&VerifyingKey> {
-        self.signatures.as_ref().map(|signatures| &signatures.verifying_key)
-    }
-
-    /// The account's public key, verified under its signing key and checked against its
-    /// private key; `None` on a V1 account.
-    #[must_use]
-    pub fn public_key(&self) -> Option<&VerifiedPublicKey> {
-        self.signatures.as_ref().map(|signatures| &signatures.public_key)
-    }
-
     /// The verified security state; `None` on a V1 account.
     #[must_use]
     pub fn security_state(&self) -> Option<SecurityState> {
-        self.signatures.as_ref().map(|signatures| signatures.security_state)
+        self.security_state
     }
 }
 
@@ -132,7 +109,7 @@ pub struct SealedAccountKeys {
     user_key: SealedValue,
     /// A V1 account unlocks without its private key: see [`UnlockedAccount::private_key`].
     private_key: Result<SealedValue, CryptoError>,
-    signatures: Option<VerifiedSignatures>,
+    security_state: Option<SecurityState>,
     /// By organization id.
     organization_keys: HashMap<String, SealedValue>,
 }
@@ -195,7 +172,7 @@ impl SealedAccountKeys {
             version: account.version,
             user_key,
             private_key,
-            signatures: account.signatures,
+            security_state: account.security_state,
             organization_keys,
         })
     }
@@ -209,7 +186,7 @@ impl SealedAccountKeys {
     /// The verified security state; `None` on a V1 account.
     #[must_use]
     pub fn security_state(&self) -> Option<SecurityState> {
-        self.signatures.as_ref().map(|signatures| signatures.security_state)
+        self.security_state
     }
 
     /// How many organization keys opened at unlock.
@@ -346,7 +323,7 @@ pub fn unlock_with_user_key(
                     received: "null".to_owned(),
                 }),
             };
-            Ok(UnlockedAccount { version, user_key, private_key, signatures: None })
+            Ok(UnlockedAccount { version, user_key, private_key, security_state: None })
         }
         AccountVersion::V2 => {
             let missing = |field| CryptoError::InconsistentAccount {
@@ -376,7 +353,7 @@ pub fn unlock_with_user_key(
             let security_state = SignedSecurityState::parse(security_state)?;
             let private_key =
                 decrypt_private_key(&user_key, wrapped, Some(ContentFormat::Pkcs8PrivateKey))?;
-            let signatures = verify_signatures(
+            let security_state = verify_signatures(
                 &user_key,
                 &private_key,
                 wrapped_signing_key,
@@ -387,22 +364,22 @@ pub fn unlock_with_user_key(
                 version,
                 user_key,
                 private_key: Ok(private_key),
-                signatures: Some(signatures),
+                security_state: Some(security_state),
             })
         }
     }
 }
 
-/// Opens the signing key and verifies both signed objects under it. The public-key claim
-/// must also name the public half of `private_key`: a claim the account signed over some
-/// other key would otherwise pass for its own.
+/// Opens the signing key, verifies both signed objects under it and returns the security
+/// state. The public-key claim must also name the public half of `private_key`: a claim the
+/// account signed over some other key would otherwise pass for its own.
 fn verify_signatures(
     user_key: &SymmetricKey,
     private_key: &RsaPrivateKey,
     wrapped_signing_key: &str,
     signed_public_key: &SignedPublicKey,
     signed_security_state: &SignedSecurityState,
-) -> Result<VerifiedSignatures, CryptoError> {
+) -> Result<SecurityState, CryptoError> {
     let verifying_key = VerifyingKey::from_wrapped_signing_key(user_key, wrapped_signing_key)?;
     let public_key = signed_public_key.verify(&verifying_key)?;
     if !private_key.has_public_key(public_key.spki_der())? {
@@ -412,8 +389,7 @@ fn verify_signatures(
             received: "a claim on another public key".to_owned(),
         });
     }
-    let security_state = signed_security_state.verify(&verifying_key)?;
-    Ok(VerifiedSignatures { verifying_key, public_key, security_state })
+    signed_security_state.verify(&verifying_key)
 }
 
 fn decrypt_private_key(

@@ -33,8 +33,13 @@ fn assert_no_secret(error: &ApiError, secrets: &[&str]) {
 #[test]
 fn every_request_carries_the_version_device_type_and_user_agent() {
     let server = ScriptedServer::new();
-    server.expect(Method::Get, "/api/config", 200, r#"{"version":"2026.6.0"}"#);
-    client(&server).config().unwrap();
+    server.expect(
+        Method::Post,
+        "/identity/accounts/prelogin",
+        200,
+        r#"{"kdf":0,"kdfIterations":600000}"#,
+    );
+    client(&server).prelogin("u@example.com").unwrap();
     let request = server.last_request();
     assert_eq!(request.header("Bitwarden-Client-Version"), Some("2026.11.0"));
     assert_eq!(request.header("Device-Type"), Some("8"));
@@ -477,23 +482,23 @@ fn transport_failures_become_api_errors() {
     let server = ScriptedServer::new();
     server
         .expect_failure(
-            Method::Get,
-            "/api/config",
+            Method::Post,
+            "/identity/accounts/prelogin",
             TransportError::Unreachable { detail: "connection refused".into() },
         )
         .expect_failure(
-            Method::Get,
-            "/api/config",
+            Method::Post,
+            "/identity/accounts/prelogin",
             TransportError::Tls { detail: "invalid peer certificate: UnknownIssuer".into() },
         )
-        .expect_failure(Method::Get, "/api/config", TransportError::Timeout);
+        .expect_failure(Method::Post, "/identity/accounts/prelogin", TransportError::Timeout);
     let api = client(&server);
     assert_eq!(
-        api.config().unwrap_err(),
+        api.prelogin("u@example.com").unwrap_err(),
         ApiError::Unreachable { detail: "connection refused".into() }
     );
-    assert!(matches!(api.config(), Err(ApiError::Tls { .. })));
-    assert_eq!(api.config().unwrap_err(), ApiError::Timeout);
+    assert!(matches!(api.prelogin("u@example.com"), Err(ApiError::Tls { .. })));
+    assert_eq!(api.prelogin("u@example.com").unwrap_err(), ApiError::Timeout);
 }
 
 #[test]
@@ -515,50 +520,6 @@ fn sync_sends_the_bearer_token_and_allows_large_bodies() {
     assert_eq!(
         api.sync("access-3").unwrap_err(),
         ApiError::Rejected { status: 500, message: "boom".into() }
-    );
-}
-
-#[test]
-fn revision_date_is_a_bare_integer() {
-    let server = ScriptedServer::new();
-    server.expect(Method::Get, "/api/accounts/revision-date", 200, "1765100000123").expect(
-        Method::Get,
-        "/api/accounts/revision-date",
-        200,
-        r#"{"date":1}"#,
-    );
-    let api = client(&server);
-    assert_eq!(api.revision_date("a").unwrap(), 1_765_100_000_123);
-    assert_eq!(server.last_request().header("Authorization"), Some("Bearer a"));
-    assert_eq!(
-        api.revision_date("a").unwrap_err().to_string(),
-        "(revision date): expected milliseconds since the epoch as a bare integer | received: 10 bytes"
-    );
-}
-
-#[test]
-fn config_reads_version_and_server_name() {
-    let server = ScriptedServer::new();
-    server
-        .expect(
-            Method::Get,
-            "/api/config",
-            200,
-            r#"{"version":"2026.6.0","gitHash":"abc123","server":{"name":"Vaultwarden","url":"https://github.com/dani-garcia/vaultwarden"},"object":"config"}"#,
-        )
-        .expect(Method::Get, "/api/config", 200, r#"{"object":"config"}"#);
-    let api = client(&server);
-    assert_eq!(
-        api.config().unwrap(),
-        ServerConfig {
-            version: "2026.6.0".into(),
-            git_hash: Some("abc123".into()),
-            server_name: Some("Vaultwarden".into()),
-        }
-    );
-    assert_eq!(
-        api.config().unwrap_err().to_string(),
-        "(server configuration): expected a version | received: none"
     );
 }
 

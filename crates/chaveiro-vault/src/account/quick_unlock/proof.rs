@@ -20,15 +20,13 @@
 //! an unreadable one and one that does not verify all read as "the master password is
 //! needed".
 
-use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use super::{FUTURE_SKEW_SECONDS, QuickUnlockLimits};
 use crate::crypto::encoding::{b64_decode, b64_encode};
 use crate::crypto::keys::SymmetricKey;
-use crate::crypto::{hmac_sha256, hmac_sha256_verify};
+use crate::crypto::{hkdf_sha256, hmac_sha256, hmac_sha256_verify};
 
 /// Token store entry of the record.
 pub(in crate::account) const ENTRY: &str = "quick-unlock-proof";
@@ -54,11 +52,8 @@ pub(super) struct ParsedProof {
 /// The MAC key: HKDF-SHA256 of the user key's bytes, with its own label so it shares
 /// nothing with the key that seals the envelope.
 fn mac_key(user_key: &SymmetricKey) -> Zeroizing<[u8; 32]> {
-    let mut key = Zeroizing::new([0u8; 32]);
-    // A 32-byte output is far below the HKDF limit, so this cannot fail; an error would
-    // leave zeros, which only makes every record fail to verify.
-    let _ = Hkdf::<Sha256>::new(None, user_key.material()).expand(KEY_INFO, key.as_mut_slice());
-    key
+    // This cannot fail; a failure would give zeros for sealing and checking alike.
+    hkdf_sha256(user_key.material(), KEY_INFO).unwrap_or_default()
 }
 
 /// The stored text of a record saying the password was proved at `proved_at`.

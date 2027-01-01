@@ -27,7 +27,7 @@ use ml_dsa::signature::Verifier as _;
 use ml_dsa::{B32, ExpandedSigningKey, MlDsa44, Signature};
 use zeroize::Zeroizing;
 
-use super::cbor::{self, Value};
+use super::cbor::{self, Value, describe};
 use super::encoding::b64_decode;
 use super::keys::{KeyId, SymmetricKey};
 use super::{ContentFormat, CryptoError, EncString};
@@ -176,11 +176,10 @@ impl VerifyingKey {
     }
 
     /// Reads a verifying key COSE_Key (key type AKP, alg ML-DSA-44), as the SDK publishes
-    /// one. A key that also carries a private seed is refused.
-    ///
-    /// # Errors
-    /// [`CryptoError::Malformed`] or [`CryptoError::Unsupported`] for anything else.
-    pub fn from_cose_key(bytes: &[u8]) -> Result<Self, CryptoError> {
+    /// one, for the tests against its published signatures. A key that also carries a
+    /// private seed is refused.
+    #[cfg(test)]
+    pub(crate) fn from_cose_key(bytes: &[u8]) -> Result<Self, CryptoError> {
         const WHAT: &str = "verifying key";
         let value = cbor::decode(WHAT, bytes)?;
         let entries = value.as_map(WHAT)?;
@@ -202,8 +201,8 @@ impl VerifyingKey {
     }
 
     /// The encoded verifying key, 1312 bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         self.key.encode().to_vec()
     }
 
@@ -292,6 +291,7 @@ fn read_akp_key<'a>(
     }
 }
 
+#[cfg(test)]
 fn decode_verifying_key(
     what: &'static str,
     bytes: &[u8],
@@ -304,10 +304,6 @@ fn decode_verifying_key(
         )
     })?;
     Ok(ml_dsa::VerifyingKey::<MlDsa44>::decode(&encoded))
-}
-
-fn describe(value: Option<&Value<'_>>) -> String {
-    value.map_or_else(|| "nothing".to_owned(), Value::kind)
 }
 
 /// A parsed COSE_Sign1 of the account format. Byte fields borrow from the input.
