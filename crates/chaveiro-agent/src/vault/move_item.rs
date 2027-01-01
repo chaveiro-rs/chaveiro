@@ -67,7 +67,7 @@ use super::{
     CheckedTrashError, CheckedWriteError, EditableItem, OldValuesKept, PlannedWrite, VaultItem,
     VaultSshKey, VaultWrite, WriteError, Written, selects,
 };
-use crate::control::Caller;
+use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 
 mod merge;
@@ -1299,10 +1299,6 @@ fn unread_part(found: &VaultItem, read: &EditableItem) -> Unread {
     Unread::Nothing
 }
 
-fn count(number: usize) -> u32 {
-    u32::try_from(number).unwrap_or(u32::MAX)
-}
-
 /// How strictly a gate asks, for comparing two: none, a click, a password.
 const fn strictness(gate: Gate) -> u8 {
     match gate {
@@ -1569,72 +1565,40 @@ fn differing_part(written: &EditableItem, read: &EditableItem) -> Result<(), Str
     if written == read {
         return Ok(());
     }
-    let common =
-        |a: (&String, &Option<Zeroizing<String>>, &[CustomField], bool, &Option<String>),
-         b: (&String, &Option<Zeroizing<String>>, &[CustomField], bool, &Option<String>)| {
-            if a.0 != b.0 {
-                return "the name";
-            }
-            if a.1 != b.1 {
-                return "the notes";
-            }
-            if a.2 != b.2 {
-                return "the custom fields";
-            }
-            if a.3 != b.3 {
-                return "the favorite mark";
-            }
-            if a.4 != b.4 {
-                return "the folder";
-            }
-            "another part"
-        };
-    let part = match (written, read) {
+    let of_its_type = match (written, read) {
         (EditableItem::Login(a), EditableItem::Login(b)) => {
             if a.username != b.username {
-                "the user name"
+                Some("the user name")
             } else if a.password != b.password {
-                "the password"
+                Some("the password")
             } else if a.totp != b.totp {
-                "the TOTP seed"
+                Some("the TOTP seed")
             } else if a.uris != b.uris {
-                "the URIs"
+                Some("the URIs")
             } else {
-                common(
-                    (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
-                    (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
-                )
+                None
             }
         }
-        (EditableItem::Note(a), EditableItem::Note(b))
-        | (EditableItem::SshKey(a), EditableItem::SshKey(b)) => common(
-            (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
-            (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
-        ),
+        (EditableItem::Note(_), EditableItem::Note(_))
+        | (EditableItem::SshKey(_), EditableItem::SshKey(_)) => None,
         (EditableItem::Card(a), EditableItem::Card(b)) => {
             if a.number != b.number || a.code != b.code {
-                "the card number or code"
+                Some("the card number or code")
             } else if (&a.cardholder_name, &a.brand, &a.exp_month, &a.exp_year)
                 != (&b.cardholder_name, &b.brand, &b.exp_month, &b.exp_year)
             {
-                "the cardholder, brand or expiry"
+                Some("the cardholder, brand or expiry")
             } else {
-                common(
-                    (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
-                    (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
-                )
+                None
             }
         }
         (EditableItem::Identity(a), EditableItem::Identity(b)) => {
-            match a.wire_fields().iter().zip(b.wire_fields()).find(|(x, y)| x.1 != y.1) {
-                Some(((field, _), _)) => {
-                    return Err(format!("the identity's {field} differs"));
-                }
-                None => common(
-                    (&a.name, &a.notes, &a.fields, a.favorite, &a.folder_id),
-                    (&b.name, &b.notes, &b.fields, b.favorite, &b.folder_id),
-                ),
+            if let Some(((field, _), _)) =
+                a.wire_fields().iter().zip(b.wire_fields()).find(|(x, y)| x.1 != y.1)
+            {
+                return Err(format!("the identity's {field} differs"));
             }
+            None
         }
         (written, read) => {
             return Err(format!(
@@ -1644,7 +1608,41 @@ fn differing_part(written: &EditableItem, read: &EditableItem) -> Result<(), Str
             ));
         }
     };
+    let (a, b) = (common_parts(written), common_parts(read));
+    let part = of_its_type.unwrap_or(if a.0 != b.0 {
+        "the name"
+    } else if a.1 != b.1 {
+        "the notes"
+    } else if a.2 != b.2 {
+        "the custom fields"
+    } else if a.3 != b.3 {
+        "the favorite mark"
+    } else if a.4 != b.4 {
+        "the folder"
+    } else {
+        "another part"
+    });
     Err(format!("{part} differs"))
+}
+
+/// What every item has: its name, notes, custom fields, favorite mark and folder.
+fn common_parts(
+    item: &EditableItem,
+) -> (&str, Option<&Zeroizing<String>>, &[CustomField], bool, Option<&str>) {
+    match item {
+        EditableItem::Login(i) => {
+            (&i.name, i.notes.as_ref(), &i.fields, i.favorite, i.folder_id.as_deref())
+        }
+        EditableItem::Note(i) | EditableItem::SshKey(i) => {
+            (&i.name, i.notes.as_ref(), &i.fields, i.favorite, i.folder_id.as_deref())
+        }
+        EditableItem::Card(i) => {
+            (&i.name, i.notes.as_ref(), &i.fields, i.favorite, i.folder_id.as_deref())
+        }
+        EditableItem::Identity(i) => {
+            (&i.name, i.notes.as_ref(), &i.fields, i.favorite, i.folder_id.as_deref())
+        }
+    }
 }
 
 /// `item` with the differences of storage that change nothing taken out: an empty text and

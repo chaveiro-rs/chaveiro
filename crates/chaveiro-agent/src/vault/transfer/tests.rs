@@ -32,6 +32,20 @@ const CSV: &str = "name,username,password,url,folder,favorite\n\
     Bank,ana,pw2,https://bank.example,Work/Mail,\n\
     Forum,bo,pw3,https://forum.example,,\n";
 
+#[test]
+fn what_is_left_out_is_counted_whole_and_named_as_the_report_asks() {
+    let mut left_out = super::LeftOut::default();
+    for name in ["Bank", "Mail"] {
+        left_out.add(TransferLoss::Passkeys, name.to_owned());
+    }
+
+    let counted: Vec<_> = left_out.counted().iter().map(|left| (left.what, left.count)).collect();
+    let omissions = left_out.omissions(|names| names.iter().take(1).cloned().collect());
+
+    assert_eq!(counted, [(TransferLoss::Passkeys, 2)]);
+    assert_eq!((omissions[0].count, omissions[0].names.as_slice()), (2, &["Bank".to_owned()][..]));
+}
+
 /// A daemon over one vault, unlocked, whose dialog answers from a script.
 struct Importing {
     daemon: Daemon,

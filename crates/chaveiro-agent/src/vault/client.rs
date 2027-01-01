@@ -576,11 +576,7 @@ impl VaultAccount for ClientAccount {
     }
 
     fn ssh_private_key(&self, item_id: &str) -> Result<SecretBytes, VaultError> {
-        let vault = self.account.vault().ok_or_else(|| {
-            VaultError::Unavailable(
-                "(private key): expected an unlocked vault | received: locked".to_owned(),
-            )
-        })?;
+        let vault = self.account.vault().ok_or_else(|| locked("private key"))?;
         let text = vault
             .reveal(item_id, SecretField::SshPrivateKey)
             .map_err(|error| VaultError::Unavailable(error.to_string()))?;
@@ -837,11 +833,8 @@ fn move_extras(extras: chaveiro_vault::model::ItemExtras) -> ItemExtras {
 
 impl VaultWriting for ClientAccount {
     fn folders(&self) -> Result<Vec<FolderListing>, WriteError> {
-        let vault = self.account.vault().ok_or_else(|| {
-            WriteError::NotUnlocked(
-                "(vault folders): expected an unlocked vault | received: locked".to_owned(),
-            )
-        })?;
+        let vault =
+            self.account.vault().ok_or_else(|| WriteError::not_unlocked("vault folders"))?;
         let mut listings: Vec<FolderListing> = vault
             .folders()
             .iter()
@@ -897,11 +890,7 @@ impl VaultWriting for ClientAccount {
     }
 
     fn collections(&self) -> Result<Vec<CollectionListing>, WriteError> {
-        let vault = self.account.vault().ok_or_else(|| {
-            WriteError::NotUnlocked(
-                "(collections): expected an unlocked vault | received: locked".to_owned(),
-            )
-        })?;
+        let vault = self.account.vault().ok_or_else(|| WriteError::not_unlocked("collections"))?;
         Ok(vault
             .collections()
             .iter()
@@ -921,20 +910,12 @@ impl VaultWriting for ClientAccount {
     }
 
     fn folder(&self, name: &str) -> Result<ChosenFolder, WriteError> {
-        let vault = self.account.vault().ok_or_else(|| {
-            WriteError::NotUnlocked(
-                "(folder): expected an unlocked vault | received: locked".to_owned(),
-            )
-        })?;
+        let vault = self.account.vault().ok_or_else(|| WriteError::not_unlocked("folder"))?;
         folder_named(name, vault.folders())
     }
 
     fn check_import(&self, item: &ImportedItem) -> Result<(), WriteError> {
-        let vault = self.account.vault().ok_or_else(|| {
-            WriteError::NotUnlocked(
-                "(vault import): expected an unlocked vault | received: locked".to_owned(),
-            )
-        })?;
+        let vault = self.account.vault().ok_or_else(|| WriteError::not_unlocked("vault import"))?;
         check_new_item(vault, item.content.create()).map_err(|error| write_error(&error))
     }
 

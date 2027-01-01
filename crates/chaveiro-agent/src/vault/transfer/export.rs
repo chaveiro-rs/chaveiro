@@ -8,7 +8,7 @@
 //! says, then for a password for the file unless the request asks for no encryption. The
 //! file is private to the user and never replaces another.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -17,8 +17,7 @@ use chaveiro_core::audit::WritePurpose;
 use chaveiro_platform::safe_replace::{SystemSteps, replace_file};
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{
-    ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferLeft, TransferLoss, VaultExportFormat,
-    VaultExportReport, VaultTransferOmission,
+    ControlError, ErrorCode, MAX_TRANSFER_NAMES, TransferLoss, VaultExportFormat, VaultExportReport,
 };
 use chaveiro_ssh::agent::{Judgement, QuestionOutcome};
 use chaveiro_vault::account::system_rng;
@@ -27,7 +26,7 @@ use chaveiro_vault::model::SshKeyItem;
 use zeroize::Zeroizing;
 
 use super::import::{fit_keepass, vault_subject};
-use super::{EarlierPassword, ImportedItem, ItemContent, bitwarden_json, counts_of};
+use super::{EarlierPassword, ImportedItem, ItemContent, LeftOut, bitwarden_json, counts_of};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 use crate::vault::commands::{not_answered, open_vault};
@@ -54,7 +53,7 @@ pub(crate) struct ExportRequest<'a> {
 struct Contents {
     items: Vec<ImportedItem>,
     /// What the file does not get, and the items it touches.
-    left_out: BTreeMap<TransferLoss, Vec<String>>,
+    left_out: LeftOut,
 }
 
 impl Contents {
@@ -62,30 +61,15 @@ impl Contents {
         self.items.iter().filter_map(|item| item.folder.as_deref()).collect::<BTreeSet<_>>().len()
     }
 
-    fn left(&self) -> Vec<TransferLeft> {
-        self.left_out
-            .iter()
-            .map(|(what, names)| TransferLeft {
-                what: *what,
-                count: u32::try_from(names.len()).unwrap_or(u32::MAX),
-            })
-            .collect()
-    }
-
     fn report(&self, vault: &str, file: &str) -> VaultExportReport {
         VaultExportReport {
             vault: vault.to_owned(),
             file: file.to_owned(),
             counts: counts_of(&self.items, self.folders()),
+            // Whole names, where an import's report shortens them.
             left_out: self
                 .left_out
-                .iter()
-                .map(|(what, names)| VaultTransferOmission {
-                    what: *what,
-                    count: u32::try_from(names.len()).unwrap_or(u32::MAX),
-                    names: names.iter().take(MAX_TRANSFER_NAMES).cloned().collect(),
-                })
-                .collect(),
+                .omissions(|names| names.iter().take(MAX_TRANSFER_NAMES).cloned().collect()),
         }
     }
 }
@@ -186,14 +170,14 @@ fn contents(vault: &OpenVault, format: VaultExportFormat) -> Result<Contents, St
             personal.push(item);
             continue;
         };
-        contents.left_out.entry(what).or_default().push(item.name.clone());
+        contents.left_out.add(what, item.name.clone());
     }
     let ids: Vec<&str> = personal.iter().map(|item| item.id.as_str()).collect();
     let extras = vault.service.extras_of(&ids).map_err(|error| error.to_string())?;
     for (listed, extras) in personal.into_iter().zip(extras) {
         let name = listed.name.clone();
         let leave = |contents: &mut Contents, what| {
-            contents.left_out.entry(what).or_default().push(name.clone());
+            contents.left_out.add(what, name.clone());
         };
         // An item this client does not model, such as one a newer client sealed whole.
         let Ok(mut content) = content_of(vault, listed) else {
@@ -331,7 +315,7 @@ pub(crate) fn export(
         file: request.file.to_owned(),
         unencrypted: request.unencrypted,
         counts: report.counts,
-        left_out: approved.left(),
+        left_out: approved.left_out.counted(),
     };
     let subject = vault_subject(vault);
     let approval = approve_about(state, vault, caller, OPERATION, action, subject, &target)?;
