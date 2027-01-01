@@ -3,7 +3,7 @@ name: package-managers
 # The files for Homebrew, the AUR and winget (docs/packaging.md), rendered from a stand-in
 # release and run through each system's own linter. Only a pull request that touches the
 # packaging runs it, and none of it takes a macOS runner: Homebrew's style and audit run on
-# Linux, where the runner image has Homebrew.
+# Linux, where the runner image has Homebrew. The renderer's own tests are in ci.yml.
 #
 # Nothing here publishes. No secret is read and the token cannot write.
 on:
@@ -11,8 +11,6 @@ on:
     paths:
       - .github/workflows/package-managers.yml
       - .github/scripts/render_package_manifests.py
-      - .github/scripts/test_render_package_manifests.py
-      - .github/scripts/test_package_managers_workflow.py
       - .github/scripts/package_testing/**
       - .github/scripts/aur-check.sh
       - packaging/homebrew/**
@@ -33,20 +31,6 @@ env:
 # Actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 # Dependabot proposes the updates.
 jobs:
-  # The renderer's tests, with msitools installed so the one that reads the ProductCode of a
-  # real MSI (built with wixl) runs instead of skipping.
-  render-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      CHAVEIRO_REQUIRE_MSITOOLS: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: .github/scripts/apt-install.sh msitools wixl
-      - run: python3 -m unittest discover -s .github/scripts -p 'test_render_package_manifests.py' -v
-
   homebrew:
     runs-on: ubuntu-latest
     timeout-minutes: 15

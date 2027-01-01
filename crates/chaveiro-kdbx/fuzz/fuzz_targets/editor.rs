@@ -16,9 +16,9 @@ use chaveiro_kdbx::test_support::{
     Kdbx3Writer, Kdbx4Writer, TestEntry, TestGroup, database_xml, with_header_hash,
 };
 use chaveiro_kdbx::{
-    Argon2Variant, Change, Cipher, CompositeKey, Compression, Context, Database, Editor, EntryEdit,
-    GroupEdit, Header, Kdf, NewAttachment, NewDatabase, NewEntry, NewField, NewGroup, ParseLimits,
-    SettingsEdit, TransformLimits, Uuid,
+    Argon2Variant, Change, Cipher, CompositeKey, Compression, Context, Database, EarlierVersion,
+    Editor, EntryEdit, GroupEdit, Header, Kdf, NewAttachment, NewDatabase, NewEntry, NewField,
+    NewGroup, ParseLimits, SettingsEdit, TransformLimits, Uuid,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -212,6 +212,13 @@ impl Choices<'_> {
                 fields: vec![self.field()?, self.field()?],
                 tags: vec![self.text()?],
                 attachments: vec![self.attachment()?],
+                history: match self.pick(&[None, Some(None), Some(Some(1_700_000_000))])? {
+                    Some(saved) => vec![EarlierVersion {
+                        password: NewField::new("Password", self.text()?).protected(true),
+                        saved,
+                    }],
+                    None => Vec::new(),
+                },
             }),
             1 => {
                 let mut edit = EntryEdit::default();
