@@ -3,7 +3,7 @@
 const DATABASE = "chaveiro";
 const STORE = "keys";
 const NAME = "profile";
-/** `BROWSER_PROOF_CONTEXT` in crates/chaveiro-proto/src/lib.rs, and the zero byte after it. */
+/** `BROWSER_PROOF_CONTEXT` in crates/chaveiro-proto/src/items.rs, and the zero byte after it. */
 const CONTEXT = "chaveiro browser extension v1\0";
 
 /**
