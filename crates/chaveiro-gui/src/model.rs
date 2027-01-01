@@ -440,6 +440,8 @@ impl WriteBlock {
 pub struct AppModel {
     connection: Connection,
     watch: Watch,
+    /// The subscription ended, or could not be made: what the daemon said since went unheard.
+    events_missed: bool,
     /// An event said the vault's items changed: fetch them at the next poll.
     items_stale: bool,
     status: Option<Box<DaemonStatus>>,
@@ -567,6 +569,7 @@ impl AppModel {
         Self {
             connection: Connection::Connecting,
             watch: Watch::Off,
+            events_missed: false,
             items_stale: false,
             status: None,
             keys: Vec::new(),
@@ -830,6 +833,13 @@ impl AppModel {
                 // Whatever changed while nobody listened, the log and the settings included.
                 self.activity.mark_stale();
                 self.settings.mark_stale();
+                // The items and quick unlock too, read at the poll. Not at the first
+                // subscription, which opens as the window reads them for the first time.
+                if std::mem::take(&mut self.events_missed) {
+                    self.quick_unlock_read_under = None;
+                    self.items_stale = true;
+                    self.mark_other_stale(None);
+                }
                 let mut effects = vec![Effect::PollNow];
                 effects.extend(self.fetch_activity_if_due());
                 effects.extend(self.fetch_settings_if_due());
@@ -865,6 +875,7 @@ impl AppModel {
             }
 
             Event::WatchEnded => {
+                self.events_missed = true;
                 self.watch = match self.watch {
                     Watch::Open { window: true } => Watch::WindowLost,
                     _ => Watch::Off,
@@ -878,6 +889,7 @@ impl AppModel {
                 if self.watch == Watch::WindowLost {
                     return vec![Effect::Close];
                 }
+                self.events_missed = true;
                 self.watch = Watch::Off;
                 Vec::new()
             }

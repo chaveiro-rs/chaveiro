@@ -1425,6 +1425,35 @@ fn an_email_field_that_comes_back_empty_sends_no_earlier_email() {
     assert_eq!(*sent.borrow(), Some(String::new()), "(Log in, empty field): email sent");
 }
 
+/// The list of keys may get shorter under its cursor, which then acts on the last key left.
+#[test]
+fn the_key_cursor_stays_on_a_key_when_the_list_gets_shorter() {
+    use slint::platform::Key;
+
+    let display = HeadlessDisplay::install().or_panic();
+    let window = unlocked_vault_window(&display);
+    let app = window.window.global::<App>();
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let noted = Rc::clone(&copied);
+    let actions = window.window.global::<Actions>();
+    actions.on_copy_key(move |index, _| noted.borrow_mut().push(index));
+    actions.invoke_show_section(ui::Section::Keys);
+    display.render(1000, HEIGHT).or_panic();
+    slint::platform::update_timers_and_animations();
+    let keys: Vec<ui::KeyRow> = app.get_keys().iter().collect();
+    assert!(keys.len() > 2, "(vault fixture): expected more than 2 keys");
+    for _ in &keys {
+        window.press(Key::DownArrow);
+    }
+
+    app.set_keys(ModelRc::new(VecModel::from(keys[..2].to_vec())));
+    window.press(Key::Return);
+    window.press(Key::UpArrow);
+    window.press(Key::Return);
+
+    assert_eq!(*copied.borrow(), [1, 0], "(2 keys left, Enter, Up, Enter): keys copied");
+}
+
 /// A divider under the keyboard: Right and Left move it by a step, within its bounds, and
 /// Enter gives the column its own width back.
 #[test]

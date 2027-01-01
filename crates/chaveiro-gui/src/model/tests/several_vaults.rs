@@ -344,6 +344,25 @@ fn another_vaults_items_that_could_not_be_read_again_are_asked_for_at_the_next_p
     assert_eq!(effects, [read_home], "(poll after the failure): received: {effects:?}");
 }
 
+/// Any vault may have changed while the window heard nothing.
+#[test]
+fn a_subscription_that_opens_again_reads_the_items_of_every_vault_again() {
+    let daemon = work_and_home();
+    daemon.call_in_vault("home", &Request::VaultUnlock).unwrap();
+    let (mut model, now) = polled_model(&daemon);
+    model.apply(Event::Watching { window: false }, now);
+    model.apply(Event::WatchEnded, now);
+    model.apply(Event::Watching { window: false }, now);
+
+    let effects = model.apply(poll_once(&daemon), now);
+
+    let chosen = Effect::Run(Job::FetchItems);
+    let other = Effect::RunInVault { vault: "home".into(), job: Job::FetchItems };
+    for read in [chosen, other] {
+        assert!(effects.contains(&read), "(poll): expected {read:?} | received: {effects:?}");
+    }
+}
+
 #[test]
 fn a_vault_that_locks_leaves_the_search() {
     let daemon = work_and_home();
