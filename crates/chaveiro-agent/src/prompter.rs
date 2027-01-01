@@ -7,10 +7,10 @@
 //! the program the daemon itself started can approve a request.
 
 use std::borrow::Cow;
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -323,7 +323,7 @@ impl Approver for ProcessApprover {
         let started = Instant::now();
         let request = self.request_for_program(request);
         let timeout = Duration::from_millis(request.timeout_ms);
-        let RunningPrompter { child, input: mut stdin, output: stdout } = match self.spawn() {
+        let RunningPrompter { child, input: stdin, output: stdout } = match self.spawn() {
             Ok(prompter) => prompter,
             Err(error) => {
                 let reason = format!(
@@ -334,20 +334,26 @@ impl Approver for ProcessApprover {
                 return AskOutcome::Failed(reason);
             }
         };
-        if let Err(error) = proto::write_message(&mut stdin, &*request) {
-            stop(child);
-            return AskOutcome::Failed(format!(
-                "(prompter stdin): expected the request to be read | received: {error}"
-            ));
-        }
+        let input = match PrompterInput::over(stdin)
+            .and_then(|input| input.send(&*request).map(|()| input))
+        {
+            Ok(input) => input,
+            Err(error) => {
+                stop(child);
+                return AskOutcome::Failed(format!(
+                    "(prompter stdin): expected the request to be sent | received: {error}"
+                ));
+            }
+        };
 
         let responses = read_responses(stdout);
         let clock = Clock { started, timeout, patience: patience_for(&request) };
         let pid = child.id();
         let outcome =
-            converse(&responses, &mut stdin, clock, cancelled, respond, &|| self.untraced(pid));
-        // Closing stdin tells a prompter that is still open to exit.
-        drop(stdin);
+            converse(&responses, &input, clock, cancelled, respond, &|| self.untraced(pid));
+        // Closes stdin after the last verdict, which tells a prompter that is still open to
+        // exit.
+        drop(input);
         match &outcome {
             AskOutcome::Answered => reap_later(child),
             AskOutcome::TimedOut | AskOutcome::Cancelled => stop(child),
@@ -357,6 +363,37 @@ impl Approver for ProcessApprover {
             }
         }
         outcome
+    }
+}
+
+/// What the prompter is sent, written on a thread of its own: a prompter that does not read
+/// fills its pipe, and the conversation, which holds the agent's one question at a time, has
+/// to go on watching the clock and the client meanwhile.
+///
+/// The thread closes the prompter's input once this is dropped and everything sent is
+/// written. Stopping the prompter ends a write it is blocked in.
+struct PrompterInput(Sender<Vec<u8>>);
+
+impl PrompterInput {
+    fn over(mut stdin: PipeWriter) -> io::Result<Self> {
+        let (sender, lines) = mpsc::channel::<Vec<u8>>();
+        thread::Builder::new().name("prompter-writer".to_owned()).spawn(move || {
+            for line in lines {
+                if stdin.write_all(&line).is_err() {
+                    return;
+                }
+            }
+        })?;
+        Ok(Self(sender))
+    }
+
+    /// Queues `message`, and fails only when it cannot be encoded. One the prompter closed
+    /// its input to is dropped: the conversation notices its exit.
+    fn send(&self, message: &impl serde::Serialize) -> io::Result<()> {
+        let mut line = Vec::new();
+        proto::write_message(&mut line, message)?;
+        let _ = self.0.send(line);
+        Ok(())
     }
 }
 
@@ -443,7 +480,7 @@ fn next_reap_wait(previous: Duration) -> Duration {
 
 fn converse(
     responses: &Receiver<io::Result<PromptResponse>>,
-    stdin: &mut PipeWriter,
+    input: &PrompterInput,
     clock: Clock,
     cancelled: &dyn Fn() -> bool,
     respond: &mut dyn FnMut(PromptResponse) -> Verdict,
@@ -461,7 +498,7 @@ fn converse(
                 let verdict = respond(response);
                 // A prompter may exit right after its answer; its verdict then has no
                 // reader, and that is allowed.
-                let _ = proto::write_message(stdin, &verdict);
+                let _ = input.send(&verdict);
                 match verdict {
                     Verdict::Accepted => {
                         // `respond` may have run for long, with the user in front of the
@@ -1102,6 +1139,32 @@ mod tests {
         assert_eq!(outcome, AskOutcome::Cancelled);
         assert!(seen.is_empty());
         assert!(started.elapsed() < Duration::from_secs(10), "received: {:?}", started.elapsed());
+    }
+
+    /// The agent asks one question at a time: a prompter that leaves a long request in its
+    /// pipe must still be stopped when the client leaves.
+    #[test]
+    fn a_prompter_that_never_reads_a_long_request_is_stopped() {
+        let approver = ProcessApprover::with_display(
+            scripted_prompter(),
+            Box::new(|| DisplayEnvironment::Inherited),
+        )
+        .with_arguments(vec!["unread".to_owned()]);
+        // Longer than the buffer of a pipe, as a reload dialog with many changes can be.
+        let long_name = "x".repeat(1024 * 1024);
+        let started = Instant::now();
+        let client_left = || started.elapsed() > Duration::from_millis(200);
+
+        let (outcome, _) =
+            ask_through(&approver, &long_name, 60_000, &client_left, |_| Verdict::Accepted);
+
+        assert_eq!(
+            outcome,
+            AskOutcome::Cancelled,
+            "(unread request, client gone after 200 ms): expected Cancelled | received: \
+             {outcome:?} after {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
