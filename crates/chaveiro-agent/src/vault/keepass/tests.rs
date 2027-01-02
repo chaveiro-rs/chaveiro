@@ -1247,7 +1247,7 @@ mod quick_unlock {
 
     use super::*;
     use crate::test_support::freed_memory::following_live_blocks;
-    use crate::vault::quick_unlocking::tests::WatchingProvider;
+    use crate::vault::quick_unlocking::tests::{WatchingProvider, typed};
     use crate::vault::{QuickUnlockFailure, VaultQuickUnlocking};
 
     const LIMITS: QuickUnlockLimits =
@@ -1296,7 +1296,7 @@ mod quick_unlock {
         ) -> Result<(), QuickUnlockFailure> {
             let enrolment = account.start_enable_quick_unlock()?;
             let enrolled =
-                (enrolment.enrol)(password, &self.provider, &ProviderContext::default())?;
+                (enrolment.enrol)(typed(password), &self.provider, &ProviderContext::default())?;
             account.finish_enable_quick_unlock(enrolled)
         }
 
@@ -1315,23 +1315,33 @@ mod quick_unlock {
         }
     }
 
-    /// Regression: the key proved with the password was held in the clear while the system
-    /// prompt was open.
+    /// Regression: the password and the key proved with it were held in the clear while the
+    /// system prompt was open.
     #[test]
-    fn an_enrolment_holds_no_database_key_while_the_system_prompt_is_open() {
+    fn an_enrolment_holds_no_password_or_database_key_while_the_system_prompt_is_open() {
         let quick = QuickScratch::new("quick-held");
         let mut account = quick.account();
         let key = CompositeKey::new(Some(FIXTURE_PASSWORD), None).unwrap();
-        let provider = WatchingProvider::looking_for(key.expose_digest().to_vec());
-        let enrolment = account.start_enable_quick_unlock().unwrap();
+        for (what, secret) in
+            [("key", key.expose_digest().to_vec()), ("password", FIXTURE_PASSWORD.into())]
+        {
+            let provider = WatchingProvider::looking_for(secret);
+            let enrolment = account.start_enable_quick_unlock().unwrap();
 
-        let enrolled = following_live_blocks(|| {
-            (enrolment.enrol)(FIXTURE_PASSWORD, &provider, &ProviderContext::default())
-        });
+            let enrolled = following_live_blocks(|| {
+                let password = typed(FIXTURE_PASSWORD);
+                (enrolment.enrol)(password, &provider, &ProviderContext::default())
+            });
 
-        assert!(enrolled.is_ok(), "(enrolment): received: {:?}", enrolled.err());
-        let copies: Vec<usize> = provider.seen().into_iter().map(|(copies, _)| copies).collect();
-        assert_eq!(copies, [0], "(copies of the key held as the prompt opens): expected none");
+            assert!(enrolled.is_ok(), "(enrolment): received: {:?}", enrolled.err());
+            let copies: Vec<usize> =
+                provider.seen().into_iter().map(|(copies, _)| copies).collect();
+            assert_eq!(
+                copies,
+                [0],
+                "(copies of the {what} held as the prompt opens): expected none"
+            );
+        }
     }
 
     #[test]
@@ -1623,9 +1633,12 @@ mod quick_unlock {
         let prompt = account.start_quick_unlock(&LIMITS).unwrap();
         let answer = (prompt.derive)(&quick.provider, &ProviderContext::default());
         let enrolment = account.start_enable_quick_unlock().unwrap();
-        let enrolled =
-            (enrolment.enrol)(FIXTURE_PASSWORD, &quick.provider, &ProviderContext::default())
-                .unwrap();
+        let enrolled = (enrolment.enrol)(
+            typed(FIXTURE_PASSWORD),
+            &quick.provider,
+            &ProviderContext::default(),
+        )
+        .unwrap();
         account.disable_quick_unlock(&quick.provider).unwrap();
 
         assert_eq!(account.quick_unlock_status(&LIMITS), Ok(QuickUnlockStatus::NotEnrolled));

@@ -1397,9 +1397,10 @@ impl VaultQuickUnlocking for FakeVaultAccount {
         Ok(QuickUnlockEnrolment {
             challenge: FAKE_CHALLENGE,
             enrol: Box::new(move |password, provider, context| {
-                if password != MASTER_PASSWORD {
+                if password.as_str() != MASTER_PASSWORD {
                     return Err(QuickUnlockFailure::WrongPassword);
                 }
+                drop(password);
                 provider
                     .enrol(&FAKE_CHALLENGE, context)
                     .map_err(|error| QuickUnlockFailure::Unavailable(error.to_string()))?;

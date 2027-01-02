@@ -514,6 +514,7 @@ pub(crate) mod fake {
         Availability, CHALLENGE_LEN, ProviderContext, ProviderError, QuickUnlockKeyProvider,
         QuickUnlockSystem,
     };
+    use crate::test_support::freed_memory::live_copies;
 
     /// A system that is always ready unless told otherwise, and keeps what it was asked
     /// to forget. Made [`FakeQuickUnlockSystem::in_the_daemon`], it stands for Touch ID:
@@ -526,15 +527,21 @@ pub(crate) mod fake {
         /// The first of the provider's keys still kept: the ones before it were forgotten
         /// or dropped.
         kept_from: Mutex<usize>,
+        /// What the provider looks for in memory when it is asked for a new credential.
+        watched: Option<&'static str>,
+        copies_held: Mutex<Vec<usize>>,
     }
 
     /// The provider of a system that runs in the daemon: the test's fake, shared, so the
     /// test can say what the user did at the prompt.
-    struct SharedProvider(Arc<FakeQuickUnlockProvider>);
+    struct SharedProvider<'a> {
+        provider: Arc<FakeQuickUnlockProvider>,
+        system: &'a FakeQuickUnlockSystem,
+    }
 
-    impl QuickUnlockKeyProvider for SharedProvider {
+    impl QuickUnlockKeyProvider for SharedProvider<'_> {
         fn availability(&self) -> Availability {
-            self.0.availability()
+            self.provider.availability()
         }
 
         fn enrol(
@@ -542,7 +549,11 @@ pub(crate) mod fake {
             challenge: &[u8; CHALLENGE_LEN],
             context: &ProviderContext,
         ) -> Result<SecretBytes, ProviderError> {
-            self.0.enrol(challenge, context)
+            if let Some(watched) = self.system.watched {
+                let copies = live_copies(watched.as_bytes());
+                self.system.copies_held.lock().unwrap_or_else(PoisonError::into_inner).push(copies);
+            }
+            self.provider.enrol(challenge, context)
         }
 
         fn derive(
@@ -550,11 +561,11 @@ pub(crate) mod fake {
             challenge: &[u8; CHALLENGE_LEN],
             context: &ProviderContext,
         ) -> Result<SecretBytes, ProviderError> {
-            self.0.derive(challenge, context)
+            self.provider.derive(challenge, context)
         }
 
         fn forget(&self) {
-            self.0.forget();
+            self.provider.forget();
         }
     }
 
@@ -562,6 +573,19 @@ pub(crate) mod fake {
         /// A system whose daemon asks `provider` itself, as it asks Touch ID.
         pub(crate) fn in_the_daemon(provider: Arc<FakeQuickUnlockProvider>) -> Self {
             Self { in_the_daemon: Some(provider), ..Self::default() }
+        }
+
+        /// Counts the live copies of `secret` as each enrolment's prompt opens, for a request
+        /// made inside
+        /// [`following_live_blocks`](crate::test_support::freed_memory::following_live_blocks).
+        pub(crate) fn looking_for(mut self, secret: &'static str) -> Self {
+            self.watched = Some(secret);
+            self
+        }
+
+        /// The copies counted, each time.
+        pub(crate) fn copies_held(&self) -> Vec<usize> {
+            self.copies_held.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
 
         /// From now on, not ready, for `reason`.
@@ -609,7 +633,7 @@ pub(crate) mod fake {
 
         fn local_provider(&self, _name: &str) -> Option<Box<dyn QuickUnlockKeyProvider + '_>> {
             let provider = self.in_the_daemon.as_ref()?;
-            Some(Box::new(SharedProvider(Arc::clone(provider))))
+            Some(Box::new(SharedProvider { provider: Arc::clone(provider), system: self }))
         }
 
         /// Whether any key the shared provider made since the keys were last dropped was

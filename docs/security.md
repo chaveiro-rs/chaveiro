@@ -132,7 +132,8 @@ answered: the values of a new or edited item, and the key of an `ssh import`. Th
 password of a login that waits for its code and a new quick unlock PIN are
 [sealed](#the-agent-process) while the next dialog is open. A lock ends the PIN, and turning
 quick unlock on stops there; it does not end the password, as a login has no open vault to
-lock. The master password that turns Touch ID on is in the clear while its sheet is open.
+lock. The master password that turns Touch ID on is wiped once the key is worked out from it,
+before the sheet opens, and the new secret that sheet protects is sealed until you answer.
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in

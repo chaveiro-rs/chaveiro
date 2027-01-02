@@ -990,20 +990,21 @@ pub(crate) fn enable_quick_unlock(
     };
     // No terminal: the dialog takes the password, and runs Windows Hello when it is the
     // one that does.
-    let outcome = state.agent.ask_question(question, None, caller.hung_up, &mut |response| {
-        let with_pin = match new_pin.as_ref().map(WaitingSecret::open) {
-            Some(Ok(pin)) => {
-                // What was sealed is a `str`, so this copies it as it is.
-                let pin = Zeroizing::new(String::from_utf8_lossy(&pin[..]).into_owned());
-                vault.quick_unlock.provider_with_pin(&credential, pin)
-            }
-            Some(Err(error)) => return pin_did_not_open(&error),
-            None => None,
-        };
-        let local = with_pin.as_deref().or(local.as_deref());
-        let enrolment = Enrolment { credential: &credential, local, context: &context };
-        judge_enrolment(vault, &mut pending, response, &enrolment, &mut enabled)
-    });
+    let outcome =
+        state.agent.ask_question_giving(question, None, caller.hung_up, &mut |response| {
+            let with_pin = match new_pin.as_ref().map(WaitingSecret::open) {
+                Some(Ok(pin)) => {
+                    // What was sealed is a `str`, so this copies it as it is.
+                    let pin = Zeroizing::new(String::from_utf8_lossy(&pin[..]).into_owned());
+                    vault.quick_unlock.provider_with_pin(&credential, pin)
+                }
+                Some(Err(error)) => return pin_did_not_open(&error),
+                None => None,
+            };
+            let local = with_pin.as_deref().or(local.as_deref());
+            let enrolment = Enrolment { credential: &credential, local, context: &context };
+            judge_enrolment(vault, &mut pending, response, &enrolment, &mut enabled)
+        });
     // The dialog or the provider may have made a key before the enrolment was cancelled or
     // failed. Without an envelope it serves nothing, so it is deleted: best effort, and
     // without a prompt. With one, from before or from an enrolment this one waited for, the
@@ -1064,10 +1065,11 @@ const ENROLMENT_ON_A_LOCKED_VAULT: &str =
 /// With a `local` provider (Touch ID) the dialog runs no check: the provider is asked here,
 /// after the password proved right, and a prompt the user cancelled or a key that could
 /// not be made leaves the dialog open with the reason, as a check that did not sign does.
+/// The password is not held while it asks: the dialog sends it again with the next answer.
 fn judge_enrolment(
     vault: &OpenVault,
     pending: &mut Option<PendingQuickUnlockEnrolment<'_>>,
-    response: &prompt::PromptResponse,
+    response: prompt::PromptResponse,
     enrolment: &Enrolment<'_>,
     enabled: &mut bool,
 ) -> Judgement {
@@ -1097,7 +1099,9 @@ fn judge_enrolment(
             "(quick unlock): expected one enrolment per dialog | received: a second one".to_owned(),
         );
     };
-    let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
+    let typed = response.secret.as_ref().map_or("", prompt::Secret::expose);
+    let password = Zeroizing::new(typed.to_owned());
+    drop(response);
     let challenge = *started.challenge();
     match started.finish(password, provider, context) {
         Ok(()) => {
@@ -2660,6 +2664,31 @@ mod tests {
         }
     }
 
+    /// Regression: the password typed to turn Touch ID on was held in the clear while the
+    /// system's sheet was open.
+    #[test]
+    fn turning_touch_id_on_holds_no_master_password_while_the_sheet_is_open() {
+        let provider = Arc::new(FakeQuickUnlockProvider::new());
+        let dialog = ScriptedDialog::answering(&[DialogAnswer::Secret(MASTER_PASSWORD)])
+            .offering_the_daemon_quick_unlock();
+        let running = QuickDaemon::start_over(
+            "touch-id-password-held",
+            "",
+            FakeVaultAccount::locked().already_unlocked(),
+            dialog,
+            FakeQuickUnlockSystem::in_the_daemon(provider).looking_for(MASTER_PASSWORD),
+        );
+
+        let held = following_live_blocks(|| running.quick_unlock(&Request::VaultQuickUnlockEnable));
+
+        assert!(held.enabled, "(quick unlock): expected it on | received: {held:?}");
+        assert_eq!(
+            running.system.copies_held(),
+            [0],
+            "(copies of the password held as the sheet opens): expected none"
+        );
+    }
+
     #[test]
     fn the_status_says_what_the_key_held_allows_when_the_setting_changed_since() {
         let provider = Arc::new(FakeQuickUnlockProvider::new());
@@ -2971,7 +3000,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             first
                 .finish(
-                    MASTER_PASSWORD,
+                    Zeroizing::new(MASTER_PASSWORD.to_owned()),
                     &FakeQuickUnlockProvider::new(),
                     &ProviderContext::default(),
                 )

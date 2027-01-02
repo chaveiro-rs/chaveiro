@@ -15,6 +15,7 @@ use chaveiro_vault::account::{
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::vault::quick_unlocking::tests::typed;
 use crate::vault::touch_id::testing::SharedMaterialStore;
 use crate::vault::{
     QuickUnlockFailure, QuickUnlockSystem, TouchIdSystem, VaultQuickUnlocking, VaultState,
@@ -78,7 +79,7 @@ impl TouchIdVault {
         let credential = self.credential();
         let provider = self.system.local_provider(&credential).expect("(Touch ID): a provider");
         let enrolment = self.account.start_enable_quick_unlock()?;
-        let enrolled = (enrolment.enrol)(password, &*provider, &ProviderContext::default())?;
+        let enrolled = (enrolment.enrol)(typed(password), &*provider, &ProviderContext::default())?;
         self.account.finish_enable_quick_unlock(enrolled)
     }
 
@@ -186,7 +187,8 @@ fn an_enable_that_cannot_write_its_envelope_leaves_the_old_one_its_key() {
     let provider = system.local_provider(&credential).unwrap();
     let enrolment = vault.account.start_enable_quick_unlock().unwrap();
     let enrolled =
-        (enrolment.enrol)(FIXTURE_PASSWORD, &*provider, &ProviderContext::default()).unwrap();
+        (enrolment.enrol)(typed(FIXTURE_PASSWORD), &*provider, &ProviderContext::default())
+            .unwrap();
     vault.account.unlock(FIXTURE_PASSWORD).unwrap();
     let refused = vault.account.finish_enable_quick_unlock(enrolled);
     assert!(
