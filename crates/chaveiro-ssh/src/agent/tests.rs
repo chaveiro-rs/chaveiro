@@ -22,6 +22,8 @@ use crate::key::{FileKeySource, KeySource, StartedQuickUnlock};
 use crate::origin::tests::{bind_contents, host_private_key, login_data, sshsig_data};
 use crate::security_key::pin::{PinAsked, PinAsker, PinCheck, PinQuestion};
 
+mod locks;
+
 const EIGHT_HOURS: Duration = Duration::from_secs(8 * 3600);
 
 /// One scripted answer of the fake prompter.
@@ -85,6 +87,9 @@ struct ScriptedApproverState {
     runs_quick_unlock: bool,
     offers_daemon_quick_unlock: bool,
     names_vaults: bool,
+    /// The next answer is given before the prompter looks whether its request was withdrawn,
+    /// as one already in the pipe is.
+    answers_before_the_next_withdrawal: bool,
     /// A prompter built before signing sessions.
     reads_no_sessions: bool,
     /// How often the agent asked who can answer, which it does once it judged a request.
@@ -108,6 +113,7 @@ impl ScriptedApprover {
             runs_quick_unlock: false,
             offers_daemon_quick_unlock: false,
             names_vaults: false,
+            answers_before_the_next_withdrawal: false,
             reads_no_sessions: false,
             availability_checks: 0,
         })))
@@ -132,6 +138,11 @@ impl ScriptedApprover {
     /// after the agent accepted that answer.
     fn refuse_while_the_next_answer_is_judged(&self) {
         self.0.lock().unwrap().refuses_after_next_acceptance = true;
+    }
+
+    /// The next answer reaches the agent although its request was withdrawn a moment before.
+    fn answer_before_the_next_withdrawal(&self) {
+        self.0.lock().unwrap().answers_before_the_next_withdrawal = true;
     }
 
     fn script(&self, dialog: Dialog) {
@@ -206,7 +217,9 @@ impl Approver for ScriptedApprover {
         if let Some(WhileOpen(event)) = while_open {
             event();
         }
-        if cancelled() {
+        let answers_first =
+            std::mem::take(&mut self.0.lock().unwrap().answers_before_the_next_withdrawal);
+        if !answers_first && cancelled() {
             return AskOutcome::Cancelled;
         }
         let answers = match dialog {
@@ -477,7 +490,7 @@ fn policy(gate: Gate, retain: Retention) -> KeyPolicy {
         origins: vec![OriginRule::Local],
         prompt: PromptMode::Any,
         burst: true,
-        sign_session: std::time::Duration::ZERO,
+        sign_session: Duration::ZERO,
     }
 }
 
@@ -1216,6 +1229,7 @@ fn nothing_is_kept_for_a_key_whose_policy_changed_since_it_was_judged() {
     ] {
         let mut harness = Harness::with_key("id_ed25519", confirm.clone());
         let judged = harness.agent.entry_where(|_| true).unwrap();
+        let locks_seen = harness.agent.state().locks_of(&judged);
         let entries: Vec<KeyEntry> = reloaded
             .into_iter()
             .map(|policy| harness.entry("work", "id_ed25519", policy))
@@ -1223,16 +1237,19 @@ fn nothing_is_kept_for_a_key_whose_policy_changed_since_it_was_judged() {
         harness.agent.replace_keys(entries);
 
         let lineage = requester(100, "ssh-keygen", false).lineage.unwrap();
+        let key = KeyAtHand::unlock(&judged, Some(PASSPHRASE)).unwrap();
         let approved = Approved {
-            key: KeyAtHand::unlock(&judged, Some(PASSPHRASE)).unwrap(),
+            key: None,
+            locks_seen,
             retain: Some(Retention::Session),
             burst: Some(Duration::from_secs(30)),
             session: None,
             by_quick_unlock: false,
         };
         let now = harness.clock.now();
-        harness.agent.apply(
+        let kept = harness.agent.apply(
             &judged,
+            &key,
             &Origin::Local,
             None,
             Some(&lineage),
@@ -1240,6 +1257,7 @@ fn nothing_is_kept_for_a_key_whose_policy_changed_since_it_was_judged() {
             &confirm,
             now,
         );
+        assert_eq!(kept, Ok(expected), "({case}): expected the key kept: {expected}");
         let granted =
             harness.agent.burst_covers(&judged, &Origin::Local, Some(&lineage), &confirm, now);
         assert_eq!(granted, expected, "({case}): expected a grant: {expected}");
@@ -2296,12 +2314,14 @@ struct FakeVaultQuickUnlock(Arc<Mutex<FakeVaultQuickUnlockState>>);
 #[derive(Debug, Default)]
 struct FakeVaultQuickUnlockState {
     offers: u32,
+    /// How often the key was opened with no secret, each of which the vault counts as a use.
+    opened: u32,
     /// Offered with no check, as after the age limit ran out.
     expired_notice: Option<String>,
     /// A lock came while the check was open: a signed answer is thrown away.
     locked_while_open: bool,
     /// The item changed since the key was listed: a signed answer unlocks the vault, and
-    /// the key it was listed with is gone.
+    /// the key it was listed with is gone. The unlocked vault does not give it either.
     key_changed: bool,
     /// The policy a sync brought for the key, in place of the one it carried.
     synced_policy: Option<KeyPolicy>,
@@ -2327,6 +2347,10 @@ impl FakeVaultQuickUnlock {
 
     fn offers(&self) -> u32 {
         self.0.lock().unwrap().offers
+    }
+
+    fn opened(&self) -> u32 {
+        self.0.lock().unwrap().opened
     }
 
     fn name_vault(&self, name: &str) {
@@ -2413,7 +2437,11 @@ impl KeySource for SealedVaultKey {
     }
 
     fn ready(&self) -> Option<SecretBytes> {
-        self.is_unlocked().then(|| SecretBytes::new(self.private_key.clone()))
+        let mut state = self.quick_unlock.0.lock().unwrap();
+        (self.is_unlocked() && !state.key_changed).then(|| {
+            state.opened += 1;
+            SecretBytes::new(self.private_key.clone())
+        })
     }
 
     fn is_ready(&self) -> bool {
@@ -2425,6 +2453,9 @@ impl KeySource for SealedVaultKey {
             None => Err(UnlockError::SecretRequired),
             Some(MASTER_PASSWORD) => {
                 self.unlocked.store(true, Ordering::SeqCst);
+                if self.quick_unlock.0.lock().unwrap().key_changed {
+                    return Err(UnlockError::KeyChanged);
+                }
                 Ok(SecretBytes::new(self.private_key.clone()))
             }
             Some(_) => Err(UnlockError::WrongSecret),
@@ -2710,7 +2741,8 @@ fn an_unlocked_vault_key_is_decided_by_the_policy_it_carries_not_the_listed_one(
 fn an_approval_is_limited_to_what_a_policy_allows() {
     let granted = || Approved {
         session: None,
-        key: KeyAtHand::Material(SecretBytes::new(vec![0; 4])),
+        key: None,
+        locks_seen: 0,
         retain: Some(Retention::Session),
         burst: Some(Duration::from_secs(30)),
         by_quick_unlock: false,

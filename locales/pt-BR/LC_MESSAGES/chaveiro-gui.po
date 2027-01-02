@@ -2368,6 +2368,9 @@ msgstr "O certificado SSH expirou"
 msgid "The SSH certificate is not valid yet"
 msgstr "O certificado SSH ainda não é válido"
 
+msgid "The key was locked before it could be used"
+msgstr "A chave foi bloqueada antes de ser usada"
+
 msgid "The key's policy asks for the master password now"
 msgstr "A política da chave agora pede a senha mestra"
 

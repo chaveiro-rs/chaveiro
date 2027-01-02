@@ -559,6 +559,7 @@ fn reason_words(reason: &str) -> String {
         }
         "certificate-expired" => tr!("The SSH certificate has expired"),
         "certificate-not-yet-valid" => tr!("The SSH certificate is not valid yet"),
+        "locked-meanwhile" => tr!("The key was locked before it could be used"),
         "gate-tightened" => tr!("The key's policy asks for the master password now"),
         "host-key-mismatch" => tr!("The login names another server than the connection"),
         "key-mismatch" => tr!("The request names one key and its data another"),
@@ -2661,6 +2662,7 @@ mod tests {
             "corrupt-key",
             "key-changed",
             "key-unavailable",
+            "locked-meanwhile",
             "sign-failed",
             "device-missing",
             "device-refused",
