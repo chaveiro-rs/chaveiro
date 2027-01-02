@@ -591,7 +591,12 @@ impl VaultAccount for FakeVaultAccount {
             .find(|(item, name, _)| item == item_id && name == attachment_id)
             .map(|(.., content)| Zeroizing::new(content.clone()))
             .ok_or_else(|| VaultError::Unavailable("(fake attachment): none".to_owned()))?;
-        Ok(Box::new(move || FetchedVault::new(content)))
+        let server = Arc::clone(&self.server);
+        server.open_a_key();
+        Ok(Box::new(move || {
+            server.wait_on_the_network();
+            FetchedVault::new(content)
+        }))
     }
 
     fn finish_attachment(
@@ -806,6 +811,7 @@ impl VaultSync for FakeVaultAccount {
         let server = Arc::clone(&self.server);
         server.started.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(move || {
+            server.wait_on_the_network();
             let _on_the_network = server.network.lock().unwrap();
             let outcome = match server.failure.lock().unwrap().clone() {
                 Some(failure) => Err(failure),
@@ -837,6 +843,7 @@ impl VaultSync for FakeVaultAccount {
         }
         match fetched.outcome {
             Ok(items) => {
+                self.server.open_a_key();
                 if let Some(items) = items {
                     self.items = items;
                 }
@@ -862,7 +869,9 @@ impl FakeVaultAccount {
         let generation = self.generation;
         let server = Arc::clone(&self.server);
         server.started.fetch_add(1, Ordering::Relaxed);
+        server.open_a_key();
         Box::new(move || {
+            server.wait_on_the_network();
             let _on_the_network = server.network.lock().unwrap();
             if let Some(failure) = server.write_failure.lock().unwrap().clone() {
                 return SentWrite::new(FakeSentWrite {

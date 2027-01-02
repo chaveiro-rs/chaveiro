@@ -19,6 +19,7 @@ use crate::daemon::{Daemon, Replacements, StopReason};
 use crate::vault::tests::FakeVaultAccount;
 
 pub(crate) mod freed_memory;
+pub(crate) mod stack_residue;
 
 /// The passphrase of the encrypted fixture key, `id_ed25519`.
 pub(crate) const PASSPHRASE: &str = "correct horse battery staple";

@@ -352,7 +352,9 @@ pub(super) fn keyring_advice(problem: &str, login_command: &str) -> String {
 
 /// The sync nobody asked for: after an unlock, and at the configured interval. It takes
 /// an unlocked vault whose session the server still accepts, and reports to the daemon's
-/// log; `vault-status` shows a failure until a sync works.
+/// log; `vault-status` shows a failure until a sync works. Call it on a thread from
+/// [`scrubbing_thread`](chaveiro_core::secret::scrubbing_thread): no request loop wipes the
+/// stack after it, so it does.
 pub(crate) fn sync_unattended(vault: &OpenVault) {
     let watch = vault.service.newer_copy_watch();
     if watch.is_none() && !vault.service.capabilities().sync {
@@ -382,6 +384,8 @@ pub(crate) fn sync_unattended(vault: &OpenVault) {
             diagnostics::warning(format_args!("vault {}: sync failed: {error}", vault.source));
         }
     }
+    // A sync opens the user key and reads every item with it.
+    chaveiro_core::secret::scrub_stack();
 }
 
 /// The vault `caller` asks about, unlocked `to` do something with it: a locked one is
@@ -1572,6 +1576,23 @@ mod tests {
         sync_unattended(&vault);
         assert_eq!(server.syncs_started(), 2, "(login due): expected no sync started");
         assert_eq!(vault.service.sync_problem().as_deref(), Some("the session ended"));
+    }
+
+    /// Regression: the thread of a sync held back until the source was approved ended with
+    /// what the sync left on its stack.
+    #[test]
+    fn the_unattended_sync_wipes_what_it_left_on_the_stack() {
+        let account = FakeVaultAccount::locked().already_unlocked();
+        let server = account.server();
+        let (service, _changes) = service(account);
+        let vault = open(service);
+        server.mark_the_stack();
+
+        sync_unattended(&vault);
+
+        let left = crate::test_support::stack_residue::residue_below();
+        assert_eq!(server.fetches(), 1, "(sync): expected one");
+        assert_eq!(left, 0, "(marker bytes left): expected 0 | received: {left}");
     }
 
     /// A daemon whose vault is the fake account, whose dialog runs the Windows Hello check
