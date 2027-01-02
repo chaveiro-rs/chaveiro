@@ -67,6 +67,7 @@
 use std::sync::Arc;
 
 use chaveiro_core::quick_unlock::Mechanism;
+use chaveiro_core::seal::{SealError, SealingSession};
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::CredentialStore;
 use chaveiro_platform::enclave_key::{EnclaveAccess, EnclaveFailure, EnclaveKeys};
@@ -436,19 +437,27 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
         // enrolment, and the key keeps it until a new enrolment replaces the key.
         let access = self.system.access_for(context);
         let created = keys.create_key(access).map_err(provider_error)?;
-        let mut secret = Zeroizing::new([0_u8; SECRET_LENGTH]);
-        getrandom::fill(&mut *secret).map_err(|error| ProviderError::Failed {
+        // Made in the buffer that is sealed: an array of its own would stay in this frame,
+        // as dropping one wipes only the copy that was moved into the drop.
+        let mut plaintext =
+            Zeroizing::new(Vec::with_capacity(SECRET_LENGTH + self.credential.len()));
+        plaintext.resize(SECRET_LENGTH, 0_u8);
+        getrandom::fill(&mut plaintext).map_err(|error| ProviderError::Failed {
             reason: format!("(Touch ID secret): expected random bytes | received: {error}"),
         })?;
         // What is sealed names the vault after the secret, so an entry copied under another
         // vault's name is told apart from a key that is gone.
-        let mut plaintext =
-            Zeroizing::new(Vec::with_capacity(SECRET_LENGTH + self.credential.len()));
-        plaintext.extend_from_slice(&*secret);
         plaintext.extend_from_slice(self.credential.as_bytes());
         let sealed = keys.encrypt(&created.blob, &plaintext).map_err(provider_error)?;
+        // The decryption waits for the user, so what it has to give back is sealed until then.
+        // Sealing wipes the stack of what the encryption left there.
+        let failed = |error: SealError| ProviderError::Failed { reason: error.to_string() };
+        let session = SealingSession::start().map_err(failed)?;
+        let waiting = session.seal(&plaintext).map_err(failed)?;
+        drop(plaintext);
         let opened = keys.decrypt(&created.blob, &sealed).map_err(provider_error)?;
-        if opened.expose() != plaintext.as_slice() {
+        let expected = waiting.unseal().map_err(failed)?;
+        if opened.expose() != expected.expose() {
             return Err(ProviderError::Failed {
                 reason: "(Touch ID key): expected the key to open what was sealed to it | \
                          received: another value"
@@ -469,7 +478,7 @@ impl QuickUnlockKeyProvider for EnclaveSecret<'_> {
             slots.drain(..slots.len() - MAX_SLOTS);
         }
         self.store(&Material { slots })?;
-        Ok(SecretBytes::new(secret.to_vec()))
+        Ok(SecretBytes::new(expected.expose().iter().take(SECRET_LENGTH).copied().collect()))
     }
 
     /// The secret the enclave gives back, after Touch ID, for the enrolment whose envelope

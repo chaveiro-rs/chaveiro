@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! [`SharedMaterialStore`]: where the credential store of Touch ID's key material is in a test.
+//! [`WatchingEnclave`]: an enclave that looks at the memory as its prompt opens.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -8,6 +9,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_platform::credentials::CredentialStore;
+use chaveiro_platform::enclave_key::{
+    CreatedEnclaveKey, EnclaveAccess, EnclaveFailure, EnclaveKeys,
+};
+use chaveiro_ssh::enclave::testing::FakeEnclaveKeys;
+
+use super::SECRET_LENGTH;
+use crate::test_support::freed_memory::live_copies;
 
 /// A credential store in memory whose handle the test keeps, to look at what the provider
 /// stored and to make the store fail. Clones share the entries.
@@ -92,5 +100,48 @@ impl CredentialStore for SharedMaterialStore {
             return Err(io::Error::other("(fake store): injected delete failure"));
         }
         Ok(state.entries.remove(name).is_some())
+    }
+}
+
+/// An enclave that counts the live copies of the secret it was last given to encrypt when it
+/// is asked to decrypt, as the system's sheet opens. For a test inside
+/// [`following_live_blocks`](crate::test_support::freed_memory::following_live_blocks).
+#[derive(Default)]
+pub(crate) struct WatchingEnclave {
+    inner: FakeEnclaveKeys,
+    /// The secret, each byte inverted, so that this copy is not one of those counted.
+    inverted: Mutex<[u8; SECRET_LENGTH]>,
+    held: Mutex<Vec<usize>>,
+}
+
+impl WatchingEnclave {
+    /// The copies counted, each time.
+    pub(crate) fn copies_held(&self) -> Vec<usize> {
+        self.held.lock().unwrap().clone()
+    }
+}
+
+impl EnclaveKeys for WatchingEnclave {
+    fn create_key(&self, access: EnclaveAccess) -> Result<CreatedEnclaveKey, EnclaveFailure> {
+        self.inner.create_key(access)
+    }
+
+    fn public_point(&self, blob: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
+        self.inner.public_point(blob)
+    }
+
+    fn sign(&self, blob: &[u8], data: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
+        self.inner.sign(blob, data)
+    }
+
+    fn encrypt(&self, blob: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EnclaveFailure> {
+        *self.inverted.lock().unwrap() = std::array::from_fn(|index| !plaintext[index]);
+        self.inner.encrypt(blob, plaintext)
+    }
+
+    fn decrypt(&self, blob: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, EnclaveFailure> {
+        let secret = self.inverted.lock().unwrap().map(|byte| !byte);
+        self.held.lock().unwrap().push(live_copies(&secret));
+        self.inner.decrypt(blob, ciphertext)
     }
 }
