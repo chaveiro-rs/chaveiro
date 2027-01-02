@@ -20,7 +20,7 @@ use chaveiro_core::engine::{
 use chaveiro_core::policy::{Gate, KeyPolicy, Origin, RelockEvent, Retention};
 use chaveiro_core::refusal_pause::{PausedRetry, RefusalPauses};
 use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
-use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
 use chaveiro_core::sign_session::{
     SessionAnchor, SessionInForce, SessionScope, SignSessions, session_anchor,
 };
@@ -134,8 +134,20 @@ pub struct PrompterSupports {
     pub sign_session: bool,
 }
 
+/// Wipes what a request's work so far left on the stack below the caller, before the request
+/// waits for the user or for another dialog: that wait can last minutes, a lock can come in
+/// it, and the loop that serves the request wipes only once it is over.
+fn scrub_before_waiting() {
+    #[cfg(test)]
+    tests::count_scrub();
+    scrub_call_stack();
+}
+
 /// Shows `request` through `approver`, without the optional fields it does not read. A
 /// quick unlock check is left out before this: offering one takes the check's turn.
+///
+/// The stack is wiped before the dialog opens and after each answer is judged, since the
+/// dialog then goes on: it may ask again, or be closing.
 fn ask_prompter(
     approver: &dyn Approver,
     mut request: proto::PromptRequest,
@@ -152,7 +164,12 @@ fn ask_prompter(
     if !supports.sign_session {
         request.sign_session = None;
     }
-    approver.ask(&request, cancelled, respond)
+    scrub_before_waiting();
+    approver.ask(&request, cancelled, &mut |response| {
+        let verdict = respond(response);
+        scrub_before_waiting();
+        verdict
+    })
 }
 
 /// Settings of the agent as a whole.
@@ -833,6 +850,12 @@ impl Agent {
         *self.timing_watcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(watcher);
     }
 
+    /// Waits for the dialog in front of this one, if any, and takes the turn.
+    fn wait_for_turn(&self) -> MutexGuard<'_, ()> {
+        scrub_before_waiting();
+        self.prompt_turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Tells the timing watcher about one step. The caller holds no lock of the agent.
     fn timed(&self, timing: SignTiming<'_>) {
         let watcher = self.timing_watcher.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1368,7 +1391,7 @@ impl Agent {
                     }
                     // Wait for the dialog in front of this one, then decide again: its
                     // answer may have unlocked the key or granted a burst.
-                    turn = Some(self.prompt_turn.lock().unwrap_or_else(PoisonError::into_inner));
+                    turn = Some(self.wait_for_turn());
                     // The client may have given up while it waited in line. Its dialog
                     // would ask about a request nobody is waiting for.
                     if cancelled() {
