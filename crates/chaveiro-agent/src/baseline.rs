@@ -1810,8 +1810,12 @@ impl ConfigBaseline {
         let mut inner = self.inner();
         let id = key.id.clone();
         let rekeyed = inner.keys.get(&id).is_some_and(|held| held.bytes != key.bytes);
-        let trusted_now =
-            !inner.unwritten && matches!(inner.standing, Standing::Verified | Standing::Recorded);
+        // A file the user declined says nothing against the baseline it was held to.
+        let trusted_now = !inner.unwritten
+            && matches!(
+                inner.standing,
+                Standing::Verified | Standing::Recorded | Standing::Refused(_)
+            );
         // The same account anew under a new master key needs no name to be known: it is the
         // key it replaces, from the same account. Anything else must be an account the
         // baseline names or the user approved.

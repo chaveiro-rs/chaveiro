@@ -648,6 +648,29 @@ fn a_new_vault_key_under_the_same_id_seals_the_baseline_again() {
     );
 }
 
+/// Regression: declining a looser file made the baseline count as not trusted, so a master key
+/// change in the same run left it sealed by the old key, and the next start called it altered.
+#[test]
+fn a_new_vault_key_after_a_declined_file_seals_the_baseline_again() {
+    let file = recorded_by_the_default_vault(ANA_VAULT, 7);
+    let next = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(next.offer(account_key("ana@example.com", 7)), Offer::Verified, "(start)");
+    next.refused("the file loosens work".to_owned());
+
+    assert_eq!(
+        next.offer(account_key("ana@example.com", 8)),
+        Offer::Recorded,
+        "(new master key after a declined file)"
+    );
+
+    let later = next_start_checking_the_default_vault(&file, ANA_VAULT);
+    assert_eq!(
+        later.offer(account_key("ana@example.com", 8)),
+        Offer::Verified,
+        "(restart, new key): expected the baseline sealed by it"
+    );
+}
+
 /// The key `byte` makes for the vault called `default`, as the account `email` on the
 /// server of [`DEFAULT_KEY_ID`] derives it: the id is the server alone, whoever the account.
 fn account_key(email: &str, byte: u8) -> MacKey {
