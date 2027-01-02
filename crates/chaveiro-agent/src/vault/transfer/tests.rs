@@ -5,7 +5,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use chaveiro_kdbx::CompositeKey;
 use chaveiro_kdbx::test_support::{Kdbx4Writer, TestEntry, TestField, TestGroup, database_xml};
@@ -993,6 +994,65 @@ fn a_lock_during_the_approval_ends_an_import_with_nothing_written() {
 
     assert!(refused.contains("expected the vault to stay unlocked"), "{refused}");
     assert_eq!(fs::read(&path).unwrap(), before, "(database): expected nothing written");
+}
+
+/// Regression: the lock was recorded as a change of the vault, with the reason `conflict`.
+#[test]
+fn a_lock_during_the_sync_of_an_approved_import_is_recorded_as_a_lock() {
+    let account = FakeVaultAccount::locked();
+    let server = account.server();
+    let importing = Importing::start(
+        "import-locked-in-sync",
+        "[vaults.main]\nserver = \"https://vault.example.com\"\nlock_after = \"never\"\n\
+         cli_gate = \"confirm\"\n",
+        Box::new(account),
+        &[DialogAnswer::Approve],
+    );
+    let service = Arc::clone(&importing.daemon.state().vault_for(Some("main")).unwrap().service);
+    // The unlock starts a sync in the background. Once it is answered, the next one is the
+    // import's.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.syncs_started() == 0 || server.fetches() < server.syncs_started() {
+        assert!(
+            Instant::now() < deadline,
+            "(vault after its unlock): expected its sync answered | received: {} started, {} \
+             answered",
+            server.syncs_started(),
+            server.fetches()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let file = importing.file("logins.csv", CSV);
+    let synced = server.syncs_started();
+
+    let refused = std::thread::scope(|scope| {
+        let (held, network_held) = mpsc::channel();
+        let (server, service) = (&server, &service);
+        let locking = scope.spawn(move || {
+            let _network = server.hold_the_network();
+            held.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while server.syncs_started() == synced && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            service.lock("test")
+        });
+        network_held.recv().unwrap();
+        let refused = error(importing.call(&import_request(&file, VaultImportFormat::Csv)));
+        let locked = locking.join().unwrap();
+        assert!(locked, "(lock during the sync): expected the vault unlocked before");
+        refused
+    });
+
+    assert!(refused.contains("expected an unlocked vault"), "(import): received: {refused}");
+    // A lock while the dialog was open is `refused`: this one came with the write under way.
+    let (outcome, reason, approval) = last_write(&importing.audit());
+    assert_eq!(
+        (outcome.as_str(), reason.as_deref(), approval.as_deref()),
+        ("failed", Some("vault-locked"), Some("confirm")),
+        "(audit): expected the lock as the reason of the approved import"
+    );
+    assert!(server.writes().is_empty(), "(server): expected nothing written");
 }
 
 #[test]

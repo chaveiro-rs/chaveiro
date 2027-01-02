@@ -524,6 +524,7 @@ pub(crate) struct FakeVaultServer {
     kdf_change_at_sync: AtomicBool,
     /// The next sync brings account keys the user key does not open.
     account_keys_change_at_sync: AtomicBool,
+    session_ends_at_sync: AtomicBool,
     /// What the next writes fail with; `None` takes them.
     write_failure: Mutex<Option<WriteError>>,
     /// What the server changes in each new item before it stores it, as a broken server
@@ -632,6 +633,12 @@ impl FakeVaultServer {
     /// the account without asking for a login.
     pub(crate) fn change_account_keys_at_next_sync(&self) {
         self.account_keys_change_at_sync.store(true, Ordering::Relaxed);
+    }
+
+    /// Makes the next sync end the session and lock the account, as one that finds another
+    /// security stamp does: the master password was changed on another device.
+    pub(crate) fn end_the_session_at_next_sync(&self) {
+        self.session_ends_at_sync.store(true, Ordering::Relaxed);
     }
 
     /// Keeps every sync and login on the network until the guard is dropped.

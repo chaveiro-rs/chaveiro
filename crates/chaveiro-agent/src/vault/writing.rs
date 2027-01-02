@@ -242,21 +242,28 @@ impl WriteError {
     /// What a write, or a question about one, gets from a vault in `state`, which is not
     /// unlocked. `what` was asked for.
     pub(super) fn not_unlocked(what: &str, state: &VaultState) -> Self {
-        let (closed, received) = match state {
-            VaultState::LoggedOut { reason: Some(reason) } => {
-                (ClosedVault::LoggedOut, format!("logged out, {reason}"))
-            }
-            VaultState::LoggedOut { reason: None } => {
-                (ClosedVault::LoggedOut, "logged out".to_owned())
-            }
-            VaultState::Locked { .. } | VaultState::Unlocked { .. } => {
-                (ClosedVault::Locked, "locked".to_owned())
-            }
-        };
+        let (closed, received) = closed_vault(state);
+        Self::closed(what, closed, &received)
+    }
+
+    fn closed(what: &str, closed: ClosedVault, received: &str) -> Self {
         Self::NotUnlocked(
             closed,
             format!("({what}): expected an unlocked vault | received: {received}"),
         )
+    }
+}
+
+/// Which way a vault in `state` is not unlocked, and the words for it.
+fn closed_vault(state: &VaultState) -> (ClosedVault, String) {
+    match state {
+        VaultState::LoggedOut { reason: Some(reason) } => {
+            (ClosedVault::LoggedOut, format!("logged out, {reason}"))
+        }
+        VaultState::LoggedOut { reason: None } => (ClosedVault::LoggedOut, "logged out".to_owned()),
+        VaultState::Locked { .. } | VaultState::Unlocked { .. } => {
+            (ClosedVault::Locked, "locked".to_owned())
+        }
     }
 }
 
@@ -740,17 +747,27 @@ impl VaultService {
     /// # Errors
     /// [`CheckedTrashError::Changed`] when the sync fails, and what `unchanged` returns,
     /// with nothing written; [`CheckedTrashError::Gone`] for an item the trash finds gone;
-    /// [`CheckedTrashError::Write`] for the trash's other failures.
+    /// [`CheckedTrashError::Write`] for the trash's other failures, and for a vault that was
+    /// closed before the check was over, as in [`VaultService::write_if_unchanged`].
     pub(crate) fn trash_if_unchanged(
         &self,
         id: &str,
         unchanged: &dyn Fn() -> Result<(), CheckedTrashError>,
     ) -> Result<Written, CheckedTrashError> {
+        let times_closed = self.times_closed();
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
-        self.sync_in_turn().map_err(|error| {
-            CheckedTrashError::Changed(format!("the vault did not sync before the check: {error}"))
+        if let Err(error) = self.sync_in_turn() {
+            return Err(match self.closed_since(times_closed, Some(&error)) {
+                Some(closed) => CheckedTrashError::Write(closed),
+                None => CheckedTrashError::Changed(format!(
+                    "the vault did not sync before the check: {error}"
+                )),
+            });
+        }
+        unchanged().map_err(|error| match (error, self.closed_since(times_closed, None)) {
+            (CheckedTrashError::Changed(_), Some(closed)) => CheckedTrashError::Write(closed),
+            (error, _) => error,
         })?;
-        unchanged()?;
         let written = self.write_in_turn(&PlannedWrite::Trash { id });
         self.sealer_checked(written).map_err(|error| match error {
             WriteError::ItemMissing(reason) => CheckedTrashError::Gone(reason),
@@ -765,19 +782,57 @@ impl VaultService {
     ///
     /// # Errors
     /// [`CheckedWriteError::Changed`] when the sync fails, and what `unchanged` returns,
-    /// with nothing written; [`CheckedWriteError::Write`] for the write's own failures.
+    /// with nothing written; [`CheckedWriteError::Write`] for the write's own failures, and
+    /// for a vault that was closed before the check was over, by a lock or by what the sync
+    /// brought: what the check then says is about that, not about a change.
     pub(crate) fn write_if_unchanged(
         &self,
         plan: &PlannedWrite<'_>,
         unchanged: &dyn Fn() -> Result<(), String>,
     ) -> Result<Written, CheckedWriteError> {
+        let times_closed = self.times_closed();
         let _turn = self.sync_turn.lock().unwrap_or_else(PoisonError::into_inner);
-        self.sync_in_turn().map_err(|error| {
-            CheckedWriteError::Changed(format!("the vault did not sync before the check: {error}"))
+        if let Err(error) = self.sync_in_turn() {
+            return Err(match self.closed_since(times_closed, Some(&error)) {
+                Some(closed) => CheckedWriteError::Write(closed),
+                None => CheckedWriteError::Changed(format!(
+                    "the vault did not sync before the check: {error}"
+                )),
+            });
+        }
+        unchanged().map_err(|reason| match self.closed_since(times_closed, None) {
+            Some(closed) => CheckedWriteError::Write(closed),
+            None => CheckedWriteError::Changed(reason),
         })?;
-        unchanged().map_err(CheckedWriteError::Changed)?;
         let written = self.write_in_turn(plan);
         self.sealer_checked(written).map_err(CheckedWriteError::Write)
+    }
+
+    /// The failure of a write whose vault was closed since it had been closed `times_closed`
+    /// times ([`VaultService::times_closed`]), even if it is unlocked again; `None` for one
+    /// that stayed open. `failed_sync` is how the sync before the write's check failed: one
+    /// that closed the vault itself says why, and one that only came after a lock does not.
+    pub(crate) fn closed_since(
+        &self,
+        times_closed: u64,
+        failed_sync: Option<&SyncError>,
+    ) -> Option<WriteError> {
+        let state = self.state();
+        if state.is_unlocked() && self.times_closed() == times_closed {
+            return None;
+        }
+        let (closed, mut received) = closed_vault(&state);
+        if let Some(error) = failed_sync
+            && !matches!(error, SyncError::Superseded(_))
+        {
+            received = format!("{received}, {error}");
+        }
+        // An unlock does not get a write through to a server that ended the session.
+        Some(if matches!(state, VaultState::Locked { login_required: true, .. }) {
+            WriteError::LoginRequired(received)
+        } else {
+            WriteError::closed("vault write", closed, &received)
+        })
     }
 
     /// [`VaultService::write`], before a failure is looked into.
