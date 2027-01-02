@@ -2980,7 +2980,9 @@ What it does not cover:
   dialog, with the target vault's write turn held and both vaults synced, the agent reads
   both items again, works the merge out again from the same picks, and refuses with
   `conflict` if either item or the merge differs from what was approved, a Bitwarden
-  revision date included, as `write_if_unchanged` does for an edit. While it runs, any
+  revision date included, as `write_if_unchanged` does for an edit. A vault closed during
+  those syncs is not a change: the reason is then `vault-locked`, `logged-out` or
+  `login-required`, and the error names the vault to open. While it runs, any
   other move of or into either item is refused (`move-in-progress`), so two merges into
   each other's item cannot trash both originals. The picks come
   from the request and are validated before the dialog: a conflict without a pick, a pick

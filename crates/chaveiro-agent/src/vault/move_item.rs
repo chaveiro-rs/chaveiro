@@ -64,8 +64,8 @@ use super::write::{
     person_name, refusal_of, write_failure, write_question,
 };
 use super::{
-    CheckedTrashError, CheckedWriteError, EditableItem, OldValuesKept, PlannedWrite, VaultItem,
-    VaultSshKey, VaultWrite, WriteError, Written, selects,
+    CheckedTrashError, CheckedWriteError, ClosedVault, EditableItem, OldValuesKept, PlannedWrite,
+    VaultItem, VaultSshKey, VaultWrite, WriteError, Written, selects,
 };
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
@@ -280,12 +280,15 @@ pub(crate) fn move_item(
             action: &action,
             picks,
         }),
-        None => target.service.write(&prepared.content.planned()).map_err(CheckedWriteError::Write),
+        None => target
+            .service
+            .write(&prepared.content.planned())
+            .map_err(|error| (target, CheckedWriteError::Write(error))),
     };
     let written = match attempt {
         Ok(written) => written,
         // The target item is not what the dialog showed: nothing was written.
-        Err(CheckedWriteError::Changed(problem)) => {
+        Err((_, CheckedWriteError::Changed(problem))) => {
             file(AuditEvent {
                 reason: Some("conflict".to_owned()),
                 approval: Some(approval.to_owned()),
@@ -302,15 +305,15 @@ pub(crate) fn move_item(
             )
             .with_reason("conflict"));
         }
-        Err(CheckedWriteError::Write(error)) => {
-            let keyring_problem = target.service.keyring_problem();
+        Err((vault, CheckedWriteError::Write(error))) => {
+            let keyring_problem = vault.service.keyring_problem();
             let (reason, failure) = write_failure(
                 OPERATION,
-                &target.source,
-                target.kind,
+                &vault.source,
+                vault.kind,
                 keyring_problem.as_deref(),
                 &error,
-                &|command| target.command(command),
+                &|command| vault.command(command),
             );
             // A write that got no answer may have been taken: the target may hold it.
             let unanswered =
@@ -493,6 +496,29 @@ pub(crate) fn move_item(
                 ControlError::new(ErrorCode::Failed, message),
             ));
         }
+        // The vault closed before the original was checked again, so it may hold an edit that
+        // the copy does not.
+        Err(CheckedTrashError::Write(
+            error @ (WriteError::NotUnlocked(..) | WriteError::LoginRequired(_)),
+        )) => {
+            let open = match error {
+                WriteError::NotUnlocked(ClosedVault::Locked, _) => "unlock",
+                _ => "login",
+            };
+            let message = format!(
+                "({OPERATION} {name:?}): expected the original moved to the trash of vault \
+                 {from:?} once vault {to:?} held the item | received: {error}; {}; open \
+                 {from:?} with {}, compare the two and remove one",
+                in_both(&source.name),
+                source.command(open),
+                from = source.name,
+            );
+            return Err(failed(
+                "source-not-removed",
+                moved_words(&to_id),
+                ControlError::new(ErrorCode::Failed, message),
+            ));
+        }
         Err(CheckedTrashError::Write(error)) => {
             let message = format!(
                 "({OPERATION} {name:?}): expected the original moved to the trash of vault \
@@ -553,13 +579,22 @@ struct MergeWrite<'a> {
 /// Writes the merge into the target item, once both items are found as the dialog showed
 /// them. The source is synced first, outside the target's sync turn, so that the check
 /// inside it reads the source as the server holds it; the check then reads both items again.
-fn write_merge(write: &MergeWrite<'_>) -> Result<Written, CheckedWriteError> {
+///
+/// An error comes with the vault it is about: the source when that one did not sync or was
+/// closed before the check was over, the target otherwise.
+fn write_merge<'a>(write: &MergeWrite<'a>) -> Result<Written, (&'a OpenVault, CheckedWriteError)> {
     let MergeWrite { state, source, target, id, into_id, merge, prepared, action, picks } = write;
+    let (source, target) = (*source, *target);
+    let times_closed = source.service.times_closed();
     source.service.sync().map_err(|error| {
-        CheckedWriteError::Changed(format!(
-            "vault {:?} did not sync before the check: {error}",
-            source.name
-        ))
+        let failure = match source.service.closed_since(times_closed, Some(&error)) {
+            Some(closed) => CheckedWriteError::Write(closed),
+            None => CheckedWriteError::Changed(format!(
+                "vault {:?} did not sync before the check: {error}",
+                source.name
+            )),
+        };
+        (source, failure)
     })?;
     let unchanged = || -> Result<(), String> {
         for vault in [source, target] {
@@ -599,7 +634,15 @@ fn write_merge(write: &MergeWrite<'_>) -> Result<Written, CheckedWriteError> {
         }
         None => PlannedWrite::Edit { id: into_id, change: &change },
     };
-    target.service.write_if_unchanged(&plan, &unchanged)
+    target.service.write_if_unchanged(&plan, &unchanged).map_err(|error| {
+        // What a failed check says of a source that was closed is about the lock.
+        match (error, source.service.closed_since(times_closed, None)) {
+            (CheckedWriteError::Changed(_), Some(closed)) => {
+                (source, CheckedWriteError::Write(closed))
+            }
+            (error, _) => (target, error),
+        }
+    })
 }
 
 /// Answers `vault-merge-preview`: the fields of `item` of the caller's vault and of the item

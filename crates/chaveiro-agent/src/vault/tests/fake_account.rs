@@ -841,6 +841,11 @@ impl VaultSync for FakeVaultAccount {
                     .into(),
             ));
         }
+        if self.server.session_ends_at_sync.swap(false, Ordering::Relaxed) {
+            self.lock();
+            self.login_required = true;
+            return Err(SyncError::LoginRequired("the security stamp changed".into()));
+        }
         match fetched.outcome {
             Ok(items) => {
                 self.server.open_a_key();
