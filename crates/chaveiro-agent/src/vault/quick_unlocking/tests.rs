@@ -46,7 +46,7 @@ fn a_sync_while_an_enrolment_is_pending_leaves_it_to_be_stored() {
     let mut pending = service.start_enable_quick_unlock().unwrap();
     // The daemon's sync after an unlock ends while the dialogs are open.
     service.sync().unwrap();
-    let finished = pending.finish(MASTER_PASSWORD, &provider, &quick_context());
+    let finished = pending.finish(typed(MASTER_PASSWORD), &provider, &quick_context());
     assert_eq!(finished, Ok(()), "(after a sync): expected the enrolment stored");
 }
 
@@ -57,12 +57,12 @@ fn a_started_enrolment_names_its_challenge_and_counts_as_the_password() {
     let mut pending = service.start_enable_quick_unlock().unwrap();
     assert_eq!(pending.challenge(), &FAKE_CHALLENGE);
     assert_eq!(
-        pending.finish("wrong", &provider, &quick_context()),
+        pending.finish(typed("wrong"), &provider, &quick_context()),
         Err(QuickUnlockFailure::WrongPassword)
     );
     assert!(!service.password_proved_since_start(), "(wrong password): expected none proved");
     // The same enrolment takes the right password next.
-    pending.finish(MASTER_PASSWORD, &provider, &quick_context()).unwrap();
+    pending.finish(typed(MASTER_PASSWORD), &provider, &quick_context()).unwrap();
     assert!(service.password_proved_since_start());
     assert!(matches!(
         service.quick_unlock_status(&QuickUnlockLimits::default()),
@@ -328,7 +328,7 @@ fn an_enrolment_does_not_hold_the_account_and_a_lock_during_it_discards_it() {
         quick_unlocking(service.account().as_mut()).unwrap().start_enable_quick_unlock().unwrap();
     // The account is free while the enrolment runs.
     assert!(service.state().is_unlocked());
-    let enrolled = (enrol.enrol)(MASTER_PASSWORD, &*provider, &quick_context()).unwrap();
+    let enrolled = (enrol.enrol)(typed(MASTER_PASSWORD), &*provider, &quick_context()).unwrap();
     service.lock("test");
     let finished =
         quick_unlocking(service.account().as_mut()).unwrap().finish_enable_quick_unlock(enrolled);
@@ -411,6 +411,11 @@ fn failures_of_quick_unlock_read_as_the_house_form() {
     assert_eq!(QuickUnlockFailure::Superseded("why".into()).to_string(), "why");
     assert!(QuickUnlockFailure::NotEnrolled.to_string().contains("): expected "));
     assert!(QuickUnlockFailure::Cancelled.to_string().contains(" | received: cancelled"));
+}
+
+/// `password` as an enrolment takes it from the dialog.
+pub(crate) fn typed(password: &str) -> Zeroizing<String> {
+    Zeroizing::new(password.to_owned())
 }
 
 /// A provider that looks at what is in memory when it is asked for a new credential, as the

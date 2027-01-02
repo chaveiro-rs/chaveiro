@@ -4,6 +4,9 @@
 //! what unlocks, what invalidates the envelope, and what leaves it alone.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Weak};
+
+use chaveiro_core::secret::SecretBytes;
 
 use super::*;
 
@@ -137,6 +140,56 @@ fn an_enrolment_ticket_takes_another_password_after_a_wrong_one() {
         "(retry): expected the provider asked once, after the right one"
     );
     assert!(stored_entry(&harness).is_some(), "(retry): expected an envelope stored");
+}
+
+/// A provider that looks, as its prompt opens, at whether the password still exists.
+struct PasswordWatchingProvider {
+    inner: FakeQuickUnlockProvider,
+    password: Weak<str>,
+    password_held: Mutex<Vec<bool>>,
+}
+
+impl QuickUnlockKeyProvider for PasswordWatchingProvider {
+    fn availability(&self) -> Availability {
+        self.inner.availability()
+    }
+    fn enrol(
+        &self,
+        challenge: &[u8; CHALLENGE_LEN],
+        context: &ProviderContext,
+    ) -> Result<SecretBytes, ProviderError> {
+        self.password_held.lock().unwrap().push(self.password.upgrade().is_some());
+        self.inner.enrol(challenge, context)
+    }
+    fn derive(
+        &self,
+        challenge: &[u8; CHALLENGE_LEN],
+        context: &ProviderContext,
+    ) -> Result<SecretBytes, ProviderError> {
+        self.inner.derive(challenge, context)
+    }
+}
+
+/// Regression: the password outlived the wait for the system prompt.
+#[test]
+fn an_enrolment_drops_the_password_it_was_given_before_the_prompt() {
+    let harness = Harness::new("qu-enable-drops");
+    let mut account = harness.logged_in();
+    let ticket = account.start_enable_quick_unlock().unwrap();
+    let password: Arc<str> = PASSWORD.into();
+    let provider = PasswordWatchingProvider {
+        inner: FakeQuickUnlockProvider::new(),
+        password: Arc::downgrade(&password),
+        password_held: Mutex::default(),
+    };
+
+    ticket.enrol(password, &provider, &context()).unwrap();
+
+    assert_eq!(
+        *provider.password_held.lock().unwrap(),
+        [false],
+        "(password held as the prompt opens): expected it dropped"
+    );
 }
 
 #[test]
@@ -1224,7 +1277,7 @@ fn the_credential_id_is_stable_per_account_and_absent_when_logged_out() {
 
 /// The credential ids a [`QuickUnlockForget`] hook was called with.
 #[derive(Default)]
-struct ForgetRecorder(std::sync::Mutex<Vec<String>>);
+struct ForgetRecorder(Mutex<Vec<String>>);
 
 impl ForgetRecorder {
     fn hook(self: &Arc<Self>) -> QuickUnlockForget {

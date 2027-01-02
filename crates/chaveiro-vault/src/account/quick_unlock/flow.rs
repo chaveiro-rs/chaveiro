@@ -133,7 +133,8 @@ impl EnableQuickUnlockTicket {
     ///
     /// The ticket stays usable after a failure, so a caller can try again with another
     /// password without starting over: the password is the user's only proof here, and
-    /// the key derivation runs once per try.
+    /// the key derivation runs once per try. A password given by value is dropped before
+    /// the provider is asked, which waits for the user.
     ///
     /// # Errors
     /// [`CryptoError::WrongPassword`](crate::crypto::CryptoError::WrongPassword) for a
@@ -142,11 +143,12 @@ impl EnableQuickUnlockTicket {
     /// from the provider.
     pub fn enrol(
         &self,
-        password: &str,
+        password: impl AsRef<str>,
         provider: &dyn QuickUnlockKeyProvider,
         context: &ProviderContext,
     ) -> Result<EnabledQuickUnlock, AccountError> {
-        let user_key = user_key_from(&self.index, password)?;
+        let user_key = user_key_from(&self.index, password.as_ref())?;
+        drop(password);
         let enrolment = QuickUnlockEnrolment::enrol(provider, self.challenge, context, user_key)
             .map_err(|error| provider_failure(&error))?;
         Ok(EnabledQuickUnlock {
