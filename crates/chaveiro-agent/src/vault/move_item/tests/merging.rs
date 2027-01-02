@@ -129,6 +129,58 @@ fn field_text(login: &LoginItem, name: &str) -> Option<String> {
     })
 }
 
+/// Regression: the lock was told as a change of an item, with the reason `conflict`.
+#[test]
+fn a_source_locked_during_either_sync_of_a_merge_is_recorded_as_a_lock() {
+    for syncing in ["home", "work"] {
+        let moving = merging(&format!("merge-source-locked-{syncing}"));
+        let error = moving.locking_during_a_sync("home", syncing, || {
+            refused(moving.merge_github_keeping_source("home", picks))
+        });
+        assert_eq!(
+            (error.code, error.reason.as_deref()),
+            (chaveiro_proto::ErrorCode::VaultLocked, Some("vault-locked")),
+            "(lock of home, sync of {syncing}): {}",
+            error.message
+        );
+        assert!(
+            error.message.contains("--vault home"),
+            "(lock of home, sync of {syncing}): expected the command that unlocks home | \
+             received: {}",
+            error.message
+        );
+        let audit = moving.audit();
+        assert!(
+            audit.contains("vault-locked") && !audit.contains("conflict"),
+            "(audit, sync of {syncing}): expected vault-locked only | received: {audit}"
+        );
+        for vault in ["home", "work"] {
+            let writes = moving.server(vault).writes();
+            assert!(
+                writes.is_empty(),
+                "({vault}): expected nothing written | received: {writes:?}"
+            );
+        }
+    }
+}
+
+/// Regression: the advice named the vault the item goes to, whichever one was closed.
+#[test]
+fn a_merge_whose_source_sync_ends_the_session_asks_for_a_login_to_the_source() {
+    let moving = merging("merge-source-session-ended");
+    moving.server("home").end_the_session_at_next_sync();
+    let error = refused(moving.merge_github_keeping_source("home", picks));
+    assert_eq!(error.reason.as_deref(), Some("login-required"), "{}", error.message);
+    for part in ["the security stamp changed", "https://vault.example.com", "login --vault home"] {
+        assert!(
+            error.message.contains(part),
+            "(source session ended): expected {part:?} | received: {}",
+            error.message
+        );
+    }
+    assert!(moving.server("work").writes().is_empty(), "(work): expected nothing written");
+}
+
 /// Regression: two opposite merges held one item each, so both could run, and each trashed
 /// its original into the other.
 #[test]

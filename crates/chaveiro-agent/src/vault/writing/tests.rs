@@ -165,6 +165,66 @@ fn a_checked_trash_that_finds_a_change_writes_nothing() {
     assert!(server.writes().is_empty(), "(changed): expected nothing written");
 }
 
+/// Regression: a lock between the sync and the trash counted as a change of the item.
+#[test]
+fn a_checked_trash_of_a_vault_locked_during_the_check_says_it_was_locked() {
+    let (service, _changes, server) = service_with_a_login();
+    let locked = || {
+        assert!(service.lock("test"), "(lock during the check): expected the vault unlocked");
+        Err(CheckedTrashError::Changed("the vault did not list its items".into()))
+    };
+    let trashed = service.trash_if_unchanged("login-1", &locked);
+    assert!(
+        matches!(
+            &trashed,
+            Err(CheckedTrashError::Write(WriteError::NotUnlocked(ClosedVault::Locked, _)))
+        ),
+        "(locked during the check): expected NotUnlocked | received: {trashed:?}"
+    );
+    assert!(server.writes().is_empty(), "(locked): expected nothing written");
+}
+
+/// Regression: a sync that closed the vault had its reason dropped, and the advice was an
+/// unlock also where only a login helps.
+#[test]
+fn a_sync_before_the_check_that_closes_the_vault_keeps_its_reason() {
+    type CloseAtSync = fn(&FakeVaultServer);
+    let cases: [(CloseAtSync, WriteError); 2] = [
+        (
+            FakeVaultServer::end_the_session_at_next_sync,
+            WriteError::LoginRequired("locked, the security stamp changed".into()),
+        ),
+        (
+            FakeVaultServer::change_account_keys_at_next_sync,
+            WriteError::NotUnlocked(
+                ClosedVault::Locked,
+                "(vault write): expected an unlocked vault | received: locked, (sync): expected \
+                 account keys the user key opens | received: others; locked"
+                    .into(),
+            ),
+        ),
+    ];
+    for (close_at_sync, expected) in cases {
+        let (service, _changes, server) = service_with_a_login();
+        close_at_sync(&server);
+        let plan = PlannedWrite::Trash { id: "login-1" };
+        let written = service.write_if_unchanged(&plan, &|| Ok(()));
+        assert!(
+            matches!(&written, Err(CheckedWriteError::Write(error)) if *error == expected),
+            "(checked write): expected {expected:?} | received: {written:?}"
+        );
+
+        let (service, _changes, server) = service_with_a_login();
+        close_at_sync(&server);
+        let trashed = service.trash_if_unchanged("login-1", &|| Ok(()));
+        assert!(
+            matches!(&trashed, Err(CheckedTrashError::Write(error)) if *error == expected),
+            "(checked trash): expected {expected:?} | received: {trashed:?}"
+        );
+        assert!(server.writes().is_empty(), "(checked trash): expected nothing written");
+    }
+}
+
 #[test]
 fn a_checked_write_syncs_first_and_writes_nothing_when_the_check_finds_a_change() {
     let (service, _changes, server) = service_with_a_login();

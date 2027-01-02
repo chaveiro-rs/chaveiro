@@ -315,7 +315,8 @@ pub(super) fn write_event(
 #[derive(Clone, Copy)]
 pub(super) enum Recheck<'a> {
     /// Written only while the closure finds the vault as the dialog described it, checked
-    /// under the sync turn, and refused as a conflict otherwise (see
+    /// under the sync turn, and refused as a conflict otherwise, or as locked when the vault
+    /// was closed meanwhile (see
     /// [`VaultService::write_if_unchanged`](super::VaultService::write_if_unchanged)).
     Unchanged(&'a dyn Fn() -> Result<(), String>),
     /// Written with no look under the sync turn: a change made meanwhile is left to the
@@ -389,9 +390,10 @@ impl WriteRecords<'_> {
     }
 
     /// What `operation`'s approved write to `vault` came to. A write that did not happen is
-    /// recorded here, as refused when the recheck stopped it and as failed otherwise; one
-    /// that did is the caller's to record with [`WriteRecords::allowed`], once it knows
-    /// what the record names.
+    /// recorded here: as refused when the recheck found a change, and as failed otherwise,
+    /// which takes in a vault that was closed before the recheck was over. One that did is
+    /// the caller's to record with [`WriteRecords::allowed`], once it knows what the record
+    /// names.
     pub(super) fn settled(
         self,
         vault: &OpenVault,

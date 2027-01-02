@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use chaveiro_core::policy::KeyPolicy;
 use chaveiro_kdbx::CompositeKey;
@@ -103,17 +104,17 @@ impl Moving {
         let moving = Self { servers, ..Self::start_over(label, config, boxed, answers) };
         // Each unlock starts a sync in the background. Tests that count fetches to time a
         // change need it answered first, so the next fetch is the move's own.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         for (name, server) in &moving.servers {
             while server.syncs_started() == 0 || server.fetches() < server.syncs_started() {
                 assert!(
-                    std::time::Instant::now() < deadline,
+                    Instant::now() < deadline,
                     "(vault {name} after its unlock): expected its sync answered | received: \
                      {} started, {} answered",
                     server.syncs_started(),
                     server.fetches()
                 );
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
         moving
@@ -175,6 +176,36 @@ impl Moving {
         let requester = Requester::default();
         let caller = Caller { vault: Some(vault), ..client_caller(&requester) };
         crate::control::respond(self.daemon.state(), request, &caller)
+    }
+
+    /// What `request` answers when the vault `locked` is locked while the next sync of the
+    /// vault `syncing` is on the network.
+    fn locking_during_a_sync<T>(
+        &self,
+        locked: &str,
+        syncing: &str,
+        request: impl FnOnce() -> T,
+    ) -> T {
+        let service = Arc::clone(&self.daemon.state().vault_for(Some(locked)).unwrap().service);
+        let server = self.server(syncing);
+        let synced = server.syncs_started();
+        std::thread::scope(|scope| {
+            let (held, network_held) = mpsc::channel();
+            let locking = scope.spawn(move || {
+                let _network = server.hold_the_network();
+                held.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while server.syncs_started() == synced && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                service.lock("test")
+            });
+            network_held.recv().unwrap();
+            let answer = request();
+            let locked_now = locking.join().unwrap();
+            assert!(locked_now, "(lock of {locked} during a sync): expected it unlocked before");
+            answer
+        })
     }
 
     fn server(&self, vault: &str) -> Arc<FakeVaultServer> {
@@ -1017,6 +1048,38 @@ fn an_item_the_server_changed_since_the_copy_is_kept_and_both_are_named() {
     );
     assert!(moving.server("home").writes().is_empty(), "(home): expected nothing trashed");
     assert_eq!(moving.server("work").writes().len(), 1, "(work): expected the copy");
+}
+
+/// Regression: the lock was told as a change of the original, and the audit log said
+/// `source-changed`.
+#[test]
+fn a_source_locked_during_the_sync_before_its_trash_is_not_told_as_changed() {
+    let moving = Moving::two(
+        "move-source-locked-in-sync",
+        home_with_github(),
+        FakeVaultAccount::locked(),
+        &[DialogAnswer::Approve],
+    );
+    let error = moving.locking_during_a_sync("home", "home", || {
+        refused(moving.move_item("home", "GitHub", "work"))
+    });
+    assert_eq!(error.reason.as_deref(), Some("source-not-removed"), "{}", error.message);
+    assert!(
+        error.message.contains("expected an unlocked vault | received: locked")
+            && error.message.contains("the item is in both vaults now")
+            && error.message.contains("chaveiro vault unlock --vault home")
+            && error.message.contains("compare the two")
+            && !error.message.contains("vault rm"),
+        "(source locked): expected the lock, both vaults and how to go on, with no removal of \
+         an original that was not checked again | received: {}",
+        error.message
+    );
+    assert!(moving.server("home").writes().is_empty(), "(home): expected nothing trashed");
+    assert!(
+        moving.audit().contains("source-not-removed") && !moving.audit().contains("source-changed"),
+        "(audit): expected source-not-removed only | received: {}",
+        moving.audit()
+    );
 }
 
 #[test]
