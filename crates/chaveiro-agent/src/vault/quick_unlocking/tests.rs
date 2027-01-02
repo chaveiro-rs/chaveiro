@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use chaveiro_core::secret::SecretBytes;
 
 use super::*;
+use crate::test_support::freed_memory::{following_live_blocks, live_copies};
+use crate::test_support::stack_residue::{leave_a_shallow_key_schedule, residue_below};
 use crate::vault::tests::{
     FAKE_CHALLENGE, FakeVaultAccount, MASTER_PASSWORD, quick_context, read_only_service, service,
 };
@@ -409,4 +411,76 @@ fn failures_of_quick_unlock_read_as_the_house_form() {
     assert_eq!(QuickUnlockFailure::Superseded("why".into()).to_string(), "why");
     assert!(QuickUnlockFailure::NotEnrolled.to_string().contains("): expected "));
     assert!(QuickUnlockFailure::Cancelled.to_string().contains(" | received: cancelled"));
+}
+
+/// A provider that looks at what is in memory when it is asked for a new credential, as the
+/// system prompt opens: the copies of a secret on the heap, and the marker on the stack.
+pub(crate) struct WatchingProvider {
+    inner: chaveiro_vault::account::FakeQuickUnlockProvider,
+    secret: Vec<u8>,
+    seen: Mutex<Vec<(usize, usize)>>,
+}
+
+impl WatchingProvider {
+    /// Looks for `secret`, for an enrolment made inside [`following_live_blocks`].
+    pub(crate) fn looking_for(secret: Vec<u8>) -> Self {
+        Self {
+            inner: chaveiro_vault::account::FakeQuickUnlockProvider::new(),
+            secret,
+            seen: Mutex::default(),
+        }
+    }
+
+    /// The live copies of the secret, and the bytes of a marker on the stack, each time.
+    pub(crate) fn seen(&self) -> Vec<(usize, usize)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl QuickUnlockKeyProvider for WatchingProvider {
+    fn availability(&self) -> Availability {
+        self.inner.availability()
+    }
+    fn enrol(
+        &self,
+        challenge: &[u8; CHALLENGE_LEN],
+        context: &ProviderContext,
+    ) -> Result<SecretBytes, ProviderError> {
+        let residue = residue_below();
+        self.seen.lock().unwrap().push((live_copies(&self.secret), residue));
+        self.inner.enrol(challenge, context)
+    }
+    fn derive(
+        &self,
+        challenge: &[u8; CHALLENGE_LEN],
+        context: &ProviderContext,
+    ) -> Result<SecretBytes, ProviderError> {
+        self.inner.derive(challenge, context)
+    }
+}
+
+/// Regression: turning quick unlock on kept the vault's user key in the clear, and what
+/// working it out left on the stack, while the system prompt was open.
+#[test]
+fn an_enrolment_holds_no_key_while_the_system_prompt_is_open() {
+    let key: Vec<u8> = (0..64).map(|byte| byte ^ 0x5c).collect();
+    let provider = WatchingProvider::looking_for(key.clone());
+
+    following_live_blocks(|| {
+        let user_key = chaveiro_vault::crypto::keys::SymmetricKey::from_bytes(&key).unwrap();
+        leave_a_shallow_key_schedule();
+        chaveiro_vault::account::QuickUnlockEnrolment::enrol(
+            &provider,
+            [7; CHALLENGE_LEN],
+            &quick_context(),
+            user_key,
+        )
+        .unwrap();
+    });
+
+    assert_eq!(
+        provider.seen(),
+        [(0, 0)],
+        "(copies of the user key, marker bytes on the stack): expected none as the prompt opens"
+    );
 }

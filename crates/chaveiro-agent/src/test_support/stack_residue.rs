@@ -24,6 +24,12 @@ pub(crate) fn leave_a_key_schedule() {
     leave_below(68);
 }
 
+/// Leaves a marker more than 12 KiB below the caller, as one cipher call or the derivation of
+/// a key from a password does.
+pub(crate) fn leave_a_shallow_key_schedule() {
+    leave_below(12);
+}
+
 #[inline(never)]
 fn leave_below(levels: u8) {
     let padding = [levels; 1024];

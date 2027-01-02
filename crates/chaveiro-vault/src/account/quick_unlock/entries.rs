@@ -35,7 +35,7 @@
 use std::fmt;
 
 use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
-use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
 use rand_core::CryptoRng;
 
 use super::{
@@ -626,7 +626,7 @@ impl QuickUnlockEnrolment {
 
     /// Asks `provider` for a new credential and the secret it gives for `challenge`, to
     /// seal `user_key` with. Runs without the owner's lock and can take as long as the user
-    /// takes. The key has to be proved by the owner first (a password check): the entries
+    /// takes: the key is sealed meanwhile. The key has to be proved by the owner first (a password check): the entries
     /// seal whatever they are given.
     ///
     /// # Errors
@@ -638,10 +638,18 @@ impl QuickUnlockEnrolment {
         context: &ProviderContext,
         user_key: SymmetricKey,
     ) -> Result<Self, ProviderError> {
+        let failed = |error: SealError| ProviderError::Failed { reason: error.to_string() };
+        let session = SealingSession::start().map_err(failed)?;
+        let sealed_user_key = session.seal(&user_key.to_bytes()).map_err(failed)?;
+        drop(user_key);
+        // The caller worked the key out from the password just now, and the system prompt
+        // stays open for as long as the user takes. Most backends wipe the stack as they
+        // seal; on Linux the kernel does the sealing and nothing of the stack is wiped.
+        scrub_call_stack();
         let secret = provider.enrol(&challenge, context)?;
         check_secret(&secret)?;
-        let held = HeldKeyAndSecret::seal(&user_key, &secret)
-            .map_err(|error| ProviderError::Failed { reason: error.to_string() })?;
+        let secret = session.seal(secret.expose()).map_err(failed)?;
+        let held = HeldKeyAndSecret { _session: session, user_key: sealed_user_key, secret };
         Ok(Self { held, challenge })
     }
 }

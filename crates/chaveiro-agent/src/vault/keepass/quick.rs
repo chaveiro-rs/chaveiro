@@ -268,6 +268,8 @@ impl VaultQuickUnlocking for KeePassAccount {
                     })?;
                 let key = proved_key(&location, candidates)?;
                 let sealed = source_sealed_key(key.expose_digest()).map_err(unavailable)?;
+                // Not held while the provider asks the user.
+                drop(key);
                 let enrolment = chaveiro_vault::account::QuickUnlockEnrolment::enrol(
                     provider, challenge, context, sealed,
                 )

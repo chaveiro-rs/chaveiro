@@ -128,8 +128,11 @@ when the agent releases it. What the image catches in the clear is the one value
 request at that moment, and its session key. A `vault export` has every item of the vault
 open, but only while it reads them: no vault command holds a secret it read from the vault
 while its dialog waits for you. What you gave the request itself does stay until it is
-answered: the values of a new or edited item, the key of an `ssh import`, the master
-password of a login that waits for its code, and a new quick unlock PIN.
+answered: the values of a new or edited item, and the key of an `ssh import`. The master
+password of a login that waits for its code and a new quick unlock PIN are
+[sealed](#the-agent-process) while the next dialog is open. A lock ends the PIN, and turning
+quick unlock on stops there; it does not end the password, as a login has no open vault to
+lock. The master password that turns Touch ID on is in the clear while its sheet is open.
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
@@ -2831,8 +2834,9 @@ What it does not cover:
   comes from the server or the database and is never a path. A server's file is downloaded
   for that release, from an `https` address or one under the server's URL, without the
   session token, up to the size the server states and at most 10 MiB, and its MAC is checked
-  before it is decrypted. Names and sizes are listed like the other things that are no
-  secret.
+  before it is decrypted. Its key is [sealed](#the-agent-process) during the download with
+  the keys of the vault, so a lock in that time leaves the file unopened. Names and sizes
+  are listed like the other things that are no secret.
 - An item with Bitwarden's **master password re-prompt** asks for the master password itself,
   whatever `cli_gate` says:
   - every read of a secret field, one-time codes included, from the command line, the
@@ -3363,9 +3367,10 @@ How it works:
   Hello** button instead, so a face in front of the camera does not unlock the vault
   before you chose to. A signature that opens the envelope unlocks the vault; the
   audit log records `unlock` with the approval `quick-unlock`. From the moment the
-  envelope opens, and while turning quick unlock on, the user key and the secret derived
-  from the signature are [sealed](#the-agent-process) in a session of their own, opened
-  for the step that needs them, and wiped when the unlock or the enrolment is done. Cancelling the Windows Hello
+  envelope opens, and while turning quick unlock on, the user key (on a Mac, from before the
+  Touch ID sheet opens) and the secret derived from the signature are
+  [sealed](#the-agent-process) in a session of their own, opened for the step that needs
+  them, and wiped when the unlock or the enrolment is done. Cancelling the Windows Hello
   prompt goes to the password field. If Windows Hello fails, is cancelled or is not set up,
   the dialog falls back to the password field with one line saying why; that attempt does
   not count as a wrong password.

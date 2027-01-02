@@ -6,7 +6,9 @@
 //! request that can read its secret again drops it before it asks. One that cannot, since
 //! the secret came from a file's password or was typed, seals it with
 //! [`VaultService::seal_while_waiting`]: the key is the vault's to drop, so whatever closes
-//! the vault ends what was sealed, at that moment and not when the dialog is answered.
+//! the vault ends what was sealed, at that moment and not when the dialog is answered. A
+//! login has no unlocked vault to end it with: it seals the master password as a
+//! [`WaitingPassword`], for as long as the login itself goes on.
 
 use std::fmt;
 
@@ -49,6 +51,37 @@ impl WaitingSecret<'_> {
 impl Drop for WaitingSecret<'_> {
     fn drop(&mut self) {
         self.service.closings().waiting.remove(&self.session);
+    }
+}
+
+/// The master password of a login, sealed while its second step waits for the user: the
+/// server asks for it again with the code. It opens until it is dropped. A lock does not end
+/// it, as the vault is not open yet.
+#[derive(Debug)]
+pub(super) struct WaitingPassword {
+    // Held for its lifetime: dropping it is what makes the password stop opening.
+    _session: SealingSession,
+    password: SealedValue,
+}
+
+impl WaitingPassword {
+    /// Seals `password`. The caller drops its own copy.
+    ///
+    /// # Errors
+    /// The [`SealError`] when nothing seals.
+    pub(super) fn seal(password: &str) -> Result<Self, SealError> {
+        let session = SealingSession::start()?;
+        Ok(Self { password: session.seal(password.as_bytes())?, _session: session })
+    }
+
+    /// The password, for one request to the server, wiped when dropped.
+    ///
+    /// # Errors
+    /// The [`SealError`] of a backend that fails.
+    pub(super) fn open(&self) -> Result<Zeroizing<String>, SealError> {
+        let opened = self.password.unseal()?;
+        // What was sealed is a `str`, so this copies it as it is.
+        Ok(Zeroizing::new(String::from_utf8_lossy(opened.expose()).into_owned()))
     }
 }
 
@@ -116,6 +149,19 @@ mod tests {
                     secret.len()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_waiting_password_opens_as_it_was_typed_and_debug_does_not_show_it() {
+        for typed in ["pass phrase \u{e7}\u{1f511}", ""] {
+            let waiting = WaitingPassword::seal(typed).unwrap();
+            assert_eq!(waiting.open().unwrap().as_str(), typed);
+            let debug = format!("{waiting:?}");
+            assert!(
+                typed.is_empty() || !debug.contains(typed),
+                "(debug output): expected no password | received: {debug}"
+            );
         }
     }
 
