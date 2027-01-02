@@ -231,9 +231,11 @@ impl SealedAccountKeys {
         SymmetricKey::from_bytes(sealed.unseal()?.expose())
     }
 
-    /// Seals `secret` under the same session as the keys: what a test seals opens exactly
-    /// as long as they do, which shows that dropping them ends the session.
-    #[cfg(test)]
+    /// Seals `secret` under the same session as the keys: it opens exactly as long as they
+    /// do, and dropping them ends it.
+    ///
+    /// # Errors
+    /// The [`SealError`] of a backend that fails.
     pub(crate) fn seal_secret(&self, secret: &[u8]) -> Result<SealedValue, SealError> {
         self.session.seal(secret)
     }

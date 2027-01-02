@@ -2275,6 +2275,35 @@ fn a_stale_attachment_download_keeps_the_tokens_it_renewed() {
     harness.server.assert_done();
 }
 
+/// Regression: the key of the file was held in the clear during the download, also through a
+/// lock, and the file was opened with it after the lock.
+#[test]
+fn an_attachment_whose_vault_locks_during_the_download_is_not_opened() {
+    let harness = Harness::new("attachment-locked");
+    let sealed = attach(&harness, b"content", 100);
+    let mut account = harness.logged_in();
+    harness
+        .server
+        .expect(Method::Get, ATTACHMENT, 200, &json!({"url": format!("{BASE}{FILE}")}).to_string())
+        .expect_bytes(Method::Get, FILE, sealed);
+    let ticket = account.start_attachment("ssh-1", "att-1").unwrap();
+    account.lock();
+
+    let fetched = ticket.fetch();
+
+    let debug = format!("{fetched:?}");
+    assert!(
+        debug.contains("downloaded: false"),
+        "(download over a lock): expected the file left sealed | received: {debug}"
+    );
+    let error = account.finish_attachment(fetched).unwrap_err();
+    assert!(
+        matches!(error, AccountError::StaleSync { .. }),
+        "(finish_attachment): expected a stale download refused | received: {error}"
+    );
+    harness.server.assert_done();
+}
+
 /// Regression: a download whose renewed access token was refused too reported a plain
 /// failure, and the account went on as if it were logged in.
 #[test]
