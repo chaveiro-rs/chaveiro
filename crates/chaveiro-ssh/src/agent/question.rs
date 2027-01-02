@@ -181,6 +181,18 @@ impl Agent {
         cancelled: &dyn Fn() -> bool,
         judge: &mut dyn FnMut(&proto::PromptResponse) -> Judgement,
     ) -> QuestionOutcome {
+        self.ask_question_giving(question, terminal, cancelled, &mut |answer| judge(&answer))
+    }
+
+    /// [`Agent::ask_question`] for a judge that takes the answer, to drop what was typed
+    /// before it waits for something itself.
+    pub fn ask_question_giving(
+        &self,
+        question: Question,
+        terminal: Option<&dyn Approver>,
+        cancelled: &dyn Fn() -> bool,
+        judge: &mut dyn FnMut(proto::PromptResponse) -> Judgement,
+    ) -> QuestionOutcome {
         let about = DialogAbout::question(&question.subject, &question.action);
         let asker = question.asker;
         // Refused a moment ago: no dialog, and no wait in line for one.
@@ -249,7 +261,7 @@ impl Agent {
             if ask.needs_secret() && !has_answer && !checked {
                 return answer_required(ask).rejected();
             }
-            match judge(&response) {
+            match judge(response) {
                 Judgement::Accept => {
                     ended = Some(QuestionOutcome::Accepted);
                     proto::Verdict::Accepted

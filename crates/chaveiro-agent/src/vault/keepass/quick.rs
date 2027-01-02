@@ -262,10 +262,11 @@ impl VaultQuickUnlocking for KeePassAccount {
                 // The password is proved against the file itself: whatever is sealed opens
                 // the database later with nobody typing anything.
                 let candidates =
-                    candidate_keys(&location, password).map_err(|error| match error {
+                    candidate_keys(&location, &password).map_err(|error| match error {
                         VaultError::WrongPassword => QuickUnlockFailure::WrongPassword,
                         VaultError::Unavailable(reason) => unavailable(reason),
                     })?;
+                drop(password);
                 let key = proved_key(&location, candidates)?;
                 let sealed = source_sealed_key(key.expose_digest()).map_err(unavailable)?;
                 // Not held while the provider asks the user.

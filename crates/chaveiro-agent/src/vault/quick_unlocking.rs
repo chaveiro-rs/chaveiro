@@ -10,6 +10,8 @@ use std::fmt;
 use std::sync::{MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
 use super::account::account_handoff;
 use super::{
     CHALLENGE_LEN, ProviderContext, QuickUnlockKeyProvider, QuickUnlockLimits, QuickUnlockStatus,
@@ -75,14 +77,14 @@ impl fmt::Debug for QuickUnlockPrompt {
 pub struct QuickUnlockEnrolment {
     /// What the provider is asked to sign, as for [`QuickUnlockPrompt::challenge`].
     pub challenge: [u8; CHALLENGE_LEN],
-    /// Proves the password, then asks the provider.
+    /// Proves the password, drops it, then asks the provider.
     pub enrol: QuickUnlockEnrol,
 }
 
 /// What [`QuickUnlockEnrolment::enrol`] is.
 pub type QuickUnlockEnrol = Box<
     dyn Fn(
-            &str,
+            Zeroizing<String>,
             &dyn QuickUnlockKeyProvider,
             &ProviderContext,
         ) -> Result<QuickUnlockHandoff, QuickUnlockFailure>
@@ -207,10 +209,11 @@ impl PendingQuickUnlockEnrolment<'_> {
     ///
     /// A wrong password ([`QuickUnlockFailure::WrongPassword`]) leaves the enrolment to
     /// try again, with the provider not asked. The password is proved here only, so the
-    /// key derivation runs once per try. Nothing here unlocks a locked vault.
+    /// key derivation runs once per try, and it is dropped before the provider is asked:
+    /// that waits for the user. Nothing here unlocks a locked vault.
     pub fn finish(
         &mut self,
-        password: &str,
+        password: Zeroizing<String>,
         provider: &dyn QuickUnlockKeyProvider,
         context: &ProviderContext,
     ) -> Result<(), QuickUnlockFailure> {
@@ -378,7 +381,11 @@ impl VaultService {
         provider: &dyn QuickUnlockKeyProvider,
         context: &ProviderContext,
     ) -> Result<(), QuickUnlockFailure> {
-        self.start_enable_quick_unlock()?.finish(password, provider, context)
+        self.start_enable_quick_unlock()?.finish(
+            Zeroizing::new(password.to_owned()),
+            provider,
+            context,
+        )
     }
 
     /// The first half of [`VaultService::enable_quick_unlock`], for a caller that needs
