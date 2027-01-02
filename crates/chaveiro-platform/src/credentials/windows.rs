@@ -1039,10 +1039,12 @@ mod tests {
             spared, 0,
             "(entries deleted by a sweep of 1 hour): expected 0 | received: {spared}"
         );
-        assert_eq!(
-            names_left(&store),
-            [SESSION_NAME, "api-key"],
-            "(entries of {prefix} after a sweep of 1 hour): expected both"
+        // A listing can lag behind the writes above.
+        let both = repeat_until(|| names_left(&store) == [SESSION_NAME, "api-key"]);
+        assert!(
+            both,
+            "(entries of {prefix} after a sweep of 1 hour): expected both | received: {:?}",
+            names_left(&store)
         );
 
         // With no age the sweep takes both, over as many listings as the system needs.
