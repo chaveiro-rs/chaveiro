@@ -46,7 +46,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{invalid_input, write_through_temporary};
+use super::{ServiceCommandOutput, invalid_input, write_through_temporary};
 
 /// Where the project documents itself, for the `Documentation=` line of every unit.
 const DOCUMENTATION: &str = "https://github.com/chaveiro-rs/chaveiro";
@@ -343,28 +343,20 @@ fn unit_directory(variable: &dyn Fn(&str) -> Option<OsString>) -> io::Result<Pat
         })
 }
 
-/// What a `systemctl` run printed and how it ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServiceManagerOutput {
-    pub(crate) success: bool,
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-}
-
 /// Runs `systemctl --user` with the given arguments. A trait so tests record the calls
 /// instead of changing the user manager.
 pub(crate) trait ServiceManager {
     /// # Errors
     ///
     /// The error from starting `systemctl`, such as [`io::ErrorKind::NotFound`].
-    fn run(&self, arguments: &[&str]) -> io::Result<ServiceManagerOutput>;
+    fn run(&self, arguments: &[&str]) -> io::Result<ServiceCommandOutput>;
 }
 
 /// The real `systemctl --user`.
 pub(crate) struct Systemctl;
 
 impl ServiceManager for Systemctl {
-    fn run(&self, arguments: &[&str]) -> io::Result<ServiceManagerOutput> {
+    fn run(&self, arguments: &[&str]) -> io::Result<ServiceCommandOutput> {
         let output =
             Command::new("systemctl").arg("--user").args(arguments).output().map_err(|error| {
                 io::Error::new(
@@ -374,11 +366,7 @@ impl ServiceManager for Systemctl {
                     ),
                 )
             })?;
-        Ok(ServiceManagerOutput {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        Ok(output.into())
     }
 }
 
@@ -762,7 +750,7 @@ mod tests {
     }
 
     impl ServiceManager for &RecordingServiceManager {
-        fn run(&self, arguments: &[&str]) -> io::Result<ServiceManagerOutput> {
+        fn run(&self, arguments: &[&str]) -> io::Result<ServiceCommandOutput> {
             if self.missing {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -772,7 +760,7 @@ mod tests {
             self.calls.borrow_mut().push(arguments.join(" "));
             let command = arguments.first().copied().unwrap_or_default();
             if self.failing.contains(&command) {
-                return Ok(ServiceManagerOutput {
+                return Ok(ServiceCommandOutput {
                     success: false,
                     stdout: String::new(),
                     stderr: "Failed to connect to bus: No medium found\n".to_owned(),
@@ -783,7 +771,7 @@ mod tests {
                 "is-active" => format!("{}\n", self.is_active),
                 _ => String::new(),
             };
-            Ok(ServiceManagerOutput { success: true, stdout, stderr: String::new() })
+            Ok(ServiceCommandOutput { success: true, stdout, stderr: String::new() })
         }
     }
 

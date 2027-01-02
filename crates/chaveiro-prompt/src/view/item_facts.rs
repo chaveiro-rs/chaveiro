@@ -4,11 +4,12 @@
 
 use chaveiro_i18n::{tr, trn};
 use chaveiro_prompt_proto::{
-    Action, LeftBehind, LoginChange, Subject, TransferCounts, TransferLeft, TransferLoss,
+    Action, LeftBehind, LoginChange, Subject, TransferCounts, TransferLeft,
 };
 
 use super::Fact;
 use super::changes::{login_change_facts, merge_part_words, quoted};
+use crate::transfer_loss::transfer_loss_words;
 
 /// The version of an item a history write is about, and when it was saved.
 pub(super) fn history_version_fact(number: u32, saved: Option<&str>) -> Fact {
@@ -93,30 +94,6 @@ fn left_out_facts(left_out: &[TransferLeft]) -> impl Iterator<Item = Fact> {
         value: tr!("{what} ({count})", what = transfer_loss_words(left.what), count = left.count),
         caution: true,
     })
-}
-
-/// What an import or an export does not carry, in words.
-fn transfer_loss_words(what: TransferLoss) -> &'static str {
-    match what {
-        TransferLoss::Attachments => tr!("attachments"),
-        TransferLoss::Passkeys => tr!("passkeys"),
-        TransferLoss::PasswordHistory => tr!("password history"),
-        TransferLoss::Reprompt => tr!("the master password re-prompt"),
-        TransferLoss::LinkedField => tr!("linked custom fields"),
-        TransferLoss::CheckboxAsText => tr!("checkbox fields, kept as text"),
-        TransferLoss::Favorite => tr!("the favorite mark"),
-        TransferLoss::UriMatch => tr!("URI match types"),
-        TransferLoss::Organization => tr!("organization ownership"),
-        TransferLoss::Trashed => tr!("items in the trash"),
-        TransferLoss::UnsupportedType => tr!("items of an unsupported type"),
-        TransferLoss::Column => tr!("CSV columns"),
-        TransferLoss::FieldReference => tr!("items holding a field reference"),
-        TransferLoss::Refused => tr!("items the vault does not take"),
-        TransferLoss::LooserPolicy => tr!("SSH key settings looser than the default"),
-        TransferLoss::OrganizationItem => tr!("items of an organization"),
-        TransferLoss::SharedId => tr!("items with the id of another item"),
-        TransferLoss::Other => tr!("something a newer agent names"),
-    }
 }
 
 /// The lines of a folder write: the folder, then what is done to it or what it holds.

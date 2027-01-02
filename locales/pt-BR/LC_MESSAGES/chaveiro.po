@@ -1241,60 +1241,6 @@ msgstr "identidades"
 msgid "SSH keys"
 msgstr "Chaves SSH"
 
-msgid "attachments"
-msgstr "anexos"
-
-msgid "passkeys"
-msgstr "passkeys"
-
-msgid "password history"
-msgstr "histórico de senhas"
-
-msgid "the master password re-prompt"
-msgstr "o novo pedido da senha mestra"
-
-msgid "linked custom fields"
-msgstr "campos personalizados vinculados"
-
-msgid "checkbox fields, kept as text"
-msgstr "campos de caixa de seleção, mantidos como texto"
-
-msgid "the favorite mark"
-msgstr "a marca de favorito"
-
-msgid "URI match types"
-msgstr "tipos de correspondência de URI"
-
-msgid "organization ownership"
-msgstr "a posse pela organização"
-
-msgid "items in the trash"
-msgstr "itens na lixeira"
-
-msgid "items of an unsupported type"
-msgstr "itens de um tipo sem suporte"
-
-msgid "CSV columns"
-msgstr "colunas do CSV"
-
-msgid "items holding a field reference"
-msgstr "itens com referência de campo"
-
-msgid "items the vault does not take"
-msgstr "itens que o cofre não aceita"
-
-msgid "SSH key settings looser than the default"
-msgstr "configurações de chave SSH mais permissivas que o padrão"
-
-msgid "items of an organization"
-msgstr "itens de uma organização"
-
-msgid "items with the id of another item"
-msgstr "itens com o id de outro item"
-
-msgid "something a newer agent names"
-msgstr "algo que um agente mais novo nomeia"
-
 msgctxt "vault state"
 msgid "unavailable"
 msgstr "indisponível"
@@ -2057,6 +2003,9 @@ msgstr "URI"
 msgid "password"
 msgstr "senha"
 
+msgid "password history"
+msgstr "histórico de senhas"
+
 msgid "TOTP code"
 msgstr "código TOTP"
 
@@ -2515,6 +2464,57 @@ msgstr "O TPM não desbloqueou: o PIN estava errado."
 
 msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
 msgstr "Esta conta precisa usar o login único (SSO). Feche esta janela e execute `chaveiro vault login --sso`, com o identificador da sua organização se o servidor precisar."
+
+msgid "attachments"
+msgstr "anexos"
+
+msgid "passkeys"
+msgstr "passkeys"
+
+msgid "the master password re-prompt"
+msgstr "o novo pedido da senha mestra"
+
+msgid "linked custom fields"
+msgstr "campos personalizados vinculados"
+
+msgid "checkbox fields, kept as text"
+msgstr "campos de caixa de seleção, mantidos como texto"
+
+msgid "the favorite mark"
+msgstr "a marca de favorito"
+
+msgid "URI match types"
+msgstr "tipos de correspondência de URI"
+
+msgid "organization ownership"
+msgstr "a posse pela organização"
+
+msgid "items in the trash"
+msgstr "itens na lixeira"
+
+msgid "items of an unsupported type"
+msgstr "itens de um tipo sem suporte"
+
+msgid "CSV columns"
+msgstr "colunas do CSV"
+
+msgid "items holding a field reference"
+msgstr "itens com referência de campo"
+
+msgid "items the vault does not take"
+msgstr "itens que o cofre não aceita"
+
+msgid "SSH key settings looser than the default"
+msgstr "configurações de chave SSH mais permissivas que o padrão"
+
+msgid "items of an organization"
+msgstr "itens de uma organização"
+
+msgid "items with the id of another item"
+msgstr "itens com o id de outro item"
+
+msgid "something a newer agent names"
+msgstr "algo que um agente mais novo nomeia"
 
 msgid "{seconds}s"
 msgstr "{seconds}s"
