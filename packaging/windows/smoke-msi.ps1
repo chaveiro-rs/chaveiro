@@ -35,9 +35,9 @@ function Fail([string] $what, [string] $expected, [string] $received) {
     throw "($what): expected $expected | received: $received"
 }
 
-function Invoke-Msiexec([string] $label, [string[]] $arguments) {
+function Invoke-Msiexec([string] $label, [string[]] $arguments, [string] $interface = '/qn') {
     $log = Join-Path $logDirectory "chaveiro-msi-$label.log"
-    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -Wait -PassThru
+    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($arguments + @($interface, '/norestart', '/l*v', "`"$log`"")) -Wait -PassThru
     if ($process.ExitCode -ne 0) {
         if (Test-Path $log) { Get-Content $log -Tail 60 | Write-Host }
         # 3010 is "success, a restart is needed": a program was in use and not closed.
@@ -260,10 +260,29 @@ try {
     }
 
     # The upgrade from one candidate to the next: the new product replaces the old one, with
-    # every file there and the receipt of the new version.
+    # every file there and the receipt of the new version. It is run as `chaveiro update` runs
+    # it, with a command of the install waiting: closed by the installer, as Windows does
+    # without MSIRMSHUTDOWN=2, the update would leave the agent stopped and say nothing (#725).
     $before = @(Get-ChildItem -LiteralPath $installDirectory | ForEach-Object { $_.Name } | Sort-Object)
-    Invoke-Msiexec 'upgrade' @('/i', "`"$NextMsi`"")
-    $current = $NextMsi
+    $waitingStart = New-Object Diagnostics.ProcessStartInfo (Join-Path $installDirectory 'chaveiro.exe'), 'git-credential get'
+    $waitingStart.RedirectStandardInput = $true
+    $waitingStart.UseShellExecute = $false
+    $waitingStart.CreateNoWindow = $true
+    $waitingCommand = [Diagnostics.Process]::Start($waitingStart)
+    try {
+        # It waits for its input; one that ended by itself would prove nothing.
+        if ($waitingCommand.WaitForExit(2000)) {
+            Fail 'command before the upgrade' 'chaveiro git-credential waiting for its input' "ended with $($waitingCommand.ExitCode)"
+        }
+        Invoke-Msiexec 'upgrade' @('/i', "`"$NextMsi`"", 'MSIRMSHUTDOWN=2') '/passive'
+        $current = $NextMsi
+        if ($waitingCommand.HasExited) {
+            Fail 'command that waits for the upgrade' 'still running' ('closed with 0x{0:X8}' -f $waitingCommand.ExitCode)
+        }
+    }
+    finally {
+        if (-not $waitingCommand.HasExited) { $waitingCommand.Kill(); $waitingCommand.WaitForExit() }
+    }
     $after = @(Get-ChildItem -LiteralPath $installDirectory | ForEach-Object { $_.Name } | Sort-Object)
     if (($after -join ', ') -ne ($before -join ', ')) {
         Fail 'files after the upgrade' ($before -join ', ') ($after -join ', ')

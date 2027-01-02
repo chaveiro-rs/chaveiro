@@ -287,6 +287,8 @@ msiexec /i chaveiro-<version>-x86_64-pc-windows-msvc.msi /qn /l*v $env:TEMP\chav
   at login.
 - **The WSL relay is running.** Windows' Restart Manager finds it. The wizard lists it and
   offers to close it, and a quiet install closes it. The install schedules no reboot.
+  `chaveiro update apply` closes no program but the agent, since it is one of them itself: a relay
+  or a window that is open goes on in the old version until you start it again.
 - **The agent is running.** The installer stops it, with the installed `chaveiro stop
   --force`, before it replaces the programs of an upgrade, a repair or an uninstall. The
   agent restricts access to its own process, so Restart Manager cannot see it; the installer

@@ -24,6 +24,7 @@ use chaveiro_platform::paths::{Endpoint, Paths};
 use chaveiro_platform::process::ChildRequest;
 use chaveiro_platform::self_update::is_elevated;
 use chaveiro_platform::terminal::{ControllingTerminal, Echo, TerminalDevice, read_line};
+use chaveiro_platform::termination::on_termination;
 use chaveiro_proto::{Client, DaemonStatus, Request, Response, VaultState};
 use chaveiro_update::apply::{
     AgentControl, AgentState, Applied, ApplyPlan, ArchiveInstaller, ConfigurationCheck, Confirm,
@@ -499,10 +500,18 @@ fn msiexec_outcome(code: Option<i32>) -> Result<InstallDone, String> {
 /// a process that is not elevated cannot ask for elevation (it fails with 1925), while
 /// `/passive` shows a progress bar and the elevation prompt, and only `msiexec` is elevated
 /// that way: this program, and the agent it starts again, keep running as the user. No
-/// `/l*v`: see [`INSTALLER_EVENTS`]. Fixed words and paths as single arguments: nothing goes
-/// through a shell.
+/// `/l*v`: see [`INSTALLER_EVENTS`]. `MSIRMSHUTDOWN=2` leaves the programs of the install that
+/// run alone: without it Windows Installer closes them before it replaces their files, and
+/// one of them is this command, which has to start the agent again. Fixed words and paths as
+/// single arguments: nothing goes through a shell.
 fn msiexec_arguments(package: &Path) -> Vec<std::ffi::OsString> {
-    vec!["/i".into(), package.as_os_str().to_owned(), "/passive".into(), "/norestart".into()]
+    vec![
+        "/i".into(),
+        package.as_os_str().to_owned(),
+        "/passive".into(),
+        "/norestart".into(),
+        "MSIRMSHUTDOWN=2".into(),
+    ]
 }
 
 /// Windows Installer, from the system directory.
@@ -546,6 +555,9 @@ impl ReadyPackage for MsiPackage<'_> {
         // `verified` keeps the package open for as long as it lives, which is past the
         // `wait` below: on Windows nobody can write or swap the file meanwhile.
         let program = msiexec_program();
+        // Ctrl+C is not for the install, and would only end this command before it starts the
+        // agent again. Without the handler the update goes on all the same.
+        let _ = on_termination(|_| {});
         let mut child = ChildRequest::new(&program)
             .args(msiexec_arguments(&staged.path))
             .spawn()
@@ -1006,9 +1018,16 @@ mod tests {
         let arguments = msiexec_arguments(Path::new("C:/state/update/staged/chaveiro 0.2.0.msi"));
         assert_eq!(
             arguments,
-            ["/i", "C:/state/update/staged/chaveiro 0.2.0.msi", "/passive", "/norestart"],
-            "(msiexec arguments): expected the path as one argument, /passive, no /qn and no \
-             log option (an elevated installer must not write a file in a user's directory)"
+            [
+                "/i",
+                "C:/state/update/staged/chaveiro 0.2.0.msi",
+                "/passive",
+                "/norestart",
+                "MSIRMSHUTDOWN=2"
+            ],
+            "(msiexec arguments): expected the path as one argument, /passive, no /qn, no log \
+             option (an elevated installer must not write a file in a user's directory) and \
+             nothing closed (this command waits for the install)"
         );
         assert_eq!(msiexec_outcome(Some(0)), Ok(InstallDone { restart_required: false }));
         assert_eq!(
