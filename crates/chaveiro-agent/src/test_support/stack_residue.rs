@@ -13,13 +13,15 @@ const MARKER: u8 = 0xA5;
 const MARKER_BYTES: usize = 4096;
 const SHORTEST_RUN: usize = 32;
 
-/// How far below its caller [`residue_below`] looks: past the marker, and less than either
-/// scrub of `chaveiro_core::secret` wipes.
-const LOOKED_AT_BYTES: usize = 48 * 1024;
+/// How far below its caller [`residue_below`] looks: past the marker, and less than
+/// `chaveiro_core::secret::scrub_stack` wipes.
+const LOOKED_AT_BYTES: usize = 112 * 1024;
 
-/// Leaves a marker more than 12 KiB below the caller, where later shallow calls do not reach.
+/// Leaves a marker more than 68 KiB below the caller, past the 64 KiB that
+/// `chaveiro_core::secret::scrub_call_stack` wipes: opening an organization key with a
+/// 4096-bit account key goes about 60 KiB below its call, and a request is already deep then.
 pub(crate) fn leave_a_key_schedule() {
-    leave_below(12);
+    leave_below(68);
 }
 
 #[inline(never)]
@@ -80,7 +82,7 @@ mod tests {
         );
 
         leave_a_key_schedule();
-        chaveiro_core::secret::scrub_call_stack();
+        chaveiro_core::secret::scrub_stack();
         let wiped = residue_below();
         assert_eq!(wiped, 0, "(after a wipe): expected none | received: {wiped} bytes");
     }

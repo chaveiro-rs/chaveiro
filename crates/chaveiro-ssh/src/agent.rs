@@ -20,7 +20,7 @@ use chaveiro_core::engine::{
 use chaveiro_core::policy::{Gate, KeyPolicy, Origin, RelockEvent, Retention};
 use chaveiro_core::refusal_pause::{PausedRetry, RefusalPauses};
 use chaveiro_core::seal::{SealError, SealedValue, SealingSession};
-use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
+use chaveiro_core::secret::{SecretBytes, scrub_stack};
 use chaveiro_core::sign_session::{
     SessionAnchor, SessionInForce, SessionScope, SignSessions, session_anchor,
 };
@@ -140,7 +140,7 @@ pub struct PrompterSupports {
 fn scrub_before_waiting() {
     #[cfg(test)]
     tests::count_scrub();
-    scrub_call_stack();
+    scrub_stack();
 }
 
 /// Shows `request` through `approver`, without the optional fields it does not read. A
