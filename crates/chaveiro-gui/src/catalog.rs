@@ -209,25 +209,13 @@ mod tests {
     use chaveiro_proto::VaultItemType;
 
     use super::*;
+    use crate::fixture::bare_item;
 
     fn item(id: &str, name: &str, subtitle: Option<&str>, uris: &[&str]) -> VaultItem {
         VaultItem {
-            id: id.into(),
-            name: name.into(),
-            item_type: VaultItemType::Login,
             subtitle: subtitle.map(str::to_owned),
             uris: uris.iter().map(|uri| (*uri).to_owned()).collect(),
-            favorite: false,
-            folder: None,
-            filled_fields: None,
-            custom_fields: None,
-            edit_refusal: None,
-            trash_refusal: None,
-            card: None,
-            identity: None,
-            reprompt: false,
-            password_hidden: false,
-            attachments: Vec::new(),
+            ..bare_item(id, name, VaultItemType::Login)
         }
     }
 

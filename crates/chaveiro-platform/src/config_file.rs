@@ -134,16 +134,7 @@ impl ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scratch_directory::ScratchDirectory;
-
-    fn names_in(directory: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
+    use crate::scratch_directory::{ScratchDirectory, names_in};
 
     /// A rename that fails, as it does on a full disk or a file locked by another program.
     fn failing_rename(_from: &Path, _to: &Path) -> io::Result<()> {

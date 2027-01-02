@@ -3,30 +3,7 @@
 use chaveiro_proto::{SshKeyPolicyEdit, SshKeyState};
 
 use super::*;
-
-fn file_key() -> SshKey {
-    SshKey {
-        name: "work".into(),
-        fingerprint: "SHA256:abc".into(),
-        algorithm: "ED25519".into(),
-        public_key: "ssh-ed25519 AAAA work".into(),
-        source: SshKeySource::File,
-        state: SshKeyState::Locked,
-        passphrase: Some(true),
-        policy: SshKeyPolicy {
-            gate: "confirm".into(),
-            retain: "8h".into(),
-            max_retain: "8h".into(),
-            relock_on: vec!["screen-lock".into()],
-            origins: vec!["local".into()],
-            gui_only: false,
-            burst: true,
-            sign_session: "off".to_owned(),
-        },
-        policy_edit: Some(SshKeyPolicyEdit::default()),
-        certificate: None,
-    }
-}
+use crate::test_support::file_key;
 
 fn vault_key() -> SshKey {
     let carried = SshKeyPolicy { max_retain: "8h".into(), ..file_key().policy };

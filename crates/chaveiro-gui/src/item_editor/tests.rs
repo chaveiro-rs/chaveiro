@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::fixture::bare_item;
 use crate::form_shell::FormOffers;
 
 /// A listed item of `item_type`, as `vault-items` gives it.
@@ -11,22 +12,10 @@ fn listed(
     filled: &[&str],
 ) -> VaultItem {
     VaultItem {
-        id: format!("{name}-id"),
-        name: name.into(),
-        item_type,
         subtitle: subtitle.map(str::to_owned),
-        uris: Vec::new(),
-        favorite: false,
-        folder: None,
         filled_fields: Some(filled.iter().map(|name| (*name).to_owned()).collect()),
         custom_fields: Some(Vec::new()),
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
-        reprompt: false,
-        password_hidden: false,
-        attachments: Vec::new(),
+        ..bare_item(format!("{name}-id"), name, item_type)
     }
 }
 

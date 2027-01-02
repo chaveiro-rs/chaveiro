@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use chaveiro_prompt_proto::{Origin, RetentionChoices};
+use chaveiro_prompt_proto::{Origin, RetentionChoices, SignSessionOffer};
 
 use super::*;
+use crate::test_support::signature_request;
 use crate::view::tests::{login_request, speaking, vault_write_request};
 use crate::view::warnings::unknown_origin_warning;
 use crate::view::{Emblem, describe};
@@ -548,4 +549,20 @@ fn the_password_of_an_export_file_is_not_called_the_master_password() {
         (view.secret_label.as_deref(), view.confirm_label.as_deref()),
         (Some("Password for the export file"), Some("The same password again"))
     );
+}
+
+#[test]
+fn the_session_button_names_what_is_signed_by_whom_and_for_how_long() {
+    let request = |namespace: &str| PromptRequest {
+        action: Action::SshSignature { namespace: namespace.into() },
+        sign_session: Some(SignSessionOffer { seconds: 3600, program: "bash".into() }),
+        ..signature_request()
+    };
+    let git = session_label(&request("git")).unwrap_or_default();
+    assert!(git.contains("bash") && git.contains("Git") && git.contains('1'), "{git:?}");
+    let other = session_label(&request("file")).unwrap_or_default();
+    assert!(other.contains("file"), "received: {other:?}");
+    let mut none = request("git");
+    none.sign_session = None;
+    assert_eq!(session_label(&none), None);
 }

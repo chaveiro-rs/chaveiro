@@ -2,13 +2,13 @@
 
 use std::sync::Mutex;
 
-use chaveiro_ssh_parse::wire::Reader;
 use signature::Verifier;
 use ssh_key::{PublicKey, Signature};
 
 use super::testing::{EXPORTABLE, FakeTpmKeyStore};
 use super::*;
 use crate::device::ECDSA_P256_ALGORITHM;
+use crate::device::ssh_keygen_interop::{assert_ssh_keygen_accepts, mpints_of};
 
 const KEY_NAME: &str = "chaveiro-ssh-julio-deploy";
 const PIN: &str = "2468";
@@ -153,19 +153,6 @@ fn fake_source(pin: Option<&str>) -> (TpmKeySource, Arc<FakeTpmKeyStore>, Create
     let store = Arc::new(FakeTpmKeyStore::new());
     let (source, created) = source_over(store.clone(), pin);
     (source, store, created)
-}
-
-/// The `r` and `s` of an SSH ECDSA signature, as the bodies of their two `mpint`s.
-fn mpints_of(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let mut outer = Reader::new(signature);
-    assert_eq!(outer.string("name").unwrap(), ECDSA_P256_ALGORITHM.as_bytes());
-    let inner = outer.string("signature").unwrap();
-    outer.finish("signature").unwrap();
-    let mut inner = Reader::new(inner);
-    let r = inner.string("r").unwrap().to_vec();
-    let s = inner.string("s").unwrap().to_vec();
-    inner.finish("r and s").unwrap();
-    (r, s)
 }
 
 /// A raw signature of `r` and `s`, each left-padded with zeros to 32 bytes.
@@ -670,12 +657,7 @@ fn the_platform_provider_is_a_tpm_or_refuses_with_a_reason_in_the_expected_form(
 #[test]
 fn ssh_keygen_verifies_a_signature_made_through_the_source() {
     let (source, _store, created) = fake_source(None);
-    crate::device::ssh_keygen_interop::assert_ssh_keygen_accepts(
-        "TPM",
-        &source,
-        &created.public,
-        40,
-    );
+    assert_ssh_keygen_accepts("TPM", &source, &created.public, 40);
 }
 /// On a machine with a TPM 2.0: a key made in the real provider signs and OpenSSH's ECDSA
 /// check (through `ssh-key`) accepts it, and the key is deleted at the end. Run by hand with

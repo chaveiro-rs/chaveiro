@@ -234,24 +234,16 @@ fn shrink_names(pieces: &mut [Piece], max: usize) {
 #[cfg(test)]
 mod tests {
     use chaveiro_i18n::Language;
-    use chaveiro_prompt_proto::{Ask, KeySource, PROTOCOL_VERSION, Process, Subject};
+    use chaveiro_prompt_proto::Process;
 
     use super::*;
+    use crate::test_support::signature_request;
 
     /// The longest line the banner may show, as a number to compare with.
     const LIMIT: usize = MAX_COLUMNS;
 
     fn request(action: Action, origin: Origin, program: Option<&str>) -> PromptRequest {
         PromptRequest {
-            version: PROTOCOL_VERSION,
-            id: "banner-1".into(),
-            ask: Ask::Confirm,
-            subject: Subject::SshKey {
-                name: "work".into(),
-                fingerprint: "SHA256:abc".into(),
-                algorithm: "ED25519".into(),
-                source: KeySource::Vault,
-            },
             action,
             origin,
             process: program.map(|name| Process {
@@ -261,17 +253,7 @@ mod tests {
                 ancestors: Vec::new(),
                 working_directory: None,
             }),
-            retention: None,
-            burst_seconds: None,
-            code_source: None,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: None,
-            unapproved_source: None,
-            pin_tries_left: None,
-            pin_device_may_lack_key: false,
-            timeout_ms: 60_000,
-            sign_session: None,
+            ..signature_request()
         }
     }
 

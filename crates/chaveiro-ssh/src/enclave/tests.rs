@@ -6,7 +6,7 @@ use ssh_key::Signature;
 use super::testing::FakeEnclaveKeys;
 use super::*;
 use crate::device::ECDSA_P256_ALGORITHM;
-use crate::device::ssh_keygen_interop::assert_ssh_keygen_accepts;
+use crate::device::ssh_keygen_interop::{assert_ssh_keygen_accepts, mpints_of};
 
 const ENTRY: &str = "laptop";
 
@@ -22,19 +22,6 @@ fn fake_source() -> (EnclaveKeySource, Arc<FakeEnclaveKeys>, CreatedEnclaveSshKe
     let keys = Arc::new(FakeEnclaveKeys::new());
     let (source, created) = source_over(keys.clone());
     (source, keys, created)
-}
-
-/// The `r` and `s` of an SSH ECDSA signature, as the bodies of their two `mpint`s.
-fn mpints_of(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let mut outer = Reader::new(signature);
-    assert_eq!(outer.string("name").unwrap(), ECDSA_P256_ALGORITHM.as_bytes());
-    let inner = outer.string("signature").unwrap();
-    outer.finish("signature").unwrap();
-    let mut inner = Reader::new(inner);
-    let r = inner.string("r").unwrap().to_vec();
-    let s = inner.string("s").unwrap().to_vec();
-    inner.finish("r and s").unwrap();
-    (r, s)
 }
 
 /// A DER `SEQUENCE { INTEGER r, INTEGER s }` made by hand from the bodies of its integers.

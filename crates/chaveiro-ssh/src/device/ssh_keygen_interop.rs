@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `ssh-keygen -Y verify` as the judge of what a [`SigningSource`] signs, the way `sshd` and
-//! `git` check an SSH signature. Shared by the tests of each device source.
+//! What the tests of each device source check a signature with: `ssh-keygen -Y verify` as the
+//! judge of what a [`SigningSource`] signs, the way `sshd` and `git` check an SSH signature,
+//! and the integers inside an ECDSA one.
 
 use std::io::Write as _;
 
 use base64::Engine as _;
 use chaveiro_ssh_parse::SignFlags;
-use chaveiro_ssh_parse::wire::Writer;
+use chaveiro_ssh_parse::wire::{Reader, Writer};
 use sha2::{Digest, Sha512};
 
-use super::SigningSource;
+use super::{ECDSA_P256_ALGORITHM, SigningSource};
 use crate::key::PublicKeyInfo;
 
 /// Makes `rounds` `SSHSIG` signatures of git commits with `source` and has `ssh-keygen -Y
@@ -101,4 +102,17 @@ pub(crate) fn assert_ssh_keygen_accepts(
         );
     }
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// The `r` and `s` of an SSH ECDSA signature, as the bodies of their two `mpint`s.
+pub(crate) fn mpints_of(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut outer = Reader::new(signature);
+    assert_eq!(outer.string("name").unwrap(), ECDSA_P256_ALGORITHM.as_bytes());
+    let inner = outer.string("signature").unwrap();
+    outer.finish("signature").unwrap();
+    let mut inner = Reader::new(inner);
+    let r = inner.string("r").unwrap().to_vec();
+    let s = inner.string("s").unwrap().to_vec();
+    inner.finish("r and s").unwrap();
+    (r, s)
 }
