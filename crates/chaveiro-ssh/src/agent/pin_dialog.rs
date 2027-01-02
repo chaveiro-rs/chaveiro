@@ -34,6 +34,8 @@ pub(super) struct PinDialog<'a> {
     pub(super) requester: &'a Requester,
     /// True when the caller already holds the dialog turn, so the asker must not wait for it.
     pub(super) holds_turn: bool,
+    /// How many locks had reached the key when the signature was allowed: one more ends it.
+    pub(super) locks_seen: u64,
     /// Set when the PIN was refused. The device only learns that it gets none.
     pub(super) refusal: OnceLock<PinRefusal>,
 }

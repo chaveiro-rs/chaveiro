@@ -19,8 +19,8 @@ use chaveiro_prompt_proto as proto;
 use chaveiro_core::refusal_pause::PausedRetry;
 
 use super::{
-    Agent, Approver, Described, DialogAbout, KeyEntry, RECENTLY_DENIED, Requester, USER_DENIED,
-    audit_process, policy_in_effect, subject_of,
+    Agent, Approver, Described, DialogAbout, KeyEntry, LOCKED_MEANWHILE, LockedMeanwhile,
+    RECENTLY_DENIED, Requester, USER_DENIED, audit_process, policy_in_effect, subject_of,
 };
 
 /// How `chaveiro ssh unlock` ended when it did not fail.
@@ -57,6 +57,8 @@ pub enum KeyUnlockRefusal {
     RecentlyDenied,
     /// The user did not give the passphrase: the reason as the audit log names it.
     NotApproved(&'static str),
+    /// A lock came while the passphrase was checked, so the key stays locked.
+    LockedMeanwhile,
     /// The passphrase was right and the key was not kept: a reload while the dialog was open
     /// removed it or changed its policy, or it could not be sealed in memory.
     NotKept,
@@ -77,6 +79,7 @@ impl KeyUnlockRefusal {
             Self::GuiOnly => "gui-only",
             Self::NoPrompter => "no-prompter",
             Self::RecentlyDenied => RECENTLY_DENIED,
+            Self::LockedMeanwhile => LOCKED_MEANWHILE,
             Self::NotKept => "key-unavailable",
             Self::NotApproved(reason) | Self::Failed(reason) => reason,
         }
@@ -201,10 +204,15 @@ impl Agent {
                 offer_burst: false,
                 offer_sign_session: None,
             };
-            let approved =
-                self.prompt(approver, &entry, &described, requester, &plan, None, cancelled);
+            let locks_seen = self.state().locks_of(&entry);
+            let approved = self.prompt(
+                approver, &entry, &described, requester, &plan, false, locks_seen, cancelled,
+            );
             let approved = match approved {
                 Ok(approved) => approved,
+                Err((_, LOCKED_MEANWHILE)) => {
+                    return Err(self.refuse_unlock(event, KeyUnlockRefusal::LockedMeanwhile));
+                }
                 Err((AuditOutcome::Failed, reason)) => {
                     return Err(self.refuse_unlock(event, KeyUnlockRefusal::Failed(reason)));
                 }
@@ -220,10 +228,16 @@ impl Agent {
             let retained = approved.retain.unwrap_or(Retention::Never);
             // Counted from the answer, as for a signature.
             let now = self.clock.now();
-            let kept = self.apply(&entry, &Origin::Local, None, None, &approved, &policy, now);
+            let kept = approved.key.as_ref().map_or(Ok(false), |key| {
+                self.apply(&entry, key, &Origin::Local, None, None, &approved, &policy, now)
+            });
             drop(turn);
-            if !kept {
-                return Err(self.refuse_unlock(event, KeyUnlockRefusal::NotKept));
+            match kept {
+                Ok(true) => {}
+                Ok(false) => return Err(self.refuse_unlock(event, KeyUnlockRefusal::NotKept)),
+                Err(LockedMeanwhile) => {
+                    return Err(self.refuse_unlock(event, KeyUnlockRefusal::LockedMeanwhile));
+                }
             }
             event.outcome = AuditOutcome::Allowed;
             event.approval = Some("passphrase".to_owned());
@@ -249,7 +263,7 @@ impl Agent {
 
     /// How long `entry` stays unlocked when it is retained and not expired: `Some(None)`
     /// for the session. A retention that ran out is dropped, as the sweep would.
-    fn retained_remaining(&self, entry: &Arc<KeyEntry>) -> Option<Option<Duration>> {
+    pub(super) fn retained_remaining(&self, entry: &Arc<KeyEntry>) -> Option<Option<Duration>> {
         let now = self.clock.now();
         let mut state = self.state();
         let slot = state.slot_mut(entry)?;

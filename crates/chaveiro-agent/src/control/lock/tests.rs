@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use chaveiro_core::policy::KeyPolicy;
 use chaveiro_platform::ipc::Stream;
 use chaveiro_proto::{Request, SshKeySource, SshKeyState, TerminalSecret, TerminalSubject};
 
@@ -7,9 +8,11 @@ use super::*;
 use crate::control::tests::{TypingUser, account_with_a_key, refusal, vault_config};
 use crate::daemon::Daemon;
 use crate::daemon::tests::{
-    PASSPHRASE_SCRIPT, Sandbox, config_with_key, headless, scripted, start_headless_with_vault,
+    PASSPHRASE_SCRIPT, Sandbox, config_with_key, headless, scripted, sign_a_file_with,
+    start_headless_with_vault, start_with_vault,
 };
 use crate::test_support::audit_lines;
+use crate::vault::tests::FakeVaultAccount;
 
 #[test]
 fn keys_show_state_and_policy_and_lock_on_request() {
@@ -193,4 +196,26 @@ fn ssh_unlock_of_a_vault_key_points_to_the_vault() {
     let error = refusal(sandbox.control().call(&ssh_unlock("deploy", None)));
     assert_eq!(error.code, ErrorCode::NotAllowed);
     assert!(error.message.ends_with("run `chaveiro vault unlock`"), "received: {error}");
+}
+
+/// Regression: a vault key was opened before its dialog, which counted as a use of the
+/// vault, so a background `git fetch` that nobody approved kept `lock_after` from running out.
+#[test]
+fn a_refused_signature_with_a_vault_key_does_not_postpone_lock_after() {
+    for (script, signs) in [("deny", false), ("approve", true)] {
+        let sandbox = Sandbox::new(&format!("control-sign-use-{script}"), &vault_config());
+        let account = FakeVaultAccount::locked()
+            .with_key("item-1", "deploy", KeyPolicy::vault_default())
+            .already_unlocked();
+        let daemon = start_with_vault(&sandbox, script, account);
+        let served = daemon.agent().statuses();
+        let key = served.iter().find(|key| key.name == "deploy").unwrap();
+        let used = || daemon.state().vaults()[0].service.last_used();
+        let before = used();
+
+        let reply = sign_a_file_with(&sandbox, &key.public.blob);
+
+        assert_eq!(reply[0] == 14, signs, "({script}): expected a signature: {signs}");
+        assert_eq!(used() > before, signs, "({script}): expected a use counted: {signs}");
+    }
 }

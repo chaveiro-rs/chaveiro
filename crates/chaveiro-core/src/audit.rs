@@ -213,6 +213,7 @@ pub const AUDIT_REASONS: &[&str] = &[
     "key-unusable",
     "keyring-unavailable",
     "locked",
+    "locked-meanwhile",
     "logged-out",
     "login-required",
     "logout",

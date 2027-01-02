@@ -3123,6 +3123,10 @@ msgid "The SSH certificate is not valid yet"
 msgstr ""
 
 #: crates/chaveiro-gui/src/words.rs
+msgid "The key was locked before it could be used"
+msgstr ""
+
+#: crates/chaveiro-gui/src/words.rs
 msgid "The key's policy asks for the master password now"
 msgstr ""
 

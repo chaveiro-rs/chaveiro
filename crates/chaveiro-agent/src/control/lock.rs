@@ -177,6 +177,13 @@ fn unlock_refused(
                 format!("{operation}: expected the passphrase {place} | received: {received}"),
             )
         }
+        KeyUnlockRefusal::LockedMeanwhile => (
+            ErrorCode::NotApproved,
+            format!(
+                "{operation}: expected the key kept unlocked | received: a lock while the \
+                 passphrase was checked, so the key stays locked; run the command again"
+            ),
+        ),
         KeyUnlockRefusal::NotKept => (
             ErrorCode::Failed,
             format!(
