@@ -627,12 +627,14 @@ Some copies remain out of reach:
     or lock sets off, the agent wipes 128 KiB of its stack below the loop that did the
     work. Crypto code leaves copies there that no drop reaches, such as an AES key schedule:
     a memory dump taken after a vault read found the user key in that dead stack, and
-    after a lock too, until this wipe. The thread that reads the dialog's answers, master
-    passwords and passphrases included, wipes its stack the same way after each answer.
-    It reads them through a buffer that wipes each answer as it is consumed, into a line
-    buffer that never grows and is wiped after decoding. The secret is decoded from that
-    line straight into a value wiped when dropped, escapes included, so the JSON parser
-    keeps no copy of its own.
+    after a lock too, until this wipe. It wipes 64 KiB the same way inside a request before
+    a sync, a write or the download of an attachment waits for the server, which can take
+    minutes, and the thread of each sync nobody asked for wipes its own after it. The thread
+    that reads the dialog's answers, master passwords and passphrases included, wipes its
+    stack the same way after each answer. It reads them through a buffer that wipes each
+    answer as it is consumed, into a line buffer that never grows and is wiped after
+    decoding. The secret is decoded from that line straight into a value wiped when dropped,
+    escapes included, so the JSON parser keeps no copy of its own.
   - Argon2's lanes, for a Bitwarden-compatible account or a KeePass database, run on
     threads started for that one derivation, which wipe their stacks the same way before
     they go.

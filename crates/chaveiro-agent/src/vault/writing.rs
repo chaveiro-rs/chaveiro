@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::sync::PoisonError;
 
+use chaveiro_core::secret::scrub_call_stack;
 use chaveiro_prompt_proto as proto;
 
 use super::account::account_handoff;
@@ -882,6 +883,8 @@ impl VaultService {
                 PlannedWrite::Import(items) => writer.start_import(&items.take())?,
             }
         };
+        // The request opened the user key to get here, and the server may take minutes.
+        scrub_call_stack();
         let sent = send();
         let done = {
             let mut account = self.account();

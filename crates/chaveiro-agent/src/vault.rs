@@ -16,7 +16,7 @@ use std::time::Instant;
 use std::{fmt, fs};
 
 use chaveiro_core::seal::SealingSession;
-use chaveiro_core::secret::SecretBytes;
+use chaveiro_core::secret::{SecretBytes, scrub_call_stack};
 use chaveiro_prompt_proto as proto;
 pub use chaveiro_proto::VaultWarning;
 pub(crate) use chaveiro_vault::account::MAX_ATTACHMENT_SIZE;
@@ -610,7 +610,10 @@ impl VaultService {
             return Err(VaultError::Unavailable(refusal));
         }
         let fetch = self.account().start_attachment(item_id, attachment_id);
-        let fetched = self.sealer_checked(fetch)?();
+        let fetch = self.sealer_checked(fetch)?;
+        // The key of the file was opened with the user key.
+        scrub_call_stack();
+        let fetched = fetch();
         let content = self.account().finish_attachment(fetched);
         let content = self.sealer_checked(content)?;
         self.mark_used();

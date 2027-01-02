@@ -7,6 +7,8 @@ use std::fmt;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use chaveiro_core::secret::scrub_call_stack;
+
 use super::account::account_handoff;
 use super::{NetworkUse, VaultAccount, VaultChange, VaultService, VaultState, VaultWarning};
 
@@ -157,6 +159,8 @@ impl VaultService {
             }
             syncing(account.as_mut())?.start_sync()?
         };
+        // A write, a move or an import syncs first, after it checked a password or read items.
+        scrub_call_stack();
         let fetched = fetch();
         let mut account = self.account();
         let reported = syncing(account.as_mut())?.finish_sync(fetched)?;

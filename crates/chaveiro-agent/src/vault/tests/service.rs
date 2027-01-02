@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 use chaveiro_prompt_proto as proto;
 use chaveiro_vault::model::{ItemType, SecretField};
 
+use crate::test_support::stack_residue::leave_a_key_schedule;
 use crate::vault::items::{find_item, may_be_named};
 use crate::vault::tests::{
     FAKE_TOTP_CODE, FakeVaultAccount, MASTER_PASSWORD, SERVER, config, load_vault_keys, login_item,
     read_only_service, service, strict_policy,
 };
 use crate::vault::{
-    KeptWarnings, LoginError, PRIVATE_KEY_REFUSAL, VaultCapabilities, VaultChange, VaultError,
-    VaultItem, VaultService, VaultState, VaultWarning, database_subject, read_wiped,
+    KeptWarnings, LoginError, PRIVATE_KEY_REFUSAL, PlannedWrite, VaultCapabilities, VaultChange,
+    VaultError, VaultItem, VaultService, VaultState, VaultWarning, database_subject, read_wiped,
 };
 
 /// #323: a database's dialog names it as the source warnings do: cleaned, and cut in
@@ -340,4 +341,38 @@ fn the_private_key_of_an_ssh_key_item_is_never_revealed() {
     let refused = service.reveal("item-1", SecretField::SshPrivateKey, 0).map(|_| ()).unwrap_err();
 
     assert_eq!(refused, VaultError::Unavailable(PRIVATE_KEY_REFUSAL.into()));
+}
+
+/// Regression: what opening a key left on the stack stayed there while the server answered,
+/// which can take minutes.
+#[test]
+fn nothing_a_key_left_on_the_stack_is_there_while_the_network_is_waited_for() {
+    let account = FakeVaultAccount::locked()
+        .already_unlocked()
+        .with_item_of(login_item("login-1", "GitHub"), &[])
+        .with_attachment("login-1", "notes.txt", b"text");
+    let server = account.server();
+    let (service, _changes) = service(account);
+    server.mark_the_stack();
+    let waits: [(&str, &dyn Fn()); 3] = [
+        ("write", &|| drop(service.write(&PlannedWrite::Trash { id: "login-1" }).unwrap())),
+        ("attachment", &|| drop(service.attachment("login-1", "notes.txt").unwrap())),
+        ("sync", &|| {
+            // What the request did before it synced, such as the check of a password.
+            leave_a_key_schedule();
+            service.sync().unwrap();
+        }),
+    ];
+
+    for (_, wait) in &waits {
+        wait();
+    }
+
+    let left: Vec<(&str, usize)> =
+        waits.iter().map(|(what, _)| *what).zip(server.residue_at_waits()).collect();
+    assert_eq!(
+        left,
+        [("write", 0), ("attachment", 0), ("sync", 0)],
+        "(marker bytes on the stack as each waits for the network)"
+    );
 }
