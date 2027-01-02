@@ -2617,8 +2617,9 @@ not touch the network. In this order:
    the work directory is kept with the old files in it, the error names it, and the agent is
    not started again over a half install. The macOS app is swapped as a
    whole, so a program the new release dropped does not stay. On Windows the MSI is run with
-   `msiexec /i <file> /passive /norestart`, no shell and no log file of its own. The package installs per
-   machine, so Windows shows its elevation prompt (a quiet `/qn` install from a normal
+   `msiexec /i <file> /passive /norestart MSIRMSHUTDOWN=2`, no shell and no log file of its own. The last
+   word keeps Windows Installer from closing the programs of the install that run, this command among
+   them. The package installs per machine, so Windows shows its elevation prompt (a quiet `/qn` install from a normal
    process fails with error 1925, and a cancelled prompt is reported as such); only
    `msiexec` is elevated, and `chaveiro` and the agent it starts again keep running as you.
    When the install fails, the error points at the MsiInstaller events in the Windows
