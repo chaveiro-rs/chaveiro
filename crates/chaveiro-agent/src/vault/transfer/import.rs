@@ -8,6 +8,7 @@
 //! vault already has (same type, name, user name and URIs) is left out unless the request
 //! asks for duplicates, so running an import again creates nothing twice.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -28,13 +29,13 @@ use zeroize::Zeroizing;
 
 use super::bitwarden_json::{self, Export, OpenError};
 use super::csv;
-use super::{ImportedItem, ItemContent, LeftOut, ParsedFile, counts_of};
+use super::{ImportedItem, ItemContent, LeftOut, ParsedFile, ParsedItem, SeenItems, counts_of};
 use crate::control::{Caller, count};
 use crate::daemon::{DaemonState, OpenVault};
 use crate::vault::commands::{not_answered, open_vault};
 use crate::vault::items::Refusal;
 use crate::vault::write::{
-    Recheck, Target, WriteRecords, approve_about, check_unlocked, write_approved,
+    Recheck, Target, WriteRecords, approve_about, check_stayed_open, check_unlocked, write_approved,
 };
 use crate::vault::{
     EditableItem, PlannedWrite, VaultItem, VaultState, database_subject, read_wiped,
@@ -91,14 +92,64 @@ fn read_file(file: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     read_wiped(opened, length).map_err(unreadable)
 }
 
-/// Asks for the password of a protected export until it opens the file.
+/// `bytes` of the file of `request` as text.
+fn text_of<'a>(bytes: &'a [u8], request: ImportRequest<'_>) -> Result<&'a str, String> {
+    std::str::from_utf8(bytes).map_err(|_| {
+        format!("(file {}): expected UTF-8 text | received: other bytes", request.file)
+    })
+}
+
+/// What `text` holds: what [`open_file`] returned, read again after the dialog.
+fn parse_again(text: &[u8], request: ImportRequest<'_>) -> Result<ParsedFile, String> {
+    let text = text_of(text, request)?;
+    match request.format {
+        VaultImportFormat::Csv => csv::parse(text, request.columns),
+        VaultImportFormat::BitwardenJson => bitwarden_json::plain(text),
+    }
+}
+
+/// A file as [`open_file`] read it.
+struct OpenedFile {
+    /// Its text, which for a protected file is the export inside. Wiped when dropped.
+    text: Zeroizing<Vec<u8>>,
+    /// What the text holds.
+    parsed: ParsedFile,
+}
+
+/// The file of `request` and what it holds, once its password was asked for if it is
+/// protected; `None` for a protected one that may not ask.
+fn open_file(
+    state: &DaemonState,
+    caller: &Caller<'_>,
+    vault: &OpenVault,
+    request: ImportRequest<'_>,
+) -> Result<Option<OpenedFile>, ControlError> {
+    let bytes = read_file(request.file).map_err(|reason| refused(&reason))?;
+    let text = text_of(&bytes, request).map_err(|reason| refused(&reason))?;
+    let parsed = match request.format {
+        VaultImportFormat::Csv => csv::parse(text, request.columns),
+        VaultImportFormat::BitwardenJson => match bitwarden_json::parse(text) {
+            Ok(Export::Protected(_)) if request.dry_run && !request.prompt => return Ok(None),
+            Ok(Export::Protected(protected)) => {
+                return open_protected(state, caller, vault, request.file, &protected).map(Some);
+            }
+            Ok(Export::Plain(parsed)) => Ok(parsed),
+            Err(reason) => Err(reason),
+        },
+    }
+    .map_err(|reason| refused(&reason))?;
+    Ok(Some(OpenedFile { text: bytes, parsed }))
+}
+
+/// Asks for the password of a protected export until it opens the file. Returns the text it
+/// protects, and what that holds.
 fn open_protected(
     state: &DaemonState,
     caller: &Caller<'_>,
     vault: &OpenVault,
     file: &str,
     protected: &bitwarden_json::Protected,
-) -> Result<ParsedFile, ControlError> {
+) -> Result<OpenedFile, ControlError> {
     let question = caller.question(
         prompt::Ask::Passphrase,
         database_subject(file),
@@ -111,8 +162,10 @@ fn open_protected(
         state.agent.ask_question(question, caller.terminal, caller.hung_up, &mut |response| {
             let password = response.secret.as_ref().map_or("", prompt::Secret::expose);
             match protected.open(password) {
-                Ok(parsed) => {
-                    opened = Some(parsed);
+                Ok((mut text, parsed)) => {
+                    // The same buffer, not a copy.
+                    let text = Zeroizing::new(std::mem::take(&mut *text).into_bytes());
+                    opened = Some(OpenedFile { text, parsed });
                     Judgement::Accept
                 }
                 Err(OpenError::WrongPassword) => {
@@ -122,7 +175,7 @@ fn open_protected(
             }
         });
     match opened {
-        Some(parsed) if outcome == QuestionOutcome::Accepted => Ok(parsed),
+        Some(opened) if outcome == QuestionOutcome::Accepted => Ok(opened),
         _ => {
             let asker = state.agent.prompter_with(caller.terminal);
             Err(not_answered(OPERATION, "the file's password", outcome, asker))
@@ -314,7 +367,7 @@ impl Plan {
 }
 
 /// Works out what `parsed` would add to `vault`, as it is now.
-fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan, String> {
+fn plan(vault: &OpenVault, parsed: ParsedFile, duplicates: bool) -> Result<Plan, String> {
     let existing: BTreeSet<Identity> = vault
         .service
         .items()
@@ -328,16 +381,14 @@ fn plan(vault: &OpenVault, parsed: &ParsedFile, duplicates: bool) -> Result<Plan
         duplicates: Vec::new(),
         left_out: LeftOut::default(),
     };
-    for (name, what) in &parsed.skipped {
-        plan.left_out.add(*what, name.clone());
+    for (name, what) in parsed.skipped {
+        plan.left_out.add(what, name);
     }
-    for column in &parsed.columns {
-        plan.left_out.add(TransferLoss::Column, column.clone());
+    for column in parsed.columns {
+        plan.left_out.add(TransferLoss::Column, column);
     }
     let mut folders = BTreeSet::new();
-    for parsed in &parsed.items {
-        let mut item = parsed.item.clone();
-        let mut losses = parsed.losses.clone();
+    for ParsedItem { mut item, mut losses } in parsed.items {
         drop_looser_policy(&mut item, &mut losses);
         if vault.kind == VaultKind::Keepass {
             fit_keepass(&mut item, &mut losses);
@@ -405,33 +456,28 @@ pub(crate) fn import(
 ) -> Result<VaultImportReport, ControlError> {
     let vault = open_vault(state, caller)?;
     check_unlocked(vault).map_err(Refusal::into_error)?;
-    let bytes = read_file(request.file).map_err(|reason| refused(&reason))?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
-        refused(&format!("(file {}): expected UTF-8 text | received: other bytes", request.file))
-    })?;
-    let parsed = match request.format {
-        VaultImportFormat::Csv => csv::parse(text, request.columns).map_err(|e| refused(&e))?,
-        VaultImportFormat::BitwardenJson => {
-            match bitwarden_json::parse(text).map_err(|e| refused(&e))? {
-                Export::Plain(parsed) => parsed,
-                Export::Protected(_) if request.dry_run && !request.prompt => {
-                    return Ok(VaultImportReport {
-                        vault: vault.name.clone(),
-                        needs_password: true,
-                        ..VaultImportReport::default()
-                    });
-                }
-                Export::Protected(protected) => {
-                    open_protected(state, caller, vault, request.file, &protected)?
-                }
-            }
-        }
+    let times_closed = vault.service.times_closed();
+    let Some(OpenedFile { text, parsed }) = open_file(state, caller, vault, request)? else {
+        return Ok(VaultImportReport {
+            vault: vault.name.clone(),
+            needs_password: true,
+            ..VaultImportReport::default()
+        });
     };
-    let planned = plan(vault, &parsed, request.duplicates).map_err(|reason| refused(&reason))?;
+    let mut planned = plan(vault, parsed, request.duplicates).map_err(|reason| refused(&reason))?;
     let mut report = planned.report(&vault.name);
     if request.dry_run || planned.items.is_empty() {
         return Ok(report);
     }
+
+    // While the dialog is open the text is held sealed, for as long as the vault stays
+    // unlocked, and of the items only a digest: reading a protected file again would take
+    // its password.
+    let waiting =
+        vault.service.seal_while_waiting(&text).map_err(|error| refused(&error.to_string()))?;
+    drop(text);
+    let seen =
+        SeenItems::take(std::mem::take(&mut planned.items)).map_err(|reason| refused(&reason))?;
 
     let records = WriteRecords { state, caller };
     let target = Target {
@@ -443,27 +489,31 @@ pub(crate) fn import(
     };
     let action = prompt::Action::ImportItems {
         file: request.file.to_owned(),
-        counts: planned.counts(),
+        counts: report.counts,
         left_out: planned.left_out.counted(),
     };
     let approval =
         approve_about(state, vault, caller, OPERATION, action, vault_subject(vault), &target)?;
+    check_stayed_open(vault, OPERATION, times_closed)
+        .map_err(|refusal| records.refused_approved(&target, approval, refusal))?;
+    let to_write = Cell::new(Vec::new());
     // Under the sync turn: an item another device added meanwhile would be a duplicate the
-    // dialog did not count.
+    // dialog did not count. Opened here and not before, as the sync waits on the network.
     let unchanged = || {
-        if plan(vault, &parsed, request.duplicates)? == planned {
-            return Ok(());
+        let text = waiting.open().map_err(|error| format!("({OPERATION}): {error}"))?;
+        let mut now = plan(vault, parse_again(&text, request)?, request.duplicates)?;
+        let items = std::mem::take(&mut now.items);
+        if now != planned || !seen.are(&items)? {
+            return Err(format!(
+                "({OPERATION}): expected the vault as it was when the dialog asked | received: \
+                 one changed meanwhile; nothing was written, run the command again"
+            ));
         }
-        Err(format!(
-            "({OPERATION}): expected the vault as it was when the dialog asked | received: one \
-             changed meanwhile; nothing was written, run the command again"
-        ))
+        to_write.set(items);
+        Ok(())
     };
-    let written = write_approved(
-        vault,
-        &PlannedWrite::Import(&planned.items),
-        Recheck::Unchanged(&unchanged),
-    );
+    let written =
+        write_approved(vault, &PlannedWrite::Import(&to_write), Recheck::Unchanged(&unchanged));
     let written = records.settled(vault, OPERATION, &target, approval, written)?;
     // The sync after the write brought the items: serve the SSH keys among them now.
     state.rebuild_keys();

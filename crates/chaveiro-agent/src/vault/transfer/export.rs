@@ -26,13 +26,15 @@ use chaveiro_vault::model::SshKeyItem;
 use zeroize::Zeroizing;
 
 use super::import::{fit_keepass, vault_subject};
-use super::{EarlierPassword, ImportedItem, ItemContent, LeftOut, bitwarden_json, counts_of};
+use super::{
+    EarlierPassword, ImportedItem, ItemContent, LeftOut, SeenItems, bitwarden_json, counts_of,
+};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
 use crate::vault::commands::{not_answered, open_vault};
 use crate::vault::items::Refusal;
 use crate::vault::keepass::{NewDatabaseFile, create_database_holding};
-use crate::vault::write::{Target, WriteRecords, approve_about, check_unlocked};
+use crate::vault::write::{Target, WriteRecords, approve_about, check_stayed_open, check_unlocked};
 use crate::vault::{EditableItem, VaultItem};
 
 const OPERATION: &str = "vault export";
@@ -300,8 +302,14 @@ pub(crate) fn export(
     let vault = open_vault(state, caller)?;
     check_unlocked(vault).map_err(Refusal::into_error)?;
     check_request(request).map_err(|reason| refused(&reason))?;
-    let approved = contents(vault, request.format).map_err(|reason| refused(&reason))?;
+    let times_closed = vault.service.times_closed();
+    // Read whole before anybody is asked: an item that does not read, a field reference in a
+    // password or a history entry, each of which the report names, show only once the
+    // secrets are open. None of them is held while the dialogs are: only a digest is.
+    let mut approved = contents(vault, request.format).map_err(|reason| refused(&reason))?;
     let report = approved.report(&vault.name, request.file);
+    let seen =
+        SeenItems::take(std::mem::take(&mut approved.items)).map_err(|reason| refused(&reason))?;
 
     let records = WriteRecords { state, caller };
     let target = Target {
@@ -323,11 +331,13 @@ pub(crate) fn export(
         .then(|| ask_password(records, vault, &target, approval))
         .transpose()?;
     // The dialogs may have stayed open while the vault changed or locked.
-    check_unlocked(vault)
+    check_stayed_open(vault, OPERATION, times_closed)
         .map_err(|refusal| records.refused_approved(&target, approval, refusal))?;
-    let now = contents(vault, request.format)
-        .map_err(|reason| records.failed(&target, approval, "unavailable", refused(&reason)))?;
-    if now != approved {
+    let unavailable =
+        |reason: String| records.failed(&target, approval, "unavailable", refused(&reason));
+    let mut now = contents(vault, request.format).map_err(unavailable)?;
+    let items = std::mem::take(&mut now.items);
+    if now != approved || !seen.are(&items).map_err(unavailable)? {
         let error = ControlError::new(
             ErrorCode::Failed,
             format!(
@@ -337,7 +347,7 @@ pub(crate) fn export(
         );
         return Err(records.failed(&target, approval, "conflict", error));
     }
-    write(request, &now.items, password.as_deref().map(String::as_str))
+    write(request, &items, password.as_deref().map(String::as_str))
         .map_err(|reason| records.failed(&target, approval, "io", refused(&reason)))?;
     records.allowed(&target, approval);
     Ok(report)

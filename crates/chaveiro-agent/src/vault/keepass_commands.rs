@@ -22,11 +22,12 @@ use super::commands::{
     caller_event, judge_master_password, logged_out, not_answered, not_for_this_vault, open_vault,
     record_question,
 };
+use super::items::Refusal;
 use super::keepass::{
     NewDatabaseFile, check_key_file, check_key_file_for, check_new_database, create_database,
     make_key_file, new_database_key_derivation,
 };
-use super::write::write_failure;
+use super::write::{check_stayed_open, write_failure};
 use super::{KeyChangeError, KeyFileChange, MasterKeyChange, QuickUnlockStatus, VaultState};
 use crate::control::Caller;
 use crate::daemon::DaemonState;
@@ -182,6 +183,7 @@ pub(crate) fn change_key(
         }
         VaultState::LoggedOut { .. } => return Err(logged_out(vault, "change its master key")),
     }
+    let times_closed = vault.service.times_closed();
     let path = vault.source.clone();
     let key_file_new = request.key_file.is_some_and(|file| fs::symlink_metadata(file).is_err());
     let question = |ask| {
@@ -225,6 +227,13 @@ pub(crate) fn change_key(
     if outcome != QuestionOutcome::Accepted {
         return Err(not_approved(outcome, "the current master password"));
     }
+    // Held sealed while the dialog for the new one is open, and no longer than the vault
+    // stays unlocked.
+    let waiting = vault
+        .service
+        .seal_while_waiting(current.as_bytes())
+        .map_err(|error| refused(OPERATION, &error.to_string()))?;
+    drop(current);
     let mut new_password: Option<Zeroizing<String>> = None;
     if !request.keep_password {
         let outcome = state.agent.ask_question(
@@ -244,6 +253,24 @@ pub(crate) fn change_key(
             return Err(not_approved(outcome, "a new master password"));
         }
     }
+
+    let opened = check_stayed_open(vault, OPERATION, times_closed).and_then(|()| {
+        waiting.open().map_err(|error| {
+            Refusal::new("vault-locked", format!("({OPERATION}): {error}; nothing was written"))
+        })
+    });
+    let current = opened.map_err(|refusal| {
+        state.audit.record(AuditEvent {
+            reason: Some(refusal.reason.to_owned()),
+            approval: Some("master-password".to_owned()),
+            ..database_event(AuditOutcome::Refused, &path, WritePurpose::ChangeMasterKey, caller)
+        });
+        refusal.into_error()
+    })?;
+
+    // Typed as text, so this does not fail.
+    let current_password = std::str::from_utf8(&current)
+        .map_err(|error| refused(OPERATION, &format!("(master password): {error}")))?;
 
     // An envelope no unlock would accept, or no place for one, was not on to begin with.
     let quick_unlock_was_on = matches!(
@@ -265,7 +292,7 @@ pub(crate) fn change_key(
         None => false,
     };
     let change = MasterKeyChange {
-        current_password: &current,
+        current_password,
         new_password: new_password.as_deref().map(String::as_str),
         key_file: match (key_file, request.remove_key_file) {
             (Some(file), _) => KeyFileChange::Use(file),
@@ -344,6 +371,7 @@ mod tests {
     use crate::control::respond;
     use crate::daemon::tests::{KEEPASS_VAULT_SECTION, Sandbox, config_with_key};
     use crate::daemon::{Daemon, Replacements};
+    use crate::test_support::freed_memory::following_live_blocks;
     use crate::test_support::{
         DialogAnswer, ScriptedDialog, client_caller, start_with, stop, wait_until,
     };
@@ -583,6 +611,93 @@ mod tests {
         assert!(
             matches!(&status, Response::Vault(vault) if vault.state == chaveiro_proto::VaultState::Unlocked),
             "(vault after the change): expected unlocked | received: {status:?}"
+        );
+    }
+
+    const NEW_PASSWORD_ONLY: Request = Request::VaultKeepassChangeKey {
+        key_file: None,
+        remove_key_file: false,
+        keep_password: false,
+    };
+
+    /// Regression: the current master password stayed in the clear while the dialog for the
+    /// new one was open.
+    #[test]
+    fn a_key_change_holds_no_current_password_while_it_asks_for_the_new_one() {
+        let daemon = DatabaseDaemon::start(
+            "keepass-change-key-held",
+            &[DialogAnswer::Secret(OLD_PASSWORD), DialogAnswer::Secret("brand new")],
+            false,
+        );
+        let held = daemon.dialog.copies_held_while_open(OLD_PASSWORD, 2);
+
+        let answer = following_live_blocks(|| daemon.respond(&NEW_PASSWORD_ONLY));
+
+        assert!(matches!(&answer, Response::KeepassKeyChanged(_)), "(change): {answer:?}");
+        assert_eq!(
+            *held.lock().unwrap(),
+            [0, 0],
+            "(copies of the current password held in each dialog): expected none"
+        );
+        assert!(daemon.opens_with("brand new"), "(file): expected the new password to open it");
+    }
+
+    /// Whether the vault takes writes is looked at once, as the agent starts. A key change
+    /// looks at the file as it is now, so it does not wait for a restart.
+    #[test]
+    fn a_database_that_was_read_only_at_the_start_takes_a_key_change_once_it_is_not() {
+        let daemon = DatabaseDaemon::start(
+            "keepass-change-key-was-read-only",
+            &[DialogAnswer::Secret(OLD_PASSWORD), DialogAnswer::Secret("brand new")],
+            false,
+        );
+        let database = daemon.database.clone();
+        let writable = fs::metadata(&database).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&database, read_only).unwrap();
+        let daemon = daemon.restarted_unlocked_with(OLD_PASSWORD);
+        let takes_writes =
+            daemon.daemon.state().default_vault().unwrap().service.capabilities().write;
+        fs::set_permissions(&database, writable).unwrap();
+        assert!(!takes_writes, "(read-only file at the start): expected no writes");
+
+        let answer = daemon.respond(&NEW_PASSWORD_ONLY);
+
+        assert!(matches!(&answer, Response::KeepassKeyChanged(_)), "(change): {answer:?}");
+        assert!(daemon.opens_with("brand new"), "(file): expected the new password to open it");
+    }
+
+    #[test]
+    fn a_lock_while_a_key_change_asks_for_the_new_password_ends_it() {
+        let daemon = DatabaseDaemon::start(
+            "keepass-change-key-locked",
+            &[DialogAnswer::Secret(OLD_PASSWORD), DialogAnswer::Secret("brand new")],
+            false,
+        );
+        let service = Arc::clone(&daemon.daemon.state().default_vault().unwrap().service);
+        let dialog = daemon.dialog.clone();
+        daemon.dialog.while_open(move || {
+            dialog.while_open(move || {
+                assert!(service.lock("test"), "(lock in the dialog): expected it unlocked");
+                service.prove_password(OLD_PASSWORD).unwrap();
+            });
+        });
+        let before = fs::read(&daemon.database).unwrap();
+
+        let answer = daemon.respond(&NEW_PASSWORD_ONLY);
+
+        let Response::Error(error) = &answer else {
+            panic!("(locked meanwhile): expected an error | received: {answer:?}");
+        };
+        assert!(error.message.contains("expected the vault to stay unlocked"), "{error:?}");
+        assert_eq!(fs::read(&daemon.database).unwrap(), before, "(file): expected it unchanged");
+        let audit = daemon.audit();
+        assert!(
+            audit.len() == 1
+                && audit[0].contains(r#""outcome":"refused""#)
+                && audit[0].contains(r#""reason":"vault-locked""#),
+            "(audit): expected the refused change | received: {audit:?}"
         );
     }
 

@@ -238,14 +238,18 @@ pub(crate) enum OpenError {
 }
 
 impl Protected {
-    /// The items of the file, opened with `password`.
-    pub(crate) fn open(&self, password: &str) -> Result<ParsedFile, OpenError> {
+    /// The unencrypted export in the file, opened with `password`, and its items.
+    pub(crate) fn open(
+        &self,
+        password: &str,
+    ) -> Result<(Zeroizing<String>, ParsedFile), OpenError> {
         let text = open_export(password, &self.salt, &self.kdf, &self.validation, &self.data)
             .map_err(|error| match error {
                 ExportFileError::WrongPassword => OpenError::WrongPassword,
                 ExportFileError::Crypto(error) => OpenError::Unreadable(error.to_string()),
             })?;
-        plain(&text).map_err(OpenError::Unreadable)
+        let parsed = plain(&text).map_err(OpenError::Unreadable)?;
+        Ok((text, parsed))
     }
 }
 
@@ -273,7 +277,8 @@ pub(crate) fn parse(text: &str) -> Result<Export, String> {
     Ok(Export::Protected(Protected { salt, kdf, validation, data }))
 }
 
-fn plain(text: &str) -> Result<ParsedFile, String> {
+/// The items of `text`, an unencrypted export.
+pub(crate) fn plain(text: &str) -> Result<ParsedFile, String> {
     let export: PlainExport = read(text)?;
     let folders: HashMap<String, String> = export
         .folders

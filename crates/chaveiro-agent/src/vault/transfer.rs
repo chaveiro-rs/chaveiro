@@ -19,8 +19,11 @@ pub(crate) use import::vault_subject;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use chaveiro_core::secret::scrub_call_stack;
 use chaveiro_proto::{TransferCounts, TransferLeft, TransferLoss, VaultTransferOmission};
 use chaveiro_vault::model::ItemType;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use super::{EditableItem, PlannedWrite, SshKeyItem, VaultWrite};
@@ -115,6 +118,49 @@ impl fmt::Debug for EarlierPassword {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EarlierPassword").field("used", &self.used).finish_non_exhaustive()
     }
+}
+
+/// The items a dialog asks about, as they were when it opened: a digest of them under a key
+/// made for this one request. The items themselves are not held while it is open.
+struct SeenItems {
+    key: Zeroizing<[u8; 32]>,
+    digest: [u8; 32],
+}
+
+impl SeenItems {
+    /// Takes the digest of `items` and wipes them.
+    ///
+    /// # Errors
+    /// The system's random source, or an item that does not serialize.
+    fn take(items: Vec<ImportedItem>) -> Result<Self, String> {
+        let mut key = Zeroizing::new([0; 32]);
+        getrandom::fill(key.as_mut_slice()).map_err(|error| {
+            format!("expected the system's random source to answer | received: {error}")
+        })?;
+        let digest = digest_of(&items, &key)?;
+        drop(items);
+        // The hash keeps the end of what it read in a buffer on the stack.
+        scrub_call_stack();
+        Ok(Self { key, digest })
+    }
+
+    /// Whether `items` are the ones seen: every value the same, in the same order.
+    ///
+    /// # Errors
+    /// An item that does not serialize.
+    fn are(&self, items: &[ImportedItem]) -> Result<bool, String> {
+        Ok(digest_of(items, &self.key)? == self.digest)
+    }
+}
+
+/// The HMAC-SHA256 of `items` under `key`, over the export that holds them: it has every
+/// part of an [`ImportedItem`]. Not inlined, so that [`scrub_call_stack`] reaches its frame.
+#[inline(never)]
+fn digest_of(items: &[ImportedItem], key: &[u8; 32]) -> Result<[u8; 32], String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .map_err(|error| format!("(digest of the items): {error}"))?;
+    mac.update(&bitwarden_json::write(items)?);
+    Ok(mac.finalize().into_bytes().into())
 }
 
 /// What a transfer leaves out, and the names of the items or columns each loss touches.

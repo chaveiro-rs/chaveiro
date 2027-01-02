@@ -115,6 +115,11 @@ pub(in crate::vault) fn check_unlocked(vault: &OpenVault) -> Result<(), Refusal>
             error: not_for_this_vault(vault, chaveiro_proto::SourceOperation::Write),
         });
     }
+    check_open(vault)
+}
+
+/// Refuses a vault that is locked or logged out.
+fn check_open(vault: &OpenVault) -> Result<(), Refusal> {
     match vault.service.state() {
         VaultState::Unlocked { .. } => Ok(()),
         VaultState::LoggedOut { .. } => {
@@ -133,6 +138,30 @@ pub(in crate::vault) fn check_unlocked(vault: &OpenVault) -> Result<(), Refusal>
             ),
         }),
     }
+}
+
+/// Refuses to go on with `operation`, which the user approved, when the vault was closed
+/// since it had been closed `times_closed` times
+/// ([`VaultService::times_closed`](crate::vault::VaultService::times_closed)), even if it
+/// is unlocked again: whoever locked it meant to end what was going on. Whether the vault
+/// takes writes is for `operation` to check: a key change looks at the file itself.
+pub(in crate::vault) fn check_stayed_open(
+    vault: &OpenVault,
+    operation: &str,
+    times_closed: u64,
+) -> Result<(), Refusal> {
+    check_open(vault)?;
+    if vault.service.times_closed() == times_closed {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "vault-locked",
+        format!(
+            "({operation}): expected the vault to stay unlocked while the dialog was open | \
+             received: one that was locked or logged in again meanwhile; nothing was written, \
+             run the command again"
+        ),
+    ))
 }
 
 /// Refuses a removal of `name` whose dialog said otherwise than the vault does now about

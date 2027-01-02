@@ -5,6 +5,7 @@
 //! [`write`](super::write).
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::PoisonError;
 
@@ -354,8 +355,9 @@ pub enum PlannedWrite<'a> {
     History(HistoryWrite<'a>),
     /// Change the settings of the database.
     Settings(SettingsWrite<'a>),
-    /// Create all these items, and the folders they name, in one write.
-    Import(&'a [transfer::ImportedItem]),
+    /// Create all these items, and the folders they name, in one write. They are taken out
+    /// when the write starts, and wiped before its network half runs.
+    Import(&'a Cell<Vec<transfer::ImportedItem>>),
 }
 
 /// The settings of a database as [`VaultDatabaseWriting::database_settings`] reads them: nothing
@@ -877,7 +879,7 @@ impl VaultService {
                     database_writing(account.as_mut(), &DATABASE_SETTINGS)?
                         .start_settings_write(*settings)?
                 }
-                PlannedWrite::Import(items) => writer.start_import(items)?,
+                PlannedWrite::Import(items) => writer.start_import(&items.take())?,
             }
         };
         let sent = send();
