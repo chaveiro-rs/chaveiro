@@ -2712,65 +2712,83 @@ fn the_quick_unlock_hint_shows_on_hover_whether_the_toggle_is_labelled_or_not() 
     }
 }
 
+/// The Move to menu alone, for an item that can go to the vaults `work`, `home` and
+/// `archive`.
+struct MoveToMenu<'display> {
+    display: &'display HeadlessDisplay,
+    probe: ui::MoveToMenuProbe,
+}
+
+impl<'display> MoveToMenu<'display> {
+    fn open(display: &'display HeadlessDisplay, item: &str) -> Self {
+        display.forget_windows();
+        let probe =
+            ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+        let app = probe.global::<App>();
+        let targets = ["work", "home", "archive"].map(SharedString::from).to_vec();
+        app.set_move_targets(ModelRc::new(VecModel::from(targets)));
+        app.set_detail_name(item.into());
+        probe.show().unwrap_or_else(|error| panic!("(move to probe): {error}"));
+        Self { display, probe }
+    }
+
+    /// What the menu looks like at `place` in the test.
+    fn picture(&self, place: &str) -> u64 {
+        let frame = self.display.render(420, 240);
+        frame.unwrap_or_else(|error| panic!("({place}): {error}")).fingerprint
+    }
+
+    /// Clicks the button that opens the menu.
+    fn click(&self) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(14.0, 16.0);
+        let button = PointerEventButton::Left;
+        let window = self.probe.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn press(&self, key: slint::platform::Key) {
+        use slint::platform::WindowEvent;
+        let text: SharedString = key.into();
+        self.probe.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.probe.window().dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+}
+
 /// The Move to menu alone: a click opens it, the arrows move through the vaults, Enter
 /// sends the one chosen and Escape closes it with nothing sent.
 #[test]
 fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
-    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::platform::Key;
 
     let display = HeadlessDisplay::install().or_panic();
-    display.forget_windows();
-    let probe =
-        ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
-    let app = probe.global::<App>();
-    let targets: Vec<SharedString> = ["work", "home", "archive"].map(SharedString::from).to_vec();
-    app.set_move_targets(ModelRc::new(VecModel::from(targets)));
-    app.set_detail_name("GitHub".into());
+    let menu = MoveToMenu::open(&display, "GitHub");
     let chosen = Rc::new(RefCell::new(Vec::<String>::new()));
     let sent = Rc::clone(&chosen);
-    probe.global::<Actions>().on_move_item(move |to| sent.borrow_mut().push(to.to_string()));
-    probe.show().unwrap_or_else(|error| panic!("(move to probe): {error}"));
-    let (width, height) = (420, 240);
-    let render = |place: &str| {
-        display.render(width, height).unwrap_or_else(|error| panic!("({place}): {error}"))
-    };
-    let closed = render("closed").fingerprint;
-    let click = || {
-        let position = slint::LogicalPosition::new(14.0, 16.0);
-        let button = PointerEventButton::Left;
-        probe.window().dispatch_event(WindowEvent::PointerMoved { position });
-        probe.window().dispatch_event(WindowEvent::PointerPressed { position, button });
-        probe.window().dispatch_event(WindowEvent::PointerReleased { position, button });
-        slint::platform::update_timers_and_animations();
-    };
-    let press = |key: Key| {
-        let text: SharedString = key.into();
-        probe.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        probe.window().dispatch_event(WindowEvent::KeyReleased { text });
-        slint::platform::update_timers_and_animations();
-    };
+    menu.probe.global::<Actions>().on_move_item(move |to| sent.borrow_mut().push(to.to_string()));
+    let closed = menu.picture("closed");
 
-    click();
-    let open = render("open").fingerprint;
+    menu.click();
+    let open = menu.picture("open");
     assert_ne!(open, closed, "(move to): expected the menu drawn after a click");
     // Down twice reaches archive, Up comes back to home.
     for key in [Key::DownArrow, Key::DownArrow, Key::UpArrow, Key::Return] {
-        press(key);
+        menu.press(key);
     }
     assert_eq!(*chosen.borrow(), ["home"], "(arrows, then Enter): expected home sent");
-    assert_eq!(render("chosen").fingerprint, closed, "(after Enter): expected the menu closed");
+    assert_eq!(menu.picture("chosen"), closed, "(after Enter): expected the menu closed");
 
-    click();
-    let open_again = render("open again").fingerprint;
+    menu.click();
+    let open_again = menu.picture("open again");
     assert_ne!(open_again, closed, "(second click): expected the menu");
-    press(Key::Escape);
+    menu.press(Key::Escape);
     assert_eq!(*chosen.borrow(), ["home"], "(Escape): expected nothing more sent");
     // Escape gives the focus back to the button, so the picture is not the first one.
-    assert_ne!(
-        render("escaped").fingerprint,
-        open_again,
-        "(after Escape): expected the menu closed"
-    );
+    assert_ne!(menu.picture("escaped"), open_again, "(after Escape): expected the menu closed");
     let logged = display.take_log();
     assert!(
         logged.is_empty(),
@@ -2782,65 +2800,42 @@ fn the_move_to_menu_opens_on_a_click_and_chooses_with_the_keyboard() {
 /// item" and "Into an item…", and Escape goes back a step before it closes the menu.
 #[test]
 fn the_move_to_menu_offers_a_second_step_where_items_merge() {
-    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::platform::Key;
 
     let display = HeadlessDisplay::install().or_panic();
-    display.forget_windows();
-    let probe =
-        ui::MoveToMenuProbe::new().unwrap_or_else(|error| panic!("(move to probe): {error}"));
-    let app = probe.global::<App>();
-    let targets: Vec<SharedString> = ["work", "home", "archive"].map(SharedString::from).to_vec();
-    app.set_move_targets(ModelRc::new(VecModel::from(targets)));
-    app.set_detail_name("Intranet".into());
-    app.set_merge_offered(true);
+    let menu = MoveToMenu::open(&display, "Intranet");
+    menu.probe.global::<App>().set_merge_offered(true);
     let sent = Rc::new(RefCell::new(Vec::<String>::new()));
     let (moved, merged) = (Rc::clone(&sent), Rc::clone(&sent));
-    let actions = probe.global::<Actions>();
+    let actions = menu.probe.global::<Actions>();
     actions.on_move_item(move |to| moved.borrow_mut().push(format!("move {to}")));
     actions.on_merge_open(move |to| merged.borrow_mut().push(format!("merge {to}")));
-    probe.show().unwrap_or_else(|error| panic!("(move to probe): {error}"));
-    let render =
-        |place: &str| display.render(420, 240).unwrap_or_else(|error| panic!("({place}): {error}"));
-    let closed = render("closed").fingerprint;
-    let click = || {
-        let position = slint::LogicalPosition::new(14.0, 16.0);
-        let button = PointerEventButton::Left;
-        probe.window().dispatch_event(WindowEvent::PointerMoved { position });
-        probe.window().dispatch_event(WindowEvent::PointerPressed { position, button });
-        probe.window().dispatch_event(WindowEvent::PointerReleased { position, button });
-        slint::platform::update_timers_and_animations();
-    };
-    let press = |key: Key| {
-        let text: SharedString = key.into();
-        probe.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        probe.window().dispatch_event(WindowEvent::KeyReleased { text });
-        slint::platform::update_timers_and_animations();
-    };
+    let closed = menu.picture("closed");
 
     // Choosing a vault sends nothing yet: the menu asks how.
-    click();
-    let vaults = render("vaults").fingerprint;
-    press(Key::DownArrow);
-    press(Key::Return);
+    menu.click();
+    let vaults = menu.picture("vaults");
+    menu.press(Key::DownArrow);
+    menu.press(Key::Return);
     assert!(
         sent.borrow().is_empty(),
         "(vault chosen): expected nothing sent | {:?}",
         sent.borrow()
     );
-    let how = render("how").fingerprint;
+    let how = menu.picture("how");
     assert_ne!(how, vaults, "(vault chosen): expected the second step drawn");
 
     // The first line, "As a new item", moves as before.
-    press(Key::Return);
+    menu.press(Key::Return);
     assert_eq!(*sent.borrow(), ["move home"], "(As a new item): expected the plain move");
-    assert_eq!(render("moved").fingerprint, closed, "(after the choice): expected the menu closed");
+    assert_eq!(menu.picture("moved"), closed, "(after the choice): expected the menu closed");
 
     // The second line opens the merge panel for the vault.
-    click();
-    press(Key::DownArrow);
-    press(Key::Return);
-    press(Key::DownArrow);
-    press(Key::Return);
+    menu.click();
+    menu.press(Key::DownArrow);
+    menu.press(Key::Return);
+    menu.press(Key::DownArrow);
+    menu.press(Key::Return);
     assert_eq!(
         *sent.borrow(),
         ["move home", "merge home"],
@@ -2848,15 +2843,15 @@ fn the_move_to_menu_offers_a_second_step_where_items_merge() {
     );
 
     // Escape goes back to the vaults, and the next one closes the menu with nothing sent.
-    click();
-    press(Key::DownArrow);
-    press(Key::Return);
-    assert_eq!(render("again").fingerprint, how, "(second visit): expected the second step");
-    press(Key::Escape);
-    assert_eq!(render("back").fingerprint, vaults, "(Escape): expected the vaults again");
-    press(Key::Escape);
+    menu.click();
+    menu.press(Key::DownArrow);
+    menu.press(Key::Return);
+    assert_eq!(menu.picture("again"), how, "(second visit): expected the second step");
+    menu.press(Key::Escape);
+    assert_eq!(menu.picture("back"), vaults, "(Escape): expected the vaults again");
+    menu.press(Key::Escape);
     assert_eq!(sent.borrow().len(), 2, "(Escape twice): expected nothing more sent");
-    assert_ne!(render("escaped").fingerprint, vaults, "(Escape twice): expected the menu closed");
+    assert_ne!(menu.picture("escaped"), vaults, "(Escape twice): expected the menu closed");
     let logged = display.take_log();
     assert!(logged.is_empty(), "(move to menu): expected Slint to log nothing | {logged:?}");
 }
@@ -3118,17 +3113,20 @@ const DATABASE_REFUSES: [&str; 18] = [
     "vault-trash-empty",
 ];
 
-/// The window over the `keepass` fixture behind a recorder, its gate off so a secret comes
-/// without the fixture's dialog.
+/// The window over the fixture `name` behind a recorder, its gate off so a secret comes
+/// without the fixture's dialog, and its dialogs answering at once. `adjust` changes the
+/// scenario further.
 fn database_window<'display>(
     display: &'display HeadlessDisplay,
     name: &str,
+    adjust: impl FnOnce(&mut chaveiro_gui::fixture::Scenario),
 ) -> (FixtureWindow<'display>, Arc<RecordingDaemon>) {
     let daemon = RecordingDaemon::over_fixture(
         name,
         |scenario| {
             scenario.gate = Some("none".into());
             scenario.dialog_ms = 0;
+            adjust(scenario);
         },
         Duration::ZERO,
     );
@@ -3138,18 +3136,28 @@ fn database_window<'display>(
     (window, daemon)
 }
 
+/// [`database_window`] over an unlocked database, once its five items are listed.
+fn listed_database_window<'display>(
+    display: &'display HeadlessDisplay,
+    name: &str,
+    adjust: impl FnOnce(&mut chaveiro_gui::fixture::Scenario),
+) -> (FixtureWindow<'display>, Arc<RecordingDaemon>) {
+    let (window, daemon) = database_window(display, name, adjust);
+    window
+        .settle("database list", |app| {
+            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
+        })
+        .or_panic();
+    (window, daemon)
+}
+
 /// An unlocked database the agent writes to shows the controls that write, and none that
 /// log in or sync: the New menu, Edit, Trash and the new key form are on, and what a login
 /// or a sync would ask never reaches the daemon.
 #[test]
 fn an_unlocked_database_the_agent_writes_shows_the_write_controls_and_no_login_or_sync() {
     let display = HeadlessDisplay::install().or_panic();
-    let (window, daemon) = database_window(&display, "keepass");
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, daemon) = listed_database_window(&display, "keepass", |_| {});
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     assert!(
@@ -3190,27 +3198,11 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good() {
 
 fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_language() {
     let display = HeadlessDisplay::install().or_panic();
-    let daemon = RecordingDaemon::over_fixture(
-        "keepass",
-        |scenario| {
-            scenario.gate = Some("none".into());
-            // Long enough to look at the waiting line; the test withdraws the request.
-            scenario.dialog_ms = 60_000;
-            scenario.trash_deletes_for_good = true;
-        },
-        Duration::ZERO,
-    );
-    let window = FixtureWindow::open_over(
-        &display,
-        "keepass".to_owned(),
-        Arc::clone(&daemon) as Arc<dyn Daemon>,
-    )
-    .or_panic();
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, _daemon) = listed_database_window(&display, "keepass", |scenario| {
+        // Long enough to look at the waiting line; the test withdraws the request.
+        scenario.dialog_ms = 60_000;
+        scenario.trash_deletes_for_good = true;
+    });
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_select_row(first_login(&app));
@@ -3246,26 +3238,10 @@ fn a_database_without_a_recycle_bin_words_its_trash_as_a_delete_for_good_in_one_
 #[test]
 fn escape_withdraws_while_a_side_panel_waits_and_closes_it_otherwise() {
     let display = HeadlessDisplay::install().or_panic();
-    let daemon = RecordingDaemon::over_fixture(
-        "keepass",
-        |scenario| {
-            scenario.gate = Some("none".into());
-            // Long enough for Escape to be what ends the wait.
-            scenario.dialog_ms = 60_000;
-        },
-        Duration::ZERO,
-    );
-    let window = FixtureWindow::open_over(
-        &display,
-        "keepass".to_owned(),
-        Arc::clone(&daemon) as Arc<dyn Daemon>,
-    )
-    .or_panic();
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, _daemon) = listed_database_window(&display, "keepass", |scenario| {
+        // Long enough for Escape to be what ends the wait.
+        scenario.dialog_ms = 60_000;
+    });
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
 
@@ -3301,14 +3277,7 @@ fn escape_withdraws_while_a_side_panel_waits_and_closes_it_otherwise() {
 #[test]
 fn a_closed_form_leaves_no_typed_text_in_the_window() {
     let display = HeadlessDisplay::install().or_panic();
-    let daemon = RecordingDaemon::over_fixture("keepass", |_| {}, Duration::ZERO);
-    let window = FixtureWindow::open_over(
-        &display,
-        "keepass".to_owned(),
-        Arc::clone(&daemon) as Arc<dyn Daemon>,
-    )
-    .or_panic();
-    window.settle("database list", |app| app.get_screen() == ui::Screen::Unlocked).or_panic();
+    let (window, _daemon) = listed_database_window(&display, "keepass", |_| {});
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     type Open = fn(&Actions<'_>);
@@ -3373,12 +3342,7 @@ fn the_folders_panel_shows_its_controls_and_notices_in_each_language() {
 
 fn the_folders_panel_shows_its_controls_and_notices_in_one_language() {
     let display = HeadlessDisplay::install().or_panic();
-    let (window, _daemon) = database_window(&display, "keepass");
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, _daemon) = listed_database_window(&display, "keepass", |_| {});
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     assert!(app.get_folders_offered(), "(database the agent writes): expected the Folders button");
@@ -3474,26 +3438,10 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_each_language() {
 
 fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
     let display = HeadlessDisplay::install().or_panic();
-    let daemon = RecordingDaemon::over_fixture(
-        "keepass",
-        |scenario| {
-            scenario.gate = Some("none".into());
-            // Long enough to look at the waiting line; the test withdraws each request.
-            scenario.dialog_ms = 60_000;
-        },
-        Duration::ZERO,
-    );
-    let window = FixtureWindow::open_over(
-        &display,
-        "keepass".to_owned(),
-        Arc::clone(&daemon) as Arc<dyn Daemon>,
-    )
-    .or_panic();
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, _daemon) = listed_database_window(&display, "keepass", |scenario| {
+        // Long enough to look at the waiting line; the test withdraws each request.
+        scenario.dialog_ms = 60_000;
+    });
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_select_row(row_named(&app, ui::Kind::Login, "Intranet"));
@@ -3587,12 +3535,7 @@ fn the_history_panel_and_the_emptying_of_the_bin_show_in_one_language() {
     drop(window);
 
     // The dialog answers at once: the bin is emptied, and the notice says how much went.
-    let (window, daemon) = database_window(&display, "keepass");
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, daemon) = listed_database_window(&display, "keepass", |_| {});
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_show_trash(true);
@@ -3637,27 +3580,11 @@ fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good(
 
 fn a_database_without_a_recycle_bin_words_a_folder_removal_as_a_delete_for_good_in_one_language() {
     let display = HeadlessDisplay::install().or_panic();
-    let daemon = RecordingDaemon::over_fixture(
-        "keepass",
-        |scenario| {
-            scenario.gate = Some("none".into());
-            // Long enough to look at the waiting line; the test withdraws the request.
-            scenario.dialog_ms = 60_000;
-            scenario.trash_deletes_for_good = true;
-        },
-        Duration::ZERO,
-    );
-    let window = FixtureWindow::open_over(
-        &display,
-        "keepass".to_owned(),
-        Arc::clone(&daemon) as Arc<dyn Daemon>,
-    )
-    .or_panic();
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, _daemon) = listed_database_window(&display, "keepass", |scenario| {
+        // Long enough to look at the waiting line; the test withdraws the request.
+        scenario.dialog_ms = 60_000;
+        scenario.trash_deletes_for_good = true;
+    });
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_folders_open(true);
@@ -3706,12 +3633,7 @@ fn a_bitwarden_vault_has_a_folders_button_and_a_read_only_database_has_no_folder
     );
     drop(window);
 
-    let (window, daemon) = database_window(&display, "keepass-read-only");
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, daemon) = listed_database_window(&display, "keepass-read-only", |_| {});
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     actions.invoke_folders_open(true);
@@ -3741,12 +3663,7 @@ fn a_bitwarden_vault_has_a_folders_button_and_a_read_only_database_has_no_folder
 #[test]
 fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_none() {
     let display = HeadlessDisplay::install().or_panic();
-    let (window, daemon) = database_window(&display, "keepass-read-only");
-    window
-        .settle("database list", |app| {
-            app.get_screen() == ui::Screen::Unlocked && app.get_item_count() == 5
-        })
-        .or_panic();
+    let (window, daemon) = listed_database_window(&display, "keepass-read-only", |_| {});
     let app = window.window.global::<App>();
     let actions = window.window.global::<Actions>();
     let offered = |app: &App<'_>| {
@@ -3839,7 +3756,7 @@ fn an_unlocked_database_offers_no_write_sync_or_login_and_asks_the_daemon_for_no
 #[test]
 fn a_locked_database_names_its_source_and_a_missing_one_says_why_and_offers_no_login() {
     let display = HeadlessDisplay::install().or_panic();
-    let (window, daemon) = database_window(&display, "keepass-locked");
+    let (window, daemon) = database_window(&display, "keepass-locked", |_| {});
     window.settle("database locked", |app| app.get_screen() == ui::Screen::Locked).or_panic();
     let app = window.window.global::<App>();
     assert_eq!(
@@ -3859,7 +3776,7 @@ fn a_locked_database_names_its_source_and_a_missing_one_says_why_and_offers_no_l
         .or_panic();
     drop(daemon);
 
-    let (window, daemon) = database_window(&display, "keepass-missing");
+    let (window, daemon) = database_window(&display, "keepass-missing", |_| {});
     window
         .settle("database unavailable", |app| app.get_screen() == ui::Screen::Unavailable)
         .or_panic();
@@ -3891,7 +3808,7 @@ fn a_locked_database_names_its_source_and_a_missing_one_says_why_and_offers_no_l
 #[test]
 fn the_n_key_opens_the_new_key_form_where_the_source_takes_keys() {
     let display = HeadlessDisplay::install().or_panic();
-    let (window, _) = database_window(&display, "vault");
+    let (window, _) = database_window(&display, "vault", |_| {});
     window
         .settle("vault list", |app| {
             app.get_screen() == ui::Screen::Unlocked && app.get_item_count() > 0

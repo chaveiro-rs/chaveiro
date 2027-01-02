@@ -2689,6 +2689,34 @@ impl FixtureDaemon {
             deleted_for_good: deletes_for_good,
         }))
     }
+
+    /// Records the write `purpose` of `subject` as failed after its dialog, and gives the
+    /// agent's refusal when the database changed under it.
+    fn database_conflict(
+        &self,
+        operation: &str,
+        subject: String,
+        subject_id: Option<String>,
+        purpose: &str,
+    ) -> DaemonError {
+        self.record_audit(AuditEvent {
+            subject: Some(subject),
+            subject_id,
+            purpose: Some(purpose.to_owned()),
+            reason: Some("conflict".to_owned()),
+            approval: Some("confirm".to_owned()),
+            ..AuditEvent::new(AuditAction::Write, AuditOutcome::Failed)
+        });
+        refusal_for(
+            ErrorCode::Failed,
+            "conflict",
+            format!(
+                "({operation}): expected the database as this device last read it | received: \
+                 a newer one; nothing was written; `chaveiro vault sync` brings the newer one, \
+                 then run the command again"
+            ),
+        )
+    }
 }
 
 /// The passphrase of the encrypted key fixtures of `chaveiro-ssh`, which the fixture takes

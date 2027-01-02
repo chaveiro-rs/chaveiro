@@ -175,22 +175,7 @@ impl FixtureDaemon {
         }
         self.ask_in_dialog(operation, purpose, &item.name, withdrawal)?;
         if self.scenario.write_conflicts.contains(&item.id) {
-            self.record_audit(AuditEvent {
-                subject: Some(item.name.clone()),
-                subject_id: Some(item.id.clone()),
-                purpose: Some(purpose.to_owned()),
-                reason: Some("conflict".to_owned()),
-                approval: Some("confirm".to_owned()),
-                ..AuditEvent::new(AuditAction::Write, AuditOutcome::Failed)
-            });
-            return Err(failed(
-                "conflict",
-                format!(
-                    "({operation}): expected the database as this device last read it | \
-                     received: a newer one; nothing was written; `chaveiro vault sync` brings \
-                     the newer one, then run the command again"
-                ),
-            ));
+            return Err(self.database_conflict(operation, item.name, Some(item.id), purpose));
         }
         let versions = {
             let mut state = self.state();
@@ -290,21 +275,7 @@ impl FixtureDaemon {
         }
         self.ask_in_dialog(operation, purpose, "recycle bin", withdrawal)?;
         if self.scenario.write_conflicts.iter().any(|name| name == RECYCLE_BIN) {
-            self.record_audit(AuditEvent {
-                subject: Some(vault.server),
-                purpose: Some(purpose.to_owned()),
-                reason: Some("conflict".to_owned()),
-                approval: Some("confirm".to_owned()),
-                ..AuditEvent::new(AuditAction::Write, AuditOutcome::Failed)
-            });
-            return Err(failed(
-                "conflict",
-                format!(
-                    "({operation}): expected the database as this device last read it | \
-                     received: a newer one; nothing was written; `chaveiro vault sync` brings \
-                     the newer one, then run the command again"
-                ),
-            ));
+            return Err(self.database_conflict(operation, vault.server, None, purpose));
         }
         {
             let mut state = self.state();
@@ -337,24 +308,12 @@ mod tests {
 
     use chaveiro_proto::Request;
 
-    use super::super::Scenario;
     use super::*;
     use crate::daemon::Daemon;
+    use crate::test_support::{keepass_daemon, refused_with};
 
     const INTRANET: &str = "6e1a0c01-3b7d-4f20-8a11-c0d2e4f60a01";
     const PAYROLL: &str = "6e1a0c02-3b7d-4f20-8a11-c0d2e4f60a02";
-
-    /// The `keepass` scenario with dialogs that answer at once.
-    fn keepass_daemon(adjust: impl FnOnce(&mut Scenario)) -> FixtureDaemon {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("keepass");
-        FixtureDaemon::with_scenario(&directory, |scenario| {
-            scenario.dialog_ms = 0;
-            adjust(scenario);
-        })
-        .unwrap_or_else(|message| {
-            panic!("(fixture keepass): expected it to open | received: {message}")
-        })
-    }
 
     fn history(item: &str) -> Request {
         Request::VaultHistory { item: item.into(), prompt: false }
@@ -368,14 +327,6 @@ mod tests {
         match daemon.call(&history(item)) {
             Ok(Response::VaultHistory(listed)) => listed,
             other => panic!("(vault-history {item}): expected the versions | received: {other:?}"),
-        }
-    }
-
-    /// The reason of the refusal `request` gets.
-    fn refused_with(daemon: &FixtureDaemon, request: &Request) -> String {
-        match daemon.call(request) {
-            Err(DaemonError::Refused(error)) => error.reason.unwrap_or_default(),
-            other => panic!("({}): expected a refusal | received: {other:?}", request.name()),
         }
     }
 
