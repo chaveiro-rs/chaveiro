@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use chaveiro_ssh::enclave::testing::FakeEnclaveKeys;
 
-use super::testing::SharedMaterialStore;
+use super::testing::{SharedMaterialStore, WatchingEnclave};
 use super::*;
+use crate::test_support::freed_memory::following_live_blocks;
 
 const CHALLENGE: [u8; CHALLENGE_LEN] = [7; CHALLENGE_LEN];
 const VAULT_A: &str = "chaveiro-quick-unlock-aaaaaaaaaaaaaaaa";
@@ -770,4 +771,30 @@ fn more_keys_than_the_limit_are_refused() {
     let stored = Material { slots }.encode().unwrap();
     let error = Material::decode(&stored).unwrap_err();
     assert!(error.contains("4 keys"), "(decode): expected the count named | received: {error}");
+}
+
+/// Regression: the new secret was held in the clear while Touch ID's sheet was open.
+#[test]
+fn an_enrolment_holds_no_secret_while_the_sheet_is_open() {
+    let enclave = Arc::new(WatchingEnclave::default());
+    let system = TouchIdSystem::new(enclave.clone(), Box::new(SharedMaterialStore::default()));
+
+    let (secret, derived) = following_live_blocks(|| {
+        let secret = enrol(&system, VAULT_A);
+        let derived = derive(&system, VAULT_A).unwrap();
+        (secret, derived)
+    });
+
+    // The sheet of the unlock opens while this test holds the secret it was given.
+    assert_eq!(
+        enclave.copies_held(),
+        [0, 1],
+        "(copies of the secret as each sheet opens): expected none at the enrolment, and the \
+         test's own at the unlock"
+    );
+    assert_eq!(
+        secret.expose(),
+        derived.expose(),
+        "(secret of the enrolment): expected the one the key gives back"
+    );
 }
