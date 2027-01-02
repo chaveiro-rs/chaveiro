@@ -1634,78 +1634,6 @@ msgstr ""
 msgid "SSH keys"
 msgstr ""
 
-#: crates/chaveiro/src/render/transfer.rs
-msgid "attachments"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "passkeys"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs crates/chaveiro/src/terminal_detail.rs
-msgid "password history"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "the master password re-prompt"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "linked custom fields"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "checkbox fields, kept as text"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "the favorite mark"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "URI match types"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "organization ownership"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "items in the trash"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "items of an unsupported type"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "CSV columns"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "items holding a field reference"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "items the vault does not take"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "SSH key settings looser than the default"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "items of an organization"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "items with the id of another item"
-msgstr ""
-
-#: crates/chaveiro/src/render/transfer.rs
-msgid "something a newer agent names"
-msgstr ""
-
 #: crates/chaveiro/src/render/vault_access.rs
 msgctxt "vault state"
 msgid "unavailable"
@@ -2699,6 +2627,10 @@ msgstr ""
 msgid "password"
 msgstr ""
 
+#: crates/chaveiro/src/terminal_detail.rs shared/dialog-and-cli/transfer_loss.rs
+msgid "password history"
+msgstr ""
+
 #: crates/chaveiro/src/terminal_detail.rs
 msgid "TOTP code"
 msgstr ""
@@ -3309,6 +3241,74 @@ msgstr ""
 
 #: shared/dialog-and-cli/rejection.rs
 msgid "This account must use single sign-on. Close this dialog and run `chaveiro vault login --sso`, with your organization's identifier if the server needs one."
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "attachments"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "passkeys"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "the master password re-prompt"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "linked custom fields"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "checkbox fields, kept as text"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "the favorite mark"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "URI match types"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "organization ownership"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "items in the trash"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "items of an unsupported type"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "CSV columns"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "items holding a field reference"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "items the vault does not take"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "SSH key settings looser than the default"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "items of an organization"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "items with the id of another item"
+msgstr ""
+
+#: shared/dialog-and-cli/transfer_loss.rs
+msgid "something a newer agent names"
 msgstr ""
 
 #: shared/window-and-cli/duration.rs

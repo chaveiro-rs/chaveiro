@@ -69,6 +69,8 @@ pub mod terminal_detail;
 pub mod terminal_prompt;
 #[cfg(test)]
 mod test_support;
+#[path = "../../../shared/dialog-and-cli/transfer_loss.rs"]
+mod transfer_loss;
 pub mod update;
 pub mod update_apply;
 pub mod wsl;

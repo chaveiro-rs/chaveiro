@@ -272,7 +272,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
 
-    use super::super::launch_agent::LaunchctlOutput;
+    use super::super::ServiceCommandOutput;
     use super::super::launch_agent::tests::RecordingLaunchctl;
     use super::*;
     use crate::scratch_directory::ScratchDirectory;
@@ -374,8 +374,8 @@ TeamIdentifier=not set
     struct QuietLaunchctl;
 
     impl Launchctl for QuietLaunchctl {
-        fn run(&self, _arguments: &[&str]) -> io::Result<LaunchctlOutput> {
-            Ok(LaunchctlOutput { success: true, stdout: String::new(), stderr: String::new() })
+        fn run(&self, _arguments: &[&str]) -> io::Result<ServiceCommandOutput> {
+            Ok(ServiceCommandOutput { success: true, stdout: String::new(), stderr: String::new() })
         }
     }
 

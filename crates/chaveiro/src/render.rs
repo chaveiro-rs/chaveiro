@@ -50,7 +50,7 @@ pub use ssh_keys::{
     ssh_unlocked, tpm_key_created, tpm_key_deleted, tpm_key_entry_removed,
 };
 pub use status::{reloaded, status, window_opened, wsl_refusals_section};
-pub(crate) use transfer::{transfer_count_lines, transfer_loss_words};
+pub(crate) use transfer::transfer_count_lines;
 pub use transfer::{vault_exported, vault_import, vault_imported, vault_moved};
 pub use vault_access::{
     browser_profiles, browser_revoked, quick_unlock_disabled, quick_unlock_enabled,
