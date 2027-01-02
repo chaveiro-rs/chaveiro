@@ -730,7 +730,9 @@ mod tests {
 
     use super::*;
     use crate::daemon::tests::{Sandbox, VAULT_SECTION, start_with_vault};
-    use crate::test_support::client_caller;
+    use crate::daemon::{Daemon, Replacements};
+    use crate::test_support::stack_residue::{leave_a_key_schedule, residue_below};
+    use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
     use crate::vault::tests::FakeVaultAccount;
 
     fn response(secret: Option<&str>) -> prompt::PromptResponse {
@@ -771,6 +773,36 @@ mod tests {
                 && !audit.contains("master-password+code"),
             "(audit): expected a denied login with no approval | received: {audit}"
         );
+    }
+
+    /// Regression: the wipe before a dialog stopped short of what the decryption with a
+    /// 4096-bit account key leaves.
+    #[test]
+    fn a_dialog_opens_over_a_stack_wiped_as_deep_as_a_request_goes() {
+        let sandbox = Sandbox::new("login-stack", VAULT_SECTION);
+        let dialog = ScriptedDialog::answering(&[DialogAnswer::Approve]);
+        let replacements = Replacements {
+            approver: Some(Box::new(dialog.clone())),
+            vault_account: Some(Box::new(FakeVaultAccount::logged_out())),
+            ..Replacements::default()
+        };
+        let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+        let (seen, residue) = mpsc::channel();
+        dialog.while_open(move || seen.send(residue_below()).unwrap());
+        let requester = Requester::default();
+        let question = client_caller(&requester).question(
+            prompt::Ask::Confirm,
+            daemon.state().vault_for(None).unwrap().dialog_subject("ana@example.com"),
+            prompt::Action::Login,
+            None,
+            None,
+        );
+
+        leave_a_key_schedule();
+        daemon.state().agent.ask_question(question, None, &|| false, &mut |_| Judgement::Accept);
+
+        let left = residue.try_recv();
+        assert_eq!(left, Ok(0), "(marker bytes on the stack while the dialog is open)");
     }
 
     #[test]
