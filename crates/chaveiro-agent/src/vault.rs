@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 use std::{fmt, fs};
 
+use chaveiro_core::seal::SealingSession;
 use chaveiro_core::secret::SecretBytes;
 use chaveiro_prompt_proto as proto;
 pub use chaveiro_proto::VaultWarning;
@@ -57,6 +58,7 @@ mod sync;
 pub mod touch_id;
 pub mod tpm_pin;
 pub(crate) mod transfer;
+mod waiting;
 pub(crate) mod write;
 mod writing;
 
@@ -179,18 +181,23 @@ struct LockRequests {
 
 /// The times the vault was closed or its account replaced: a lock asked for, a logout, a
 /// login, or a lock the account did by itself. A password proof that sees one more than
-/// when it was asked for is over.
+/// when it was asked for is over, and so is what a request sealed while it waits
+/// ([`VaultService::seal_while_waiting`]).
 #[derive(Debug, Default)]
 struct Closings {
     count: u64,
     /// What the latest one was, for the error of the proof it ends.
     latest: &'static str,
+    /// The sealing sessions of the requests that wait for the user, by id. They end here,
+    /// so that nothing opens what they sealed once the vault is closed.
+    waiting: BTreeMap<u64, SealingSession>,
 }
 
 impl Closings {
     fn note(&mut self, latest: &'static str) {
         self.count += 1;
         self.latest = latest;
+        self.waiting.clear();
     }
 }
 

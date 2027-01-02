@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chaveiro_kdbx::CompositeKey;
 use chaveiro_kdbx::test_support::{Kdbx4Writer, TestEntry, TestField, TestGroup, database_xml};
@@ -19,11 +20,13 @@ use zeroize::Zeroizing;
 use crate::control::Caller;
 use crate::daemon::tests::Sandbox;
 use crate::daemon::{Daemon, Replacements};
-use crate::test_support::freed_memory::unwiped_copies_freed;
+use crate::test_support::freed_memory::{following_live_blocks, unwiped_copies_freed};
 use crate::test_support::{DialogAnswer, ScratchDirectory, ScriptedDialog, client_caller};
 use crate::vault::keepass::{Backups, KeePassAccount, KeePassLocation};
 use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, fixture};
-use crate::vault::{EditableItem, ItemExtras, VaultAccount, VaultWriting};
+use crate::vault::{
+    EditableItem, ItemExtras, PlannedWrite, VaultAccount, VaultService, VaultWriting,
+};
 
 const PASSWORD: &str = "correct horse battery staple";
 
@@ -44,6 +47,34 @@ fn what_is_left_out_is_counted_whole_and_named_as_the_report_asks() {
 
     assert_eq!(counted, [(TransferLoss::Passkeys, 2)]);
     assert_eq!((omissions[0].count, omissions[0].names.as_slice()), (2, &["Bank".to_owned()][..]));
+}
+
+#[test]
+fn seen_items_are_told_from_others_by_any_value_and_by_their_order() {
+    let parsed = super::bitwarden_json::plain(EVERYTHING).unwrap();
+    let items: Vec<_> = parsed.items.into_iter().map(|parsed| parsed.item).collect();
+    let seen = super::SeenItems::take(items.clone()).unwrap();
+    let mut noted = items.clone();
+    let super::ItemContent::Item(EditableItem::Note(note)) = &mut noted[1].content else {
+        panic!("(item 1): expected a note | received: {:?}", noted[1].content);
+    };
+    note.notes = Some(Zeroizing::new("the key is elsewhere".to_owned()));
+    let mut moved = items.clone();
+    moved[0].folder = None;
+    let mut reordered = items.clone();
+    reordered.swap(0, 1);
+
+    assert!(seen.are(&items).unwrap(), "(the same items): expected them known");
+    for (what, other) in [
+        ("another note", &noted[..]),
+        ("another folder", &moved[..]),
+        ("another order", &reordered[..]),
+        ("one fewer", &items[1..]),
+    ] {
+        assert!(!seen.are(other).unwrap(), "({what}): expected a difference");
+    }
+    let again = super::SeenItems::take(items).unwrap();
+    assert!(again.digest != seen.digest, "(two requests): expected a key for each");
 }
 
 /// A daemon over one vault, unlocked, whose dialog answers from a script.
@@ -833,4 +864,158 @@ fn a_password_history_leaves_in_an_export_and_lands_in_a_keepass_entry() {
     let versions = reopened.database_capability().unwrap().history(&id).unwrap();
     let saved: Vec<Option<i64>> = versions.iter().map(|version| version.saved).collect();
     assert_eq!(saved, [Some(1_796_119_200); 2], "(history): expected two dated versions");
+}
+
+/// A note of [`EVERYTHING`], which no dialog or report shows.
+const NOTE: &str = "the key is under the mat";
+
+/// Regression: an export held every item it had read, secrets included, until both its
+/// dialogs were answered.
+#[test]
+fn an_export_holds_nothing_it_read_while_its_dialogs_are_open() {
+    for (label, format) in
+        [("json", VaultExportFormat::BitwardenJson), ("keepass", VaultExportFormat::Keepass)]
+    {
+        let (source, _path, _files) = holding_everything(
+            &format!("export-held-{label}"),
+            &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Secret("file password")],
+        );
+        let out = source.scratch.path().join("out");
+        let held = source.dialog.copies_held_while_open(NOTE, 2);
+
+        let report =
+            exported(following_live_blocks(|| source.call(&export_request(&out, format, false))));
+
+        assert_eq!(report.counts.items(), 4, "({label}): {report:?}");
+        assert_eq!(
+            *held.lock().unwrap(),
+            [0, 0],
+            "({label}, copies of a note held in each dialog): expected none"
+        );
+    }
+}
+
+/// Regression: an import held the items of a protected file, opened with its password,
+/// until its approval dialog was answered.
+#[test]
+fn an_import_holds_nothing_it_read_while_its_approval_is_open() {
+    let (source, _path, _files) = holding_everything(
+        "import-held-source",
+        &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Secret("file password")],
+    );
+    let protected = source.scratch.path().join("protected.json");
+    exported(source.call(&export_request(&protected, VaultExportFormat::BitwardenJson, false)));
+    for (label, text, answers, expected) in [
+        (
+            "protected",
+            fs::read_to_string(&protected).unwrap(),
+            &[DialogAnswer::Secret("file password"), DialogAnswer::Approve][..],
+            &[0, 0][..],
+        ),
+        ("plain", EVERYTHING.to_owned(), &[DialogAnswer::Approve], &[0]),
+    ] {
+        let (target, path, _target_files) =
+            Importing::keepass(&format!("import-held-{label}"), answers);
+        let file = target.file("in.json", &text);
+        let held = target.dialog.copies_held_while_open(NOTE, expected.len());
+
+        let imported =
+            following_live_blocks(|| target.import(&file, VaultImportFormat::BitwardenJson));
+
+        assert!(imported.imported, "({label}): {imported:?}");
+        assert_eq!(
+            *held.lock().unwrap(),
+            expected,
+            "({label}, copies of a note held in each dialog): expected none"
+        );
+        drop(target);
+        assert_eq!(contents_of(&path).len(), 4, "({label}): expected every item written");
+    }
+}
+
+/// Makes the vault lock, and unlock again, while dialog `number` from now is open, counted
+/// from 1.
+fn lock_and_unlock_in_dialog(importing: &Importing, number: usize) {
+    fn arm(dialog: &ScriptedDialog, number: usize, service: Arc<VaultService>) {
+        let then = dialog.clone();
+        dialog.while_open(move || {
+            if number > 1 {
+                return arm(&then, number - 1, service);
+            }
+            assert!(service.lock("test"), "(lock in the dialog): expected it unlocked before");
+            service.prove_password(MASTER_PASSWORD).unwrap();
+        });
+    }
+    let service = Arc::clone(&importing.daemon.state().vault_for(Some("main")).unwrap().service);
+    arm(&importing.dialog, number, service);
+}
+
+/// Regression: a vault that locked while an export asked, and was unlocked again, was
+/// exported all the same.
+#[test]
+fn a_lock_during_either_dialog_ends_an_export_without_a_file() {
+    for number in [1, 2] {
+        let (source, _path, _files) = holding_everything(
+            &format!("export-locked-{number}"),
+            &[DialogAnswer::Secret(MASTER_PASSWORD), DialogAnswer::Secret("file password")],
+        );
+        let out = source.scratch.path().join("out.json");
+        lock_and_unlock_in_dialog(&source, number);
+
+        let refused =
+            error(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, false)));
+
+        assert!(
+            refused.contains("expected the vault to stay unlocked"),
+            "(lock in dialog {number}): expected the lock named | received: {refused}"
+        );
+        assert!(!out.exists(), "(lock in dialog {number}): expected no file");
+        assert_eq!(
+            last_write(&source.audit()),
+            (
+                "refused".to_owned(),
+                Some("vault-locked".to_owned()),
+                Some("master-password".to_owned())
+            ),
+            "(lock in dialog {number}): expected the refusal recorded with the approval"
+        );
+    }
+}
+
+#[test]
+fn a_lock_during_the_approval_ends_an_import_with_nothing_written() {
+    let (importing, path, _files) = Importing::keepass("import-locked", &[DialogAnswer::Approve]);
+    let file = importing.file("logins.csv", CSV);
+    let before = fs::read(&path).unwrap();
+    lock_and_unlock_in_dialog(&importing, 1);
+
+    let refused = error(importing.call(&import_request(&file, VaultImportFormat::Csv)));
+
+    assert!(refused.contains("expected the vault to stay unlocked"), "{refused}");
+    assert_eq!(fs::read(&path).unwrap(), before, "(database): expected nothing written");
+}
+
+#[test]
+fn an_export_refuses_a_vault_whose_password_changed_while_the_dialog_was_open() {
+    let (source, _path, _files) =
+        holding_everything("export-changed", &[DialogAnswer::Secret(MASTER_PASSWORD)]);
+    let out = source.scratch.path().join("out.json");
+    let service = Arc::clone(&source.daemon.state().vault_for(Some("main")).unwrap().service);
+    source.dialog.while_open(move || {
+        let items = service.items().unwrap();
+        let mail = items.iter().find(|item| item.name == "Mail").unwrap();
+        let change = |item| match item {
+            EditableItem::Login(mut login) => {
+                login.password = Some(Zeroizing::new("another one".to_owned()));
+                Ok(EditableItem::Login(login))
+            }
+            other => Ok(other),
+        };
+        service.write(&PlannedWrite::Edit { id: &mail.id, change: &change }).unwrap();
+    });
+
+    let refused = error(source.call(&export_request(&out, VaultExportFormat::BitwardenJson, true)));
+
+    assert!(refused.contains("received: one changed meanwhile"), "{refused}");
+    assert!(!out.exists(), "(changed vault): expected no file");
 }

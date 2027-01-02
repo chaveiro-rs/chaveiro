@@ -57,8 +57,8 @@ mod dialog;
 mod ssh_key;
 
 pub(super) use checks::{
-    SeenDeletion, check_deletes_as_shown, check_keepass, check_server_delete, check_still_trashed,
-    check_unlocked, folder_reason, listed_refusals, refusal_of,
+    SeenDeletion, check_deletes_as_shown, check_keepass, check_server_delete, check_stayed_open,
+    check_still_trashed, check_unlocked, folder_reason, listed_refusals, refusal_of,
 };
 use checks::{check_changes, check_new_item, check_personal, check_type, chosen_folder};
 pub(crate) use content::{Changes, NewItem};

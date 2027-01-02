@@ -125,7 +125,11 @@ Linux the key that seals the agent's secrets is in the kernel's memory, which th
 holds beside the sealed values. Only the Secure Enclave of a Mac keeps that key out: the
 image holds the session keys wrapped by an enclave key, which stays in the chip and is gone
 when the agent releases it. What the image catches in the clear is the one value open for a
-request at that moment, and its session key.
+request at that moment, and its session key. A `vault export` has every item of the vault
+open, but only while it reads them: no vault command holds a secret it read from the vault
+while its dialog waits for you. What you gave the request itself does stay until it is
+answered: the values of a new or edited item, the key of an `ssh import`, the master
+password of a login that waits for its code, and a new quick unlock PIN.
 
 What keeps a vault out of it is locking first. A vault or key locks on `suspend` unless
 its `relock_on` turns that off, and is then wiped before the system sleeps, so it is not in
@@ -2872,16 +2876,23 @@ What it does not cover:
   signatures with that key. A file is data from elsewhere: its size and its item and
   folder counts are bounded, `chaveiro.*` settings that would give an
   imported SSH key a looser policy than the default are dropped and reported, while
-  stricter ones are kept, and an error about a file never quotes its content. After you
-  approve, the agent works the import out again and refuses it if the vault changed
-  meanwhile.
+  stricter ones are kept, and an error about a file never quotes its content. While the
+  dialog is open the agent holds the text of the file, decrypted if it was protected, only
+  [sealed](#the-agent-process), in a session that ends when the vault locks. After you
+  approve, it works the import out again and refuses it if the vault changed or locked
+  meanwhile, even if it is unlocked again by then.
 - `chaveiro vault export` writes the items of a vault to a new file. It is the one request
   that takes every secret out of the vault, so it asks for the master password whatever
   `cli_gate` says, and never offers to remember the answer. The dialog names the file, the
   count of each kind, what stays out, and whether the file is encrypted; an unencrypted
   one is marked with caution and starts on Deny. The password of a protected file or of
   the new database is typed in the dialog, not given to the client. The agent reads and
-  writes: no value crosses the control channel, and its copies are wiped. The file is made
+  writes: no value crosses the control channel, and its copies are wiped. It reads every
+  item before it asks, since what stays out (an item it cannot read, a field reference in a
+  password) shows only then, and wipes them before the dialog opens, keeping the counts, the
+  names and an HMAC of the contents under a random key of that request. After the dialogs it
+  reads the items again, and writes nothing if the HMAC differs or if the vault locked
+  meanwhile, even if it is unlocked again by then. The file is made
   readable to your user alone (mode 0600, and on Windows an access list of its own rather
   than the folder's) from the moment it exists, and it never replaces a file. Encrypted
   is the default; `--unencrypted` is the only way to a file in plain text. Organization
@@ -3272,7 +3283,9 @@ and the copy is opened again with that key before it takes the database's place.
 
 A change of master key ([`vault keepass change-key`](command-line.md#a-new-database-or-a-new-master-key))
 is a save with three differences. The current password has to make the key the vault is
-unlocked with, so a program that reaches the agent cannot change the key without it. A
+unlocked with, so a program that reaches the agent cannot change the key without it. It is
+held [sealed](#the-agent-process) while the dialog for the new one is open, and a lock of
+the vault in that time ends the change with nothing written. A
 file another program saved since the unlock is re-keyed as it is, opened with the old key,
 rather than merged into. And the copy is opened again with the new key before it takes
 the database's place. Quick unlock is turned off and its Windows Hello key deleted, since

@@ -13,11 +13,17 @@
 //! the watched code frees, and is counted against that code. A block handed out on the
 //! watching thread that already holds the secret means a wipe did not happen, and
 //! [`unwiped_copies_freed`] fails on it.
+//!
+//! A test can also ask what is held at one moment, such as while a dialog is open:
+//! [`following_live_blocks`] keeps a list of the blocks its thread allocates until they are
+//! freed, on any thread, and [`live_copies`] counts those that hold a secret.
 
 #![allow(unsafe_code, reason = "a global allocator is unsafe to implement")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use chaveiro_test_alloc::{block_holds, wipe_block};
 
@@ -36,6 +42,86 @@ thread_local! {
     static FOUND: Cell<usize> = const { Cell::new(0) };
     /// How many blocks held them when they were handed out since the watch started.
     static STALE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The most blocks followed at once.
+const MAX_LIVE_BLOCKS: usize = 1 << 14;
+
+/// The blocks followed by [`following_live_blocks`]: each slot is a block and its size, or
+/// null. Changed and read with [`LIVE_LOCK`] held.
+static LIVE_BLOCKS: [AtomicPtr<u8>; MAX_LIVE_BLOCKS] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; MAX_LIVE_BLOCKS];
+static LIVE_SIZES: [AtomicUsize; MAX_LIVE_BLOCKS] =
+    [const { AtomicUsize::new(0) }; MAX_LIVE_BLOCKS];
+/// How many slots were ever used: the rest need no look.
+static LIVE_SLOTS: AtomicUsize = AtomicUsize::new(0);
+/// Whether a block found no slot, which makes every count wrong.
+static LIVE_OVERFLOWED: AtomicBool = AtomicBool::new(false);
+/// Whether any thread follows its blocks, so that a free has to look for its block.
+static FOLLOWING: AtomicBool = AtomicBool::new(false);
+/// A spin lock: a `Mutex` may allocate, which an allocator must not do.
+static LIVE_LOCK: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Whether the blocks this thread allocates are followed.
+    static FOLLOWED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `with` with [`LIVE_LOCK`] held. `with` must not allocate, free or panic.
+fn with_live_blocks<R>(with: impl FnOnce() -> R) -> R {
+    while LIVE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        std::hint::spin_loop();
+    }
+    let result = with();
+    LIVE_LOCK.store(false, Ordering::Release);
+    result
+}
+
+/// The slots in use, some of them empty again.
+fn live_slots() -> impl Iterator<Item = (&'static AtomicPtr<u8>, &'static AtomicUsize)> {
+    LIVE_BLOCKS.iter().zip(&LIVE_SIZES).take(LIVE_SLOTS.load(Ordering::Relaxed))
+}
+
+/// Follows `block` when this thread's blocks are followed.
+fn follow(block: *mut u8, size: usize) {
+    if block.is_null() || !FOLLOWED.try_with(Cell::get).unwrap_or(false) {
+        return;
+    }
+    with_live_blocks(|| {
+        let empty = live_slots().find(|(held, _)| held.load(Ordering::Relaxed).is_null());
+        let (slot, length) = match empty {
+            Some(slot) => slot,
+            None => {
+                let next = LIVE_SLOTS.load(Ordering::Relaxed);
+                let (Some(slot), Some(length)) = (LIVE_BLOCKS.get(next), LIVE_SIZES.get(next))
+                else {
+                    LIVE_OVERFLOWED.store(true, Ordering::Relaxed);
+                    return;
+                };
+                LIVE_SLOTS.store(next + 1, Ordering::Relaxed);
+                (slot, length)
+            }
+        };
+        length.store(size, Ordering::Relaxed);
+        slot.store(block, Ordering::Relaxed);
+    });
+}
+
+/// Stops following `block`, about to be freed.
+fn unfollow(block: *mut u8) {
+    if !FOLLOWING.load(Ordering::Relaxed) {
+        return;
+    }
+    with_live_blocks(|| {
+        if let Some((slot, _)) =
+            live_slots().find(|(held, _)| held.load(Ordering::Relaxed) == block)
+        {
+            slot.store(std::ptr::null_mut(), Ordering::Relaxed);
+        }
+    });
 }
 
 /// Adds one to `counter` when the block of `size` bytes at `block` holds the bytes this
@@ -74,16 +160,20 @@ unsafe impl GlobalAlloc for WatchingAllocator {
             // SAFETY: `System` just handed over `layout.size()` bytes at `block`.
             unsafe { count_if_watched(&STALE, block, layout.size()) };
         }
+        follow(block, layout.size());
         block
     }
 
     // Zeroed memory holds no secret, so it is not looked at.
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: forwarded as received; the caller upholds `alloc_zeroed`'s contract.
-        unsafe { System.alloc_zeroed(layout) }
+        let block = unsafe { System.alloc_zeroed(layout) };
+        follow(block, layout.size());
+        block
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unfollow(ptr);
         // SAFETY: `ptr` is a live block of `layout.size()` bytes until it is freed below.
         unsafe { count_if_watched(&FOUND, ptr, layout.size()) };
         // SAFETY: as above; the caller hands the block over to be freed.
@@ -116,6 +206,63 @@ pub(crate) fn unwiped_copies_freed(secret: &[u8], run: impl FnOnce()) -> usize {
          every free wipes its block | received: {stale} blocks"
     );
     FOUND.with(Cell::get)
+}
+
+/// Runs `run` while the blocks this thread allocates are followed, for [`live_copies`].
+pub(crate) fn following_live_blocks<R>(run: impl FnOnce() -> R) -> R {
+    /// One test at a time: the list is the process's.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Ends the following, also when `run` panics.
+    struct EndOnDrop;
+    impl Drop for EndOnDrop {
+        fn drop(&mut self) {
+            FOLLOWED.with(|followed| followed.set(false));
+            FOLLOWING.store(false, Ordering::Relaxed);
+        }
+    }
+
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    with_live_blocks(|| {
+        for (slot, _) in live_slots() {
+            slot.store(std::ptr::null_mut(), Ordering::Relaxed);
+        }
+        LIVE_SLOTS.store(0, Ordering::Relaxed);
+        LIVE_OVERFLOWED.store(false, Ordering::Relaxed);
+    });
+    FOLLOWING.store(true, Ordering::Relaxed);
+    FOLLOWED.with(|followed| followed.set(true));
+    let _end = EndOnDrop;
+    run()
+}
+
+/// How many blocks allocated on this thread since [`following_live_blocks`] began, and not
+/// freed yet, hold `secret`.
+///
+/// # Panics
+/// Outside [`following_live_blocks`], and when there were too many blocks to follow.
+#[track_caller]
+pub(crate) fn live_copies(secret: &[u8]) -> usize {
+    assert!(
+        FOLLOWED.with(Cell::get),
+        "(live blocks): expected a call inside following_live_blocks, on its thread"
+    );
+    let copies = with_live_blocks(|| {
+        live_slots()
+            .filter(|(slot, length)| {
+                let block = slot.load(Ordering::Relaxed);
+                // SAFETY: a block in the list is not freed while the lock is held: its free
+                // takes it off the list first. It has `length` bytes.
+                !block.is_null()
+                    && unsafe { block_holds(block, length.load(Ordering::Relaxed), secret) }
+            })
+            .count()
+    });
+    assert!(
+        !LIVE_OVERFLOWED.load(Ordering::Relaxed),
+        "(live blocks): expected at most {MAX_LIVE_BLOCKS} at once | received: more"
+    );
+    copies
 }
 
 #[cfg(test)]
@@ -170,5 +317,20 @@ mod tests {
             reused, 0,
             "(block reused after a wiped free): expected none | received: {reused}"
         );
+    }
+
+    #[test]
+    fn a_live_copy_is_counted_until_it_is_freed_on_any_thread() {
+        let secret = b"a secret held for a while";
+        following_live_blocks(|| {
+            assert_eq!(live_copies(secret), 0, "(before): expected no copy");
+            let plain = secret.to_vec();
+            let wiped_on_drop = Zeroizing::new(secret.to_vec());
+            assert_eq!(live_copies(secret), 2, "(two copies held)");
+            drop(wiped_on_drop);
+            assert_eq!(live_copies(secret), 1, "(one of them dropped)");
+            std::thread::spawn(move || drop(plain)).join().unwrap();
+            assert_eq!(live_copies(secret), 0, "(the other freed on another thread)");
+        });
     }
 }
