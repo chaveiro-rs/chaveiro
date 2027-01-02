@@ -8,7 +8,7 @@
 //! event locks it. What differs is who may be asked: the client's terminal, when no
 //! dialog can open and the key's policy allows it.
 
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome};
@@ -182,7 +182,7 @@ impl Agent {
             if turn.is_none() {
                 // Wait for the dialog in front of this one, then look again: it may have
                 // been a signature that unlocked this very key.
-                turn = Some(self.prompt_turn.lock().unwrap_or_else(PoisonError::into_inner));
+                turn = Some(self.wait_for_turn());
                 if cancelled() {
                     return Err(
                         self.refuse_unlock(event, KeyUnlockRefusal::NotApproved("cancelled"))
