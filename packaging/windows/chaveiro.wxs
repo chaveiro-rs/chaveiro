@@ -14,7 +14,8 @@
   - UpgradeCode never changes: it is how a newer MSI finds and replaces an older one.
   - An install or an upgrade while a program runs goes through Windows Installer's Restart
     Manager: the interactive wizard lists what it finds in its "files in use" page, and a
-    quiet install closes it, as it does the WSL relay. Neither schedules a reboot to replace a
+    quiet install closes it, as it does the WSL relay, unless `chaveiro update` runs it (see
+    MSIRMSHUTDOWN below). Neither schedules a reboot to replace a
     program. The agent is not found: it restricts access to its own process, so Restart
     Manager cannot list it (measured on Windows 11).
   - So the installer stops the agent itself, through its control channel: the installed
