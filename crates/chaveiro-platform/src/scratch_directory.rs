@@ -4,6 +4,7 @@
 //! the `test-support` feature does not have it.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -86,6 +87,24 @@ impl Drop for ScratchDirectory {
     }
 }
 
+/// The names of what `directory` holds, sorted.
+///
+/// # Panics
+///
+/// When the directory cannot be read.
+#[must_use]
+#[allow(clippy::panic, reason = "test support: a failure here is a broken test")]
+pub fn names_in(directory: &Path) -> Vec<String> {
+    let listed: io::Result<Vec<String>> = fs::read_dir(directory).and_then(|entries| {
+        entries.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect()
+    });
+    let mut names = listed.unwrap_or_else(|error| {
+        panic!("(directory {}): expected it listed | received: {error}", directory.display())
+    });
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests: a failure names the path")]
 mod tests {
@@ -107,6 +126,8 @@ mod tests {
         assert!(path.is_dir(), "(created): expected a directory at {path:?}");
         fs::create_dir_all(path.join("nested")).unwrap();
         fs::write(path.join("nested").join("file"), b"content").unwrap();
+        fs::write(path.join("beside"), b"content").unwrap();
+        assert_eq!(names_in(&path), ["beside", "nested"], "(held): expected its own, sorted");
         drop(scratch);
         assert!(!path.exists(), "(after drop): expected nothing at {path:?}");
     }

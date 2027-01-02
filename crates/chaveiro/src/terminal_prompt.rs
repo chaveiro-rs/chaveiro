@@ -1076,6 +1076,25 @@ mod tests {
         }
     }
 
+    /// The prompt for `asked` names `name` in every language, with no placeholder left, and
+    /// each language but English has words of its own.
+    fn assert_prompt_in_each_language(asked: &TerminalAsk, name: &str) {
+        let english = with_language(Language::English, || prompt_for(asked)).unwrap_or_default();
+        for language in Language::ALL {
+            let prompt = with_language(language, || prompt_for(asked)).unwrap_or_default();
+            assert!(
+                prompt.contains(name) && prompt.ends_with(": ") && !prompt.contains('{'),
+                "({tag}): expected a prompt ending in \": \" with {name:?} filled | received: {prompt:?}",
+                tag = language.tag()
+            );
+            assert!(
+                language == Language::English || prompt != english,
+                "({tag}): expected words that differ from English | received: {prompt:?}",
+                tag = language.tag()
+            );
+        }
+    }
+
     #[test]
     fn the_prompts_read_in_each_language_around_the_name_of_what_they_ask_for() {
         let item = |action| TerminalAsk {
@@ -1103,21 +1122,7 @@ mod tests {
             (ask(TerminalSecret::MasterPassword, TerminalSubject::Other), ": "),
         ];
         for (asked, name) in asks {
-            let english =
-                with_language(Language::English, || prompt_for(&asked)).unwrap_or_default();
-            for language in Language::ALL {
-                let prompt = with_language(language, || prompt_for(&asked)).unwrap_or_default();
-                assert!(
-                    prompt.contains(name) && prompt.ends_with(": ") && !prompt.contains('{'),
-                    "({tag}): expected a prompt ending in \": \" with {name:?} filled | received: {prompt:?}",
-                    tag = language.tag()
-                );
-                assert!(
-                    language == Language::English || prompt != english,
-                    "({tag}): expected words that differ from English | received: {prompt:?}",
-                    tag = language.tag()
-                );
-            }
+            assert_prompt_in_each_language(&asked, name);
         }
         let portuguese = with_language(Language::BrazilianPortuguese, || {
             prompt_for(&item(TerminalAction::Trash))
@@ -1193,20 +1198,7 @@ mod tests {
                 Some(expected),
                 "(prompt for {action:?})"
             );
-            for language in Language::ALL {
-                let prompt = with_language(language, || prompt_for(&asked)).unwrap_or_default();
-                assert!(
-                    prompt.contains("Work/Bank") && prompt.ends_with(": ") && !prompt.contains('{'),
-                    "({tag}): expected a prompt ending in \": \" with the folder filled | \
-                     received: {prompt:?}",
-                    tag = language.tag()
-                );
-                assert!(
-                    language == Language::English || prompt != expected,
-                    "({tag}): expected words that differ from English | received: {prompt:?}",
-                    tag = language.tag()
-                );
-            }
+            assert_prompt_in_each_language(&asked, "Work/Bank");
         }
     }
 
@@ -1235,20 +1227,7 @@ mod tests {
                 Some(expected),
                 "(prompt for {action:?})"
             );
-            for language in Language::ALL {
-                let prompt = with_language(language, || prompt_for(&asked)).unwrap_or_default();
-                assert!(
-                    prompt.contains("GitHub") && prompt.ends_with(": ") && !prompt.contains('{'),
-                    "({tag}): expected a prompt ending in \": \" with the item filled | \
-                     received: {prompt:?}",
-                    tag = language.tag()
-                );
-                assert!(
-                    language == Language::English || prompt != expected,
-                    "({tag}): expected words that differ from English | received: {prompt:?}",
-                    tag = language.tag()
-                );
-            }
+            assert_prompt_in_each_language(&asked, "GitHub");
         }
     }
 
@@ -1266,20 +1245,7 @@ mod tests {
             english.as_deref(),
             Some("Master password, to loosen the key derivation of ~/vault.kdbx: ")
         );
-        for language in Language::ALL {
-            let prompt = with_language(language, || prompt_for(&loosening)).unwrap_or_default();
-            assert!(
-                prompt.contains("~/vault.kdbx") && prompt.ends_with(": ") && !prompt.contains('{'),
-                "({tag}): expected a prompt ending in \": \" with the path filled | received: \
-                 {prompt:?}",
-                tag = language.tag()
-            );
-            assert!(
-                language == Language::English || Some(prompt.as_str()) != english.as_deref(),
-                "({tag}): expected words that differ from English | received: {prompt:?}",
-                tag = language.tag()
-            );
-        }
+        assert_prompt_in_each_language(&loosening, "~/vault.kdbx");
     }
 
     #[test]
@@ -1296,20 +1262,7 @@ mod tests {
             english.as_deref(),
             Some("Master password, to empty the recycle bin of ~/vault.kdbx for good: ")
         );
-        for language in Language::ALL {
-            let prompt = with_language(language, || prompt_for(&emptying)).unwrap_or_default();
-            assert!(
-                prompt.contains("~/vault.kdbx") && prompt.ends_with(": ") && !prompt.contains('{'),
-                "({tag}): expected a prompt ending in \": \" with the path filled | received: \
-                 {prompt:?}",
-                tag = language.tag()
-            );
-            assert!(
-                language == Language::English || Some(prompt.as_str()) != english.as_deref(),
-                "({tag}): expected words that differ from English | received: {prompt:?}",
-                tag = language.tag()
-            );
-        }
+        assert_prompt_in_each_language(&emptying, "~/vault.kdbx");
     }
 
     #[test]

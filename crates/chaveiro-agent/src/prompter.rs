@@ -571,10 +571,10 @@ mod tests {
     use std::cell::Cell;
 
     use chaveiro_i18n::Language;
-    use chaveiro_prompt_proto::{Action, Ask, Decision, Origin, Subject};
+    use chaveiro_prompt_proto::{Action, Ask, Decision};
 
     use super::*;
-    use crate::test_support::scripted_prompter;
+    use crate::test_support::{request_about_key, scripted_prompter};
 
     /// Runs the scripted prompter with `script` and returns the outcome and the responses
     /// the agent side saw. The script travels in the request's subject name, which the
@@ -600,31 +600,12 @@ mod tests {
         cancelled: &dyn Fn() -> bool,
         mut verdict_for: impl FnMut(&PromptResponse) -> Verdict,
     ) -> (AskOutcome, Vec<(Decision, Option<String>)>) {
-        let script = key_name;
         let request = PromptRequest {
-            version: proto::PROTOCOL_VERSION,
             id: "42".into(),
             ask: Ask::Passphrase,
-            subject: Subject::SshKey {
-                name: script.to_owned(),
-                fingerprint: "SHA256:test".into(),
-                algorithm: "ED25519".into(),
-                source: proto::KeySource::File,
-            },
             action: Action::SshUnrecognized,
-            origin: Origin::Local,
-            process: None,
-            retention: None,
-            burst_seconds: None,
-            code_source: None,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: None,
-            unapproved_source: None,
-            pin_tries_left: None,
-            pin_device_may_lack_key: false,
             timeout_ms,
-            sign_session: None,
+            ..request_about_key(key_name)
         };
         let mut seen = Vec::new();
         let outcome = approver.ask(&request, cancelled, &mut |response| {
@@ -893,17 +874,7 @@ mod tests {
     /// A request to sign whose process works in a folder.
     fn signature_request_in_a_folder() -> PromptRequest {
         PromptRequest {
-            version: proto::PROTOCOL_VERSION,
-            id: "9".into(),
-            ask: Ask::Confirm,
-            subject: Subject::SshKey {
-                name: "approve".into(),
-                fingerprint: "SHA256:test".into(),
-                algorithm: "ED25519".into(),
-                source: proto::KeySource::File,
-            },
             action: Action::SshSignature { namespace: "git".into() },
-            origin: Origin::Local,
             process: Some(proto::Process {
                 pid: 7,
                 name: "ssh-keygen".into(),
@@ -911,17 +882,7 @@ mod tests {
                 ancestors: vec!["git".into()],
                 working_directory: Some("/home/ana/chaveiro".into()),
             }),
-            retention: None,
-            burst_seconds: None,
-            code_source: None,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: None,
-            unapproved_source: None,
-            pin_tries_left: None,
-            pin_device_may_lack_key: false,
-            timeout_ms: 10_000,
-            sign_session: None,
+            ..request_about_key("approve")
         }
     }
 
@@ -1084,29 +1045,9 @@ mod tests {
         )
         .with_arguments(vec!["secret:from the argument".to_owned()]);
         let request = PromptRequest {
-            version: proto::PROTOCOL_VERSION,
-            id: "7".into(),
             ask: Ask::Passphrase,
-            subject: Subject::SshKey {
-                name: "deny".into(),
-                fingerprint: "SHA256:test".into(),
-                algorithm: "ED25519".into(),
-                source: proto::KeySource::File,
-            },
             action: Action::SshUnrecognized,
-            origin: Origin::Local,
-            process: None,
-            retention: None,
-            burst_seconds: None,
-            code_source: None,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: None,
-            unapproved_source: None,
-            pin_tries_left: None,
-            pin_device_may_lack_key: false,
-            timeout_ms: 10_000,
-            sign_session: None,
+            ..request_about_key("deny")
         };
         let mut secrets = Vec::new();
         let outcome = approver.ask(&request, &|| false, &mut |response| {

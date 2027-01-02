@@ -41,5 +41,7 @@ pub mod quick_unlock;
 #[path = "../../../shared/dialog-and-cli/rejection.rs"]
 mod rejection;
 pub mod session;
+#[cfg(test)]
+mod test_support;
 pub mod timings;
 pub mod view;

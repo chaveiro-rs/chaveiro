@@ -1304,6 +1304,7 @@ mod tests {
     use chaveiro_proto::SshKeyPolicy;
 
     use super::*;
+    use crate::test_support::file_key;
 
     fn refused(code: ErrorCode, reason: Option<&str>) -> DaemonError {
         let error = ControlError::new(code, "(vault edit \"Acme\"): expected a personal item");
@@ -1692,27 +1693,17 @@ mod tests {
         assert_eq!(synced_words(300), "synced 5m ago");
     }
 
+    /// A key that a host of `example.com` may use too, from an agent that edits no policy.
     fn sample_key() -> SshKey {
+        let key = file_key();
         SshKey {
-            name: "work".into(),
-            fingerprint: "SHA256:abc".into(),
-            algorithm: "ED25519".into(),
-            public_key: "ssh-ed25519 AAAA work".into(),
-            source: SshKeySource::File,
-            state: SshKeyState::Locked,
-            passphrase: Some(true),
             policy: SshKeyPolicy {
-                gate: "confirm".into(),
-                retain: "8h".into(),
                 max_retain: "session".into(),
-                relock_on: vec!["screen-lock".into()],
                 origins: vec!["local".into(), "forwarded:*.example.com".into()],
-                gui_only: false,
-                burst: true,
-                sign_session: "off".to_owned(),
+                ..key.policy
             },
             policy_edit: None,
-            certificate: None,
+            ..key
         }
     }
 

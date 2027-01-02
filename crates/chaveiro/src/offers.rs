@@ -128,6 +128,7 @@ mod tests {
     use chaveiro_proto::VaultSupport;
 
     use super::*;
+    use crate::test_support::sample_vault;
 
     fn vault(kind: VaultKind, supports: VaultSupport, state: VaultState) -> VaultStatus {
         VaultStatus {
@@ -138,20 +139,7 @@ mod tests {
             },
             kind,
             supports,
-            state,
-            account: None,
-            login_required: false,
-            reason: None,
-            ssh_keys: 0,
-            synced_seconds_ago: None,
-            sync_problem: None,
-            configured_email: None,
-            cli_gate: None,
-            clipboard_clear_seconds: None,
-            login_method: None,
-            warnings: Vec::new(),
-            keyring_problem: None,
-            trash_deletes_for_good: false,
+            ..sample_vault(state)
         }
     }
 

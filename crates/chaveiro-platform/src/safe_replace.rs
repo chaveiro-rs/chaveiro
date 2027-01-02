@@ -518,7 +518,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
-    use crate::scratch_directory::ScratchDirectory;
+    use crate::scratch_directory::{ScratchDirectory, names_in};
 
     #[cfg(not(windows))]
     #[test]
@@ -574,15 +574,6 @@ mod tests {
 
         assert!(moved.is_ok(), "(move with a stuck old name): expected Ok | received: {moved:?}");
         assert_eq!(fs::read(&to).unwrap(), b"new bytes", "(target): expected the new bytes");
-    }
-
-    fn names_in(directory: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
     }
 
     /// Which step a [`FailingSteps`] makes fail.

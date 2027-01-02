@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use chaveiro_platform::scratch_directory::ScratchDirectory;
-use chaveiro_proto::{SshKeyPolicy, SshKeySource, SshKeyState};
 
 use super::*;
+use crate::test_support::sample_key;
 
 /// The user's environment variables, held in memory.
 #[derive(Default)]
@@ -365,27 +365,7 @@ fn a_path_a_shell_would_split_is_quoted() {
 }
 
 fn served(name: &str) -> SshKey {
-    SshKey {
-        name: name.into(),
-        fingerprint: "SHA256:abc".into(),
-        algorithm: "ED25519".into(),
-        public_key: format!("ssh-ed25519 AAAA {name}"),
-        source: SshKeySource::File,
-        state: SshKeyState::Locked,
-        passphrase: Some(true),
-        policy: SshKeyPolicy {
-            gate: "confirm".into(),
-            retain: "8h".into(),
-            max_retain: "session".into(),
-            relock_on: Vec::new(),
-            origins: vec!["local".into()],
-            gui_only: false,
-            burst: true,
-            sign_session: "off".to_owned(),
-        },
-        policy_edit: None,
-        certificate: None,
-    }
+    SshKey { name: name.into(), public_key: format!("ssh-ed25519 AAAA {name}"), ..sample_key() }
 }
 
 fn apply_run<'a>(home: &'a Home, served_keys: Option<Vec<SshKey>>) -> Apply<'a> {

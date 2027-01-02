@@ -682,6 +682,7 @@ mod tests {
     use chaveiro_proto::SecretText;
 
     use super::*;
+    use crate::test_support::request_about_key;
 
     /// The client end of a control connection that offered its terminal: it reads asks
     /// and writes answers as raw lines, as a client of any version would.
@@ -743,32 +744,15 @@ mod tests {
 
     fn passphrase_request(timeout_ms: u64) -> prompt::PromptRequest {
         prompt::PromptRequest {
-            version: prompt::PROTOCOL_VERSION,
             id: "7".to_owned(),
             ask: prompt::Ask::Passphrase,
-            subject: prompt::Subject::SshKey {
-                name: "work".to_owned(),
-                fingerprint: "SHA256:abc".to_owned(),
-                algorithm: "ED25519".to_owned(),
-                source: prompt::KeySource::File,
-            },
             action: prompt::Action::Unlock,
-            origin: prompt::Origin::Local,
-            process: None,
             retention: Some(prompt::RetentionChoices {
                 choices: vec!["never".to_owned(), "1h".to_owned()],
                 default: "1h".to_owned(),
             }),
-            burst_seconds: None,
-            code_source: None,
-            quick_unlock: None,
-            quick_unlock_notice: None,
-            vault: None,
-            unapproved_source: None,
-            pin_tries_left: None,
-            pin_device_may_lack_key: false,
             timeout_ms,
-            sign_session: None,
+            ..request_about_key("work")
         }
     }
 

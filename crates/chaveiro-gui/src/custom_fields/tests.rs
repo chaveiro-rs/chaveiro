@@ -3,31 +3,20 @@
 use chaveiro_proto::{VaultFieldSummary, VaultItemType};
 
 use super::*;
+use crate::fixture::bare_item;
 
 /// A card as an agent that lists kinds names it: a hidden field, a checkbox, and a field
 /// linked to the card's number, which only another client could have made.
 fn visa() -> VaultItem {
     VaultItem {
-        id: "5d02e7a1".into(),
-        name: "Visa".into(),
-        item_type: VaultItemType::Card,
         subtitle: Some("Visa, *4242".into()),
-        uris: Vec::new(),
-        favorite: false,
-        folder: None,
         filled_fields: Some(["card-number", "PIN", "contactless"].map(str::to_owned).to_vec()),
         custom_fields: Some(vec![
             VaultFieldSummary { name: "PIN".into(), kind: VaultFieldKind::Hidden },
             VaultFieldSummary { name: "contactless".into(), kind: VaultFieldKind::Boolean },
             VaultFieldSummary { name: "number again".into(), kind: VaultFieldKind::Linked },
         ]),
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
-        reprompt: false,
-        password_hidden: false,
-        attachments: Vec::new(),
+        ..bare_item("5d02e7a1", "Visa", VaultItemType::Card)
     }
 }
 

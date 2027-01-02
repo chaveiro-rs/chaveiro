@@ -3,26 +3,16 @@
 use chaveiro_proto::{VaultFieldKind, VaultFieldSummary};
 
 use super::*;
+use crate::fixture::bare_item;
 use crate::form_shell::FormOffers;
 
 fn github() -> VaultItem {
     VaultItem {
-        id: "0b9c1a6e".into(),
-        name: "GitHub".into(),
-        item_type: VaultItemType::Login,
         subtitle: Some("ana".into()),
         uris: vec!["https://github.com".into()],
         favorite: true,
-        folder: None,
         filled_fields: Some(["username", "password", "uri", "PIN"].map(str::to_owned).to_vec()),
-        custom_fields: None,
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
-        reprompt: false,
-        password_hidden: false,
-        attachments: Vec::new(),
+        ..bare_item("0b9c1a6e", "GitHub", VaultItemType::Login)
     }
 }
 

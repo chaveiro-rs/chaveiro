@@ -11,26 +11,12 @@ use chaveiro_proto::{
 use super::*;
 use crate::run::test_support::{ScriptedDaemon, converse, in_json};
 use crate::run::{pretty_json, unlock_notice};
-use crate::test_support::sample_vault;
+use crate::test_support::{bare_item, sample_vault};
 
 fn sample_items() -> Vec<VaultItem> {
     vec![VaultItem {
-        id: "0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10".into(),
-        name: "GitHub".into(),
-        item_type: VaultItemType::Login,
         subtitle: Some("ana".into()),
-        uris: Vec::new(),
-        favorite: false,
-        folder: None,
-        filled_fields: None,
-        custom_fields: None,
-        edit_refusal: None,
-        trash_refusal: None,
-        card: None,
-        identity: None,
-        reprompt: false,
-        password_hidden: false,
-        attachments: Vec::new(),
+        ..bare_item("0b9c1a6e-5f43-4d0a-9c1e-2a7f3b8d4e10", "GitHub", VaultItemType::Login)
     }]
 }
 

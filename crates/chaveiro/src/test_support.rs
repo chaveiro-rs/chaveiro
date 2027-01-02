@@ -6,7 +6,10 @@ use std::collections::VecDeque;
 use std::io;
 
 use chaveiro_platform::terminal::TerminalDevice;
-use chaveiro_proto::{DaemonStatus, Response, VaultKind, VaultState, VaultStatus, VaultSupport};
+use chaveiro_proto::{
+    DaemonStatus, Response, SshKey, SshKeyPolicy, SshKeySource, SshKeyState, VaultItem,
+    VaultItemType, VaultKind, VaultState, VaultStatus, VaultSupport,
+};
 
 /// A terminal that types `typed` and records what it showed and whether each read was
 /// hidden.
@@ -81,6 +84,55 @@ pub(crate) fn sample_database(state: VaultState) -> VaultStatus {
         account: (state != VaultState::LoggedOut).then(|| "work.kdbx".into()),
         reason: (state == VaultState::LoggedOut).then(|| "the file does not exist".into()),
         ..sample_vault(state)
+    }
+}
+
+/// An item with nothing beyond its `id`, `name` and type, for a test to write the fields it
+/// is about over. `VaultItem` has no `Default`, so that the agent's own listing fails to
+/// build when it misses a field.
+pub(crate) fn bare_item(id: &str, name: &str, item_type: VaultItemType) -> VaultItem {
+    VaultItem {
+        id: id.into(),
+        name: name.into(),
+        item_type,
+        subtitle: None,
+        uris: Vec::new(),
+        favorite: false,
+        folder: None,
+        filled_fields: None,
+        custom_fields: None,
+        edit_refusal: None,
+        trash_refusal: None,
+        card: None,
+        identity: None,
+        reprompt: false,
+        password_hidden: false,
+        attachments: Vec::new(),
+    }
+}
+
+/// The locked key file `work`, used on this computer alone.
+pub(crate) fn sample_key() -> SshKey {
+    SshKey {
+        name: "work".into(),
+        fingerprint: "SHA256:abc".into(),
+        algorithm: "ED25519".into(),
+        public_key: "ssh-ed25519 AAAA work".into(),
+        source: SshKeySource::File,
+        state: SshKeyState::Locked,
+        passphrase: Some(true),
+        policy: SshKeyPolicy {
+            gate: "confirm".into(),
+            retain: "8h".into(),
+            max_retain: "session".into(),
+            relock_on: Vec::new(),
+            origins: vec!["local".into()],
+            gui_only: false,
+            burst: true,
+            sign_session: "off".to_owned(),
+        },
+        policy_edit: None,
+        certificate: None,
     }
 }
 

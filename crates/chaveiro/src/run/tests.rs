@@ -7,9 +7,9 @@ use super::*;
 use crate::cli::{AutostartAction, UpdateAction};
 use crate::run::test_support::{
     Said, ScriptedDaemon, a_problem, converse, converse_in_terminal, converse_write, in_json,
-    passphrase_ask, run, sample_key, status_with_dialog,
+    passphrase_ask, run, status_with_dialog,
 };
-use crate::test_support::{sample_status, sample_vault};
+use crate::test_support::{sample_key, sample_status, sample_vault};
 
 #[test]
 fn only_commands_that_may_ask_offer_the_terminal() {

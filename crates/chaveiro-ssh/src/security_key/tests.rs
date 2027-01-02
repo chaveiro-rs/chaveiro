@@ -8,6 +8,8 @@ use ssh_key::public::KeyData;
 use ssh_key::{LineEnding, PublicKey, Signature};
 
 use super::*;
+#[cfg(not(target_os = "macos"))]
+use crate::device::ssh_keygen_interop::assert_ssh_keygen_accepts;
 use crate::key::FileKeySource;
 use crate::key::tests::fixture_public_blob;
 
@@ -463,48 +465,17 @@ fn only_a_security_key_is_described_as_one() {
     );
 }
 
-/// The armored SSHSIG signature (`PROTOCOL.sshsig`) of `message` in `namespace`, made by
-/// `source` for the key `key_blob`.
+/// Whether the OpenSSH on the path is 8.2 or later, the first with security keys. `ssh -V`
+/// prints the version of its `ssh-keygen` too.
 #[cfg(not(target_os = "macos"))]
-fn sshsig_signature(
-    source: &SecurityKeySource,
-    key_blob: &[u8],
-    namespace: &str,
-    message: &[u8],
-) -> String {
-    use base64::Engine as _;
-    let mut signed = b"SSHSIG".to_vec();
-    Writer::new(&mut signed)
-        .string(namespace.as_bytes())
-        .string(b"")
-        .string(b"sha512")
-        .string(&sha2::Sha512::digest(message));
-    let signature = source.sign(&signed, SignFlags(0), &|| false).unwrap();
-    let mut blob = b"SSHSIG".to_vec();
-    Writer::new(&mut blob)
-        .u32(1)
-        .string(key_blob)
-        .string(namespace.as_bytes())
-        .string(b"")
-        .string(b"sha512")
-        .string(&signature);
-    let encoded = base64::engine::general_purpose::STANDARD.encode(blob);
-    let lines: Vec<&str> =
-        encoded.as_bytes().chunks(70).map(|chunk| std::str::from_utf8(chunk).unwrap()).collect();
-    format!("-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n", lines.join("\n"))
-}
-
-/// The `ssh-keygen` on the path, when it is OpenSSH 8.2 or later (the first with security
-/// keys). `ssh -V` prints the version for both.
-#[cfg(not(target_os = "macos"))]
-fn openssh_with_security_keys() -> Option<String> {
+fn openssh_has_security_keys() -> Option<bool> {
     let output = std::process::Command::new("ssh").arg("-V").output().ok()?;
     let version = String::from_utf8_lossy(&output.stderr).into_owned();
     let number = version.split("OpenSSH_").nth(1)?;
     let mut parts = number.split(|character: char| !character.is_ascii_digit());
     let major: u32 = parts.next()?.parse().ok()?;
     let minor: u32 = parts.next()?.parse().ok()?;
-    ((major, minor) >= (8, 2)).then_some(version.trim().to_owned())
+    Some((major, minor) >= (8, 2))
 }
 
 /// Interop: OpenSSH's own `ssh-keygen -Y verify` accepts what the scripted device signs
@@ -514,57 +485,18 @@ fn openssh_with_security_keys() -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn ssh_keygen_verifies_a_security_key_signature_made_through_the_source() {
-    let Some(version) = openssh_with_security_keys() else {
+    if openssh_has_security_keys() != Some(true) {
         eprintln!("(ssh-keygen interop): skipped, no OpenSSH 8.2 or later on the path");
         return;
-    };
-    let directory =
-        std::env::temp_dir().join(format!("chaveiro-ssh-test-sk-keygen-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap();
+    }
     for (label, device) in [
         ("ed25519", ScriptedAuthenticator::ed25519()),
         ("p256", ScriptedAuthenticator::ecdsa_p256()),
     ] {
         let device = Arc::new(device);
         let (source, public, _fixture) = source_for(label, &device, FLAG_USER_PRESENCE_REQUIRED);
-        let message = format!("a commit signed with the {label} security key\n");
-        let signature = sshsig_signature(&source, &public.blob, "git", message.as_bytes());
-        let signers = directory.join(format!("{label}-allowed_signers"));
-        let line = public.authorized_keys_line("").unwrap();
-        fs::write(&signers, format!("signer@example.com namespaces=\"git\" {line}\n")).unwrap();
-        let signature_path = directory.join(format!("{label}.sig"));
-        fs::write(&signature_path, signature).unwrap();
-
-        let verify = |text: &str| {
-            use std::io::Write as _;
-            let mut child = std::process::Command::new("ssh-keygen")
-                .args(["-Y", "verify", "-I", "signer@example.com", "-n", "git", "-f"])
-                .arg(&signers)
-                .arg("-s")
-                .arg(&signature_path)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-            child.wait_with_output().unwrap()
-        };
-        let accepted = verify(&message);
-        assert!(
-            accepted.status.success(),
-            "({label}, {version}): expected ssh-keygen to accept the signature | received: {}{}",
-            String::from_utf8_lossy(&accepted.stdout),
-            String::from_utf8_lossy(&accepted.stderr)
-        );
-        let refused = verify("another message\n");
-        assert!(
-            !refused.status.success(),
-            "({label}, {version}): expected ssh-keygen to refuse the signature for other data"
-        );
+        assert_ssh_keygen_accepts(&format!("{label} security"), &source, &public, 1);
     }
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
