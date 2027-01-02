@@ -426,4 +426,4 @@ impl VaultService {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

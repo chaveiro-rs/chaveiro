@@ -32,6 +32,7 @@ use super::commands::{
     status_of, vault_event,
 };
 use super::sso_callback::{CallbackError, CallbackListener};
+use super::waiting::WaitingPassword;
 use super::{ApiKey, CodeRequest, LoginCode, LoginError, PendingLogin, VaultState};
 use crate::control::Caller;
 use crate::daemon::{DaemonState, OpenVault};
@@ -209,38 +210,48 @@ fn converse(
         Ended { outcome, wanted, approval, kdf_changed: kdf_changed.get(), sso_required }
     };
 
-    // The password is needed again with the code, so it outlives its dialog.
-    let mut password = Zeroizing::new(String::new());
-    let mut second_step: Option<CodeRequest> = None;
+    // The password is needed again with the code, so it outlives its dialog: sealed, as the
+    // next one waits for as long as the user takes.
+    let mut second_step: Option<(CodeRequest, WaitingPassword)> = None;
     let outcome = ask(prompt::Ask::MasterPassword, None, &mut |response| {
         let attempt = typed(response, false);
         sso_refusal.take();
         match vault.service.login(email, &attempt, None, accept_kdf_change) {
             Ok(()) => Judgement::Accept,
-            Err(LoginError::CodeRequired(request)) => {
-                password = attempt;
-                second_step = Some(request);
-                Judgement::Accept
-            }
+            Err(LoginError::CodeRequired(request)) => match WaitingPassword::seal(&attempt) {
+                Ok(password) => {
+                    second_step = Some((request, password));
+                    Judgement::Accept
+                }
+                Err(error) => Judgement::Stop(error.to_string()),
+            },
             Err(LoginError::WrongCredentials) => {
                 Judgement::Wrong(prompt::Rejection::WrongLoginSecret.into())
             }
             Err(error) => stop(error),
         }
     });
-    let Some(request) = second_step.filter(|_| outcome == QuestionOutcome::Accepted) else {
+    let Some((request, password)) = second_step.filter(|_| outcome == QuestionOutcome::Accepted)
+    else {
         return ended(outcome, "the master password", "master-password");
     };
 
+    let typed_password =
+        || password.open().map_err(|error| LoginError::Unavailable(error.to_string()));
+    let log_in = |code: &LoginCode| {
+        sso_refusal.take();
+        vault.service.login(email, &typed_password()?, Some(code), accept_kdf_change)
+    };
+
     if let CodeRequest::SecurityKey(challenge) = &request {
-        let outcome = security_key_step(state, caller, &ask, challenge, &stop, &mut |code| {
-            sso_refusal.take();
-            vault.service.login(email, &password, Some(&code), accept_kdf_change)
-        });
+        let outcome =
+            security_key_step(state, caller, &ask, challenge, &stop, &mut |code| log_in(&code));
         return ended(outcome, "the security key", "master-password+security-key");
     }
     if matches!(request, CodeRequest::Email { .. })
-        && let Err(error) = vault.service.send_login_email(email, &password, accept_kdf_change)
+        && let Err(error) = typed_password().and_then(|password| {
+            vault.service.send_login_email(email, &password, accept_kdf_change)
+        })
     {
         let sso_required = match &error {
             LoginError::SsoRequired { argument, .. } => {
@@ -258,8 +269,7 @@ fn converse(
     }
     let outcome = ask(prompt::Ask::Code, Some(code_source(&request)), &mut |response| {
         let code = LoginCode { request: request.clone(), code: typed(response, true).to_string() };
-        sso_refusal.take();
-        match vault.service.login(email, &password, Some(&code), accept_kdf_change) {
+        match log_in(&code) {
             Ok(()) => Judgement::Accept,
             Err(LoginError::WrongCode) => {
                 Judgement::Wrong(prompt::Rejection::CodeNotAccepted.into())
@@ -731,9 +741,10 @@ mod tests {
     use super::*;
     use crate::daemon::tests::{Sandbox, VAULT_SECTION, start_with_vault};
     use crate::daemon::{Daemon, Replacements};
+    use crate::test_support::freed_memory::following_live_blocks;
     use crate::test_support::stack_residue::{leave_a_key_schedule, residue_below};
     use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
-    use crate::vault::tests::FakeVaultAccount;
+    use crate::vault::tests::{FakeVaultAccount, LOGIN_CODE, MASTER_PASSWORD};
 
     fn response(secret: Option<&str>) -> prompt::PromptResponse {
         prompt::PromptResponse {
@@ -773,6 +784,43 @@ mod tests {
                 && !audit.contains("master-password+code"),
             "(audit): expected a denied login with no approval | received: {audit}"
         );
+    }
+
+    /// Regression: the master password stayed in the clear while the dialog for the code of
+    /// the second step was open.
+    #[test]
+    fn a_login_holds_no_password_while_it_asks_for_the_code() {
+        for (label, request) in [
+            ("authenticator", CodeRequest::Authenticator),
+            ("email", CodeRequest::Email { address: None }),
+        ] {
+            let sandbox = Sandbox::new(&format!("login-held-{label}"), VAULT_SECTION);
+            let dialog = ScriptedDialog::answering(&[
+                DialogAnswer::Secret(MASTER_PASSWORD),
+                DialogAnswer::Secret("000000"),
+                DialogAnswer::Secret(LOGIN_CODE),
+            ]);
+            let replacements = Replacements {
+                approver: Some(Box::new(dialog.clone())),
+                vault_account: Some(Box::new(FakeVaultAccount::logged_out().asking_for(request))),
+                ..Replacements::default()
+            };
+            let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
+            let held = dialog.copies_held_while_open(MASTER_PASSWORD, 2);
+            let requester = Requester::default();
+            let caller = client_caller(&requester);
+
+            let status = following_live_blocks(|| {
+                login(daemon.state(), &caller, Some("ana@example.com"), false)
+            });
+
+            assert!(status.is_ok(), "({label}, login): received: {status:?}");
+            assert_eq!(
+                *held.lock().unwrap(),
+                [0, 0],
+                "({label}, copies of the password held in each dialog): expected none"
+            );
+        }
     }
 
     /// Regression: the wipe before a dialog stopped short of what the decryption with a

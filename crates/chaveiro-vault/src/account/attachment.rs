@@ -10,14 +10,15 @@
 
 use std::fmt;
 
+use chaveiro_core::seal::SealedValue;
 use zeroize::Zeroizing;
 
 use super::{
     Account, AccountError, FetchFailure, HttpTransport, Session, State, SyncTicket, TokenStore,
 };
 use crate::account::Clock;
-use crate::crypto::EncString;
 use crate::crypto::keys::SymmetricKey;
+use crate::crypto::{CryptoError, EncString};
 use crate::model::VaultError;
 
 /// The largest file an attachment download hands out. The content travels to the client in
@@ -30,11 +31,14 @@ const MAX_SEALED_SIZE: usize = MAX_ATTACHMENT_SIZE + 1 + 16 + 32 + 16;
 
 /// A download ready to run, from [`Account::start_attachment`]. [`AttachmentTicket::fetch`]
 /// runs it without the account.
+///
+/// The key of the file is sealed in the session of the vault's own keys: whatever closes the
+/// vault during the download ends it, and the file is then not opened.
 pub struct AttachmentTicket<T> {
     sync: SyncTicket<T>,
     item_id: String,
     attachment_id: String,
-    key: SymmetricKey,
+    key: SealedValue,
     /// The most bytes the answer may hold: the size the server states for the sealed file,
     /// and never more than [`MAX_SEALED_SIZE`].
     limit: usize,
@@ -78,12 +82,17 @@ impl<T: HttpTransport> AttachmentTicket<T> {
                 sync.client
                     .download(&url, limit)
                     .map_err(AccountError::from)
-                    .and_then(|sealed| open(&sealed, &key))
+                    .and_then(|sealed| open(&sealed, &unsealed(&key)?))
                     .map_err(FetchFailure::Failed)
             });
         let (origin, renewed) = sync.into_session();
         FetchedAttachment { origin, renewed, content }
     }
+}
+
+/// The key of a file, opened once the file is here.
+fn unsealed(key: &SealedValue) -> Result<SymmetricKey, CryptoError> {
+    SymmetricKey::from_bytes(key.unseal()?.expose())
 }
 
 /// Opens a sealed file: the type byte 2, the IV, the MAC and the ciphertext, the layout the
@@ -147,6 +156,7 @@ where
             Some(size) => usize::try_from(size).unwrap_or(MAX_SEALED_SIZE),
             None => MAX_SEALED_SIZE,
         };
+        let key = vault.keys().seal_secret(&key.to_bytes()).map_err(CryptoError::from)?;
         Ok(AttachmentTicket {
             sync: self.start_sync()?,
             item_id: item_id.to_owned(),

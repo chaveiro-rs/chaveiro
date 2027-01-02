@@ -1246,6 +1246,8 @@ mod quick_unlock {
     };
 
     use super::*;
+    use crate::test_support::freed_memory::following_live_blocks;
+    use crate::vault::quick_unlocking::tests::WatchingProvider;
     use crate::vault::{QuickUnlockFailure, VaultQuickUnlocking};
 
     const LIMITS: QuickUnlockLimits =
@@ -1311,6 +1313,25 @@ mod quick_unlock {
         fn enrolled(&self, account: &KeePassAccount) -> bool {
             matches!(account.quick_unlock_status(&LIMITS), Ok(QuickUnlockStatus::Enrolled { .. }))
         }
+    }
+
+    /// Regression: the key proved with the password was held in the clear while the system
+    /// prompt was open.
+    #[test]
+    fn an_enrolment_holds_no_database_key_while_the_system_prompt_is_open() {
+        let quick = QuickScratch::new("quick-held");
+        let mut account = quick.account();
+        let key = CompositeKey::new(Some(FIXTURE_PASSWORD), None).unwrap();
+        let provider = WatchingProvider::looking_for(key.expose_digest().to_vec());
+        let enrolment = account.start_enable_quick_unlock().unwrap();
+
+        let enrolled = following_live_blocks(|| {
+            (enrolment.enrol)(FIXTURE_PASSWORD, &provider, &ProviderContext::default())
+        });
+
+        assert!(enrolled.is_ok(), "(enrolment): received: {:?}", enrolled.err());
+        let copies: Vec<usize> = provider.seen().into_iter().map(|(copies, _)| copies).collect();
+        assert_eq!(copies, [0], "(copies of the key held as the prompt opens): expected none");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 use chaveiro_core::audit::{AuditAction, AuditEvent, AuditOutcome, AuditProcess, AuditSink};
 use chaveiro_core::engine::Prompter;
+use chaveiro_core::seal::SealError;
 use chaveiro_prompt_proto as prompt;
 use chaveiro_proto::{ControlError, ErrorCode, VaultLoginMethod, VaultQuickUnlock, VaultStatus};
 use chaveiro_ssh::agent::{Judgement, QUICK_UNLOCK_SPENT, Question, QuestionOutcome, Said};
@@ -17,6 +18,7 @@ use super::quick_unlock::{
     CheckAnswer, Forgetting, QuickUnlockSettings, VaultQuickUnlockOffer, check, enrolment_line_for,
     fallback_line_for, offer_quick_unlock, password_comes_first, startable_quick_unlock, unsigned,
 };
+use super::waiting::WaitingSecret;
 use super::{
     Availability, LoginMethod, PendingQuickUnlock, PendingQuickUnlockEnrolment, ProviderContext,
     QuickUnlockFailure, QuickUnlockKeyProvider, QuickUnlockOutcome, QuickUnlockStatus, SyncError,
@@ -697,16 +699,17 @@ fn unlock_with_pin<'vault>(
 }
 
 /// Asks in the daemon's dialog for the new PIN of `vault`'s quick unlock, twice, as it
-/// cannot be read back from the TPM.
-fn ask_new_pin(
+/// cannot be read back from the TPM. It comes back sealed, as the dialog for the master
+/// password is next: a lock of the vault ends it.
+fn ask_new_pin<'vault>(
     state: &DaemonState,
-    vault: &OpenVault,
+    vault: &'vault OpenVault,
     account: &str,
     caller: &Caller<'_>,
-) -> Result<Zeroizing<String>, ControlError> {
+) -> Result<WaitingSecret<'vault>, ControlError> {
     // The TPM counts guesses and the age limit is this program's own: what keeps the vault
     // from whoever has the computer is how many PINs there are to guess.
-    let mut first: Option<Zeroizing<String>> = None;
+    let mut first: Option<WaitingSecret<'vault>> = None;
     for confirming in [false, true] {
         let action = prompt::Action::ChooseQuickUnlockPin { confirming };
         let question = pin_question(state, vault, account, caller, action);
@@ -715,18 +718,25 @@ fn ask_new_pin(
             if pin.is_empty() {
                 return Judgement::Wrong(prompt::Rejection::TypePin.into());
             }
+            if !vault.service.state().is_unlocked() {
+                return Judgement::Stop(ENROLMENT_ON_A_LOCKED_VAULT.to_owned());
+            }
             match &first {
-                Some(first) if first.as_str() != pin => {
-                    Judgement::Wrong(prompt::Rejection::PinsDiffer.into())
-                }
-                Some(_) => Judgement::Accept,
+                Some(first) => match first.open() {
+                    Ok(chosen) if *chosen == pin.as_bytes() => Judgement::Accept,
+                    Ok(_) => Judgement::Wrong(prompt::Rejection::PinsDiffer.into()),
+                    Err(error) => pin_did_not_open(&error),
+                },
                 None if pin.chars().count() < MIN_NEW_PIN_CHARS => {
                     Judgement::Wrong(prompt::Rejection::PinTooShort.into())
                 }
-                None => {
-                    first = Some(Zeroizing::new(pin.to_owned()));
-                    Judgement::Accept
-                }
+                None => match vault.service.seal_while_waiting(pin.as_bytes()) {
+                    Ok(sealed) => {
+                        first = Some(sealed);
+                        Judgement::Accept
+                    }
+                    Err(error) => Judgement::Stop(error.to_string()),
+                },
             }
         });
         if outcome != QuestionOutcome::Accepted {
@@ -739,6 +749,15 @@ fn ask_new_pin(
             ErrorCode::Failed,
             "(quick unlock): expected the new PIN from the dialog | received: none",
         )
+    })
+}
+
+/// Ends the dialog of a quick unlock set-up whose new PIN does not open again: the vault was
+/// locked since, also when it is unlocked again, or the sealing failed.
+fn pin_did_not_open(error: &SealError) -> Judgement {
+    Judgement::Stop(match error {
+        SealError::SessionEnded { .. } => ENROLMENT_ON_A_LOCKED_VAULT.to_owned(),
+        other => other.to_string(),
     })
 }
 
@@ -925,14 +944,16 @@ pub(crate) fn enable_quick_unlock(
         .quick_unlock_credential()
         .ok_or_else(|| logged_out(vault, "turn quick unlock on"))?;
     // Touch ID is asked by the daemon after the dialog took the password; Windows Hello is
-    // run by the dialog, which must be there.
-    let local = if vault.quick_unlock.asks_pin() {
-        let pin = ask_new_pin(state, vault, &account, caller)?;
-        vault.quick_unlock.provider_with_pin(&credential, pin)
+    // run by the dialog, which must be there. A PIN goes to its provider once the password
+    // is typed.
+    let new_pin = if vault.quick_unlock.asks_pin() {
+        Some(ask_new_pin(state, vault, &account, caller)?)
     } else {
-        vault.quick_unlock.local_provider(&credential)
+        None
     };
-    if local.is_none() && !state.agent.dialog_runs_quick_unlock() {
+    let local = vault.quick_unlock.local_provider(&credential);
+    let in_the_dialog = new_pin.is_none() && local.is_none();
+    if in_the_dialog && !state.agent.dialog_runs_quick_unlock() {
         return Err(refused(
             "no dialog that runs Windows Hello: chaveiro's own prompter is needed, in a \
              graphical session",
@@ -943,7 +964,7 @@ pub(crate) fn enable_quick_unlock(
         .start_enable_quick_unlock()
         .map_err(|failure| refused(&failure.to_string()))?;
     let question = Question {
-        quick_unlock: local.is_none().then(|| {
+        quick_unlock: in_the_dialog.then(|| {
             check(prompt::QuickUnlockMode::Enrol, credential.clone(), pending.challenge())
         }),
         ..caller.question(
@@ -970,8 +991,17 @@ pub(crate) fn enable_quick_unlock(
     // No terminal: the dialog takes the password, and runs Windows Hello when it is the
     // one that does.
     let outcome = state.agent.ask_question(question, None, caller.hung_up, &mut |response| {
-        let enrolment =
-            Enrolment { credential: &credential, local: local.as_deref(), context: &context };
+        let with_pin = match new_pin.as_ref().map(WaitingSecret::open) {
+            Some(Ok(pin)) => {
+                // What was sealed is a `str`, so this copies it as it is.
+                let pin = Zeroizing::new(String::from_utf8_lossy(&pin[..]).into_owned());
+                vault.quick_unlock.provider_with_pin(&credential, pin)
+            }
+            Some(Err(error)) => return pin_did_not_open(&error),
+            None => None,
+        };
+        let local = with_pin.as_deref().or(local.as_deref());
+        let enrolment = Enrolment { credential: &credential, local, context: &context };
         judge_enrolment(vault, &mut pending, response, &enrolment, &mut enabled)
     });
     // The dialog or the provider may have made a key before the enrolment was cancelled or
@@ -1255,6 +1285,7 @@ mod tests {
     use crate::control::respond;
     use crate::daemon::tests::{Sandbox, VAULT_SECTION, listed_keys, sign_a_file_with};
     use crate::daemon::{Daemon, Replacements};
+    use crate::test_support::freed_memory::following_live_blocks;
     use crate::test_support::{DialogAnswer, ScriptedDialog, client_caller};
     use crate::vault::quick_unlock::fake::FakeQuickUnlockSystem;
     use crate::vault::tests::{FakeVaultAccount, MASTER_PASSWORD, service};
@@ -1934,6 +1965,28 @@ mod tests {
     /// A daemon whose vault takes a TPM PIN, with a fake TPM; `answers` are the dialog's
     /// after the ones that unlock the vault, turn quick unlock on with a PIN and lock it.
     fn tpm_pin_daemon(name: &str, answers: &[DialogAnswer]) -> (Sandbox, Daemon, ScriptedDialog) {
+        let (sandbox, daemon, dialog) = unlocked_tpm_pin_daemon(name, answers);
+        for request in [Request::VaultQuickUnlockEnable, Request::VaultLock, Request::VaultUnlock] {
+            expect_an_answer(&daemon, &request);
+        }
+        (sandbox, daemon, dialog)
+    }
+
+    fn expect_an_answer(daemon: &Daemon, request: &Request) {
+        let requester = Requester::default();
+        let response = respond(daemon.state(), request, &client_caller(&requester));
+        assert!(
+            !matches!(response, Response::Error(_)),
+            "({}): expected an answer | received: {response:?}",
+            request.name()
+        );
+    }
+
+    /// [`tpm_pin_daemon`] with the vault unlocked and quick unlock not turned on yet.
+    fn unlocked_tpm_pin_daemon(
+        name: &str,
+        answers: &[DialogAnswer],
+    ) -> (Sandbox, Daemon, ScriptedDialog) {
         use crate::vault::touch_id::testing::SharedMaterialStore;
         use crate::vault::tpm_pin::fake::FakeSealer;
 
@@ -1961,21 +2014,47 @@ mod tests {
             ..Replacements::default()
         };
         let daemon = Daemon::start_replacing(&sandbox.options, replacements).unwrap();
-        for request in [
-            Request::VaultUnlock,
-            Request::VaultQuickUnlockEnable,
-            Request::VaultLock,
-            Request::VaultUnlock,
-        ] {
-            let requester = Requester::default();
-            let response = respond(daemon.state(), &request, &client_caller(&requester));
-            assert!(
-                !matches!(response, Response::Error(_)),
-                "({}): expected an answer | received: {response:?}",
-                request.name()
-            );
-        }
+        expect_an_answer(&daemon, &Request::VaultUnlock);
         (sandbox, daemon, dialog)
+    }
+
+    /// Regression: a new PIN stayed in the clear while the dialogs after it were open.
+    #[test]
+    fn a_new_pin_is_not_held_in_the_clear_while_the_next_dialogs_are_open() {
+        let (_sandbox, daemon, dialog) = unlocked_tpm_pin_daemon("tpm-pin-held", &[]);
+        let held = dialog.copies_held_while_open("246813", 3);
+
+        following_live_blocks(|| expect_an_answer(&daemon, &Request::VaultQuickUnlockEnable));
+
+        assert_eq!(
+            *held.lock().unwrap(),
+            [0, 0, 0],
+            "(copies of the new PIN held in the dialogs for it, for it again and for the \
+             password): expected none"
+        );
+    }
+
+    /// The PIN is sealed for as long as the vault stays open: a lock ends the set-up, also
+    /// when the vault is unlocked again before the next answer.
+    #[test]
+    fn a_lock_after_the_new_pin_ends_turning_quick_unlock_on() {
+        let (_sandbox, daemon, dialog) = unlocked_tpm_pin_daemon("tpm-pin-locked", &[]);
+        let service = Arc::clone(&daemon.state().vault_for(None).unwrap().service);
+        let confirming = dialog.clone();
+        dialog.while_open(move || {
+            confirming.while_open(move || {
+                assert!(service.lock("test"), "(lock in the dialog): expected it unlocked before");
+                service.prove_password(MASTER_PASSWORD).unwrap();
+            });
+        });
+        let requester = Requester::default();
+
+        let refused = enable_quick_unlock(daemon.state(), &client_caller(&requester)).unwrap_err();
+
+        assert!(
+            refused.message.contains(ENROLMENT_ON_A_LOCKED_VAULT),
+            "(lock after the first PIN): expected the lock named | received: {refused}"
+        );
     }
 
     #[test]
