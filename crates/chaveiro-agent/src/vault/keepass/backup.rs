@@ -109,8 +109,9 @@ impl Backups {
             .and_then(|newest| fs::read(newest).ok())
             .is_some_and(|newest| newest == bytes);
         if !unchanged {
-            replace_file(&self.path_for(now), bytes, &SystemSteps::new(), &mut |_| Ok(()))?;
-            self.drop_oldest();
+            let made = self.path_for(now);
+            replace_file(&made, bytes, &SystemSteps::new(), &mut |_| Ok(()))?;
+            self.drop_oldest(&made);
         }
         if let When::OncePerUnlock { generation } = when {
             *last = Some((generation, now));
@@ -144,11 +145,15 @@ impl Backups {
         Ok(copies)
     }
 
-    /// Deletes the oldest copies above the number to keep. The new copy is written by then,
-    /// so a failure costs disk space and nothing else.
-    fn drop_oldest(&self) {
-        let copies = match self.copies() {
-            Ok(copies) => copies,
+    /// Deletes the oldest copies above the number to keep, `made` being one to keep whatever
+    /// its name says: it sorts first when the clock was set back. It is written by then, so a
+    /// failure costs disk space and nothing else.
+    fn drop_oldest(&self, made: &Path) {
+        let others = match self.copies() {
+            Ok(mut copies) => {
+                copies.retain(|copy| copy != made);
+                copies
+            }
             Err(error) => {
                 diagnostics::warning(format_args!(
                     "(database backups {}): expected the list of copies | received: {error}",
@@ -158,7 +163,7 @@ impl Backups {
             }
         };
         let keep = usize::try_from(self.keep).unwrap_or(usize::MAX);
-        for old in copies.iter().take(copies.len().saturating_sub(keep)) {
+        for old in others.iter().take((others.len() + 1).saturating_sub(keep)) {
             if let Err(error) = fs::remove_file(old) {
                 diagnostics::warning(format_args!(
                     "(database backup {}): expected it deleted, {keep} newer ones are kept | \
@@ -238,6 +243,18 @@ mod tests {
         }
         assert_eq!(contents(&backups), ["two", "three"]);
         assert!(mine.exists(), "(file the user put there): expected it kept");
+    }
+
+    /// Regression: a copy made after the clock was set back has the oldest name, and was
+    /// deleted as soon as it was made.
+    #[test]
+    fn a_copy_made_after_the_clock_was_set_back_is_kept() {
+        let state = ScratchDirectory::created("keepass-backup-clock");
+        let backups = Backups::of(Path::new("/home/ana/work.kdbx"), state.path(), 2);
+        for (second, text) in [(100, "ahead"), (101, "further ahead"), (0, "set back")] {
+            backups.before_save(text.as_bytes(), When::Always, at(second)).unwrap();
+        }
+        assert_eq!(contents(&backups), ["set back", "further ahead"]);
     }
 
     #[test]
