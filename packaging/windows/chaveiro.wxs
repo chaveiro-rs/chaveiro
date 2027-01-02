@@ -46,6 +46,11 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/chaveiro-rs/chaveiro" />
     <Property Id="ARPHELPLINK" Value="https://github.com/chaveiro-rs/chaveiro/issues" />
 
+    <!-- `chaveiro update` sets it to 2, so that the install does not close the command that
+         waits for it. Secure: Windows Installer drops a property it does not list when the
+         user who starts the install is not an administrator. -->
+    <Property Id="MSIRMSHUTDOWN" Secure="yes" />
+
     <!-- The licence page of the wizard shows the project's own LICENSE. -->
     <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
     <ui:WixUI Id="WixUI_Minimal" />
